@@ -25,7 +25,7 @@ public class Hub extends Service {
     private long startedAt,lastNetworkProbe;
     private int misses;
     private boolean parserRequested, parserPending, parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
-    private String torrentIp="", observedIp="";
+    private String torrentIp="", observedIp="", observedNetwork="";
     private SSLContext tls;
     private volatile NsdManager.RegistrationListener advertisement;
     private static final ArrayDeque<String> journal=new ArrayDeque<>();
@@ -42,8 +42,55 @@ public class Hub extends Service {
     static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
     static boolean torrReady(){return running()&&torrHealthy;}
     private NanoHTTPD http;
+    private static volatile Presence session;
+    private String notificationText="";
+    static long seenAge(String id,String key){Presence p=session;return ready&&p!=null?p.age(id,key):-1;}
+    static String seenPeer(String id,String key){Presence p=session;return ready&&p!=null?p.peer(id,key):"";}
+    static void forgetSeen(String id){Presence p=session;if(p!=null)p.forget(id);}
+    static int[] tvCounts(SharedPreferences prefs){
+        int linked=0,fresh=0;
+        for(Map.Entry<String,?> entry:prefs.getAll().entrySet()){
+            if(!entry.getKey().startsWith("key.")||!(entry.getValue() instanceof String))continue;
+            linked++;
+            long age=seenAge(entry.getKey().substring(4),(String)entry.getValue());
+            if(age>=0&&age<=Presence.TTL_MS)fresh++;
+        }
+        return new int[]{fresh,linked};
+    }
+    private Notification notification(String title,String detail){
+        PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc)
+            .setContentTitle(title).setContentText(detail).setStyle(new Notification.BigTextStyle().bigText(detail))
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
+    }
+    private void updateNotification(){
+        if(!active)return;
+        int[] tv=tvCounts(prefs(this));
+        String title=ready?"HomeCinema · ТВ "+tv[0]+"/"+tv[1]+" на связи":"HomeCinema · "+status;
+        String detail="TorrServer: "+(torrReady()?"готов":"не готов")+" · Prowlarr: "+
+            (!parserRequested?"выкл.":parserReady()?"готов":"не готов")+
+            "\nТВ: недавний ответ Lampa за 2,5 мин · нажмите для подробностей";
+        String sig=title+"|"+detail;
+        if(!sig.equals(notificationText)){
+            notificationText=sig;
+            getSystemService(NotificationManager.class).notify(29,notification(title,detail));
+        }
+    }
 
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("hc",MODE_PRIVATE);}
+    static String networkIdentity(Context c,String ip){
+        if(ip.isEmpty())return "";
+        android.net.ConnectivityManager cm=c.getSystemService(android.net.ConnectivityManager.class);
+        SortedSet<String> ids=new TreeSet<>();
+        for(android.net.Network n:cm.getAllNetworks()){
+            android.net.NetworkCapabilities cap=cm.getNetworkCapabilities(n);
+            android.net.LinkProperties lp=cm.getLinkProperties(n);
+            if(cap==null||lp==null||(!cap.hasTransport(1)&&!cap.hasTransport(3)))continue;
+            for(android.net.LinkAddress a:lp.getLinkAddresses())
+                if(ip.equals(a.getAddress().getHostAddress()))ids.add(n.toString());
+        }
+        return String.join(",",ids);
+    }
     static String address(Context c) throws Exception {
         android.net.ConnectivityManager cm=c.getSystemService(android.net.ConnectivityManager.class);
         SortedSet<String> addresses=new TreeSet<>();
@@ -71,9 +118,8 @@ public class Hub extends Service {
     public int onStartCommand(Intent intent,int flags,int id){
         NotificationManager m=getSystemService(NotificationManager.class);
         m.createNotificationChannel(new NotificationChannel("sync","Домашняя сеть",2));
-        PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
-        startForeground(29,new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc)
-            .setContentTitle("HomeCinema").setContentText("Синхронизация настроек ТВ").setContentIntent(open).setOngoing(true).build());
+        notificationText="";
+        startForeground(29,notification("HomeCinema · запуск","Проверяем сеть и серверные модули"));
         if(!prefs(this).getBoolean("wanted",false)){stopSelf();return START_NOT_STICKY;}
         active=true;
         monitor.execute(()->{
@@ -88,7 +134,7 @@ public class Hub extends Service {
                     parserPending=parserRequested;parserRecoveryUsed=false;parserNetworkLost=false;
                     if(!parserRequested)runtime.stop();
                 }catch(Exception e){event("Ошибка профиля");}
-                tick();
+                try{tick();}finally{updateNotification();}
             }
         });
         return START_STICKY;
@@ -98,12 +144,12 @@ public class Hub extends Service {
         runtime=new ManagedRuntime(this);
         monitor.scheduleWithFixedDelay(()->{
             synchronized(this){
-                if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}
+                if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}finally{updateNotification();}
             }
         },5,8,TimeUnit.SECONDS);
     }
     private void closeGateway(){
-        ready=false;
+        ready=false;session=null;
         if(http!=null){http.stop();http=null;}
         if(advertisement!=null){
             try{getSystemService(NsdManager.class).unregisterService(advertisement);}catch(Exception ignored){}
@@ -141,15 +187,16 @@ public class Hub extends Service {
             candidate.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
             candidate.start(3000,true);
         }catch(Exception e){candidate.stop();throw e;}
-        http=candidate;ip=local;ready=true;status="Работает";advertise();
+        http=candidate;session=candidate.presence;ip=local;ready=true;status="Работает";advertise();
         event("HTTPS готов");
     }
     private void tick(){
         long now=SystemClock.elapsedRealtime();
         String local="";
         try{local=address(this);}catch(Exception ignored){}
-        if(!local.equals(observedIp)){
-            observedIp=local;lastNetworkProbe=now;networkBudget.reset();dnsRefreshPending=true;
+        String network=networkIdentity(this,local);
+        if(!local.equals(observedIp)||!network.equals(observedNetwork)){
+            observedNetwork=network;observedIp=local;lastNetworkProbe=now;networkBudget.reset();dnsRefreshPending=true;
             closeGateway();
             if(local.isEmpty()&&parserRequested)parserNetworkLost=true;
             event(local.isEmpty()?"Локальная сеть пропала":"Локальная сеть изменилась");
@@ -242,6 +289,7 @@ public class Hub extends Service {
     }
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
+        final Presence presence=new Presence();
         private final String managedBase, boundHost;
         private final java.util.function.BooleanSupplier parserAvailable;
         private final java.util.function.BooleanSupplier torrAvailable;
@@ -259,6 +307,7 @@ public class Hub extends Service {
               p.getLong("expires."+ticket,0)<System.currentTimeMillis())return deny();
             String key=Identity.token();
             if(!p.edit().remove("ticket."+ticket).remove("expires."+ticket).putString("key."+id,key).commit())return deny();
+            presence.forget(id);
             return json(new JSONObject().put("key",key).toString());
         }
         public Response serve(IHTTPSession req){
@@ -269,6 +318,8 @@ public class Hub extends Service {
                 String key=req.getHeaders().getOrDefault("x-access","");
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 if(key.length()!=64||!key.equals(p.getString("key."+id,"")))return deny();
+                if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
+                    presence.record(id,key,req.getRemoteIpAddress());
                 JSONObject profile=new JSONObject(p.getString("config","{}"));
                 String apiKey=p.getString("managedParserKey","");
                 profile.remove("apiKey");

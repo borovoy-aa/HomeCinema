@@ -1,5 +1,6 @@
 (function () {
   'use strict';
+  window.hcNativeExit=function(){window.location.assign('homecinema://exit');};
   var c=window.hcProfile||{}, s=window.localStorage, errors=0;
   delete window.hcProfile;
   function set(k,v){

@@ -25,6 +25,12 @@ f=dest/'index.html'
 html=f.read_text()
 assert html.count('<head>')==1
 f.write_text(html.replace('<head>', '<head><meta charset="UTF-8"><script src="/profile.js"></script><script src="/bridge.js"></script>'))
+# Adapt only the confirmed exit action for the native TV shell.
+f=dest/'app.min.js'
+js=f.read_text()
+marker='  function close$3() {'
+assert js.count(marker)==1
+f.write_text(js.replace(marker, marker+"\n    if (typeof window.hcNativeExit === 'function') { window.hcNativeExit(); return; }"))
 get('https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-android-arm64','168045641261c30cef6ce035ad0d14cda74b143f242f844a0733b04680401522',n/'libtorrserver.so')
 for url,digest in [
 ('https://jitpack.io/com/github/MuntashirAkon/libadb-android/3.1.1/libadb-android-3.1.1.aar','e6fcb495a20a507ca4a125afc9c554e838a84b3a15fbcc29f7deafd0f88bbb58'),

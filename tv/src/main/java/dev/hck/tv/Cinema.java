@@ -18,7 +18,8 @@ public class Cinema extends Activity {
     WebView web;
     FrameLayout root;
     volatile JSONObject active;
-    boolean visible,loading;
+    boolean visible,loading,reopenRequested;
+    volatile String applied="";
     int checks=0;
     String notified="";
     static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr");}
@@ -38,26 +39,34 @@ public class Cinema extends Activity {
     @Override protected void onPause(){visible=false;ui.removeCallbacks(tick);super.onPause();}
     final Runnable tick=()->refresh(false);
     void refresh(boolean allowOpen){
-        if(loading||isDestroyed())return;
+        if(isDestroyed()||isFinishing())return;
+        if(loading){reopenRequested|=allowOpen;return;}
         loading=true;
         worker.execute(()->{
             boolean failed=false;
-            try{link.poll();}catch(Exception e){failed=true;}
+            try{
+                JSONObject current=link.poll();
+                JSONObject a=active;
+                String outcome=applied;
+                if(a!=null&&profileVersion(a).equals(profileVersion(current))&&!outcome.isEmpty())
+                    link.ack(current.optInt("rev",-1),outcome);
+            }catch(Exception e){failed=true;}
             boolean error=failed;
             JSONObject c=link.current();
             ui.post(()->{
-                loading=false;if(isDestroyed())return;
+                loading=false;if(isDestroyed()||isFinishing())return;
+                boolean applyNow=allowOpen||reopenRequested;reopenRequested=false;
                 int n=c.optInt("rev",-1);
                 if(active==null)open(c);
                 else if(!profileVersion(c).equals(profileVersion(active))){
-                    if(allowOpen&&visible)open(c);
+                    if(applyNow&&visible)open(c);
                     else if(!notified.equals(profileVersion(c))){
                         notified=profileVersion(c);worker.execute(()->link.ack(n,"pending"));
                         Toast.makeText(this,"Новые настройки при следующем открытии Lampa",Toast.LENGTH_SHORT).show();
                     }
                 }
-                if(allowOpen&&error)Toast.makeText(this,"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
-                if(allowOpen&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в HomeCinema на телефоне",Toast.LENGTH_LONG).show();
+                if(applyNow&&error)Toast.makeText(this,"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
+                if(applyNow&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в HomeCinema на телефоне",Toast.LENGTH_LONG).show();
                 ui.removeCallbacks(tick);if(visible)ui.postDelayed(tick,60000);
             });
         });
@@ -67,7 +76,7 @@ public class Cinema extends Activity {
         r.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control","no-store"));return r;
     }
     void open(JSONObject config){
-        active=config;checks=0;
+        active=config;checks=0;applied="";notified="";
         root.removeAllViews();if(web!=null)web.destroy();
         web=new WebView(this);web.setBackgroundColor(0xff0b1720);
         WebSettings settings=web.getSettings();
@@ -77,6 +86,10 @@ public class Cinema extends Activity {
         web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient(){
             public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){
+                if(r.isForMainFrame()&&"homecinema://exit".equals(r.getUrl().toString())&&w==web
+                    &&(ORIGIN+"/index.html").equals(w.getUrl())){
+                    finishAndRemoveTask();return true;
+                }
                 return r.isForMainFrame()&&!r.getUrl().toString().equals(ORIGIN+"/index.html");
             }
             public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest request){
@@ -107,11 +120,12 @@ public class Cinema extends Activity {
         root.addView(web);web.requestFocus();web.loadUrl(ORIGIN+"/index.html");
     }
     void check(WebView view,int n){
-        if(isDestroyed()||view!=web||n<0)return;
+        if(isDestroyed()||isFinishing()||view!=web||n<0)return;
         view.evaluateJavascript("window.hcResult||'loading'",r->{
-            if(isDestroyed()||view!=web)return;
+            if(isDestroyed()||isFinishing()||view!=web)return;
             if("\"loading\"".equals(r)&&checks++<40){ui.postDelayed(()->check(view,n),1000);return;}
             boolean ok="\"ok\"".equals(r);
+            applied=ok?"ok":"error";
             worker.execute(()->link.ack(n,ok?"ok":"error"));
             if(!ok)Toast.makeText(this,"Проверьте расширения в HomeCinema",Toast.LENGTH_LONG).show();
         });

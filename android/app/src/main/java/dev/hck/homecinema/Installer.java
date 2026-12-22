@@ -62,6 +62,20 @@ final class Installer extends AbsAdbConnectionManager {
             throw e;
         }
     }
+    static String probe(String host,int port){
+        try{
+            if(host==null||!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||
+                !InetAddress.getByName(host).isSiteLocalAddress()||port<1||port>65535)return "Проверьте локальный IP и порт ТВ";
+            try(Socket socket=new Socket()){
+                socket.connect(new InetSocketAddress(host,port),2500);
+            }
+            return "";
+        }catch(SocketTimeoutException|NoRouteToHostException e){
+            return "Порт ТВ не отвечает. Проверьте общую сеть и изоляцию Wi-Fi";
+        }catch(ConnectException e){
+            return "Порт ТВ закрыт или недоступен. Проверьте сетевую отладку и порт";
+        }catch(Exception e){return "Не удалось связаться с портом ТВ";}
+    }
     void run(String host,int port,int pairPort,String code,String id,boolean onlyPair,Consumer<String> stage) throws Exception{
         if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!InetAddress.getByName(host).isSiteLocalAddress()
            ||port<1 || port>65535 || !id.matches("[0-9a-f]{32}"))throw new IOException("Проверьте адрес ТВ");
@@ -72,6 +86,8 @@ final class Installer extends AbsAdbConnectionManager {
             return;
         }
         if(!Hub.ready || !Hub.ip.equals(Hub.address(app)))throw new IOException("Запустите сервер заново");
+        stage.accept("Проверка сетевого порта ТВ");
+        String problem=probe(host,port);if(!problem.isEmpty())throw new IOException(problem);
         stage.accept("Подключение ADB · подтвердите доступ на ТВ");
         if(!connect(host,port))throw new IOException("Подтвердите доступ на ТВ");
         stage.accept("ADB подключён · проверка Android");

@@ -57,6 +57,18 @@ String syncStatus(String? ack, int rev) {
   return 'Нет подтверждения · № $rev';
 }
 
+// ADB, saved membership, profile receipt, and recent application contact are independent.
+String tvConnection(Map state, String id) {
+  if (state['linked.$id'] != true) return 'Не привязан к серверу';
+  if (state['ready'] != true) return 'Сервер недоступен';
+  final seconds = state['seen.$id'];
+  if (seconds is! int) return 'Lampa ещё не ответила после запуска сервера';
+  if (seconds > 150) {
+    return 'Нет свежей связи · последний ответ ${seconds ~/ 60} мин назад';
+  }
+  return 'Lampa на связи · ответ $seconds с назад';
+}
+
 Json defaults() => {
   'rev': 1,
   'embedded': true,

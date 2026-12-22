@@ -79,6 +79,21 @@ void main() {
     expect(syncStatus('3:ok', 3), contains('приняты'));
     expect(syncStatus('3:pending', 3), contains('открытии'));
   });
+  test('Saved ACK never means current network connection', () {
+    const id = 'tv';
+    final state = {'ready': true, 'ack.tv': '3:ok', 'linked.tv': true};
+    expect(tvConnection(state, id), contains('не ответила'));
+    expect(tvConnection({...state, 'seen.tv': 5}, id), contains('на связи'));
+    expect(
+      tvConnection({...state, 'seen.tv': 151}, id),
+      contains('Нет свежей'),
+    );
+    expect(
+      tvConnection({...state, 'ready': false, 'seen.tv': 1}, id),
+      contains('недоступен'),
+    );
+    expect(tvConnection({'ready': true}, id), contains('Не привязан'));
+  });
   testWidgets('Install, server and catalog on a small screen', (tester) async {
     tester.view.physicalSize = Platform.environment.containsKey('HC_SHOTS')
         ? const Size(780, 1740)
@@ -235,7 +250,7 @@ void main() {
       find.text('Операция отменена'),
       findsNothing,
     ); // batch includes TV name
-    expect(find.textContaining('Операция отменена'), findsOneWidget);
+    expect(find.text('Последняя операция: Операция отменена'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

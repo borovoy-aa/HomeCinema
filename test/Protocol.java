@@ -70,6 +70,7 @@ public class Protocol {
         try{
             api.start(5000,true);
             denied(cfg,"/profile");
+            assert api.presence.age(id,"invalid")==-1;
             String key=new JSONObject(request(cfg,"/enroll",-1)).getString("key");
             Class<?> discovery=Class.forName("dev.hck.tv.HomeDiscovery");
             java.lang.reflect.Method matches=discovery.getDeclaredMethod("matchesName",String.class,String.class);
@@ -83,7 +84,12 @@ public class Protocol {
 
             denied(cfg,"/enroll");
             cfg.remove("ticket");cfg.put("key",key);
+            assert api.presence.age(id,key)==-1;
             String profile=request(cfg,"/profile",-1);
+            assert api.presence.age(id,key)>=0&&api.presence.age(id,key)<10000;
+            assert api.presence.peer(id,key).equals("127.0.0.1");
+            assert api.presence.age(id,"other-key")==-1;
+            assert new Presence().age(id,key)==-1;
             assert !profile.contains(secret)&&!profile.contains("legacy-secret")&&!profile.contains("invalid.example")&&new JSONObject(profile).getInt("rev")==12;
             assert request(cfg,"/profile",12).equals("{}");
             assert new JSONObject(request(cfg,"/profile",-1)).getString("torr").equals("http://127.0.0.1:18090");
@@ -93,7 +99,8 @@ public class Protocol {
             assert !results.contains(secret)&&new JSONArray(results).length()==1&&results.contains("magnet:");
             cfg.put("pin",Identity.token());denied(cfg,"/profile");
             cfg.put("pin",identity.pin());values.remove("key."+id);denied(cfg,"/profile");
-            System.out.println("TLS pin, ticket replay, profile, revision, ACK, parser relay and revocation OK");
+            api.presence.forget(id);assert api.presence.age(id,key)==-1;
+            System.out.println("TLS pin, ticket replay, profile, revision, ACK, authenticated presence, parser relay and revocation OK");
         }finally{api.stop();parser.stop(0);}
     }
 }

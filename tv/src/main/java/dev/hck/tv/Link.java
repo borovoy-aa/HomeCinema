@@ -64,17 +64,18 @@ final class Link {
     }
     JSONObject poll() throws Exception{
         String request=p.getString("request","");
+        boolean enrolled=!request.isEmpty()||p.getBoolean("forceProfile",false);
         if(!request.isEmpty()){
             JSONObject cfg=new JSONObject(request);
             JSONObject auth=new JSONObject(get(cfg,"/enroll",-1,""));
             cfg.remove("ticket");cfg.put("key",auth.getString("key"));
-            SharedPreferences.Editor edit=p.edit().remove("request").putString("home",cfg.toString());
+            SharedPreferences.Editor edit=p.edit().remove("request").putString("home",cfg.toString()).putBoolean("forceProfile",true);
             if(!cfg.optString("pin").equals(home().optString("pin")))edit.remove("profile").remove("last");
             edit.commit();
         }
         if(!p.contains("home"))return current();
         JSONObject cfg=home(), candidate;
-        try{candidate=new JSONObject(get(cfg,"/profile",current().optInt("rev",-1),""));}
+        try{candidate=new JSONObject(get(cfg,"/profile",enrolled?-1:current().optInt("rev",-1),""));}
         catch(Exception original){
             // Discover a replacement address only after the old one fails.
             // Every request still pins the previously paired certificate before sending credentials.
@@ -84,14 +85,14 @@ final class Link {
                     JSONObject profile=new JSONObject(get(next,"/profile",-1,""));
                     if(!profile.has("rev")||!profile.has("plugins"))continue;
                     if(!p.edit().putString("home",next.toString()).putString("last",current().toString())
-                        .putString("profile",profile.toString()).commit())throw new IOException();
+                        .putString("profile",profile.toString()).remove("forceProfile").commit())throw new IOException();
                     return profile;
                 }catch(Exception ignored){}
             }
             throw original;
         }
         if(candidate.has("rev") && candidate.has("plugins")){
-            p.edit().putString("last",current().toString()).putString("profile",candidate.toString()).commit();
+            p.edit().putString("last",current().toString()).putString("profile",candidate.toString()).remove("forceProfile").commit();
         }
         return current();
     }

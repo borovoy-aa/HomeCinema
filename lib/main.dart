@@ -73,6 +73,14 @@ class _DashboardState extends State<Dashboard> {
   Json config = defaults();
   Map state = {};
   final List<Json> tvs = [];
+  final Map<String, String> adbChecks = {};
+  int get recentTvs => tvs.where((tv) {
+    final age = state['seen.${tv['id']}'];
+    return running &&
+        state['linked.${tv['id']}'] == true &&
+        age is int &&
+        age <= 150;
+  }).length;
   bool managedParser = false;
   Timer? timer;
   List get plugins => config['plugins'];
@@ -229,10 +237,14 @@ class _DashboardState extends State<Dashboard> {
     render();
     try {
       await native.invokeMethod('deploy', {...tv, 'pairPort': 0, 'code': ''});
+      adbChecks[tv['id']] = 'ADB: установка и запуск выполнены';
       tv['installed'] = true;
       await save('tvs', tvs);
       await refresh();
       message('Lampa установлена. Ожидаем подтверждение профиля.');
+    } on PlatformException catch (e) {
+      adbChecks[tv['id']] = e.message ?? 'Ошибка установки';
+      rethrow;
     } finally {
       adbInstalling = false;
       render();
@@ -338,6 +350,7 @@ class _DashboardState extends State<Dashboard> {
     if (edit == null) {
       tvs.add(tv);
     } else {
+      adbChecks.remove(id);
       edit.addAll(tv);
     }
     await save('tvs', tvs);
@@ -350,18 +363,23 @@ class _DashboardState extends State<Dashboard> {
     render();
     if (!mounted) return;
     if (found.isEmpty) {
-      message('Обнаружение недоступно. Укажите IP с экрана ТВ.');
-      return addTv();
+      final manual = await confirm(
+        'Телевизоры не обнаружены',
+        'Проверьте, что ТВ и телефон в одной доступной локальной сети, а сетевая отладка ТВ включена. Гостевая сеть может блокировать связь. Можно проверить точный IP вручную.',
+        'Ввести IP',
+      );
+      if (manual) await addTv();
+      return;
     }
     final pick = await showDialog<String>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('Выберите свой ТВ'),
+        title: const Text('Найденные адреса ТВ'),
         children: [
           for (final e in found.entries)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(ctx, e.key),
-              child: Text('${e.key}  ·  ${e.value}'),
+              child: Text('${e.key}  ·  порт ${e.value}'),
             ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(ctx, ''),
@@ -534,7 +552,7 @@ class _DashboardState extends State<Dashboard> {
       note(
         tvs.isEmpty
             ? 'Подключите телефон и Android TV к одной сети. HomeCinema установит Lampa и передаст профиль с этого телефона.'
-            : 'Устройств: ${tvs.length}   ·   Расширений: ${plugins.length}',
+            : 'Lampa на связи: $recentTvs из ${tvs.length}\nРасширений: ${plugins.length}',
       ),
       if (tvs.isEmpty)
         button(
@@ -592,10 +610,11 @@ class _DashboardState extends State<Dashboard> {
                 }
                 if (await confirm(
                   'Отвязать ТВ?',
-                  'Клиент останется на ТВ с ранее полученными настройками.',
+                  'Клиент останется на ТВ, но доступ к серверу будет отозван. Для восстановления потребуется повторная привязка.',
                   'Отвязать',
                 )) {
                   await native.invokeMethod('forget', {'id': tv['id']});
+                  adbChecks.remove(tv['id']);
                   tvs.remove(tv);
                   await save('tvs', tvs);
                   render();
@@ -608,10 +627,32 @@ class _DashboardState extends State<Dashboard> {
             ),
           ),
           note("${tv['host']}:${tv['port']}"),
+          note(tvConnection(state, tv['id'])),
           note(
-            tv['installed'] == true
-                ? syncStatus(state['ack.${tv['id']}'], config['rev'])
-                : 'Готов к установке',
+            state['linked.${tv['id']}'] == true
+                ? 'Последний профиль: ${syncStatus(state['ack.${tv['id']}'], config['rev'])}'
+                : 'Требуется установка или повторная привязка',
+          ),
+          if (state['peer.${tv['id']}'] is String &&
+              state['peer.${tv['id']}'] != tv['host'] &&
+              (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
+            note("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
+          if (adbChecks[tv['id']] != null)
+            note('Последняя операция: ${adbChecks[tv['id']]}'),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => run('Проверяем порт ТВ…', () async {
+                    final error = await native.invokeMethod<String>(
+                      'checkTv',
+                      tv,
+                    );
+                    adbChecks[tv['id']] = error == ''
+                        ? 'Порт ADB доступен · авторизация не проверялась'
+                        : error ?? 'Не удалось проверить порт ТВ';
+                  })
+                : null,
+            icon: const Icon(Icons.network_check),
+            label: const Text('Проверить связь ADB'),
           ),
           if (tvs.length > 1)
             button(
@@ -630,9 +671,11 @@ class _DashboardState extends State<Dashboard> {
     box([
       section(
         Icons.dns_outlined,
-        running ? 'Синхронизация включена' : 'Настройки сервера',
+        running ? 'Сервер профилей запущен' : 'Настройки сервера',
       ),
-      note('Свой TorrServer и модули HomeCinema'),
+      note(
+        'Свежий ответ Lampa означает, что ТВ обращался к серверу за последние 2,5 минуты.',
+      ),
       TextButton(
         onPressed: () => setState(() => page = 1),
         child: const Text('Настроить сервер'),
@@ -651,6 +694,15 @@ class _DashboardState extends State<Dashboard> {
             ? 'Телефон · ${state['ip']}\nПрофиль № ${config['rev']}'
             : state['status'] ?? 'Выключен',
       ),
+      if (state['wifiFrequency'] is int) ...[
+        note(
+          "Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм",
+        ),
+        if (state['wifiLink'] is int && state['wifiLink'] > 0)
+          note(
+            "Скорость соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)",
+          ),
+      ],
       if (state['freeMb'] != null)
         note('Свободное место · ${state['freeMb']} МБ'),
       if (state['active'] == true || running) ...[
@@ -887,7 +939,11 @@ class _DashboardState extends State<Dashboard> {
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            running ? 'Сервер включён' : 'Сервер выключен',
+                            running
+                                ? 'Профили: готовы'
+                                : state['active'] == true
+                                ? 'Сервер: ожидание'
+                                : 'Сервер выключен',
                             style: const TextStyle(color: dim, fontSize: 12),
                           ),
                         ],
@@ -948,7 +1004,7 @@ class _DashboardState extends State<Dashboard> {
                           const SizedBox(height: 16),
                           const Center(
                             child: Text(
-                              'HomeCinema   /   0.1.3   ·   alpha',
+                              'HomeCinema   /   0.1.4   ·   alpha',
                               style: TextStyle(color: dim, fontSize: 12),
                             ),
                           ),

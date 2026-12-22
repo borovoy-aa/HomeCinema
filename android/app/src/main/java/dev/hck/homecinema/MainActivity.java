@@ -40,11 +40,25 @@ public class MainActivity extends FlutterActivity {
         s.put("active",Hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
-        s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
+        s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
-        for(Map.Entry<String,?> entry:p.getAll().entrySet())if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());
+        for(Map.Entry<String,?> entry:p.getAll().entrySet()){
+            if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());
+            if(entry.getKey().startsWith("key.")&&entry.getValue() instanceof String){
+                String id=entry.getKey().substring(4),key=(String)entry.getValue();
+                s.put("linked."+id,true);
+                long age=Hub.seenAge(id,key);
+                if(age>=0){s.put("seen."+id,age/1000);s.put("peer."+id,Hub.seenPeer(id,key));}
+            }
+        }
+        try{
+            android.net.wifi.WifiInfo w=getApplicationContext().getSystemService(android.net.wifi.WifiManager.class).getConnectionInfo();
+            if(w!=null&&w.getFrequency()>0&&w.getRssi()>-127){
+                s.put("wifiFrequency",w.getFrequency());s.put("wifiRssi",w.getRssi());s.put("wifiLink",w.getLinkSpeed());
+            }
+        }catch(Exception ignored){}
         return s;
     }
     private void handle(MethodCall call,MethodChannel.Result result){
@@ -64,7 +78,7 @@ public class MainActivity extends FlutterActivity {
                 for(Map.Entry<String,?> en:p.getAll().entrySet()){
                     if(en.getKey().startsWith("ticket.")&&id.equals(en.getValue()))edit.remove(en.getKey());
                 }
-                edit.apply();result.success(true);return;
+                edit.apply();Hub.forgetSeen(id);result.success(true);return;
             }
             case "local":
                 try{result.success(Hub.address(this));}catch(Exception e){result.success("");}return;
@@ -75,7 +89,7 @@ public class MainActivity extends FlutterActivity {
                 getSystemService(android.app.ActivityManager.class).getMemoryInfo(mem);
                 String network="нет";try{Hub.address(this);network="есть";}catch(Exception ignored){}
                 // Deliberately omit addresses, profile, credentials, query text and process output.
-                String report="HomeCinema 0.1.3\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
+                String report="HomeCinema 0.1.4\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
                     "\nУстройство: "+Build.MODEL+" / "+String.join(",",Build.SUPPORTED_ABIS)+
                     "\nСвободно RAM: "+mem.availMem/1048576+" / "+mem.totalMem/1048576+" МБ"+
                     "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
@@ -105,6 +119,14 @@ public class MainActivity extends FlutterActivity {
                 catch(Exception e){result.error("browser","Нет браузера. Адрес "+ManagedRuntime.BASE,null);}
                 return;
             case "discover":discover(result);return;
+            case "checkTv":{
+                String host=call.argument("host");Integer port=call.argument("port");
+                worker.execute(()->{
+                    String message=Installer.probe(host,port==null?0:port);
+                    ui.post(()->result.success(message));
+                });
+                return;
+            }
             case "cancelAdb":{
                 AdbJob j=adbJob;
                 if(j!=null){j.interrupt("Операция отменена");timers.execute(j::disconnect);}
@@ -134,7 +156,7 @@ public class MainActivity extends FlutterActivity {
             }catch(Exception ex){
                 String m=ex.getMessage();
                 error=m!=null&&m.matches("[А-ЯЁ].*")?m:
-                    (pair?"Проверьте код и порт сопряжения":"Сбой связи ADB ("+ex.getClass().getSimpleName()+")");
+                    (pair?"Проверьте код и порт сопряжения":ex instanceof SocketTimeoutException?"ТВ не ответил вовремя. Проверьте Wi-Fi и отладку":"ADB не завершил обмен. Проверьте разрешение на ТВ и сетевую отладку");
             }finally{
                 timer.cancel(false);j.thread=null;j.installer=null;
             }
@@ -150,20 +172,27 @@ public class MainActivity extends FlutterActivity {
     }
     @SuppressWarnings("deprecation") private void discover(MethodChannel.Result result){
         NsdManager nsd=getSystemService(NsdManager.class);
+        android.net.wifi.WifiManager.MulticastLock lock=null;
+        try{
+            lock=getApplicationContext().getSystemService(android.net.wifi.WifiManager.class).createMulticastLock("hc-discovery");
+            lock.setReferenceCounted(false);lock.acquire();
+        }catch(Exception ignored){}
+        final android.net.wifi.WifiManager.MulticastLock multicast=lock;
+        final java.util.concurrent.atomic.AtomicBoolean done=new java.util.concurrent.atomic.AtomicBoolean();
         Map<String,Integer> found=new ConcurrentHashMap<>();
         List<NsdManager.DiscoveryListener> listeners=new ArrayList<>();
         Queue<NsdServiceInfo> queue=new ArrayDeque<>();
         Runnable resolver=new Runnable(){
             boolean pending;
             public void run(){
-                if(pending||queue.isEmpty())return;
+                if(done.get()||pending||queue.isEmpty())return;
                 pending=true;
                 try{nsd.resolveService(queue.remove(),new NsdManager.ResolveListener(){
                     void next(){ui.post(()->{pending=false;run();});}
                     public void onResolveFailed(NsdServiceInfo info,int error){next();}
                     public void onServiceResolved(NsdServiceInfo info){
                         InetAddress address=info.getHost();
-                        if(address instanceof Inet4Address && address.isSiteLocalAddress()){
+                        if(!done.get()&&address instanceof Inet4Address && address.isSiteLocalAddress()){
                             String ip=address.getHostAddress();
                             if(info.getServiceType().contains("adb-tls-connect"))found.put(ip,info.getPort());
                             else found.putIfAbsent(ip,5555);
@@ -180,11 +209,11 @@ public class MainActivity extends FlutterActivity {
                 public void onStartDiscoveryFailed(String s,int i){}
                 public void onStopDiscoveryFailed(String s,int i){}
                 public void onServiceLost(NsdServiceInfo i){}
-                public void onServiceFound(NsdServiceInfo i){ui.post(()->{queue.add(i);resolver.run();});}
+                public void onServiceFound(NsdServiceInfo i){ui.post(()->{if(!done.get()){queue.add(i);resolver.run();}});}
             };
             try{nsd.discoverServices(type,NsdManager.PROTOCOL_DNS_SD,d);listeners.add(d);}catch(Exception ignored){}
         }
-        ui.postDelayed(()->{for(NsdManager.DiscoveryListener d:listeners)try{nsd.stopServiceDiscovery(d);}catch(Exception ignored){}
+        ui.postDelayed(()->{done.set(true);if(multicast!=null&&multicast.isHeld())multicast.release();for(NsdManager.DiscoveryListener d:listeners)try{nsd.stopServiceDiscovery(d);}catch(Exception ignored){}
             result.success(new HashMap<>(found));},5200);
     }
     @Override protected void onDestroy(){AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();timers.shutdown();super.onDestroy();}
