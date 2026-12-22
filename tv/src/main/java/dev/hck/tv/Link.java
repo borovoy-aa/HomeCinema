@@ -41,7 +41,7 @@ final class Link {
             catch(Exception e){return false;}
         });
         con.setInstanceFollowRedirects(false);con.setConnectTimeout(2300);
-        con.setReadTimeout(path.startsWith("/search")?22000:6500);
+        con.setReadTimeout(path.startsWith("/search")?28000:6500);
         con.setRequestProperty("X-Device",cfg.getString("id"));
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);

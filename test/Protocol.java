@@ -49,6 +49,18 @@ public class Protocol {
         Hub.API api=new Hub.API("127.0.0.1",memory(),"http://127.0.0.1:"+parser.getAddress().getPort(),()->true,()->true);
         api.makeSecure(ssl.getServerSocketFactory(),new String[]{"TLSv1.2"});
         String secret=Identity.token();
+        parser.createContext("/api/v1/indexer",x->{
+            if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
+                x.sendResponseHeaders(401,-1);x.close();return;
+            }
+            byte[] data=("[{\"protocol\":\"torrent\",\"enable\":true},{\"protocol\":\"torrent\",\"enable\":false},{\"protocol\":\"usenet\",\"enable\":true}]").getBytes("UTF-8");
+            x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
+        });
+        String base="http://127.0.0.1:"+parser.getAddress().getPort();
+        byte[] torrent="d8:announce17:udp://example.org4:infod4:name4:testee".getBytes("UTF-8");
+        parser.createContext("/1/download",x->{
+            x.sendResponseHeaders(200,torrent.length);x.getResponseBody().write(torrent);x.close();
+        });
         parser.createContext("/api/v1/search",x->{
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
                 x.sendResponseHeaders(401,-1);x.close();return;
@@ -57,6 +69,7 @@ public class Protocol {
                 .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example")
                     .put("downloadUrl","http://localhost/?apikey="+secret).put("extra",secret))
                 .put(new JSONObject().put("protocol","torrent").put("downloadUrl","http://localhost/?apikey="+secret))
+                .put(new JSONObject().put("protocol","torrent").put("downloadUrl",base+"/1/download?apikey="+secret))
                 .toString().getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
@@ -68,6 +81,13 @@ public class Protocol {
         JSONObject cfg=new JSONObject().put("host","127.0.0.1").put("id",id).put("ticket",ticket).put("pin",identity.pin());
         parser.start();
         try{
+            ParserSearch.Sources sources=ParserSearch.sources(base,secret);
+            assert sources.total==2&&sources.enabled==1;
+            assert new ParserSearch.Sources(0,0).label().contains("Нет индексаторов");
+            String magnet=TorrentMagnet.from(torrent);
+            String hash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-1").digest("d4:name4:teste".getBytes("UTF-8")));
+            assert magnet.equals("magnet:?xt=urn:btih:"+hash+"&tr=udp%3A%2F%2Fexample.org"):magnet;
+            assert TorrentMagnet.from("d4:infod4:name4:test7:privatei1eee".getBytes("UTF-8")).isEmpty();
             api.start(5000,true);
             denied(cfg,"/profile");
             assert api.presence.age(id,"invalid")==-1;
@@ -96,7 +116,7 @@ public class Protocol {
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
             String results=request(cfg,"/search?query=example&categories=2000",-1);
-            assert !results.contains(secret)&&new JSONArray(results).length()==1&&results.contains("magnet:");
+            assert !results.contains(secret)&&new JSONArray(results).length()==2&&results.contains("magnet:")&&results.contains(hash);
             cfg.put("pin",Identity.token());denied(cfg,"/profile");
             cfg.put("pin",identity.pin());values.remove("key."+id);denied(cfg,"/profile");
             api.presence.forget(id);assert api.presence.age(id,key)==-1;

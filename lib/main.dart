@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
@@ -65,7 +66,7 @@ class Dashboard extends StatefulWidget {
   State<Dashboard> createState() => _DashboardState();
 }
 
-class _DashboardState extends State<Dashboard> {
+class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   int page = 0;
   bool loading = true, mask = true;
   String operation = '';
@@ -83,6 +84,7 @@ class _DashboardState extends State<Dashboard> {
   }).length;
   bool managedParser = false;
   Timer? timer;
+  bool foreground = true, refreshing = false;
   List get plugins => config['plugins'];
   bool get running => state['ready'] == true;
   Future<String> load(String k) async =>
@@ -92,6 +94,7 @@ class _DashboardState extends State<Dashboard> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     init();
   }
 
@@ -114,7 +117,7 @@ class _DashboardState extends State<Dashboard> {
         tvs.addAll((jsonDecode(saved) as List).cast<Json>());
       }
       await refresh();
-      timer = Timer.periodic(const Duration(seconds: 1), (_) => refresh());
+      scheduleRefresh();
     } catch (_) {
       message('Не удалось прочитать данные приложения');
     }
@@ -126,14 +129,48 @@ class _DashboardState extends State<Dashboard> {
     managedParser = config['managedParser'] == true;
   }
 
+  void scheduleRefresh() {
+    timer?.cancel();
+    if (!mounted || !foreground) return;
+    timer = Timer.periodic(
+      Duration(seconds: adbInstalling ? 1 : 15),
+      (_) => refresh(),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    foreground = lifecycle == AppLifecycleState.resumed;
+    scheduleRefresh();
+    if (foreground) refresh();
+  }
+
   Future<void> refresh() async {
-    state = await native.invokeMethod('state') ?? {};
-    render();
+    if (refreshing || !mounted) return;
+    refreshing = true;
+    try {
+      final next = Map.of(await native.invokeMethod('state') ?? {});
+      // Only a change of freshness matters; elapsed seconds are not a UI clock.
+      for (final k in next.keys.toList()) {
+        if (k is String && k.startsWith('seen.') && next[k] is int) {
+          next[k] = next[k] <= 150 ? 0 : 151;
+        }
+      }
+      if (!mapEquals(state, next)) {
+        state = next;
+        render();
+      }
+    } catch (_) {
+      // Keep the last snapshot on a transient platform-channel failure.
+    } finally {
+      refreshing = false;
+    }
   }
 
   @override
   void dispose() {
     timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -148,6 +185,7 @@ class _DashboardState extends State<Dashboard> {
   Future<void> run(String text, Future<void> Function() task) async {
     if (operation.isNotEmpty) return;
     operation = text;
+    scheduleRefresh();
     cancelBatch = false;
     render();
     try {
@@ -160,6 +198,8 @@ class _DashboardState extends State<Dashboard> {
       message('Действие не выполнено. Проверьте адрес и сеть.');
     } finally {
       operation = '';
+      scheduleRefresh();
+      await refresh();
       render();
     }
   }
@@ -234,6 +274,7 @@ class _DashboardState extends State<Dashboard> {
     if (cancelBatch) return;
     operation = 'Установка на ${tv['name']}';
     adbInstalling = true;
+    scheduleRefresh();
     render();
     try {
       await native.invokeMethod('deploy', {...tv, 'pairPort': 0, 'code': ''});
@@ -247,6 +288,7 @@ class _DashboardState extends State<Dashboard> {
       rethrow;
     } finally {
       adbInstalling = false;
+      scheduleRefresh();
       render();
     }
   }
@@ -552,7 +594,7 @@ class _DashboardState extends State<Dashboard> {
       note(
         tvs.isEmpty
             ? 'Подключите телефон и Android TV к одной сети. HomeCinema установит Lampa и передаст профиль с этого телефона.'
-            : 'Lampa на связи: $recentTvs из ${tvs.length}\nРасширений: ${plugins.length}',
+            : 'ТВ на связи: $recentTvs из ${tvs.length} · Расширений: ${plugins.length}',
       ),
       if (tvs.isEmpty)
         button(
@@ -562,7 +604,11 @@ class _DashboardState extends State<Dashboard> {
         )
       else
         button(
-          tvs.length == 1 ? 'Установить и настроить' : 'Установить на все ТВ',
+          tvs.length == 1
+              ? (tvs.first['installed'] == true
+                    ? 'Обновить Lampa'
+                    : 'Установить и настроить')
+              : 'Установить на все ТВ',
           Icons.install_desktop,
           () => run('Подготовка…', () async {
             if (tvs.length > 1 &&
@@ -626,18 +672,18 @@ class _DashboardState extends State<Dashboard> {
               ],
             ),
           ),
-          note("${tv['host']}:${tv['port']}"),
           note(tvConnection(state, tv['id'])),
           note(
             state['linked.${tv['id']}'] == true
-                ? 'Последний профиль: ${syncStatus(state['ack.${tv['id']}'], config['rev'])}'
+                ? syncStatus(state['ack.${tv['id']}'], config['rev'])
                 : 'Требуется установка или повторная привязка',
           ),
           if (state['peer.${tv['id']}'] is String &&
               state['peer.${tv['id']}'] != tv['host'] &&
               (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
             note("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
-          if (adbChecks[tv['id']] != null)
+          if (adbChecks[tv['id']] != null &&
+              adbChecks[tv['id']] != 'ADB: установка и запуск выполнены')
             note('Последняя операция: ${adbChecks[tv['id']]}'),
           TextButton.icon(
             onPressed: operation.isEmpty
@@ -667,20 +713,12 @@ class _DashboardState extends State<Dashboard> {
         label: const Text('Добавить телевизор'),
       ),
     ],
-    label('Профиль дома  /  № ${config['rev']}'),
-    box([
-      section(
-        Icons.dns_outlined,
-        running ? 'Сервер профилей запущен' : 'Настройки сервера',
-      ),
-      note(
-        'Свежий ответ Lampa означает, что ТВ обращался к серверу за последние 2,5 минуты.',
-      ),
-      TextButton(
+    if (tvs.isNotEmpty)
+      TextButton.icon(
         onPressed: () => setState(() => page = 1),
-        child: const Text('Настроить сервер'),
+        icon: const Icon(Icons.dns_outlined),
+        label: const Text('Состояние сервисов'),
       ),
-    ]),
     if (tvs.isEmpty)
       note(
         'Для установки включите сетевую отладку на ТВ. После привязки для синхронизации достаточно домашней сети и работающего сервера.',
@@ -708,6 +746,51 @@ class _DashboardState extends State<Dashboard> {
       if (state['active'] == true || running) ...[
         note('TorrServer · ${state['torrStatus'] ?? "Запуск"}'),
         note('Prowlarr · ${state['parserStatus'] ?? "Выключен"}'),
+        if (state['parserReady'] == true) ...[
+          note(state['indexerStatus'] ?? 'Проверяем источники'),
+          if (state['searchStatus'] is String && state['searchStatus'] != '')
+            note('Последний поиск: ${state['searchStatus']}'),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => run('Проверяем поиск…', () async {
+                    final query = TextEditingController(text: 'Big Buck Bunny');
+                    final value = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Проверка поиска'),
+                        content: TextField(
+                          controller: query,
+                          decoration: const InputDecoration(
+                            labelText: 'Свободно распространяемый материал',
+                          ),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('Отмена'),
+                          ),
+                          FilledButton(
+                            onPressed: () =>
+                                Navigator.pop(ctx, query.text.trim()),
+                            child: const Text('Проверить'),
+                          ),
+                        ],
+                      ),
+                    );
+                    query.dispose();
+                    if (value == null || value.isEmpty) return;
+                    final result = await native.invokeMethod<String>(
+                      'testSearch',
+                      {'query': value},
+                    );
+                    await refresh();
+                    if (result != null) message(result);
+                  })
+                : null,
+            icon: const Icon(Icons.search),
+            label: const Text('Проверить поиск'),
+          ),
+        ],
         TextButton.icon(
           onPressed: () => run('Останавливаем сервисы…', () async {
             await native.invokeMethod('stop');
@@ -750,7 +833,7 @@ class _DashboardState extends State<Dashboard> {
         contentPadding: EdgeInsets.zero,
         leading: Icon(Icons.schedule_outlined),
         title: Text('Lampac'),
-        subtitle: Text('Следующий серверный модуль'),
+        subtitle: Text('Не установлен · онлайн-модуль требует Lampac'),
       ),
       button(
         state['active'] == true
@@ -940,7 +1023,12 @@ class _DashboardState extends State<Dashboard> {
                           const SizedBox(width: 6),
                           Text(
                             running
-                                ? 'Профили: готовы'
+                                ? (state['torrReady'] == true &&
+                                          (!managedParser ||
+                                              state['indexersEnabled'] is int &&
+                                                  state['indexersEnabled'] > 0)
+                                      ? 'Сервер включён'
+                                      : 'Не всё настроено')
                                 : state['active'] == true
                                 ? 'Сервер: ожидание'
                                 : 'Сервер выключен',
@@ -1004,7 +1092,7 @@ class _DashboardState extends State<Dashboard> {
                           const SizedBox(height: 16),
                           const Center(
                             child: Text(
-                              'HomeCinema   /   0.1.4   ·   alpha',
+                              'HomeCinema   /   0.1.5   ·   alpha',
                               style: TextStyle(color: dim, fontSize: 12),
                             ),
                           ),

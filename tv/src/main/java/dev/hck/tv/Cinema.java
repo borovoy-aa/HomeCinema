@@ -102,7 +102,12 @@ public class Cinema extends Activity {
                         if(!"GET".equals(request.getMethod())||u.getEncodedQuery()==null||u.getEncodedQuery().length()>4096)return text("application/json","[]");
                         String origin=request.getRequestHeaders().get("Origin");
                         if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
-                        return text("application/json",link.search(u.getEncodedQuery()));
+                        try{return text("application/json",link.search(u.getEncodedQuery()));}
+                        catch(Exception ex){
+                            ui.post(()->{if(!isFinishing()&&!isDestroyed())
+                                Toast.makeText(Cinema.this,"Поиск недоступен. Проверьте Prowlarr в HomeCinema.",Toast.LENGTH_LONG).show();});
+                            return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
+                        }
                     }
                     if(path.startsWith("/addon/")){
                         int i=Integer.parseInt(path.substring(7));

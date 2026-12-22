@@ -41,6 +41,7 @@ public class MainActivity extends FlutterActivity {
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
         s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
+        ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("searchStatus",Hub.lastSearch);
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
@@ -94,7 +95,7 @@ public class MainActivity extends FlutterActivity {
                     "\nСвободно RAM: "+mem.availMem/1048576+" / "+mem.totalMem/1048576+" МБ"+
                     "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
                     "\nЛокальная сеть: "+network+"\nСлужба: "+Hub.active+" / HTTPS: "+Hub.ready+
-                    "\nTorrServer: "+Hub.torrReady()+" / Prowlarr: "+Hub.parserDiagnostic()+
+                    "\nTorrServer: "+Hub.torrReady()+" / Prowlarr: "+Hub.parserDiagnostic()+" / "+Hub.indexers().label()+" / Поиск: "+Hub.lastSearch+
                     "\nАвтозапуск: "+p.getBoolean("autoBoot",false)+"\nЗапрошенная работа: "+p.getBoolean("wanted",false)+
                     "\nADB: "+lastAdbStage+" / "+lastAdbResult+
                     "\nСобытия (последние 30):\n"+Hub.events();
@@ -111,6 +112,24 @@ public class MainActivity extends FlutterActivity {
                 }catch(Exception e){p.edit().putBoolean("wanted",false).apply();result.error("fgs","Невозможно запустить службу",null);}
                 return;
             case "stop":p.edit().putBoolean("wanted",false).commit();stopService(new Intent(this,Hub.class));result.success(true);return;
+            case "testSearch":{
+                String q=call.argument("query");
+                if(q==null||q.isEmpty()||q.length()>256||!Hub.parserReady()){
+                    result.error("parser","Prowlarr не готов или некорректный запрос",null);return;
+                }
+                worker.execute(()->{
+                    String message;
+                    try{
+                        String key=p.getString("managedParserKey","");
+                        ParserSearch.Sources src=ParserSearch.sources(ManagedRuntime.BASE,key);
+                        if(src.enabled==0)message=src.label();
+                        else message=ParserSearch.search(ManagedRuntime.BASE,key,q,"search",Collections.emptyList()).status;
+                    }catch(SocketTimeoutException e){message="Источники не ответили вовремя";}
+                    catch(Exception e){message="Ошибка запроса Prowlarr";}
+                    Hub.lastSearch=message;String done=message;ui.post(()->result.success(done));
+                });
+                return;
+            }
             case "parserLogin":
                 result.success(Hub.parserLogin());return;
             case "openParser":

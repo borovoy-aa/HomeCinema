@@ -39,6 +39,8 @@ public class Hub extends Service {
     static String parserStatus(){return runtime==null?"Выключен":runtime.status();}
     static String parserDiagnostic(){return runtime==null?"Выключен":runtime.diagnostic();}
     static boolean parserReady(){return runtime!=null&&runtime.ready();}
+    static volatile String lastSearch="";
+    static ParserSearch.Sources indexers(){return runtime==null?new ParserSearch.Sources(-1,-1):runtime.indexers();}
     static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
     static boolean torrReady(){return running()&&torrHealthy;}
     private NanoHTTPD http;
@@ -68,8 +70,8 @@ public class Hub extends Service {
         int[] tv=tvCounts(prefs(this));
         String title=ready?"HomeCinema · ТВ "+tv[0]+"/"+tv[1]+" на связи":"HomeCinema · "+status;
         String detail="TorrServer: "+(torrReady()?"готов":"не готов")+" · Prowlarr: "+
-            (!parserRequested?"выкл.":parserReady()?"готов":"не готов")+
-            "\nТВ: недавний ответ Lampa за 2,5 мин · нажмите для подробностей";
+            (!parserRequested?"выкл.":parserReady()?indexers().label():"не готов")+
+            (lastSearch.isEmpty()?"":"\nПоиск: "+lastSearch);
         String sig=title+"|"+detail;
         if(!sig.equals(notificationText)){
             notificationText=sig;
@@ -141,7 +143,7 @@ public class Hub extends Service {
     }
     @Override public void onCreate(){
         super.onCreate();
-        runtime=new ManagedRuntime(this);
+        runtime=new ManagedRuntime(this);lastSearch="";
         monitor.scheduleWithFixedDelay(()->{
             synchronized(this){
                 if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}finally{updateNotification();}
@@ -345,33 +347,18 @@ public class Hub extends Service {
             String base=managedBase,q=req.getParms().get("query");
             if(!profile.optBoolean("managedParser")||q==null||q.length()>256||q.isEmpty())return deny();
             if(key.isEmpty()||!parserAvailable.getAsBoolean())return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
-            String url=base+"/api/v1/search?query="+URLEncoder.encode(q,"UTF-8");
-            String type=req.getParms().get("type");
-            if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
-            for(String cat:req.getParameters().getOrDefault("categories",Collections.emptyList()))
-                if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
-            HttpURLConnection con=(HttpURLConnection)new URL(url).openConnection(Proxy.NO_PROXY);
-            con.setConnectTimeout(4000);con.setReadTimeout(18000);con.setInstanceFollowRedirects(false);
-            if(!key.isEmpty())con.setRequestProperty("X-Api-Key",key);
             try{
-                if(con.getResponseCode()!=200)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
-                String body=read(con.getInputStream(),4*1024*1024);
-                JSONArray src=new JSONArray(body), safe=new JSONArray();
-                for(int i=0;i<src.length();i++){
-                    JSONObject item=src.optJSONObject(i);
-                    if(item==null || !"torrent".equals(item.optString("protocol")))continue;
-                    String target=item.optString("magnetUrl","");
-                    if(!target.startsWith("magnet:?"))target=item.optString("downloadUrl","");
-                    if(!target.startsWith("magnet:?") && item.optString("infoHash").matches("(?i)[a-f0-9]{40}"))
-                        target="magnet:?xt=urn:btih:"+item.optString("infoHash");
-                    if(!target.startsWith("magnet:?") || target.toLowerCase(Locale.ROOT).contains("apikey="))continue;
-                    JSONObject result=new JSONObject().put("downloadUrl",target);
-                    for(String field:new String[]{"protocol","title","indexer","size","publishDate","seeders","leechers"})
-                        if(item.has(field))result.put(field,item.get(field));
-                    if(key.isEmpty()||!result.toString().toLowerCase(Locale.ROOT).contains(key.toLowerCase(Locale.ROOT)))safe.put(result);
-                }
-                return json(safe.toString());
-            }finally{con.disconnect();}
+                ParserSearch.Result result=ParserSearch.search(base,key,q,req.getParms().get("type"),
+                    req.getParameters().getOrDefault("categories",Collections.emptyList()));
+                lastSearch=result.status;
+                return json(result.rows.toString());
+            }catch(SocketTimeoutException e){
+                lastSearch="Источники не ответили вовремя";
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Search timeout");
+            }catch(Exception e){
+                lastSearch="Ошибка запроса Prowlarr";
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
+            }
         }
     }
 }

@@ -31,6 +31,16 @@ final class ManagedRuntime {
     private volatile boolean stopping;
     private volatile boolean ready;
     private volatile String status="Выключен";
+    private volatile ParserSearch.Sources indexers=new ParserSearch.Sources(-1,-1);
+    private volatile long lastIndexerCheck;
+    ParserSearch.Sources indexers(){return ready()?indexers:new ParserSearch.Sources(-1,-1);}
+    private void checkIndexers(){
+        long now=System.nanoTime();
+        if(lastIndexerCheck!=0&&now-lastIndexerCheck<java.util.concurrent.TimeUnit.SECONDS.toNanos(45))return;
+        lastIndexerCheck=now;
+        try{indexers=ParserSearch.sources(BASE,key());}
+        catch(Exception e){indexers=new ParserSearch.Sources(-1,-1);}
+    }
     private boolean plainPtrace;
     ManagedRuntime(Context c){
         ctx=c.getApplicationContext();prefs=Hub.prefs(c);
@@ -40,7 +50,7 @@ final class ManagedRuntime {
     String status(){return status;}
     String diagnostic(){
         String s=status;
-        for(String prefix:new String[]{"Выключен","Подготовка","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","Повреждён Alpine","Незавершённая Linux-среда"})
+        for(String prefix:new String[]{"Выключен","Подготовка","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API отвечает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","Повреждён Alpine","Незавершённая Linux-среда"})
             if(s.startsWith(prefix))return prefix;
         return "Неизвестная ошибка среды";
     }
@@ -219,7 +229,7 @@ final class ManagedRuntime {
                     int polls=0,misses=0;
                     while(p.alive()&&!stopping){
                         boolean ok=healthy();
-                        if(ok){if(!ready)initialLogin();ready=true;misses=0;polls=0;status="Работает · "+VERSION;}
+                        if(ok){if(!ready){initialLogin();lastIndexerCheck=0;}ready=true;misses=0;polls=0;status="API отвечает · "+VERSION;checkIndexers();}
                         else if(!ready){if(++polls>=60)break;}
                         else if(++misses>=3){ready=false;status="API временно не отвечает";}
                         Thread.sleep(ready?15000:2000);

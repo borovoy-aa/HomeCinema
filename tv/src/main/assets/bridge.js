@@ -19,6 +19,8 @@
     set('parser_torrent_type','prowlarr');
     set('prowlarr_url',c.parser?location.origin:'');
     set('prowlarr_key','');
+    // Managed relay may wait for upstream sources and resolve public torrent metadata.
+    if(c.parser && !(Number(s.getItem('parse_timeout'))>=30)) set('parse_timeout','30');
   }
   var attempts=0, scripts=c.plugins||[];
   function next(i){
