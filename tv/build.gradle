@@ -1,0 +1,4 @@
+android {
+    namespace 'dev.hck.tv'
+    sourceSets.main.assets.srcDir 'generated/assets'
+}

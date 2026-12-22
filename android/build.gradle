@@ -1,0 +1,46 @@
+buildscript {
+    repositories {
+        if (System.getenv('HC_MIRROR')) { maven { url = System.getenv('HC_MIRROR'); allowInsecureProtocol = true } }
+        else {google(); mavenCentral()}
+    }
+    dependencies {classpath 'com.android.tools.build:gradle:8.9.1'}
+}
+allprojects {
+    repositories {
+        if (System.getenv('HC_MIRROR')) { maven { url = System.getenv('HC_MIRROR'); allowInsecureProtocol = true } }
+        else {google(); mavenCentral()}
+    }
+}
+subprojects {
+    apply plugin: 'com.android.application'
+    android {
+        compileSdk 35
+        defaultConfig {
+            minSdk 26
+            targetSdk 35
+            versionCode Integer.parseInt(System.getenv("HC_CODE") ?: '1')
+            versionName System.getenv('HC_VERSION') ?: '0.1.0'
+        }
+        compileOptions {
+            sourceCompatibility JavaVersion.VERSION_17
+            targetCompatibility JavaVersion.VERSION_17
+        }
+        signingConfigs {
+            owner {
+                if (System.getenv('HC_KEYSTORE')) {
+                    storeFile file(System.getenv('HC_KEYSTORE'))
+                    keyAlias 'homecinema'
+                    storePassword System.getenv('HC_PASSWORD')
+                    keyPassword System.getenv('HC_PASSWORD')
+                }
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig System.getenv('HC_KEYSTORE') ? signingConfigs.owner : signingConfigs.debug
+                minifyEnabled false
+            }
+        }
+        packaging { resources.excludes += ['META-INF/*.kotlin_module','META-INF/versions/*/OSGI-INF/MANIFEST.MF','META-INF/DEPENDENCIES'] }
+    }
+}

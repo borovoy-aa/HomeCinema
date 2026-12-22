@@ -1,0 +1,41 @@
+(function () {
+  'use strict';
+  var c=window.hcProfile||{}, s=window.localStorage, errors=0;
+  delete window.hcProfile;
+  function set(k,v){
+    s.setItem(k,String(v));
+    if(s.getItem(k)!==String(v))errors++;
+  }
+  if(!s.getItem('language'))set('language','ru');
+  if(typeof c.rev==='number'){
+    set('torrserver_url',c.torr||'');
+    set('torrserver_use_link','one');
+    set('torrserver_auth',!!c.pass);
+    set('torrserver_login',c.pass?'home':'');
+    set('torrserver_password',c.pass||'');
+    set('parser_use',!!c.parser);
+    set('parser_use_link','one');
+    set('parser_torrent_type','prowlarr');
+    set('prowlarr_url',c.parser?location.origin:'');
+    set('prowlarr_key','');
+  }
+  var attempts=0, scripts=c.plugins||[];
+  function next(i){
+    if(i===scripts.length){window.hcResult=errors?'error':'ok';return;}
+    var node=document.createElement('script');
+    function recordError(e){if(e.filename===node.src)errors++;}
+    window.addEventListener('error',recordError);
+    function done(){window.removeEventListener('error',recordError);next(i+1);}
+    node.onload=done;
+    node.onerror=function(){errors++;done();};
+    node.src='/addon/'+i+'?v='+c.rev;
+    document.body.appendChild(node);
+  }
+  function wait(){
+    if(window.Lampa && Lampa.Storage && Lampa.Listener && document.body){
+      next(0);
+    }else if(attempts++<320)setTimeout(wait,100);
+    else window.hcResult='error';
+  }
+  setTimeout(wait,100);
+}());

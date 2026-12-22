@@ -1,0 +1,971 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'domain.dart';
+
+const mint = Color(0xff70edc5),
+    bg = Color(0xff0a131c),
+    surface = Color(0xff142330),
+    dim = Color(0xffa4bac8);
+const native = MethodChannel('homecinema/android');
+void main() => runApp(const HomeCinema());
+
+class HomeCinema extends StatelessWidget {
+  const HomeCinema({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'HomeCinema',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.dark,
+      colorScheme: const ColorScheme.dark(
+        primary: mint,
+        onPrimary: bg,
+        surface: surface,
+      ),
+      scaffoldBackgroundColor: bg,
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: bg,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide.none,
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 51),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(15),
+          ),
+          textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+        ),
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: bg,
+        indicatorColor: mint.withValues(alpha: .16),
+        iconTheme: WidgetStateProperty.resolveWith(
+          (s) => IconThemeData(
+            color: s.contains(WidgetState.selected) ? mint : dim,
+          ),
+        ),
+      ),
+    ),
+    home: const Dashboard(),
+  );
+}
+
+class Dashboard extends StatefulWidget {
+  const Dashboard({super.key});
+  @override
+  State<Dashboard> createState() => _DashboardState();
+}
+
+class _DashboardState extends State<Dashboard> {
+  int page = 0;
+  bool loading = true, mask = true;
+  String operation = '', local = '', report = '';
+  Json config = defaults();
+  Map state = {};
+  final List<Json> tvs = [];
+  final torr = TextEditingController(),
+      parser = TextEditingController(),
+      key = TextEditingController();
+  bool embedded = false;
+  Timer? timer;
+  List get plugins => config['plugins'];
+  bool get running => state['ready'] == true;
+  Future<String> load(String k) async =>
+      await native.invokeMethod<String>('load', {'key': k}) ?? '';
+  Future<void> save(String k, dynamic value) =>
+      native.invokeMethod('save', {'key': k, 'value': jsonEncode(value)});
+  @override
+  void initState() {
+    super.initState();
+    init();
+  }
+
+  void render() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> init() async {
+    try {
+      final json = await load('config');
+      if (json.isNotEmpty) {
+        config = jsonDecode(json);
+      } else {
+        await save('config', config);
+      }
+      fields();
+      final saved = await load('tvs');
+      if (saved.isNotEmpty) {
+        tvs.addAll((jsonDecode(saved) as List).cast<Json>());
+      }
+      local = await native.invokeMethod('local') ?? '';
+      await refresh();
+      timer = Timer.periodic(const Duration(seconds: 4), (_) => refresh());
+    } catch (_) {
+      message('Не удалось прочитать данные приложения');
+    }
+    loading = false;
+    render();
+  }
+
+  void fields() {
+    torr.text = config['torr'];
+    parser.text = config['parser'];
+    key.text = config['apiKey'];
+    embedded = config['embedded'];
+    report = '';
+  }
+
+  Future<void> refresh() async {
+    state = await native.invokeMethod('state') ?? {};
+    render();
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    for (final f in [torr, parser, key]) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  void message(String s) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(s)));
+    }
+  }
+
+  Future<void> run(String text, Future<void> Function() task) async {
+    if (operation.isNotEmpty) return;
+    operation = text;
+    render();
+    try {
+      await task();
+    } on PlatformException catch (e) {
+      message(e.message ?? 'Проверьте подключение');
+    } on FormatException catch (e) {
+      message(e.message);
+    } catch (_) {
+      message('Действие не выполнено. Проверьте адрес и сеть.');
+    } finally {
+      operation = '';
+      render();
+    }
+  }
+
+  Future<void> start() async {
+    await native.invokeMethod('start');
+    for (int i = 0; i < 20; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await refresh();
+      if (running) return;
+    }
+    throw const FormatException(
+      'Нет связи со службой. Проверьте Wi-Fi и разрешения.',
+    );
+  }
+
+  Future<void> publish(Json patch, {bool startServer = false}) async {
+    final next = amended(config, patch);
+    await save('config', next);
+    config = next;
+    if (startServer) {
+      fields();
+      await start();
+    }
+    message(
+      running
+          ? 'Профиль № ${config['rev']} сохранён. ТВ получат изменения автоматически.'
+          : 'Сохранено. Включите синхронизацию в разделе «Сервер».',
+    );
+  }
+
+  Future<bool> confirm(String heading, String body, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(heading),
+          content: Text(body),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(action),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+  Future<void> restore() async {
+    final old = await load('previous');
+    if (old.isEmpty) {
+      message('Нет предыдущей редакции');
+      return;
+    }
+    if (await confirm(
+      'Вернуть настройки?',
+      'Телевизоры получат предыдущий набор расширений и адресов.',
+      'Вернуть',
+    )) {
+      await publish(jsonDecode(old), startServer: running);
+      fields();
+    }
+  }
+
+  Future<void> check() async {
+    final results = <String>[];
+    for (final p in [
+      ('TorrServer', embedded ? '' : torr.text.trim(), '/echo'),
+      ('Prowlarr', parser.text.trim(), '/ping'),
+    ]) {
+      if (p.$2.isEmpty) continue;
+      final url = checkedUrl(p.$2);
+      try {
+        final body = await fetchText(url + p.$3, limit: 8192);
+        final ok = p.$1 == 'Prowlarr'
+            ? jsonDecode(body)['status'] == 'OK'
+            : body.contains('MatriX') || body.contains('TorrServer');
+        results.add('${p.$1} · ${ok ? "отвечает" : "ответ не опознан"}');
+      } catch (_) {
+        results.add('${p.$1} · нет ответа или нужен вход');
+      }
+    }
+    report = results.isEmpty
+        ? 'Для проверки укажите адрес внешнего сервиса'
+        : results.join('\n');
+    render();
+  }
+
+  Future<void> detect() async {
+    final ip = await native.invokeMethod<String>('local') ?? '';
+    if (!privateV4(ip)) {
+      throw const FormatException('Подключите телефон к домашней Wi-Fi сети');
+    }
+    local = ip;
+    bool t = false, p = false;
+    try {
+      final r = await fetchText('http://$ip:8090/echo', limit: 8192);
+      t = r.contains('MatriX') || r.contains('TorrServer');
+    } catch (_) {}
+    try {
+      p =
+          jsonDecode(
+            await fetchText('http://$ip:9696/ping', limit: 4096),
+          )['status'] ==
+          'OK';
+    } catch (_) {}
+    if (t) {
+      embedded = false;
+      torr.text = 'http://$ip:8090';
+    }
+    if (p) {
+      if (parser.text != 'http://$ip:9696') key.clear();
+      parser.text = 'http://$ip:9696';
+    }
+    report = t || p
+        ? 'Найдено: ${[if (t) "TorrServer", if (p) "Prowlarr"].join(", ")}. Проверьте поля и сохраните.'
+        : 'На телефоне нет открытого ответа сервисов на 8090 и 9696. Укажите адреса вручную или включите встроенный TorrServer.';
+  }
+
+  Future<void> deploy(Json tv) async {
+    if (!running) await start();
+    operation = 'Установка на ${tv['name']}. Подтвердите доступ на ТВ…';
+    render();
+    await native.invokeMethod('deploy', {...tv, 'pairPort': 0, 'code': ''});
+    tv['installed'] = true;
+    await save('tvs', tvs);
+    await refresh();
+    message('Lampa установлена. Ожидаем подтверждение профиля.');
+  }
+
+  Future<void> addTv({String host = '', int port = 5555, Json? edit}) async {
+    final name = TextEditingController(
+      text: edit?['name'] ?? 'Телевизор ${tvs.length + 1}',
+    );
+    final ip = TextEditingController(text: edit?['host'] ?? host);
+    final tcp = TextEditingController(text: (edit?['port'] ?? port).toString());
+    final pairPort = TextEditingController(), code = TextEditingController();
+    String hint = '';
+    bool pairing = false;
+    final id = edit?['id'] ?? newId();
+    Json values() => {
+      'name': name.text.trim(),
+      'host': ip.text.trim(),
+      'port': int.tryParse(tcp.text) ?? 0,
+      'id': id,
+    };
+    final tv = await showModalBottomSheet<Json>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            18,
+            20,
+            24 + MediaQuery.viewInsetsOf(ctx).bottom,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              title('Подключение ТВ'),
+              note(
+                'На ТВ включите отладку по сети. Для обычной отладки оставьте 5555. Для режима с кодом укажите порт подключения с главного экрана отладки.',
+              ),
+              field(name, 'Название'),
+              field(ip, 'IP телевизора', num: true),
+              field(tcp, 'Порт подключения', num: true),
+              ExpansionTile(
+                title: const Text('Сопряжение по коду'),
+                tilePadding: EdgeInsets.zero,
+                children: [
+                  field(pairPort, 'Порт из окна с кодом', num: true),
+                  field(code, 'Одноразовый код', num: true),
+                  TextButton(
+                    onPressed: pairing
+                        ? null
+                        : () async {
+                            update(() {
+                              hint = 'Выполняется сопряжение…';
+                              pairing = true;
+                            });
+                            try {
+                              await native.invokeMethod('pair', {
+                                ...values(),
+                                'pairPort': int.tryParse(pairPort.text) ?? 0,
+                                'code': code.text.trim(),
+                              });
+                              hint = 'Сопряжение готово. Нажмите «Сохранить».';
+                            } on PlatformException catch (e) {
+                              hint = e.message ?? 'Ошибка подключения';
+                            }
+                            if (ctx.mounted) {
+                              update(() {
+                                pairing = false;
+                              });
+                            }
+                          },
+                    child: const Text('Связать устройства'),
+                  ),
+                ],
+              ),
+              if (hint.isNotEmpty) note(hint),
+              button('Сохранить', Icons.done, () {
+                final v = values();
+                if (!privateV4(v['host']) ||
+                    v['name'] == '' ||
+                    v['port'] < 1 ||
+                    v['port'] > 65535) {
+                  update(() {
+                    hint = 'Проверьте имя, локальный IPv4 и порт';
+                  });
+                  return;
+                }
+                Navigator.pop(ctx, v);
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (tv == null) return;
+    if (tvs.any((v) => v['host'] == tv['host'] && v['id'] != id)) {
+      message('Этот ТВ уже добавлен');
+      return;
+    }
+    if (edit == null) {
+      tvs.add(tv);
+    } else {
+      edit.addAll(tv);
+    }
+    await save('tvs', tvs);
+    render();
+  }
+
+  Future<void> discover() async {
+    final found = await native.invokeMapMethod<String, int>('discover') ?? {};
+    operation = '';
+    render();
+    if (!mounted) return;
+    if (found.isEmpty) {
+      message('Обнаружение недоступно. Укажите IP с экрана ТВ.');
+      return addTv();
+    }
+    final pick = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Выберите свой ТВ'),
+        children: [
+          for (final e in found.entries)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, e.key),
+              child: Text('${e.key}  ·  ${e.value}'),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: const Text('Указать адрес вручную'),
+          ),
+        ],
+      ),
+    );
+    if (pick != null) await addTv(host: pick, port: found[pick] ?? 5555);
+  }
+
+  Future<void> addUrl([String init = '', int? replace]) async {
+    final input = TextEditingController(text: init);
+    if (replace == null) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Своя ссылка'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              note(
+                'Укажите адрес доверенного расширения .js. Скрипт будет работать внутри Lampa на всех привязанных ТВ и получит доступ к данным веб-клиента.',
+              ),
+              field(input, 'Адрес .js'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Загрузить'),
+            ),
+          ],
+        ),
+      );
+      if (yes != true) return;
+    }
+    final url = checkedUrl(input.text, plugin: true);
+    final js = await fetchText(url);
+    if (js.trim().isEmpty || js.trimLeft().startsWith('<')) {
+      throw const FormatException('По адресу нет JavaScript');
+    }
+    final p = {
+      'name': Uri.parse(url).pathSegments.last,
+      'url': url,
+      'source': js,
+    };
+    final data = List.of(plugins);
+    if (replace == null) {
+      data.add(p);
+    } else {
+      if (js == plugins[replace]['source']) {
+        message('Уже актуальная версия');
+        return;
+      }
+      if (!await confirm('Обновить расширение?', url, 'Обновить')) return;
+      data[replace] = p;
+    }
+    await publish({'plugins': data});
+  }
+
+  Widget field(
+    TextEditingController c,
+    String label, {
+    bool num = false,
+    bool secret = false,
+  }) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: TextField(
+      controller: c,
+      keyboardType: num
+          ? const TextInputType.numberWithOptions(decimal: true)
+          : TextInputType.text,
+      autocorrect: false,
+      enableSuggestions: false,
+      obscureText: secret && mask,
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: secret
+            ? IconButton(
+                onPressed: () => setState(() => mask = !mask),
+                icon: Icon(
+                  mask
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+              )
+            : null,
+      ),
+    ),
+  );
+  Widget button(String text, IconData icon, VoidCallback press) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: FilledButton.icon(
+      onPressed: press,
+      icon: Icon(icon, size: 20),
+      label: Text(text, textAlign: TextAlign.center),
+    ),
+  );
+  Widget title(String s) => Text(
+    s,
+    style: const TextStyle(
+      fontSize: 19,
+      letterSpacing: -.35,
+      fontWeight: FontWeight.w700,
+    ),
+  );
+  Widget note(String s) => Padding(
+    padding: const EdgeInsets.only(top: 7, bottom: 3),
+    child: Text(
+      s,
+      style: const TextStyle(fontSize: 14, color: dim, height: 1.4),
+    ),
+  );
+  Widget box(List<Widget> children, {bool focus = false}) => Container(
+    margin: const EdgeInsets.only(bottom: 14),
+    padding: const EdgeInsets.all(18),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(22),
+      color: focus ? null : surface,
+      border: Border.all(
+        color: focus ? const Color(0xff295c57) : const Color(0xff223644),
+      ),
+      gradient: focus
+          ? const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xff173e3b), Color(0xff102636)],
+            )
+          : null,
+    ),
+    child: Material(
+      type: MaterialType.transparency,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    ),
+  );
+  Widget label(String t) => Padding(
+    padding: const EdgeInsets.only(top: 4, bottom: 12, left: 2),
+    child: Text(
+      t.toUpperCase(),
+      style: const TextStyle(
+        fontSize: 11.5,
+        fontWeight: FontWeight.w700,
+        color: dim,
+        letterSpacing: 1.35,
+      ),
+    ),
+  );
+  Widget section(IconData icon, String name, [Widget? action]) => Row(
+    children: [
+      Icon(icon, color: mint, size: 24),
+      const SizedBox(width: 12),
+      Expanded(child: title(name)),
+      ?action,
+    ],
+  );
+  List<Widget> televisions() => [
+    box([
+      section(
+        Icons.connected_tv_rounded,
+        tvs.isEmpty ? 'Первое подключение' : 'Домашняя сеть',
+      ),
+      note(
+        tvs.isEmpty
+            ? 'Подключите телефон и Android TV к одной сети. HomeCinema установит Lampa и передаст профиль с этого телефона.'
+            : 'Устройств: ${tvs.length}   ·   Расширений: ${plugins.length}',
+      ),
+      if (tvs.isEmpty)
+        button(
+          'Найти телевизор',
+          Icons.radar,
+          () => run('Ищем ТВ в домашней сети…', discover),
+        )
+      else
+        button(
+          tvs.length == 1 ? 'Установить и настроить' : 'Установить на все ТВ',
+          Icons.install_desktop,
+          () => run('Подготовка…', () async {
+            if (tvs.length > 1 &&
+                !await confirm(
+                  'Установить на ${tvs.length} ТВ?',
+                  'Установка или обновление заново откроет Lampa на каждом ТВ.',
+                  'Начать',
+                )) {
+              return;
+            }
+            int failed = 0;
+            for (final tv in tvs) {
+              try {
+                await deploy(tv);
+              } on PlatformException catch (e) {
+                failed++;
+                message('${tv['name']}: ${e.message}');
+              }
+            }
+            if (failed > 0 && tvs.length > 1) {
+              message('Не ответили: $failed. Повторите установку отдельно.');
+            }
+          }),
+        ),
+      if (tvs.isEmpty)
+        TextButton(onPressed: addTv, child: const Text('Добавить по IP')),
+    ], focus: true),
+    if (tvs.isNotEmpty) ...[
+      label('Мои телевизоры'),
+      for (final tv in tvs)
+        box([
+          section(
+            Icons.tv,
+            tv['name'],
+            PopupMenuButton<String>(
+              onSelected: (v) async {
+                if (v == 'edit') {
+                  await addTv(edit: tv);
+                  return;
+                }
+                if (await confirm(
+                  'Отвязать ТВ?',
+                  'Клиент останется на ТВ с ранее полученными настройками.',
+                  'Отвязать',
+                )) {
+                  await native.invokeMethod('forget', {'id': tv['id']});
+                  tvs.remove(tv);
+                  await save('tvs', tvs);
+                  render();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'edit', child: Text('Изменить')),
+                PopupMenuItem(value: 'remove', child: Text('Отвязать')),
+              ],
+            ),
+          ),
+          note("${tv['host']}:${tv['port']}"),
+          note(
+            tv['installed'] == true
+                ? syncStatus(state['ack.${tv['id']}'], config['rev'])
+                : 'Готов к установке',
+          ),
+          if (tvs.length > 1)
+            button(
+              tv['installed'] == true ? 'Обновить клиент' : 'Установить Lampa',
+              Icons.install_desktop,
+              () => run('Подготовка…', () => deploy(tv)),
+            ),
+        ]),
+      TextButton.icon(
+        onPressed: () => run('Ищем ТВ…', discover),
+        icon: const Icon(Icons.add),
+        label: const Text('Добавить телевизор'),
+      ),
+    ],
+    label('Профиль дома  /  № ${config['rev']}'),
+    box([
+      section(
+        Icons.dns_outlined,
+        running ? 'Синхронизация включена' : 'Настройки сервера',
+      ),
+      note(
+        config['embedded']
+            ? 'TorrServer на телефоне'
+            : config['torr'] == ''
+            ? 'Укажите адрес Mi 8 или включите встроенный TorrServer.'
+            : config['torr'],
+      ),
+      TextButton(
+        onPressed: () => setState(() => page = 1),
+        child: const Text('Настроить сервер'),
+      ),
+    ]),
+    if (tvs.isEmpty)
+      note(
+        'Для установки включите сетевую отладку на ТВ. После привязки для синхронизации достаточно домашней сети и работающего сервера.',
+      ),
+  ];
+  List<Widget> server() => [
+    box([
+      section(
+        Icons.hub_outlined,
+        'Синхронизация',
+        Switch(
+          value: running,
+          onChanged: (v) => run('Служба…', () async {
+            if (v) {
+              await start();
+            } else {
+              await native.invokeMethod('stop');
+              await Future<void>.delayed(const Duration(milliseconds: 500));
+              await refresh();
+            }
+          }),
+        ),
+      ),
+      note(
+        running
+            ? 'Телефон · ${state['ip']}\nПрофиль № ${config['rev']}'
+            : state['status'] ?? 'Выключена',
+      ),
+      if (config['embedded'] && running)
+        note('TorrServer · ${state['torrStatus']}'),
+    ], focus: true),
+    box([
+      section(Icons.dns_outlined, 'Мои сервисы'),
+      note('Если HomeDroid уже работает на этом телефоне, начните с поиска.'),
+      TextButton.icon(
+        onPressed: () => run('Проверка 8090 и 9696…', detect),
+        icon: const Icon(Icons.manage_search),
+        label: const Text('Найти на этом телефоне'),
+      ),
+      const Divider(),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        value: embedded,
+        onChanged: (v) => setState(() => embedded = v),
+        title: const Text('Встроенный TorrServer'),
+      ),
+      if (embedded)
+        note(
+          'Порт 18090, с паролем. Только для доверенной сети Wi-Fi. Трафик видео идёт по HTTP. Выключение службы остановит и TorrServer.',
+        )
+      else
+        field(torr, 'TorrServer · IP:порт'),
+      const SizedBox(height: 18),
+      title('Парсер Prowlarr'),
+      note(
+        'Необязательно. Укажите адрес действующего сервера без /api. Ключ останется на этом телефоне.',
+      ),
+      field(parser, 'Prowlarr · IP:порт'),
+      field(key, 'API-ключ', secret: true),
+      if (report.isNotEmpty) note(report),
+      TextButton(
+        onPressed: () => run('Проверяем сервисы…', check),
+        child: const Text('Проверить внешние адреса'),
+      ),
+      button(
+        'Сохранить и включить',
+        Icons.done,
+        () => run('Применяем профиль…', () async {
+          final u = checkedUrl(parser.text);
+          if (u != config['parser'] &&
+              config['apiKey'] != '' &&
+              key.text == config['apiKey'] &&
+              u != '') {
+            if (!await confirm(
+              'Сменить сервер?',
+              'Поисковые запросы с сохранённым ключом будут отправляться на $u.',
+              'Продолжить',
+            )) {
+              return;
+            }
+          }
+          await publish({
+            'embedded': embedded,
+            'torr': embedded ? '' : checkedUrl(torr.text),
+            'parser': u,
+            'apiKey': u == '' ? '' : key.text.trim(),
+          }, startServer: true);
+        }),
+      ),
+    ]),
+    TextButton.icon(
+      onPressed: () => run('Восстанавливаем…', restore),
+      icon: const Icon(Icons.undo),
+      label: const Text('Вернуть предыдущий профиль'),
+    ),
+    note(
+      'Уже открытая Lampa применит новую редакцию при следующем открытии. Личные настройки ТВ сохраняются.',
+    ),
+  ];
+  List<Widget> storePage() => [
+    box([
+      section(Icons.extension_outlined, 'Расширения дома'),
+      note(
+        'Выбранный набор получат все ваши ТВ. До следующего обновления хранится локальная копия каждого скрипта.',
+      ),
+      button(
+        'Добавить по ссылке',
+        Icons.add_link,
+        () => run('Загружаем расширение…', addUrl),
+      ),
+    ], focus: true),
+    if (plugins.isNotEmpty) ...[
+      label('Подключены · ${plugins.length}'),
+      for (final p in plugins)
+        box([
+          section(
+            Icons.check_circle_outline,
+            p['name'],
+            IconButton(
+              icon: const Icon(Icons.remove_circle_outline),
+              tooltip: 'Убрать',
+              onPressed: () => run('Сохраняем…', () async {
+                if (await confirm('Убрать расширение?', p['name'], 'Убрать')) {
+                  await publish({'plugins': List.of(plugins)..remove(p)});
+                }
+              }),
+            ),
+          ),
+          if (!p['url'].startsWith('built:')) ...[
+            note(p['url']),
+            TextButton(
+              onPressed: () => run(
+                'Проверяем обновления…',
+                () => addUrl(p['url'], plugins.indexOf(p)),
+              ),
+              child: const Text('Проверить обновление'),
+            ),
+          ],
+        ]),
+    ],
+    label('Каталог'),
+    for (final addon in catalog)
+      box([
+        section(
+          Icons.style_outlined,
+          addon['name']!,
+          Switch(
+            value: plugins.any((p) => p['url'] == builtin(addon)['url']),
+            onChanged: (v) => run('Сохраняем…', () async {
+              final next = List.of(plugins)
+                ..removeWhere((p) => p['url'] == builtin(addon)['url']);
+              if (v) next.add(builtin(addon));
+              await publish({'plugins': next});
+            }),
+          ),
+        ),
+        note(addon['desc']!),
+      ]),
+    if (privateV4(local)) ...[
+      label('Шаблоны для этого телефона'),
+      box([
+        note(
+          'Только если ваши модули уже запущены. Перед сохранением проверьте ссылку и источник.',
+        ),
+        for (final path in ['8088/tv.js', '8088/mi8-live.js', '9118/online.js'])
+          TextButton(
+            onPressed: () =>
+                run('Импорт…', () => addUrl('http://$local:$path')),
+            child: Text(path),
+          ),
+      ]),
+    ],
+  ];
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 620),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 18, 12),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.play_circle_fill_rounded,
+                      size: 29,
+                      color: mint,
+                    ),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'HomeCinema',
+                        style: TextStyle(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -.7,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      onTap: () => setState(() => page = 1),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.circle,
+                            color: running ? mint : dim,
+                            size: 8,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            running ? 'Сервер включён' : 'Сервер выключен',
+                            style: const TextStyle(color: dim, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (operation.isNotEmpty) ...[
+                const LinearProgressIndicator(),
+                Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Text(operation),
+                ),
+              ],
+              Expanded(
+                child: loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : AbsorbPointer(
+                        absorbing: operation.isNotEmpty,
+                        child: ListView(
+                          key: ValueKey(page),
+                          padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+                          children: [
+                            Text(
+                              ['Телевизоры', 'Сервер', 'Расширения'][page],
+                              style: const TextStyle(
+                                fontSize: 31,
+                                letterSpacing: -1.1,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            ...[televisions, server, storePage][page](),
+                            const SizedBox(height: 16),
+                            const Center(
+                              child: Text(
+                                'HomeCinema   /   0.1.0   ·   alpha',
+                                style: TextStyle(color: dim, fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+    bottomNavigationBar: NavigationBar(
+      selectedIndex: page,
+      onDestinationSelected: (i) => setState(() => page = i),
+      destinations: const [
+        NavigationDestination(icon: Icon(Icons.tv), label: 'Телевизоры'),
+        NavigationDestination(icon: Icon(Icons.dns_outlined), label: 'Сервер'),
+        NavigationDestination(
+          icon: Icon(Icons.widgets_outlined),
+          label: 'Расширения',
+        ),
+      ],
+    ),
+  );
+}

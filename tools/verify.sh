@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bt="${BUILD_TOOLS:-$ANDROID_HOME/build-tools/35.0.0}"
+app=android/app/build/outputs/apk/release/app-release.apk
+tv=tv/build/outputs/apk/release/tv-release.apk
+signature() {
+    "$bt/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}'
+}
+phone_sig="$(signature "$app")"
+tv_sig="$(signature "$tv")"
+test -n "$phone_sig" && test "$phone_sig" = "$tv_sig" || exit 1
+echo "Signing certificate SHA-256 $phone_sig"
+unzip -p "$app" assets/tv.apk | cmp "$tv" -
+unzip -p "$app" lib/arm64-v8a/libapp.so | cmp build/pre/app.so -
+unzip -p "$app" lib/arm64-v8a/libtorrserver.so | cmp android/binaries/native/arm64-v8a/libtorrserver.so -
+sha256sum "$app" "$tv"

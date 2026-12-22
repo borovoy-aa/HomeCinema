@@ -1,0 +1,81 @@
+package dev.hck.tv;
+import android.content.*;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import java.security.*;
+import java.security.cert.X509Certificate;
+import java.security.cert.CertificateException;
+import javax.net.ssl.*;
+import java.util.concurrent.*;
+import java.util.Locale;
+
+final class Link {
+    final SharedPreferences p;
+    Link(Context c){p=c.getSharedPreferences("hc",0);}
+    static String fingerprint(X509Certificate cert) throws Exception{
+        byte[] raw=MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
+        StringBuilder b=new StringBuilder();for(byte v:raw)b.append(String.format(Locale.US,"%02x",v&255));
+        return b.toString();
+    }
+    private static String get(JSONObject cfg,String path,int rev,String status) throws Exception{
+        String host=cfg.getString("host"),pin=cfg.getString("pin");
+        X509TrustManager trust=new X509TrustManager(){
+            public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+            public void checkClientTrusted(X509Certificate[] chain,String a)throws CertificateException{throw new CertificateException();}
+            public void checkServerTrusted(X509Certificate[] chain,String a)throws CertificateException{
+                try{
+                    chain[0].checkValidity();
+                    if(pin.equals(fingerprint(chain[0])))return;
+                }catch(Exception ignored){}
+                throw new CertificateException("Unknown home");
+            }
+        };
+        SSLContext ssl=SSLContext.getInstance("TLS");
+        ssl.init(null,new TrustManager[]{trust},null);
+        HttpsURLConnection con=(HttpsURLConnection)new URL("https://"+host+":18761"+path).openConnection(Proxy.NO_PROXY);
+        con.setSSLSocketFactory(ssl.getSocketFactory());
+        con.setHostnameVerifier((name,session)->{
+            try{return host.equals(name)&&pin.equals(fingerprint((X509Certificate)session.getPeerCertificates()[0]));}
+            catch(Exception e){return false;}
+        });
+        con.setInstanceFollowRedirects(false);con.setConnectTimeout(2300);
+        con.setReadTimeout(path.startsWith("/search")?22000:6500);
+        con.setRequestProperty("X-Device",cfg.getString("id"));
+        con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
+        con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
+        try{
+            if(con.getResponseCode()!=200)throw new IOException();
+            try(InputStream in=con.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                byte[] buf=new byte[16384];int n;
+                while((n=in.read(buf))!=-1){if(out.size()+n>6291456)throw new IOException();out.write(buf,0,n);}
+                return out.toString("UTF-8");
+            }
+        }finally{con.disconnect();}
+    }
+    JSONObject home()throws Exception{return new JSONObject(p.getString("home","{}"));}
+    JSONObject current(){
+        try{return new JSONObject(p.getString("profile","{}"));}catch(Exception e){return new JSONObject();}
+    }
+    String search(String query)throws Exception{return get(home(),"/search?"+query,-1,"");}
+    void ack(int rev,String state){
+        try{get(home(),"/ack",rev,state);}catch(Exception ignored){}
+    }
+    JSONObject poll() throws Exception{
+        String request=p.getString("request","");
+        if(!request.isEmpty()){
+            JSONObject cfg=new JSONObject(request);
+            JSONObject auth=new JSONObject(get(cfg,"/enroll",-1,""));
+            cfg.remove("ticket");cfg.put("key",auth.getString("key"));
+            SharedPreferences.Editor edit=p.edit().remove("request").putString("home",cfg.toString());
+            if(!cfg.optString("pin").equals(home().optString("pin")))edit.remove("profile").remove("last");
+            edit.commit();
+        }
+        if(!p.contains("home"))return current();
+        JSONObject candidate=new JSONObject(get(home(),"/profile",current().optInt("rev",-1),""));
+        if(candidate.has("rev") && candidate.has("plugins")){
+            p.edit().putString("last",current().toString()).putString("profile",candidate.toString()).commit();
+        }
+        return current();
+    }
+}

@@ -1,0 +1,131 @@
+package dev.hck.tv;
+import android.app.*;
+import android.os.*;
+import android.webkit.*;
+import android.net.Uri;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.*;
+import org.json.*;
+
+public class Cinema extends Activity {
+    private static final String ORIGIN="http://localhost";
+    final ExecutorService worker=Executors.newSingleThreadExecutor();
+    final Handler ui=new Handler(Looper.getMainLooper());
+    Link link;
+    WebView web;
+    FrameLayout root;
+    volatile JSONObject active;
+    boolean visible,loading;
+    int checks=0;
+    int notified=-1;
+    public void onCreate(Bundle b){
+        super.onCreate(b);
+        link=new Link(this);
+        root=new FrameLayout(this);
+        root.setBackgroundColor(0xff0b1720);
+        TextView welcome=new TextView(this);
+        welcome.setText("HomeCinema   /   Lampa");welcome.setTextSize(27);
+        welcome.setGravity(Gravity.CENTER);welcome.setTextColor(0xff62e6bb);
+        root.addView(welcome);setContentView(root);
+        ui.postDelayed(()->{if(active==null&&!isDestroyed())open(link.current());},6500);
+    }
+    @Override protected void onResume(){super.onResume();visible=true;refresh(true);}
+    @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);refresh(true);}
+    @Override protected void onPause(){visible=false;ui.removeCallbacks(tick);super.onPause();}
+    final Runnable tick=()->refresh(false);
+    void refresh(boolean allowOpen){
+        if(loading||isDestroyed())return;
+        loading=true;
+        worker.execute(()->{
+            boolean failed=false;
+            try{link.poll();}catch(Exception e){failed=true;}
+            boolean error=failed;
+            JSONObject c=link.current();
+            ui.post(()->{
+                loading=false;if(isDestroyed())return;
+                int n=c.optInt("rev",-1);
+                if(active==null)open(c);
+                else if(n!=active.optInt("rev",-1)){
+                    if(allowOpen&&visible)open(c);
+                    else if(notified!=n){
+                        notified=n;worker.execute(()->link.ack(n,"pending"));
+                        Toast.makeText(this,"Новые настройки при следующем открытии Lampa",Toast.LENGTH_SHORT).show();
+                    }
+                }
+                if(allowOpen&&error)Toast.makeText(this,"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
+                if(allowOpen&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в HomeCinema на телефоне",Toast.LENGTH_LONG).show();
+                ui.removeCallbacks(tick);if(visible)ui.postDelayed(tick,60000);
+            });
+        });
+    }
+    WebResourceResponse text(String type,String data){
+        WebResourceResponse r=new WebResourceResponse(type,"UTF-8",new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8)));
+        r.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control","no-store"));return r;
+    }
+    void open(JSONObject config){
+        active=config;checks=0;
+        root.removeAllViews();if(web!=null)web.destroy();
+        web=new WebView(this);web.setBackgroundColor(0xff0b1720);
+        WebSettings settings=web.getSettings();
+        settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
+        settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        web.setWebChromeClient(new WebChromeClient());
+        web.setWebViewClient(new WebViewClient(){
+            public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){
+                return r.isForMainFrame()&&!r.getUrl().toString().equals(ORIGIN+"/index.html");
+            }
+            public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest request){
+                Uri u=request.getUrl();
+                if(!"localhost".equals(u.getHost())||!"http".equals(u.getScheme())||u.getPort()!=-1)return null;
+                String path=u.getPath();
+                try{
+                    if("/profile.js".equals(path))return text("application/javascript","window.hcProfile="+config.toString()+";");
+                    if("/api/v1/search".equals(path)){
+                        if(!"GET".equals(request.getMethod())||u.getEncodedQuery()==null||u.getEncodedQuery().length()>4096)return text("application/json","[]");
+                        String origin=request.getRequestHeaders().get("Origin");
+                        if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
+                        return text("application/json",link.search(u.getEncodedQuery()));
+                    }
+                    if(path.startsWith("/addon/")){
+                        int i=Integer.parseInt(path.substring(7));
+                        return text("application/javascript",config.getJSONArray("plugins").getJSONObject(i).getString("source"));
+                    }
+                    if(path.contains("..")||path.contains("\\"))throw new IOException();
+                    String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":
+                        path.endsWith(".html")?"text/html":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".json")?"application/json":
+                        android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(path));
+                    return new WebResourceResponse(mime==null?"application/octet-stream":mime,null,getAssets().open(path.equals("/bridge.js")?"bridge.js":"lampa"+path));
+                }catch(Exception e){return new WebResourceResponse("text/plain","utf-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));}
+            }
+            public void onPageFinished(WebView w,String url){if(w==web&&url.equals(ORIGIN+"/index.html"))check(w,config.optInt("rev",-1));}
+        });
+        root.addView(web);web.requestFocus();web.loadUrl(ORIGIN+"/index.html");
+    }
+    void check(WebView view,int n){
+        if(isDestroyed()||view!=web||n<0)return;
+        view.evaluateJavascript("window.hcResult||'loading'",r->{
+            if(isDestroyed()||view!=web)return;
+            if("\"loading\"".equals(r)&&checks++<40){ui.postDelayed(()->check(view,n),1000);return;}
+            boolean ok="\"ok\"".equals(r);
+            worker.execute(()->link.ack(n,ok?"ok":"error"));
+            if(!ok)Toast.makeText(this,"Проверьте расширения в HomeCinema",Toast.LENGTH_LONG).show();
+        });
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent e){
+        if(web!=null && e.getKeyCode()==KeyEvent.KEYCODE_BACK){
+            if(e.getAction()==KeyEvent.ACTION_DOWN){
+                web.evaluateJavascript("document.dispatchEvent(new KeyboardEvent('keydown',{keyCode:8,which:8,bubbles:true}))",null);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+    @Override protected void onDestroy(){
+        ui.removeCallbacksAndMessages(null);worker.shutdownNow();
+        root.removeAllViews();if(web!=null)web.destroy();super.onDestroy();
+    }
+}

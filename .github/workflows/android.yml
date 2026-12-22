@@ -1,0 +1,40 @@
+name: Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
+      - run: bash tools/build.sh
+      - run: bash tools/protocol-test.sh
+      - run: |
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          python3 test/lampa_smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HomeCinema-test-arm64
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error

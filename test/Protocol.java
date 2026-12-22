@@ -1,0 +1,87 @@
+package dev.hck.homecinema;
+
+import android.content.SharedPreferences;
+import com.sun.net.httpserver.HttpServer;
+import java.io.*;
+import java.net.*;
+import java.nio.file.Files;
+import java.lang.reflect.*;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.net.ssl.*;
+import org.json.*;
+
+// Exercise the real API and TV HTTPS client on loopback with in-memory preferences.
+public class Protocol {
+    static final ConcurrentHashMap<String,Object> values=new ConcurrentHashMap<>();
+    static SharedPreferences memory() {
+        ClassLoader loader=Protocol.class.getClassLoader();
+        SharedPreferences.Editor editor=(SharedPreferences.Editor)java.lang.reflect.Proxy.newProxyInstance(loader,
+            new Class[]{SharedPreferences.Editor.class}, (proxy,m,a)-> {
+                if(m.getName().startsWith("put"))values.put((String)a[0],a[1]);
+                if(m.getName().equals("remove"))values.remove(a[0]);
+                if(m.getName().equals("commit"))return true;
+                return proxy;
+            });
+        return (SharedPreferences)java.lang.reflect.Proxy.newProxyInstance(loader,new Class[]{SharedPreferences.class},
+            (proxy,m,a)->m.getName().equals("edit")?editor:values.getOrDefault(a[0],a[1]));
+    }
+    static String request(JSONObject cfg,String path,int rev) throws Exception {
+        Method get=Class.forName("dev.hck.tv.Link").getDeclaredMethod("get",JSONObject.class,String.class,int.class,String.class);
+        get.setAccessible(true);
+        try{return (String)get.invoke(null,cfg,path,rev,"ok");}
+        catch(InvocationTargetException e){throw (Exception)e.getCause();}
+    }
+    static void denied(JSONObject cfg,String path)throws Exception{
+        try{request(cfg,path,-1);throw new AssertionError("Unexpected access");}catch(IOException expected){}
+    }
+    public static void main(String[] args)throws Exception{
+        File file=new File(Files.createTempDirectory("hc-protocol").toFile(),"test.p12");
+        file.getParentFile().deleteOnExit();file.deleteOnExit();new File(file+".secret").deleteOnExit();
+        Constructor<Identity> constructor=Identity.class.getDeclaredConstructor(File.class);
+        constructor.setAccessible(true);
+        Identity identity=constructor.newInstance(file);
+        assert constructor.newInstance(file).pin().equals(identity.pin());
+        KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        km.init(identity.store,identity.password);
+        SSLContext ssl=SSLContext.getInstance("TLS");
+        ssl.init(km.getKeyManagers(),null,null);
+        Hub.API api=new Hub.API("127.0.0.1",memory());
+        api.makeSecure(ssl.getServerSocketFactory(),new String[]{"TLSv1.2"});
+        HttpServer parser=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        String secret=Identity.token();
+        parser.createContext("/api/v1/search",x->{
+            if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
+                x.sendResponseHeaders(401,-1);x.close();return;
+            }
+            byte[] data=new JSONArray()
+                .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example")
+                    .put("downloadUrl","http://localhost/?apikey="+secret).put("extra",secret))
+                .put(new JSONObject().put("protocol","torrent").put("downloadUrl","http://localhost/?apikey="+secret))
+                .toString().getBytes("UTF-8");
+            x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
+        });
+        String id=Identity.token().substring(0,32),ticket=Identity.token();
+        values.put("config",new JSONObject().put("apiKey",secret).put("plugins",new JSONArray()).put("rev",12)
+            .put("parser","http://127.0.0.1:"+parser.getAddress().getPort()).toString());
+        values.put("ticket."+ticket,id);values.put("expires."+ticket,System.currentTimeMillis()+60000L);
+        JSONObject cfg=new JSONObject().put("host","127.0.0.1").put("id",id).put("ticket",ticket).put("pin",identity.pin());
+        parser.start();
+        try{
+            api.start(5000,true);
+            denied(cfg,"/profile");
+            String key=new JSONObject(request(cfg,"/enroll",-1)).getString("key");
+            denied(cfg,"/enroll");
+            cfg.remove("ticket");cfg.put("key",key);
+            String profile=request(cfg,"/profile",-1);
+            assert !profile.contains(secret)&&new JSONObject(profile).getInt("rev")==12;
+            assert request(cfg,"/profile",12).equals("{}");
+            request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
+            request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
+            String results=request(cfg,"/search?query=example&categories=2000",-1);
+            assert !results.contains(secret)&&new JSONArray(results).length()==1&&results.contains("magnet:");
+            cfg.put("pin",Identity.token());denied(cfg,"/profile");
+            cfg.put("pin",identity.pin());values.remove("key."+id);denied(cfg,"/profile");
+            System.out.println("TLS pin, ticket replay, profile, revision, ACK, parser relay and revocation OK");
+        }finally{api.stop();parser.stop(0);}
+    }
+}

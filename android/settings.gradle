@@ -1,0 +1,3 @@
+rootProject.name = 'HomeCinema'
+include ':app', ':tv'
+project(':tv').projectDir = file('../tv')

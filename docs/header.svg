@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="244" viewBox="0 0 1040 244">
+  <title>HomeCinema · Android и Android TV</title>
+  <rect width="1040" height="244" rx="26" fill="#0b1720"/>
+  <g transform="translate(43,38) scale(.74)">
+    <path d="M16 33 48 13 80 33V72Q80 78 73 78H23Q16 78 16 72Z" fill="#62e6bb"/>
+    <path d="M39 33 64 49 39 65Z" fill="#0b1720"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="121" y="88" font-weight="700" font-size="49" fill="#f3f8f8">HomeCinema</text>
+    <text x="55" y="143" font-size="24" fill="#acbdc9">Настройка Lampa с телефона</text>
+    <text x="56" y="196" font-size="15" font-weight="700" letter-spacing="2" fill="#62e6bb">ANDROID  /  ANDROID TV     •     0.1.0 ALPHA</text>
+  </g>
+  <g stroke="#62e6bb" stroke-width="5" stroke-linecap="round" fill="none">
+    <rect x="712" y="47" width="264" height="140" rx="11"/>
+    <path d="M801 203h86M844 188v15"/>
+    <path d="M827 91l44 26-44 26Z" stroke="none" fill="#62e6bb"/>
+    <rect x="544" y="62" width="78" height="137" rx="15"/>
+    <path d="M574 184h18m-30-80h42m-42 23h42m-42 23h42"/>
+    <path d="M641 128h54" stroke-dasharray="2 11"/>
+  </g>
+  <path d="M573 104h0m20 23h0m-16 23h0" stroke="#fff" stroke-width="12" stroke-linecap="round"/>
+</svg>
