@@ -21,15 +21,20 @@ jobs:
         with:
           flutter-version: '3.50.4'
           channel: stable
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Check Android SDK
+        run: |
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - run: sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu
+      - run: command -v aarch64-linux-gnu-strip || (sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu)
       - run: bash tools/build.sh
       - run: bash tools/protocol-test.sh
       - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
           python3 -m pip install playwright
           python3 -m playwright install --with-deps chromium
           python3 test/lampa_smoke.py
