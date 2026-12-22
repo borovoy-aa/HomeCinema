@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'dart:io';
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 void main() {
   test('Only local addresses for media services', () {
@@ -56,7 +57,9 @@ void main() {
     expect(syncStatus('3:pending', 3), contains('открытии'));
   });
   testWidgets('Install, server and catalog on a small screen', (tester) async {
-    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.physicalSize = Platform.environment.containsKey('HC_SHOTS')
+        ? const Size(780, 1740)
+        : const Size(720, 1560);
     tester.view.devicePixelRatio = 2;
     final storage = <String, String>{};
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -75,10 +78,49 @@ void main() {
               return null;
           }
         });
+    if (Platform.environment.containsKey('HC_SHOTS')) {
+      await tester.runAsync(() async {
+        final fonts =
+            "${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts";
+        Future<ByteData> font(String name) async =>
+            ByteData.sublistView(await File('$fonts/$name').readAsBytes());
+        await (FontLoader('Roboto')
+              ..addFont(font('Roboto-Regular.ttf'))
+              ..addFont(font('Roboto-Medium.ttf'))
+              ..addFont(font('Roboto-Bold.ttf')))
+            .load();
+        await (FontLoader(
+          'MaterialIcons',
+        )..addFont(font('MaterialIcons-Regular.otf'))).load();
+      });
+    }
     final boundary = GlobalKey();
-    await tester.pumpWidget(
-      RepaintBoundary(key: boundary, child: const HomeCinema()),
-    );
+    Widget app = const HomeCinema();
+    if (Platform.environment.containsKey('HC_SHOTS')) {
+      // Flutter tests resolve unspecified button fonts to the test font Ahem.
+      app = Builder(
+        builder: (context) {
+          final root = const HomeCinema().build(context) as MaterialApp;
+          final base = root.theme!;
+          final style = base.filledButtonTheme.style!;
+          final label = style.textStyle!.resolve({})!;
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: base.copyWith(
+              filledButtonTheme: FilledButtonThemeData(
+                style: style.copyWith(
+                  textStyle: WidgetStatePropertyAll(
+                    label.copyWith(fontFamily: 'Roboto'),
+                  ),
+                ),
+              ),
+            ),
+            home: root.home,
+          );
+        },
+      );
+    }
+    await tester.pumpWidget(RepaintBoundary(key: boundary, child: app));
     await tester.pumpAndSettle();
     expect(find.text('Найти телевизор'), findsOneWidget);
     for (final screen in ['Телевизоры', 'Сервер', 'Расширения']) {
