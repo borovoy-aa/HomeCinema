@@ -20,7 +20,8 @@ public class Cinema extends Activity {
     volatile JSONObject active;
     boolean visible,loading;
     int checks=0;
-    int notified=-1;
+    String notified="";
+    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr");}
     public void onCreate(Bundle b){
         super.onCreate(b);
         link=new Link(this);
@@ -48,10 +49,10 @@ public class Cinema extends Activity {
                 loading=false;if(isDestroyed())return;
                 int n=c.optInt("rev",-1);
                 if(active==null)open(c);
-                else if(n!=active.optInt("rev",-1)){
+                else if(!profileVersion(c).equals(profileVersion(active))){
                     if(allowOpen&&visible)open(c);
-                    else if(notified!=n){
-                        notified=n;worker.execute(()->link.ack(n,"pending"));
+                    else if(!notified.equals(profileVersion(c))){
+                        notified=profileVersion(c);worker.execute(()->link.ack(n,"pending"));
                         Toast.makeText(this,"Новые настройки при следующем открытии Lampa",Toast.LENGTH_SHORT).show();
                     }
                 }

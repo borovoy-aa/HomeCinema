@@ -71,11 +71,22 @@ public class Protocol {
             api.start(5000,true);
             denied(cfg,"/profile");
             String key=new JSONObject(request(cfg,"/enroll",-1)).getString("key");
+            Class<?> discovery=Class.forName("dev.hck.tv.HomeDiscovery");
+            java.lang.reflect.Method matches=discovery.getDeclaredMethod("matchesName",String.class,String.class);
+            matches.setAccessible(true);
+            String name=Hub.discoveryName(identity.pin());
+            assert Boolean.TRUE.equals(matches.invoke(null,name,identity.pin()));
+            assert Boolean.TRUE.equals(matches.invoke(null,name+" (2)",identity.pin()));
+            assert Boolean.FALSE.equals(matches.invoke(null,name+"wrong",identity.pin()));
+            assert Boolean.FALSE.equals(matches.invoke(null,name,Identity.token()));
+            // The name is only a discovery hint: subsequent HTTPS still pins the certificate.
+
             denied(cfg,"/enroll");
             cfg.remove("ticket");cfg.put("key",key);
             String profile=request(cfg,"/profile",-1);
             assert !profile.contains(secret)&&!profile.contains("legacy-secret")&&!profile.contains("invalid.example")&&new JSONObject(profile).getInt("rev")==12;
             assert request(cfg,"/profile",12).equals("{}");
+            assert new JSONObject(request(cfg,"/profile",-1)).getString("torr").equals("http://127.0.0.1:18090");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
             String results=request(cfg,"/search?query=example&categories=2000",-1);

@@ -2,6 +2,8 @@ package dev.hck.homecinema;
 import android.app.*;
 import android.content.*;
 import android.os.*;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import fi.iki.elonen.NanoHTTPD;
 import org.json.*;
 import java.io.*;
@@ -15,30 +17,47 @@ import static fi.iki.elonen.NanoHTTPD.Response.Status.*;
 public class Hub extends Service {
     static final int PORT = 18761;
     static volatile String status="Выключен", ip="", pin="", torrStatus="Выключен";
-    static volatile boolean ready, torrHealthy;
+    static volatile boolean ready, torrHealthy, active;
     private static volatile OwnedProcess torrent;
     private static volatile ManagedRuntime runtime;
     private final ScheduledExecutorService monitor=Executors.newSingleThreadScheduledExecutor();
-    private int torrentRetries;
-    private long startedAt, lastRetry;
+    private final RetryBudget torrentBudget=new RetryBudget(), networkBudget=new RetryBudget();
+    private long startedAt,lastNetworkProbe;
+    private int misses;
+    private boolean parserRequested, parserPending, parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
+    private String torrentIp="", observedIp="";
+    private SSLContext tls;
+    private volatile NsdManager.RegistrationListener advertisement;
+    private static final ArrayDeque<String> journal=new ArrayDeque<>();
+    static synchronized void event(String message){
+        if(journal.size()>=30)journal.removeFirst();
+        journal.addLast(message);
+    }
+    static synchronized String events(){return String.join("\n", journal);}
+    static String discoveryName(String fingerprint){return "hc-"+fingerprint.substring(0,16);}
+
     static String parserStatus(){return runtime==null?"Выключен":runtime.status();}
+    static String parserDiagnostic(){return runtime==null?"Выключен":runtime.diagnostic();}
     static boolean parserReady(){return runtime!=null&&runtime.ready();}
     static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
     static boolean torrReady(){return running()&&torrHealthy;}
     private NanoHTTPD http;
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
+
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("hc",MODE_PRIVATE);}
     static String address(Context c) throws Exception {
         android.net.ConnectivityManager cm=c.getSystemService(android.net.ConnectivityManager.class);
+        SortedSet<String> addresses=new TreeSet<>();
         for(android.net.Network network:cm.getAllNetworks()){
             android.net.NetworkCapabilities cap=cm.getNetworkCapabilities(network);
             android.net.LinkProperties lp=cm.getLinkProperties(network);
             if(cap==null||lp==null||(!cap.hasTransport(1)&&!cap.hasTransport(3)))continue;
             for(android.net.LinkAddress addr:lp.getLinkAddresses()){
                 InetAddress a=addr.getAddress();
-                if(a instanceof Inet4Address && a.isSiteLocalAddress())return a.getHostAddress();
+                if(a instanceof Inet4Address && a.isSiteLocalAddress())addresses.add(a.getHostAddress());
             }
         }
+        if(addresses.contains(ip))return ip;
+        if(!addresses.isEmpty())return addresses.first();
         throw new IOException("Wi-Fi");
     }
     static String read(InputStream is,int max) throws IOException{
@@ -55,62 +74,129 @@ public class Hub extends Service {
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
         startForeground(29,new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc)
             .setContentTitle("HomeCinema").setContentText("Синхронизация настроек ТВ").setContentIntent(open).setOngoing(true).build());
-        worker.execute(this::startHub);
-        return START_NOT_STICKY;
+        if(!prefs(this).getBoolean("wanted",false)){stopSelf();return START_NOT_STICKY;}
+        active=true;
+        monitor.execute(()->{
+            synchronized(this){
+                if(!active)return;
+                torrentBudget.reset();networkBudget.reset();misses=0;
+                status="Запуск сервера";
+                event("Запрошен запуск / применение настроек");
+                try{
+                    JSONObject config=new JSONObject(prefs(this).getString("config","{}"));
+                    parserRequested=config.optBoolean("managedParser");
+                    parserPending=parserRequested;parserRecoveryUsed=false;parserNetworkLost=false;
+                    if(!parserRequested)runtime.stop();
+                }catch(Exception e){event("Ошибка профиля");}
+                tick();
+            }
+        });
+        return START_STICKY;
     }
     @Override public void onCreate(){
         super.onCreate();
         runtime=new ManagedRuntime(this);
         monitor.scheduleWithFixedDelay(()->{
             synchronized(this){
-                if(!ready)return;
-                if(running()){
-                    torrHealthy=probeTorrent();
-                    torrStatus=torrHealthy?"Работает · API отвечает":"Процесс работает · ожидаем API";
-                    return;
-                }
-                torrHealthy=false;
-                if(System.currentTimeMillis()-startedAt>600000)torrentRetries=0;
-                if(torrentRetries>=3){torrStatus="Ошибка запуска · лимит повторов";return;}
-                long now=System.currentTimeMillis();
-                if(now-lastRetry<30000L*(1L<<torrentRetries))return;
-                lastRetry=now;torrentRetries++;
-                startTorrent();
+                if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}
             }
         },5,8,TimeUnit.SECONDS);
     }
-    private synchronized void startHub(){
-        try{
-            String local=address(this);
-            if(http==null||!local.equals(ip)||!http.isAlive()){
-                if(http!=null)http.stop();
-                stopTorrent();
-                ready=false;ip=local;
-                Identity identity=Identity.load(this,"sync");
-                pin=identity.pin();
-                KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-                km.init(identity.store,identity.password);
-                SSLContext ctx=SSLContext.getInstance("TLS");
-                ctx.init(km.getKeyManagers(),null,null);
-                http=new API(local,prefs(this));
-                http.makeSecure(ctx.getServerSocketFactory(),new String[]{"TLSv1.2"});
-                http.start(10000,true);
-                ready=true;
-            }
-            status="Работает";
-            JSONObject config=new JSONObject(prefs(this).getString("config","{}"));
-            torrentRetries=0;lastRetry=System.currentTimeMillis();
-            startTorrent();
-            if(config.optBoolean("managedParser"))runtime.start();else runtime.stop();
-        }catch(Exception e){
-            status="Проверьте Wi-Fi и порт "+PORT;
-            if(!ready)stopSelf();
+    private void closeGateway(){
+        ready=false;
+        if(http!=null){http.stop();http=null;}
+        if(advertisement!=null){
+            try{getSystemService(NsdManager.class).unregisterService(advertisement);}catch(Exception ignored){}
+            advertisement=null;
         }
     }
-    static boolean running(){return torrent!=null&&torrent.alive();}
+    private void advertise(){
+        try{
+            NsdServiceInfo info=new NsdServiceInfo();
+            info.setServiceName(discoveryName(pin));info.setServiceType("_homecinema._tcp.");info.setPort(PORT);
+            advertisement=new NsdManager.RegistrationListener(){
+                public void onServiceRegistered(NsdServiceInfo x){
+                    if(advertisement!=this){
+                        try{getSystemService(NsdManager.class).unregisterService(this);}catch(Exception ignored){}
+                    }else event("Обнаружение в сети включено");
+                }
+                public void onRegistrationFailed(NsdServiceInfo x,int err){event("mDNS недоступен");}
+                public void onServiceUnregistered(NsdServiceInfo x){}
+                public void onUnregistrationFailed(NsdServiceInfo x,int err){}
+            };
+            getSystemService(NsdManager.class).registerService(info,NsdManager.PROTOCOL_DNS_SD,advertisement);
+        }catch(Exception e){event("mDNS недоступен");advertisement=null;}
+    }
+    private void bindGateway(String local)throws Exception{
+        closeGateway();
+        if(tls==null){
+            Identity identity=Identity.load(this,"sync");pin=identity.pin();
+            KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            km.init(identity.store,identity.password);
+            SSLContext ctx=SSLContext.getInstance("TLS");ctx.init(km.getKeyManagers(),null,null);tls=ctx;
+        }
+        // Each listener serves only its bound address, even while the LAN changes.
+        API candidate=new API(local,prefs(this));
+        try{
+            candidate.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
+            candidate.start(3000,true);
+        }catch(Exception e){candidate.stop();throw e;}
+        http=candidate;ip=local;ready=true;status="Работает";advertise();
+        event("HTTPS готов");
+    }
+    private void tick(){
+        long now=SystemClock.elapsedRealtime();
+        String local="";
+        try{local=address(this);}catch(Exception ignored){}
+        if(!local.equals(observedIp)){
+            observedIp=local;lastNetworkProbe=now;networkBudget.reset();dnsRefreshPending=true;
+            closeGateway();
+            if(local.isEmpty()&&parserRequested)parserNetworkLost=true;
+            event(local.isEmpty()?"Локальная сеть пропала":"Локальная сеть изменилась");
+        }
+        if(local.isEmpty()){
+            // Keep the installed parser and owned streaming process alive during a transient outage.
+            closeGateway();ip="";status="Ожидаем домашнюю сеть";return;
+        }
+        // Let Wi-Fi settle before rebinding following a change, including initial connection.
+        if(!ready && now-lastNetworkProbe<2000){status="Подключаемся к домашней сети";return;}
+        if(parserRequested&&parserNetworkLost&&!parserRecoveryUsed&&!runtime.busy()){
+            parserPending=true;parserRecoveryUsed=true;parserNetworkLost=false;
+            event("Один повтор Prowlarr после восстановления Wi-Fi");
+        }
+        if(dnsRefreshPending){runtime.refreshDns();dnsRefreshPending=false;}
+        if(parserRequested&&parserPending&&runtime.start())parserPending=false;
+        if(runtime.ready())parserNetworkLost=false;
+        if(!local.equals(torrentIp)){
+            stopTorrent();torrentIp=local;torrentBudget.reset();misses=0;
+            event("Сетевой адрес TorrServer обновлён");
+        }
+        if(http==null||!local.equals(ip)||!http.isAlive()){
+            closeGateway();
+            if(networkBudget.take(now)){
+                try{bindGateway(local);}
+                catch(Exception e){status="Не удалось открыть HTTPS · повтор позже";event("Не удалось открыть HTTPS");}
+            }else if(networkBudget.exhausted())status="HTTPS: лимит повторов. Нажмите повтор";
+        }else {networkBudget.healthy(now);status="Работает";}
+        // API readiness and retry budget are independent from the parser and the HTTPS listener.
+        if(running()){
+            torrHealthy=probeTorrent();
+            if(torrHealthy){
+                torrentBudget.healthy(now);misses=0;
+                torrStatus="Работает · API отвечает";return;
+            }
+            torrentBudget.unhealthy();torrStatus="Процесс работает · ожидаем API";
+            if(now-startedAt<60000||++misses<4)return;
+            stopTorrent();event("TorrServer не отвечает");
+        }
+        torrHealthy=false;torrentBudget.unhealthy();
+        if(torrentBudget.take(now)){startTorrent();misses=0;}
+        else if(torrentBudget.exhausted())torrStatus="Ошибка запуска · лимит повторов";
+    }
+    static boolean running(){OwnedProcess p=torrent;return p!=null&&p.alive();}
     private void startTorrent(){
         if(running())return;
-        startedAt=System.currentTimeMillis();
+        startedAt=SystemClock.elapsedRealtime();
         if(torrent!=null){torrent.stop();torrent=null;}
         try{
             File dir=new File(getFilesDir(),"ts");dir.mkdirs();
@@ -122,18 +208,18 @@ public class Hub extends Service {
             try(FileOutputStream s=new FileOutputStream(new File(dir,"accs.db"))){
                 s.write(new JSONObject().put("home",pass).toString().getBytes(StandardCharsets.UTF_8));
             }
-            try(ServerSocket test=new ServerSocket(18090,1,InetAddress.getByName(ip))){}
+            try(ServerSocket test=new ServerSocket(18090,1,InetAddress.getByName(torrentIp))){}
             List<String> cmd=Arrays.asList(getApplicationInfo().nativeLibraryDir+"/libtorrserver.so",
-                "--ip",ip,"--port","18090","--path",dir.getAbsolutePath(),"--httpauth","--dontkill");
+                "--ip",torrentIp,"--port","18090","--path",dir.getAbsolutePath(),"--httpauth","--dontkill");
             Map<String,String> env=new HashMap<>();
             env.put("HOME",dir.getAbsolutePath());env.put("TMPDIR",getCacheDir().getAbsolutePath());
-            torrent=new OwnedProcess(cmd,env,dir,new File("/dev/null"));torrStatus="Процесс запущен";
-        }catch(Exception e){torrStatus="Ошибка запуска или занят порт 18090";}
+            torrent=new OwnedProcess(cmd,env,dir,new File("/dev/null"));torrStatus="Процесс запущен";event("TorrServer запущен");
+        }catch(Exception e){torrStatus="Ошибка запуска или занят порт 18090";event("Ошибка запуска TorrServer");}
     }
     private boolean probeTorrent(){
-        if(ip.isEmpty())return false;
+        if(torrentIp.isEmpty())return false;
         try{
-            HttpURLConnection c=(HttpURLConnection)new URL("http://"+ip+":18090/echo").openConnection(Proxy.NO_PROXY);
+            HttpURLConnection c=(HttpURLConnection)new URL("http://"+torrentIp+":18090/echo").openConnection(Proxy.NO_PROXY);
             c.setConnectTimeout(1200);c.setReadTimeout(1200);c.setInstanceFollowRedirects(false);
             String login="home:"+prefs(this).getString("tsPass","");
             c.setRequestProperty("Authorization","Basic "+java.util.Base64.getEncoder().encodeToString(login.getBytes(StandardCharsets.UTF_8)));
@@ -150,14 +236,13 @@ public class Hub extends Service {
         torrStatus="Выключен";
     }
     public synchronized void onDestroy(){
-        worker.shutdownNow();monitor.shutdownNow();ready=false;
-        if(http!=null)http.stop();
+        active=false;monitor.shutdownNow();closeGateway();
         if(runtime!=null)runtime.stop();
-        stopTorrent();status="Выключен";ip="";super.onDestroy();
+        stopTorrent();status="Выключен";ip="";event("Служба остановлена");super.onDestroy();
     }
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
-        private final String managedBase;
+        private final String managedBase, boundHost;
         private final java.util.function.BooleanSupplier parserAvailable;
         private final java.util.function.BooleanSupplier torrAvailable;
         API(String host,SharedPreferences p){
@@ -165,7 +250,7 @@ public class Hub extends Service {
         }
         // Fixed loopback endpoint injected by the local protocol test only.
         API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable){
-            super(host,PORT);this.p=p;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;
+            super(host,PORT);this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;
         }
         Response json(String s){Response r=newFixedLengthResponse(OK,"application/json; charset=utf-8",s);r.addHeader("Cache-Control","no-store");return r;}
         Response deny(){return newFixedLengthResponse(FORBIDDEN,"text/plain","Forbidden");}
@@ -201,7 +286,7 @@ public class Hub extends Service {
                 if(!req.getUri().equals("/profile"))return deny();
                 if(Integer.toString(rev).equals(req.getHeaders().get("x-rev")))return json("{}");
                 if(!torrAvailable.getAsBoolean())return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","TorrServer");
-                profile.put("torr","http://"+(ip.isEmpty()?"127.0.0.1":ip)+":18090").put("pass",p.getString("tsPass",""));
+                profile.put("torr","http://"+boundHost+":18090").put("pass",p.getString("tsPass",""));
                 return json(profile.toString());
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}
         }

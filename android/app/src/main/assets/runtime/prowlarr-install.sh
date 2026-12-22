@@ -11,17 +11,17 @@ url="https://github.com/Prowlarr/Prowlarr/releases/download/v$version/Prowlarr.m
 mkdir -p /opt /var/lib/prowlarr
 if [ "$(cat /opt/Prowlarr/.homecinema-build 2>/dev/null || true)" = "$sum" ] && [ -x /opt/Prowlarr/Prowlarr ]; then exit 0; fi
 echo 'Installing Alpine libraries'
-apk add --no-cache icu-libs sqlite-libs ca-certificates curl jq
+apk add --no-cache icu-libs sqlite-libs ca-certificates curl jq || exit 21
 tmp=/opt/.homecinema-prowlarr-new
 rm -rf "$tmp"
 mkdir -p "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 echo 'Downloading Prowlarr'
-curl -fLSs --retry 2 --connect-timeout 20 --max-time 1200 -o "$tmp/app.tgz" "$url"
-printf '%s  %s\n' "$sum" "$tmp/app.tgz" | sha256sum -c -
+curl -fLSs --retry 2 --connect-timeout 20 --max-time 1200 -o "$tmp/app.tgz" "$url" || exit 22
+printf '%s  %s\n' "$sum" "$tmp/app.tgz" | sha256sum -c - || exit 23
 echo 'Unpacking Prowlarr'
-tar xzf "$tmp/app.tgz" -C "$tmp"
-[ -f "$tmp/$name/$name.dll" ] && [ -x "$tmp/$name/$name" ]
+tar xzf "$tmp/app.tgz" -C "$tmp" || exit 24
+if [ ! -f "$tmp/$name/$name.dll" ] || [ ! -x "$tmp/$name/$name" ]; then exit 25; fi
 printf '%s' "$sum" >"$tmp/$name/.homecinema-build"
 # Preserve the previous install if replacing it fails. App data lives elsewhere.
 [ ! -e /opt/Prowlarr.old ] || rm -rf /opt/Prowlarr.old

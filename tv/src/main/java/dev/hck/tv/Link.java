@@ -12,7 +12,8 @@ import java.util.Locale;
 
 final class Link {
     final SharedPreferences p;
-    Link(Context c){p=c.getSharedPreferences("hc",0);}
+    private final Context ctx;
+    Link(Context c){ctx=c.getApplicationContext();p=c.getSharedPreferences("hc",0);}
     static String fingerprint(X509Certificate cert) throws Exception{
         byte[] raw=MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
         StringBuilder b=new StringBuilder();for(byte v:raw)b.append(String.format(Locale.US,"%02x",v&255));
@@ -72,7 +73,23 @@ final class Link {
             edit.commit();
         }
         if(!p.contains("home"))return current();
-        JSONObject candidate=new JSONObject(get(home(),"/profile",current().optInt("rev",-1),""));
+        JSONObject cfg=home(), candidate;
+        try{candidate=new JSONObject(get(cfg,"/profile",current().optInt("rev",-1),""));}
+        catch(Exception original){
+            // Discover a replacement address only after the old one fails.
+            // Every request still pins the previously paired certificate before sending credentials.
+            for(String host:HomeDiscovery.find(ctx,cfg.optString("pin"),cfg.optString("host"))){
+                JSONObject next=new JSONObject(cfg.toString()).put("host",host);
+                try{
+                    JSONObject profile=new JSONObject(get(next,"/profile",-1,""));
+                    if(!profile.has("rev")||!profile.has("plugins"))continue;
+                    if(!p.edit().putString("home",next.toString()).putString("last",current().toString())
+                        .putString("profile",profile.toString()).commit())throw new IOException();
+                    return profile;
+                }catch(Exception ignored){}
+            }
+            throw original;
+        }
         if(candidate.has("rev") && candidate.has("plugins")){
             p.edit().putString("last",current().toString()).putString("profile",candidate.toString()).commit();
         }

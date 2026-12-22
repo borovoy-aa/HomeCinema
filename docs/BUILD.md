@@ -23,7 +23,7 @@ python3 test/lampa_smoke.py
 export HC_KEYSTORE="$HOME/private/homecinema.p12"
 read -rs -p "Пароль ключа " HC_PASSWORD
 export HC_PASSWORD
-export HC_CODE=3 HC_VERSION=0.1.2
+export HC_CODE=4 HC_VERSION=0.1.3
 bash tools/build.sh
 unset HC_PASSWORD
 ```

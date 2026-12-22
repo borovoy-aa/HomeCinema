@@ -156,14 +156,16 @@ class _DashboardState extends State<Dashboard> {
 
   Future<void> start() async {
     await native.invokeMethod('start');
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < 45; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await refresh();
       if (running) return;
     }
-    throw const FormatException(
-      'Нет связи со службой. Проверьте Wi-Fi и разрешения.',
-    );
+    if (state['active'] == true) {
+      message('Служба запущена и ожидает домашнюю сеть.');
+      return;
+    }
+    throw const FormatException('Нет связи со службой. Проверьте разрешения.');
   }
 
   Future<void> publish(Json patch, {bool startServer = false}) async {
@@ -637,7 +639,7 @@ class _DashboardState extends State<Dashboard> {
       ),
       if (state['freeMb'] != null)
         note('Свободное место · ${state['freeMb']} МБ'),
-      if (running) ...[
+      if (state['active'] == true || running) ...[
         note('TorrServer · ${state['torrStatus'] ?? "Запуск"}'),
         note('Prowlarr · ${state['parserStatus'] ?? "Выключен"}'),
         TextButton.icon(
@@ -683,7 +685,9 @@ class _DashboardState extends State<Dashboard> {
         subtitle: Text('Следующий серверный модуль'),
       ),
       button(
-        running ? 'Применить / повторить запуск' : 'Настроить и запустить',
+        state['active'] == true
+            ? 'Применить / повторить запуск'
+            : 'Настроить и запустить',
         Icons.play_arrow_rounded,
         () => run('Запускаем сервер…', () async {
           await publish({
@@ -727,6 +731,36 @@ class _DashboardState extends State<Dashboard> {
           icon: const Icon(Icons.settings_outlined),
           label: const Text('Настроить индексаторы Prowlarr'),
         ),
+    ]),
+    box([
+      section(Icons.restart_alt, 'Восстановление'),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Автозапуск после перезагрузки'),
+        subtitle: const Text(
+          'После разблокировки, только если сервер не был остановлен вручную.',
+        ),
+        value: state['autoBoot'] == true,
+        onChanged: (v) => run('Сохраняем…', () async {
+          await native.invokeMethod('autoBoot', {'enabled': v});
+          await refresh();
+        }),
+      ),
+      note(
+        'Служба ожидает Wi-Fi и ограничивает повторные запуски при ошибке. ТВ ищет знакомый сервер в локальной сети.',
+      ),
+      TextButton.icon(
+        onPressed: () => run('Копируем диагностику…', () async {
+          final report = await native.invokeMethod<String>('diagnostics') ?? '';
+          if (report.isEmpty) {
+            throw const FormatException('Диагностика недоступна');
+          }
+          await Clipboard.setData(ClipboardData(text: report));
+          message('Диагностика скопирована без ключей и адресов.');
+        }),
+        icon: const Icon(Icons.copy_outlined),
+        label: const Text('Скопировать диагностику'),
+      ),
     ]),
     TextButton.icon(
       onPressed: () => run('Восстанавливаем…', restore),
@@ -874,7 +908,7 @@ class _DashboardState extends State<Dashboard> {
                             const SizedBox(height: 16),
                             const Center(
                               child: Text(
-                                'HomeCinema   /   0.1.1   ·   alpha',
+                                'HomeCinema   /   0.1.2   ·   alpha',
                                 style: TextStyle(color: dim, fontSize: 12),
                               ),
                             ),

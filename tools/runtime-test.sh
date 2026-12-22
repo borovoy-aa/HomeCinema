@@ -19,3 +19,5 @@ PY
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestTar.java test/RuntimeTest.java
 java -ea -cp "$d" dev.hck.homecinema.RuntimeTest android/binaries/assets/alpine-rootfs.bin "$d/links.tar" "$d/bad.tar"
 sh -n android/app/src/main/assets/runtime/prowlarr-install.sh
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RetryBudget.java android/app/src/main/java/dev/hck/homecinema/InstallResult.java test/RecoveryTest.java
+java -ea -cp "$d" dev.hck.homecinema.RecoveryTest

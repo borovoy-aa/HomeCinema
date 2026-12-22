@@ -38,13 +38,20 @@ final class ManagedRuntime {
         proc=new File(home,"proc");libs=new File(c.getApplicationInfo().nativeLibraryDir);
     }
     String status(){return status;}
+    String diagnostic(){
+        String s=status;
+        for(String prefix:new String[]{"Выключен","Подготовка","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","Повреждён Alpine","Незавершённая Linux-среда"})
+            if(s.startsWith(prefix))return prefix;
+        return "Неизвестная ошибка среды";
+    }
     boolean ready(){return ready&&process!=null&&process.alive();}
     String key(){return prefs.getString("managedParserKey","");}
     String loginPassword(){return prefs.getBoolean("managedParserLoginReady",false)?prefs.getString("managedParserPassword",""):"";}
-    synchronized void start(){
-        if(thread!=null&&thread.isAlive())return;
+    boolean busy(){Thread t=thread;return t!=null&&t.isAlive();}
+    synchronized boolean start(){
+        if(busy())return !stopping;
         stopping=false;status="Подготовка";ready=false;
-        thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();
+        thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();return true;
     }
     void stop(){
         stopping=true;ready=false;
@@ -78,7 +85,7 @@ final class ManagedRuntime {
             if(!stage.renameTo(root))throw new IOException("Не удалось сохранить Alpine");
         }finally{archive.delete();GuestTar.remove(stage.toPath());}
     }
-    private void prepareGuest()throws Exception{
+    private void writeDns()throws Exception{
         List<String> names=new ArrayList<>();
         ConnectivityManager cm=ctx.getSystemService(ConnectivityManager.class);
         for(Network network:cm.getAllNetworks()){
@@ -90,7 +97,16 @@ final class ManagedRuntime {
         }
         if(names.isEmpty())throw new IOException("Wi-Fi не предоставил DNS");
         StringBuilder dns=new StringBuilder();for(String name:names)dns.append("nameserver ").append(name).append('\n');
-        File resolv=new File(root,"etc/resolv.conf");Files.deleteIfExists(resolv.toPath());write(resolv,dns.toString()+"options timeout:2 attempts:3\n");
+        File resolv=new File(root,"etc/resolv.conf"), part=new File(root,"etc/.hc-resolv");
+        Files.deleteIfExists(part.toPath());write(part,dns.toString()+"options timeout:2 attempts:3\n");
+        Files.move(part.toPath(),resolv.toPath(),StandardCopyOption.REPLACE_EXISTING);
+    }
+    synchronized void refreshDns(){
+        if(!new File(root,".hc-alpine-3.25.0").isFile())return;
+        try{writeDns();}catch(Exception ignored){}
+    }
+    private void prepareGuest()throws Exception{
+        synchronized(this){writeDns();}
         ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();ctx.getSystemService(ActivityManager.class).getMemoryInfo(mem);
         write(new File(proc,"meminfo"),"MemTotal: "+mem.totalMem/1024+" kB\nMemFree: "+mem.availMem/1024+" kB\nMemAvailable: "+mem.availMem/1024+" kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
         write(new File(proc,"loadavg"),"0.00 0.00 0.00 1/100 1\n");
@@ -189,7 +205,8 @@ final class ManagedRuntime {
             if(!current){
                 if(home.getUsableSpace()<768L*1024*1024)throw new IOException("Освободите не менее 768 МБ для Prowlarr");
                 status="Загрузка и установка Prowlarr (до 15–25 мин)";
-                if(execute(new File("/dev/null"),1500,"/bin/sh","/root/prowlarr-install.sh")!=0)throw new IOException("Установка Prowlarr не завершена. Проверьте сеть и место");
+                int result=execute(new File("/dev/null"),1500,"/bin/sh","/root/prowlarr-install.sh");
+                if(result!=0)throw new IOException(InstallResult.message(result));
             }
             configuration();
             for(int attempt=0;attempt<4;attempt++){

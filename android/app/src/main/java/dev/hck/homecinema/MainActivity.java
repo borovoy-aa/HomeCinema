@@ -23,6 +23,8 @@ public class MainActivity extends FlutterActivity {
         SharedPreferences p=Hub.prefs(this);
         Map<String,Object> s=new HashMap<>();
         s.put("status",Hub.status);s.put("ready",Hub.ready);s.put("ip",Hub.ip);
+        s.put("active",Hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
+        s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
         s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
@@ -50,16 +52,34 @@ public class MainActivity extends FlutterActivity {
             }
             case "local":
                 try{result.success(Hub.address(this));}catch(Exception e){result.success("");}return;
+            case "autoBoot":
+                p.edit().putBoolean("autoBoot",Boolean.TRUE.equals(call.argument("enabled"))).apply();result.success(true);return;
+            case "diagnostics":{
+                android.app.ActivityManager.MemoryInfo mem=new android.app.ActivityManager.MemoryInfo();
+                getSystemService(android.app.ActivityManager.class).getMemoryInfo(mem);
+                String network="нет";try{Hub.address(this);network="есть";}catch(Exception ignored){}
+                // Deliberately omit addresses, profile, credentials, query text and process output.
+                String report="HomeCinema 0.1.2\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
+                    "\nУстройство: "+Build.MODEL+" / "+String.join(",",Build.SUPPORTED_ABIS)+
+                    "\nСвободно RAM: "+mem.availMem/1048576+" / "+mem.totalMem/1048576+" МБ"+
+                    "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
+                    "\nЛокальная сеть: "+network+"\nСлужба: "+Hub.active+" / HTTPS: "+Hub.ready+
+                    "\nTorrServer: "+Hub.torrReady()+" / Prowlarr: "+Hub.parserDiagnostic()+
+                    "\nАвтозапуск: "+p.getBoolean("autoBoot",false)+"\nЗапрошенная работа: "+p.getBoolean("wanted",false)+
+                    "\nСобытия (последние 30):\n"+Hub.events();
+                result.success(report);return;
+            }
             case "start":
                 try{
                     if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0&&!p.getBoolean("asked",false)){
                         p.edit().putBoolean("asked",true).apply();
                         requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
                     }
+                    p.edit().putBoolean("wanted",true).commit();
                     startForegroundService(new Intent(this,Hub.class));result.success(true);
-                }catch(Exception e){result.error("fgs","Невозможно запустить службу",null);}
+                }catch(Exception e){p.edit().putBoolean("wanted",false).apply();result.error("fgs","Невозможно запустить службу",null);}
                 return;
-            case "stop":stopService(new Intent(this,Hub.class));result.success(true);return;
+            case "stop":p.edit().putBoolean("wanted",false).commit();stopService(new Intent(this,Hub.class));result.success(true);return;
             case "parserLogin":
                 result.success(Hub.parserLogin());return;
             case "openParser":
