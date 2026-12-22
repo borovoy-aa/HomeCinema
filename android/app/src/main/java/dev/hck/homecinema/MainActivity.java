@@ -15,6 +15,20 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService timers=Executors.newScheduledThreadPool(1);
+    private volatile AdbJob adbJob;
+    private volatile String lastAdbStage="Не запускалась";
+    private volatile String lastAdbResult="—";
+    private static final class AdbJob {
+        volatile Thread thread;
+        volatile Installer installer;
+        volatile String stage="Подготовка";
+        final java.util.concurrent.atomic.AtomicReference<String> stop=new java.util.concurrent.atomic.AtomicReference<>();
+        void interrupt(String reason){
+            if(!stop.compareAndSet(null,reason))return;
+            Thread t=thread;if(t!=null)t.interrupt();
+        }
+        void disconnect(){Installer i=installer;if(i!=null)try{i.disconnect();}catch(Exception ignored){}}
+    }
     @Override public void configureFlutterEngine(FlutterEngine engine){
         super.configureFlutterEngine(engine);
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"homecinema/android").setMethodCallHandler(this::handle);
@@ -27,6 +41,8 @@ public class MainActivity extends FlutterActivity {
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
         s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
+        AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
+        s.put("adbResult",lastAdbResult);
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
         for(Map.Entry<String,?> entry:p.getAll().entrySet())if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());
         return s;
@@ -59,13 +75,14 @@ public class MainActivity extends FlutterActivity {
                 getSystemService(android.app.ActivityManager.class).getMemoryInfo(mem);
                 String network="нет";try{Hub.address(this);network="есть";}catch(Exception ignored){}
                 // Deliberately omit addresses, profile, credentials, query text and process output.
-                String report="HomeCinema 0.1.2\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
+                String report="HomeCinema 0.1.3\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
                     "\nУстройство: "+Build.MODEL+" / "+String.join(",",Build.SUPPORTED_ABIS)+
                     "\nСвободно RAM: "+mem.availMem/1048576+" / "+mem.totalMem/1048576+" МБ"+
                     "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
                     "\nЛокальная сеть: "+network+"\nСлужба: "+Hub.active+" / HTTPS: "+Hub.ready+
                     "\nTorrServer: "+Hub.torrReady()+" / Prowlarr: "+Hub.parserDiagnostic()+
                     "\nАвтозапуск: "+p.getBoolean("autoBoot",false)+"\nЗапрошенная работа: "+p.getBoolean("wanted",false)+
+                    "\nADB: "+lastAdbStage+" / "+lastAdbResult+
                     "\nСобытия (последние 30):\n"+Hub.events();
                 result.success(report);return;
             }
@@ -88,24 +105,47 @@ public class MainActivity extends FlutterActivity {
                 catch(Exception e){result.error("browser","Нет браузера. Адрес "+ManagedRuntime.BASE,null);}
                 return;
             case "discover":discover(result);return;
+            case "cancelAdb":{
+                AdbJob j=adbJob;
+                if(j!=null){j.interrupt("Операция отменена");timers.execute(j::disconnect);}
+                result.success(j!=null);return;
+            }
             case "deploy":case "pair":break;
             default:result.notImplemented();return;
         }
+        if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
+        AdbJob j=new AdbJob();adbJob=j;
+        lastAdbStage=j.stage;lastAdbResult="Выполняется";
         worker.execute(()->{
             boolean pair=call.method.equals("pair");
+            String error=null;
+            j.thread=Thread.currentThread();
+            ScheduledFuture<?> timer=timers.schedule(()->{
+                j.interrupt("Истекло время операции");j.disconnect();
+            },180,TimeUnit.SECONDS);
             try(Installer installer=new Installer(getApplicationContext())){
-                Thread t=Thread.currentThread();
-                ScheduledFuture<?> timer=timers.schedule(()->{t.interrupt();try{installer.disconnect();}catch(Exception ignored){}},180,TimeUnit.SECONDS);
-                try{
-                    installer.run(call.argument("host"),call.argument("port"),call.argument("pairPort"),call.argument("code"),call.argument("id"),pair);
-                }finally{timer.cancel(false);}
-                ui.post(()->result.success(true));
+                j.installer=installer;
+                if(j.stop.get()!=null)throw new InterruptedException();
+                installer.run(call.argument("host"),call.argument("port"),call.argument("pairPort"),call.argument("code"),call.argument("id"),pair,stage->{
+                    if(j.stop.get()!=null)throw new CancellationException();
+                    j.stage=stage;lastAdbStage=stage;
+                    if(!stage.startsWith("Передача APK")||stage.endsWith("· 0%"))Hub.event("ADB: "+stage);
+                });
             }catch(Exception ex){
                 String m=ex.getMessage();
-                String message=m!=null&&m.matches("[А-ЯЁ].*")?m:
-                    (pair?"Проверьте код и порт сопряжения":"Нет связи по ADB. Проверьте Wi-Fi, порт подключения и разрешение на ТВ.");
-                ui.post(()->result.error("adb",message,null));
+                error=m!=null&&m.matches("[А-ЯЁ].*")?m:
+                    (pair?"Проверьте код и порт сопряжения":"Сбой связи ADB ("+ex.getClass().getSimpleName()+")");
+            }finally{
+                timer.cancel(false);j.thread=null;j.installer=null;
             }
+            String stopped=j.stop.get();
+            if(stopped!=null)error=stopped;
+            final String resultError=error==null?null:j.stage+" · "+error;
+            ui.post(()->{
+                adbJob=null;lastAdbResult=resultError==null?"Успешно":resultError;
+                Hub.event("ADB: "+lastAdbResult);
+                if(resultError==null)result.success(true);else result.error("adb",resultError,null);
+            });
         });
     }
     @SuppressWarnings("deprecation") private void discover(MethodChannel.Result result){
@@ -147,5 +187,5 @@ public class MainActivity extends FlutterActivity {
         ui.postDelayed(()->{for(NsdManager.DiscoveryListener d:listeners)try{nsd.stopServiceDiscovery(d);}catch(Exception ignored){}
             result.success(new HashMap<>(found));},5200);
     }
-    @Override protected void onDestroy(){worker.shutdownNow();timers.shutdownNow();super.onDestroy();}
+    @Override protected void onDestroy(){AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

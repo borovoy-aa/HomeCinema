@@ -21,3 +21,5 @@ java -ea -cp "$d" dev.hck.homecinema.RuntimeTest android/binaries/assets/alpine-
 sh -n android/app/src/main/assets/runtime/prowlarr-install.sh
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RetryBudget.java android/app/src/main/java/dev/hck/homecinema/InstallResult.java test/RecoveryTest.java
 java -ea -cp "$d" dev.hck.homecinema.RecoveryTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/AdbWire.java test/AdbWireTest.java
+java -ea -cp "$d" dev.hck.homecinema.AdbWireTest

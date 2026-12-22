@@ -4,6 +4,8 @@ import 'package:homecinema/main.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'dart:ui' as ui;
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/rendering.dart';
@@ -163,6 +165,77 @@ void main() {
     await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
     expect(storage['config'], contains('Крупные подписи'));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('ADB installation keeps scroll and cancel available', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(720, 1280);
+    tester.view.devicePixelRatio = 2;
+    final result = Completer<Object?>();
+    bool busy = false, cancelled = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load':
+              return call.arguments['key'] == 'tvs'
+                  ? jsonEncode([
+                      {
+                        'name': 'TCL',
+                        'host': '192.168.0.7',
+                        'port': 5555,
+                        'id': '0123456789abcdef0123456789abcdef',
+                      },
+                    ])
+                  : '';
+            case 'save':
+              return true;
+            case 'state':
+              return {
+                'ready': true,
+                'active': true,
+                'adbBusy': busy,
+                'adbStage': 'Передача APK · 25%',
+              };
+            case 'deploy':
+              busy = true;
+              return result.future;
+            case 'cancelAdb':
+              cancelled = true;
+              busy = false;
+              result.completeError(
+                PlatformException(code: 'adb', message: 'Операция отменена'),
+              );
+              return true;
+            default:
+              return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Установить и настроить'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('Передача APK'), findsOneWidget);
+    expect(
+      find
+          .byType(AbsorbPointer)
+          .evaluate()
+          .where((e) => (e.widget as AbsorbPointer).absorbing),
+      isEmpty,
+    );
+    final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    await tester.drag(find.byType(ListView), const Offset(0, -240));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(scroll.position.pixels, greaterThan(0));
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(cancelled, true);
+    expect(
+      find.text('Операция отменена'),
+      findsNothing,
+    ); // batch includes TV name
+    expect(find.textContaining('Операция отменена'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

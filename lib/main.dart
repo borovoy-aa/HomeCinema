@@ -69,6 +69,7 @@ class _DashboardState extends State<Dashboard> {
   int page = 0;
   bool loading = true, mask = true;
   String operation = '';
+  bool adbInstalling = false, cancelBatch = false;
   Json config = defaults();
   Map state = {};
   final List<Json> tvs = [];
@@ -105,7 +106,7 @@ class _DashboardState extends State<Dashboard> {
         tvs.addAll((jsonDecode(saved) as List).cast<Json>());
       }
       await refresh();
-      timer = Timer.periodic(const Duration(seconds: 4), (_) => refresh());
+      timer = Timer.periodic(const Duration(seconds: 1), (_) => refresh());
     } catch (_) {
       message('Не удалось прочитать данные приложения');
     }
@@ -139,6 +140,7 @@ class _DashboardState extends State<Dashboard> {
   Future<void> run(String text, Future<void> Function() task) async {
     if (operation.isNotEmpty) return;
     operation = text;
+    cancelBatch = false;
     render();
     try {
       await task();
@@ -221,13 +223,20 @@ class _DashboardState extends State<Dashboard> {
 
   Future<void> deploy(Json tv) async {
     if (!running) await start();
-    operation = 'Установка на ${tv['name']}. Подтвердите доступ на ТВ…';
+    if (cancelBatch) return;
+    operation = 'Установка на ${tv['name']}';
+    adbInstalling = true;
     render();
-    await native.invokeMethod('deploy', {...tv, 'pairPort': 0, 'code': ''});
-    tv['installed'] = true;
-    await save('tvs', tvs);
-    await refresh();
-    message('Lampa установлена. Ожидаем подтверждение профиля.');
+    try {
+      await native.invokeMethod('deploy', {...tv, 'pairPort': 0, 'code': ''});
+      tv['installed'] = true;
+      await save('tvs', tvs);
+      await refresh();
+      message('Lampa установлена. Ожидаем подтверждение профиля.');
+    } finally {
+      adbInstalling = false;
+      render();
+    }
   }
 
   Future<void> addTv({String host = '', int port = 5555, Json? edit}) async {
@@ -451,7 +460,7 @@ class _DashboardState extends State<Dashboard> {
   Widget button(String text, IconData icon, VoidCallback press) => Padding(
     padding: const EdgeInsets.only(top: 12),
     child: FilledButton.icon(
-      onPressed: press,
+      onPressed: operation.isEmpty ? press : null,
       icon: Icon(icon, size: 20),
       label: Text(text, textAlign: TextAlign.center),
     ),
@@ -548,6 +557,7 @@ class _DashboardState extends State<Dashboard> {
             }
             int failed = 0;
             for (final tv in tvs) {
+              if (cancelBatch) break;
               try {
                 await deploy(tv);
               } on PlatformException catch (e) {
@@ -555,13 +565,16 @@ class _DashboardState extends State<Dashboard> {
                 message('${tv['name']}: ${e.message}');
               }
             }
-            if (failed > 0 && tvs.length > 1) {
+            if (!cancelBatch && failed > 0 && tvs.length > 1) {
               message('Не ответили: $failed. Повторите установку отдельно.');
             }
           }),
         ),
       if (tvs.isEmpty)
-        TextButton(onPressed: addTv, child: const Text('Добавить по IP')),
+        TextButton(
+          onPressed: operation.isEmpty ? addTv : null,
+          child: const Text('Добавить по IP'),
+        ),
     ], focus: true),
     if (tvs.isNotEmpty) ...[
       label('Мои телевизоры'),
@@ -571,6 +584,7 @@ class _DashboardState extends State<Dashboard> {
             Icons.tv,
             tv['name'],
             PopupMenuButton<String>(
+              enabled: operation.isEmpty,
               onSelected: (v) async {
                 if (v == 'edit') {
                   await addTv(edit: tv);
@@ -668,7 +682,9 @@ class _DashboardState extends State<Dashboard> {
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         value: managedParser,
-        onChanged: (v) => setState(() => managedParser = v),
+        onChanged: operation.isEmpty
+            ? (v) => setState(() => managedParser = v)
+            : null,
         title: const Text('Prowlarr'),
         subtitle: const Text(
           'Alpine + PRoot · загрузка модуля при первом запуске',
@@ -750,14 +766,15 @@ class _DashboardState extends State<Dashboard> {
         'Служба ожидает Wi-Fi и ограничивает повторные запуски при ошибке. ТВ ищет знакомый сервер в локальной сети.',
       ),
       TextButton.icon(
-        onPressed: () => run('Копируем диагностику…', () async {
+        onPressed: () async {
           final report = await native.invokeMethod<String>('diagnostics') ?? '';
           if (report.isEmpty) {
-            throw const FormatException('Диагностика недоступна');
+            message('Диагностика недоступна');
+            return;
           }
           await Clipboard.setData(ClipboardData(text: report));
           message('Диагностика скопирована без ключей и адресов.');
-        }),
+        },
         icon: const Icon(Icons.copy_outlined),
         label: const Text('Скопировать диагностику'),
       ),
@@ -883,37 +900,59 @@ class _DashboardState extends State<Dashboard> {
                 const LinearProgressIndicator(),
                 Padding(
                   padding: const EdgeInsets.all(10),
-                  child: Text(operation),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          adbInstalling
+                              ? cancelBatch
+                                    ? 'Отмена установки…'
+                                    : state['adbBusy'] == true
+                                    ? "$operation · ${state['adbStage']}"
+                                    : operation
+                              : operation,
+                        ),
+                      ),
+                      if (adbInstalling)
+                        TextButton(
+                          onPressed: cancelBatch
+                              ? null
+                              : () async {
+                                  cancelBatch = true;
+                                  render();
+                                  await native.invokeMethod('cancelAdb');
+                                },
+                          child: const Text('Отмена'),
+                        ),
+                    ],
+                  ),
                 ),
               ],
               Expanded(
                 child: loading
                     ? const Center(child: CircularProgressIndicator())
-                    : AbsorbPointer(
-                        absorbing: operation.isNotEmpty,
-                        child: ListView(
-                          key: ValueKey(page),
-                          padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
-                          children: [
-                            Text(
-                              ['Телевизоры', 'Сервер', 'Расширения'][page],
-                              style: const TextStyle(
-                                fontSize: 31,
-                                letterSpacing: -1.1,
-                                fontWeight: FontWeight.w700,
-                              ),
+                    : ListView(
+                        key: ValueKey(page),
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+                        children: [
+                          Text(
+                            ['Телевизоры', 'Сервер', 'Расширения'][page],
+                            style: const TextStyle(
+                              fontSize: 31,
+                              letterSpacing: -1.1,
+                              fontWeight: FontWeight.w700,
                             ),
-                            const SizedBox(height: 18),
-                            ...[televisions, server, storePage][page](),
-                            const SizedBox(height: 16),
-                            const Center(
-                              child: Text(
-                                'HomeCinema   /   0.1.2   ·   alpha',
-                                style: TextStyle(color: dim, fontSize: 12),
-                              ),
+                          ),
+                          const SizedBox(height: 18),
+                          ...[televisions, server, storePage][page](),
+                          const SizedBox(height: 16),
+                          const Center(
+                            child: Text(
+                              'HomeCinema   /   0.1.3   ·   alpha',
+                              style: TextStyle(color: dim, fontSize: 12),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
               ),
             ],
