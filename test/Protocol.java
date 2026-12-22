@@ -45,9 +45,9 @@ public class Protocol {
         km.init(identity.store,identity.password);
         SSLContext ssl=SSLContext.getInstance("TLS");
         ssl.init(km.getKeyManagers(),null,null);
-        Hub.API api=new Hub.API("127.0.0.1",memory());
-        api.makeSecure(ssl.getServerSocketFactory(),new String[]{"TLSv1.2"});
         HttpServer parser=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        Hub.API api=new Hub.API("127.0.0.1",memory(),"http://127.0.0.1:"+parser.getAddress().getPort(),()->true,()->true);
+        api.makeSecure(ssl.getServerSocketFactory(),new String[]{"TLSv1.2"});
         String secret=Identity.token();
         parser.createContext("/api/v1/search",x->{
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
@@ -61,8 +61,9 @@ public class Protocol {
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
         String id=Identity.token().substring(0,32),ticket=Identity.token();
-        values.put("config",new JSONObject().put("apiKey",secret).put("plugins",new JSONArray()).put("rev",12)
-            .put("parser","http://127.0.0.1:"+parser.getAddress().getPort()).toString());
+        values.put("managedParserKey",secret);
+        values.put("config",new JSONObject().put("managedParser",true).put("plugins",new JSONArray()).put("rev",12)
+            .put("parser","http://invalid.example").put("apiKey","legacy-secret").toString());
         values.put("ticket."+ticket,id);values.put("expires."+ticket,System.currentTimeMillis()+60000L);
         JSONObject cfg=new JSONObject().put("host","127.0.0.1").put("id",id).put("ticket",ticket).put("pin",identity.pin());
         parser.start();
@@ -73,7 +74,7 @@ public class Protocol {
             denied(cfg,"/enroll");
             cfg.remove("ticket");cfg.put("key",key);
             String profile=request(cfg,"/profile",-1);
-            assert !profile.contains(secret)&&new JSONObject(profile).getInt("rev")==12;
+            assert !profile.contains(secret)&&!profile.contains("legacy-secret")&&!profile.contains("invalid.example")&&new JSONObject(profile).getInt("rev")==12;
             assert request(cfg,"/profile",12).equals("{}");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));

@@ -50,6 +50,27 @@ void main() {
       throwsFormatException,
     );
   });
+  test(
+    'Owned runtime migration retains extensions but removes old servers',
+    () {
+      final plugin = builtin(catalog.first);
+      final old = {
+        'rev': 8,
+        'embedded': false,
+        'parser': 'http://10.0.0.4:9696',
+        'apiKey': 'old',
+        'torrent': 'http://10.0.0.4:8090',
+        'plugins': [plugin],
+      };
+      final migrated = ownedProfile(old);
+      expect(migrated['rev'], 9);
+      expect(migrated['plugins'], [plugin]);
+      expect(migrated['managedParser'], false);
+      expect(migrated.containsKey('apiKey'), false);
+      expect(migrated.containsKey('parser'), false);
+      expect(ownedProfile(migrated), migrated);
+    },
+  );
   test('Only the applied revision counts', () {
     expect(amended(defaults(), {'rev': 0})['rev'], 2);
     expect(syncStatus('2:ok', 3), contains('Нет'));

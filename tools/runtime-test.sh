@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+d=build/runtime-test
+mkdir -p "$d"
+python3 - "$d" <<'PY'
+import tarfile,io,sys
+from pathlib import Path
+d=Path(sys.argv[1])
+def add(t,name,data):
+    b=data.encode();i=tarfile.TarInfo(name);i.mode=0o644;i.size=len(b);t.addfile(i,io.BytesIO(b))
+with tarfile.open(d/'links.tar','w') as t:
+    i=tarfile.TarInfo('link');i.type=tarfile.SYMTYPE;i.linkname='/real';t.addfile(i)
+    add(t,'link/inside','guest')
+    i=tarfile.TarInfo('escape');i.type=tarfile.SYMTYPE;i.linkname='../../../outside';t.addfile(i)
+    add(t,'escape/kept-inside','guest')
+with tarfile.open(d/'bad.tar','w') as t:add(t,'../outside','unsafe')
+PY
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestTar.java test/RuntimeTest.java
+java -ea -cp "$d" dev.hck.homecinema.RuntimeTest android/binaries/assets/alpine-rootfs.bin "$d/links.tar" "$d/bad.tar"
+sh -n android/app/src/main/assets/runtime/prowlarr-install.sh

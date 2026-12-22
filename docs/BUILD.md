@@ -4,13 +4,14 @@
 
 ```bash
 bash tools/build.sh
+bash tools/runtime-test.sh
 bash tools/protocol-test.sh
 python3 -m pip install playwright
 python3 -m playwright install chromium
 python3 test/lampa_smoke.py
 ```
 
-Скрипт загружает закреплённые версии компонентов с проверкой SHA-256, собирает Flutter AOT, клиент ТВ и APK телефона. Обычная команда flutter build apk пропустит этап упаковки. Итоговый файл находится в android/app/build/outputs/apk/release/app-release.apk. Клиент из tv/build/outputs/apk/release/tv-release.apk включён в assets/tv.apk. Для установки достаточно файла телефона.
+Скрипт загружает закреплённые версии компонентов (в том числе ARM64 PRoot из HomeDroid 2.0.0 и Alpine) с проверкой SHA-256, собирает Flutter AOT, клиент ТВ и APK телефона. Обычная команда flutter build apk пропустит этап упаковки. Итоговый файл находится в android/app/build/outputs/apk/release/app-release.apk. Клиент из tv/build/outputs/apk/release/tv-release.apk включён в assets/tv.apk. Для установки достаточно файла телефона.
 
 Без переменных подписи создаётся тестовая сборка с локальным debug-ключом. Не устанавливайте её поверх выпуска владельца. Тестовые сборки на одноразовых машинах могут иметь разные подписи. Скрипты проверки сравнивают сертификаты, вложенный клиент и AOT, проверяют локальный HTTPS, отказы доступа, Prowlarr на имитации сервера и Lampa в Chromium. Эти проверки дополняют [тест на реальном ТВ](TV.md).
 
@@ -22,7 +23,7 @@ python3 test/lampa_smoke.py
 export HC_KEYSTORE="$HOME/private/homecinema.p12"
 read -rs -p "Пароль ключа " HC_PASSWORD
 export HC_PASSWORD
-export HC_CODE=2 HC_VERSION=0.1.1
+export HC_CODE=3 HC_VERSION=0.1.2
 bash tools/build.sh
 unset HC_PASSWORD
 ```
@@ -33,7 +34,7 @@ unset HC_PASSWORD
 283e593b81c7411c881c38ef08f328adb341f2d603dc5e9bf56d9863aa731537
 ```
 
-Установите подписанное обновление поверх приложения телефона. Включите ADB на ТВ и выберите «Обновить клиент». Обновление только профиля или расширений выполняется без переустановки. Фоновой установки новых версий APK в 0.1.0 нет.
+Установите подписанное обновление поверх приложения телефона. Включите ADB на ТВ и выберите «Обновить клиент». Обновление только профиля или расширений выполняется без переустановки. Фоновой установки новых версий APK пока нет.
 
 Для изменения версии Lampa обновите адрес и хеш в tools/prepare.py, затем проверьте bridge.js и повторите тесты. Сертификат для связи телефона с ТВ создаётся на самом телефоне и не совпадает с ключом подписания приложений.
 

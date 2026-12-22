@@ -24,6 +24,8 @@ public class MainActivity extends FlutterActivity {
         Map<String,Object> s=new HashMap<>();
         s.put("status",Hub.status);s.put("ready",Hub.ready);s.put("ip",Hub.ip);
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
+        s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
+        s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
         for(Map.Entry<String,?> entry:p.getAll().entrySet())if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());
         return s;
     }
@@ -58,6 +60,13 @@ public class MainActivity extends FlutterActivity {
                 }catch(Exception e){result.error("fgs","Невозможно запустить службу",null);}
                 return;
             case "stop":stopService(new Intent(this,Hub.class));result.success(true);return;
+            case "parserLogin":
+                result.success(Hub.parserLogin());return;
+            case "openParser":
+                if(!Hub.parserReady()){result.error("parser","Prowlarr ещё не готов",null);return;}
+                try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(ManagedRuntime.BASE)));result.success(true);}
+                catch(Exception e){result.error("browser","Нет браузера. Адрес "+ManagedRuntime.BASE,null);}
+                return;
             case "discover":discover(result);return;
             case "deploy":case "pair":break;
             default:result.notImplemented();return;

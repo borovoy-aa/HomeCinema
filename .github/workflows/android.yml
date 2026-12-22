@@ -32,6 +32,7 @@ jobs:
       - run: command -v aarch64-linux-gnu-strip || (sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu)
       - run: bash tools/build.sh
       - run: bash tools/protocol-test.sh
+      - run: bash tools/runtime-test.sh
       - run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           source "$RUNNER_TEMP/venv/bin/activate"

@@ -31,6 +31,13 @@ for url,digest in [
 ('https://jitpack.io/com/github/MuntashirAkon/spake2-java/spake2-android/2.2.1/spake2-android-2.2.1.aar','8798fb6c04b5d53a6307ed9481e9afe563227abd4e8b9e917c8514fa850071bb'),
 ('https://repo.maven.apache.org/maven2/org/bouncycastle/bcprov-jdk15to18/1.81/bcprov-jdk15to18-1.81.jar','0ef9c4d9536719aaa1c92a7c694d87981fa9d4d64dd9479cc322a08aebbc651e')]:
     get(url,digest,b/url.split('/')[-1])
+# Use only the three Android-patched PRoot executables from the verified HomeDroid release.
+get('https://github.com/sudiptacmd/homedroid/releases/download/v2.0.0/homedroid-2.0.0-arm64-v8a.apk','f40d9f40dfa5d9646b2dd8f13cd16e8adbc81a5832e6c3270baffed6a99b8906',b/'homedroid-2.0.0-arm64-v8a.apk')
+with zipfile.ZipFile(b/'homedroid-2.0.0-arm64-v8a.apk') as hd:
+    for name in ('libproot.so','libproot-loader.so','libproot-loader32.so'):
+        (n/name).write_bytes(hd.read('lib/arm64-v8a/'+name))
+(b/'assets').mkdir(parents=True,exist_ok=True)
+get('https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.0-aarch64.tar.gz','d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672',b/'assets/alpine-rootfs.bin')
 jar=Path(os.environ['FLUTTER_ROOT'])/'bin/cache/artifacts/engine/android-arm64-release/flutter.jar'
 with zipfile.ZipFile(jar) as engine, zipfile.ZipFile(b/'flutter.jar','w') as dst:
     for item in engine.infolist():

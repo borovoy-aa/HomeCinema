@@ -59,12 +59,21 @@ String syncStatus(String? ack, int rev) {
 
 Json defaults() => {
   'rev': 1,
-  'embedded': false,
-  'torr': '',
-  'parser': '',
-  'apiKey': '',
+  'embedded': true,
+  'managedParser': false,
   'plugins': [],
 };
+// Migration from the alpha: only owned services are used in 0.1.1.
+Json ownedProfile(Json profile) {
+  final legacy = !profile.containsKey('managedParser');
+  return {
+    ...defaults(),
+    'rev': (profile['rev'] as int? ?? 1) + (legacy ? 1 : 0),
+    'managedParser': profile['managedParser'] == true,
+    'plugins': profile['plugins'] is List ? profile['plugins'] : [],
+  };
+}
+
 const catalog = [
   {
     'name': 'Крупные подписи',

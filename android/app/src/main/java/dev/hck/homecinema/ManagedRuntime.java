@@ -1,0 +1,219 @@
+package dev.hck.homecinema;
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PRoot launch, rootfs staging and Prowlarr layout adapted from HomeDroid v2.0.0
+// Alpine.kt and assets/media-stack.sh (ba756391b9d5cbc088d4f21810c7d7e621843dfe).
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.*;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
+import org.json.*;
+
+final class ManagedRuntime {
+    static final int PORT=19696;
+    static final String BASE="http://127.0.0.1:"+PORT;
+    static final String VERSION="3.1.0.5799";
+    private static final String ROOT_SHA="d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672";
+    private static final String APP_SHA="39b4c106ea0540204954f1f61570635b17c151009de679ef76a4ee1e718d3aec";
+    private final Context ctx;
+    private final SharedPreferences prefs;
+    private final File home,root,tmp,proc,libs;
+    private volatile Thread thread;
+    private volatile OwnedProcess process;
+    private volatile boolean stopping;
+    private volatile boolean ready;
+    private volatile String status="Выключен";
+    private boolean plainPtrace;
+    ManagedRuntime(Context c){
+        ctx=c.getApplicationContext();prefs=Hub.prefs(c);
+        home=new File(c.getFilesDir(),"runtime");root=new File(home,"alpine");tmp=new File(home,"tmp");
+        proc=new File(home,"proc");libs=new File(c.getApplicationInfo().nativeLibraryDir);
+    }
+    String status(){return status;}
+    boolean ready(){return ready&&process!=null&&process.alive();}
+    String key(){return prefs.getString("managedParserKey","");}
+    String loginPassword(){return prefs.getBoolean("managedParserLoginReady",false)?prefs.getString("managedParserPassword",""):"";}
+    synchronized void start(){
+        if(thread!=null&&thread.isAlive())return;
+        stopping=false;status="Подготовка";ready=false;
+        thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();
+    }
+    void stop(){
+        stopping=true;ready=false;
+        Thread t=thread;
+        if(t!=null)t.interrupt();
+        OwnedProcess p=process;if(p!=null)p.stop();
+        status="Выключен";
+    }
+    private void cancelled()throws InterruptedException{if(stopping||Thread.currentThread().isInterrupted())throw new InterruptedException();}
+    private static void write(File f,String value)throws IOException{
+        f.getParentFile().mkdirs();
+        Files.write(f.toPath(),value.getBytes(StandardCharsets.UTF_8));
+    }
+    private void unpack()throws Exception{
+        if(!home.isDirectory()&&!home.mkdirs())throw new IOException("Нет хранилища");
+        tmp.mkdirs();proc.mkdirs();
+        if(new File(root,".hc-alpine-3.25.0").isFile()&&new File(root,"etc/alpine-release").isFile())return;
+        if(root.exists())throw new IOException("Незавершённая Linux-среда: требуется восстановление");
+        if(home.getUsableSpace()<768L*1024*1024)throw new IOException("Освободите не менее 768 МБ для Prowlarr");
+        status="Распаковка Alpine 3.25";
+        File stage=new File(home,"alpine.partial"),archive=new File(tmp,"alpine.tgz");
+        GuestTar.remove(stage.toPath());
+        try{
+            MessageDigest digest=MessageDigest.getInstance("SHA-256");
+            try(InputStream in=ctx.getAssets().open("alpine-rootfs.bin");OutputStream out=new FileOutputStream(archive)){
+                byte[] b=new byte[32768];int n;while((n=in.read(b))>0){cancelled();digest.update(b,0,n);out.write(b,0,n);}
+            }
+            if(!ROOT_SHA.equals(Identity.hex(digest.digest())))throw new IOException("Повреждён Alpine");
+            try(InputStream in=new GZIPInputStream(new FileInputStream(archive))){new GuestTar(stage.toPath()).extract(in);}
+            cancelled();write(new File(stage,".hc-alpine-3.25.0"),ROOT_SHA);
+            if(!stage.renameTo(root))throw new IOException("Не удалось сохранить Alpine");
+        }finally{archive.delete();GuestTar.remove(stage.toPath());}
+    }
+    private void prepareGuest()throws Exception{
+        List<String> names=new ArrayList<>();
+        ConnectivityManager cm=ctx.getSystemService(ConnectivityManager.class);
+        for(Network network:cm.getAllNetworks()){
+            NetworkCapabilities cap=cm.getNetworkCapabilities(network);LinkProperties lp=cm.getLinkProperties(network);
+            if(cap==null||lp==null||(!cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&!cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))continue;
+            for(InetAddress addr:lp.getDnsServers())if(!addr.isLinkLocalAddress()&&!addr.isAnyLocalAddress()&&!addr.isLoopbackAddress()){
+                String name=addr.getHostAddress().split("%")[0];if(!names.contains(name)&&names.size()<3)names.add(name);
+            }
+        }
+        if(names.isEmpty())throw new IOException("Wi-Fi не предоставил DNS");
+        StringBuilder dns=new StringBuilder();for(String name:names)dns.append("nameserver ").append(name).append('\n');
+        File resolv=new File(root,"etc/resolv.conf");Files.deleteIfExists(resolv.toPath());write(resolv,dns.toString()+"options timeout:2 attempts:3\n");
+        ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();ctx.getSystemService(ActivityManager.class).getMemoryInfo(mem);
+        write(new File(proc,"meminfo"),"MemTotal: "+mem.totalMem/1024+" kB\nMemFree: "+mem.availMem/1024+" kB\nMemAvailable: "+mem.availMem/1024+" kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
+        write(new File(proc,"loadavg"),"0.00 0.00 0.00 1/100 1\n");
+        write(new File(proc,"stat"),"cpu 0 0 0 1 0 0 0 0\ncpu0 0 0 0 1 0 0 0 0\nintr 0\nctxt 0\nbtime 0\nprocesses 1\nprocs_running 1\nprocs_blocked 0\n");
+        write(new File(proc,"uptime"),android.os.SystemClock.elapsedRealtime()/1000+".00 0.00\n");
+        write(new File(proc,"version"),"Linux version 6.1.0-homecinema\n");
+        write(new File(proc,"vmstat"),"nr_free_pages 0\npgpgin 0\npgpgout 0\npswpin 0\npswpout 0\n");
+        try(InputStream in=ctx.getAssets().open("runtime/prowlarr-install.sh");OutputStream out=new FileOutputStream(new File(root,"root/prowlarr-install.sh"))){
+            byte[] b=new byte[4096];int n;while((n=in.read(b))>0)out.write(b,0,n);
+        }
+    }
+    private List<String> command(String... argv){
+        List<String> cmd=new ArrayList<>(Arrays.asList(new File(libs,"libproot.so").getPath(),"-0","--link2symlink","--kill-on-exit","-r",root.getPath(),"-w","/root"));
+        for(String bind:new String[]{"/dev","/proc","/sys"}){cmd.add("-b");cmd.add(bind);}
+        for(String f:new String[]{"meminfo","loadavg","stat","uptime","version","vmstat"}){cmd.add("-b");cmd.add(new File(proc,f).getPath()+":/proc/"+f);}
+        cmd.addAll(Arrays.asList("/usr/bin/env","-i","HOME=/root","USER=root","LANG=C.UTF-8","TMPDIR=/tmp","PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","DOTNET_gcServer=0","DOTNET_GCHeapHardLimitPercent=0x19"));
+        cmd.addAll(Arrays.asList(argv));return cmd;
+    }
+    private Map<String,String> environment(){
+        Map<String,String> e=new HashMap<>();
+        e.put("PROOT_LOADER",new File(libs,"libproot-loader.so").getPath());e.put("PROOT_LOADER_32",new File(libs,"libproot-loader32.so").getPath());e.put("PROOT_TMP_DIR",tmp.getPath());
+        if(plainPtrace)e.put("PROOT_NO_SECCOMP","1");return e;
+    }
+    private OwnedProcess spawn(File out,String... argv)throws Exception{
+        cancelled();
+        OwnedProcess p=new OwnedProcess(command(argv),environment(),home,out);
+        process=p;
+        if(stopping){p.stop();throw new InterruptedException();}
+        return p;
+    }
+    private int execute(File output,int timeout,String... args)throws Exception{
+        OwnedProcess p=spawn(output,args);
+        try{
+            if(!p.process.waitFor(timeout,TimeUnit.SECONDS))throw new IOException("Linux: время ожидания истекло");
+            return p.process.exitValue();
+        }finally{p.stop();process=null;}
+    }
+    private boolean probe(){
+        File out=new File(tmp,"probe");try{
+            if(execute(out,25,"/bin/sh","-c","/bin/true; /bin/true; date +%s")!=0||out.length()>32768)return false;
+            String[] lines=new String(Files.readAllBytes(out.toPath()),StandardCharsets.UTF_8).trim().split("\\R");
+            long epoch=Long.parseLong(lines[lines.length-1]);
+            return Math.abs(epoch-System.currentTimeMillis()/1000)<86400;
+        }catch(Exception e){return false;}finally{out.delete();}
+    }
+    private void configuration()throws Exception{
+        String key=key();if(key.isEmpty()){key=Identity.token().substring(0,32);if(!prefs.edit().putString("managedParserKey",key).commit())throw new IOException("Не удалось сохранить ключ");}
+        File config=new File(root,"var/lib/prowlarr/config.xml");
+        if(!config.isFile()){
+            String xml="<Config><BindAddress>127.0.0.1</BindAddress><Port>"+PORT+"</Port><EnableSsl>False</EnableSsl><UrlBase></UrlBase><ApiKey>"+key+"</ApiKey><AuthenticationMethod>Forms</AuthenticationMethod><AuthenticationRequired>Enabled</AuthenticationRequired><LaunchBrowser>False</LaunchBrowser><UpdateMechanism>External</UpdateMechanism><AnalyticsEnabled>False</AnalyticsEnabled><LogLevel>error</LogLevel></Config>";
+            File part=new File(config.getPath()+".new");write(part,xml);
+            if(!part.renameTo(config))throw new IOException("Не удалось сохранить конфигурацию");
+        }
+    }
+    private boolean healthy(){
+        try{
+            HttpURLConnection con=(HttpURLConnection)new URL(BASE+"/api/v1/system/status").openConnection(java.net.Proxy.NO_PROXY);
+            con.setConnectTimeout(1500);con.setReadTimeout(2000);con.setInstanceFollowRedirects(false);con.setRequestProperty("X-Api-Key",key());
+            try{return con.getResponseCode()==200&&"Prowlarr".equalsIgnoreCase(new JSONObject(Hub.read(con.getInputStream(),65536)).optString("appName"));}
+            finally{con.disconnect();}
+        }catch(Exception e){return false;}
+    }
+    private JSONObject hostSettings(String method,JSONObject body)throws Exception{
+        HttpURLConnection c=(HttpURLConnection)new URL(BASE+"/api/v1/config/host/1").openConnection(java.net.Proxy.NO_PROXY);
+        c.setRequestMethod(method);c.setConnectTimeout(3000);c.setReadTimeout(5000);
+        c.setInstanceFollowRedirects(false);c.setRequestProperty("X-Api-Key",key());
+        try{
+            if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
+                try(OutputStream o=c.getOutputStream()){o.write(body.toString().getBytes(StandardCharsets.UTF_8));}}
+            if(c.getResponseCode()<200||c.getResponseCode()>=300)throw new IOException("Host config");
+            return new JSONObject(Hub.read(c.getInputStream(),262144));
+        }finally{c.disconnect();}
+    }
+    private void initialLogin(){
+        if(prefs.getBoolean("managedParserLoginReady",false))return;
+        try{
+            JSONObject host=hostSettings("GET",null);
+            if(host.optInt("id")!=1||!host.optString("username").isEmpty()||
+                !"forms".equalsIgnoreCase(host.optString("authenticationMethod"))||
+                !"enabled".equalsIgnoreCase(host.optString("authenticationRequired")))return;
+            String password=prefs.getString("managedParserPassword","");
+            if(password.isEmpty()){password=Identity.token().substring(0,32);
+                if(!prefs.edit().putString("managedParserPassword",password).commit())return;}
+            host.put("username","homecinema").put("password",password).put("passwordConfirmation",password);
+            hostSettings("PUT",host);
+            prefs.edit().putBoolean("managedParserLoginReady",true).apply();
+        }catch(Exception ignored){/* do not print settings or credentials */}
+    }
+    private void run(){
+        try{
+            unpack();cancelled();prepareGuest();
+            status="Проверка PRoot";if(!probe()){plainPtrace=true;if(!probe())throw new IOException("Linux не запустился на этом Android");}
+            cancelled();
+            File marker=new File(root,"opt/Prowlarr/.homecinema-build");
+            boolean current=marker.isFile()&&APP_SHA.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8).trim());
+            if(!current){
+                if(home.getUsableSpace()<768L*1024*1024)throw new IOException("Освободите не менее 768 МБ для Prowlarr");
+                status="Загрузка и установка Prowlarr (до 15–25 мин)";
+                if(execute(new File("/dev/null"),1500,"/bin/sh","/root/prowlarr-install.sh")!=0)throw new IOException("Установка Prowlarr не завершена. Проверьте сеть и место");
+            }
+            configuration();
+            for(int attempt=0;attempt<4;attempt++){
+                cancelled();ready=false;
+                try(ServerSocket test=new ServerSocket(PORT,1,InetAddress.getByName("127.0.0.1"))){}
+                catch(IOException e){throw new IOException("Порт "+PORT+" занят. Остановите конфликтующий сервис");}
+                status="Запуск Prowlarr";
+                OwnedProcess p=spawn(new File("/dev/null"),"/opt/Prowlarr/Prowlarr","-nobrowser","-data=/var/lib/prowlarr");
+                try{
+                    int polls=0,misses=0;
+                    while(p.alive()&&!stopping){
+                        boolean ok=healthy();
+                        if(ok){if(!ready)initialLogin();ready=true;misses=0;polls=0;status="Работает · "+VERSION;}
+                        else if(!ready){if(++polls>=60)break;}
+                        else if(++misses>=3){ready=false;status="API временно не отвечает";}
+                        Thread.sleep(ready?15000:2000);
+                    }
+                }finally{p.stop();process=null;ready=false;}
+                cancelled();
+                if(attempt<3){status="Повтор запуска "+(attempt+1)+"/3";Thread.sleep(5000L*(1L<<attempt));}
+            }
+            status="Ошибка запуска · лимит повторов";
+        }catch(InterruptedException e){status="Выключен";}
+        catch(Exception e){status=stopping?"Выключен":e instanceof IOException&&e.getMessage()!=null?e.getMessage():"Не удалось запустить Linux/Prowlarr"; }
+        finally{ready=false;OwnedProcess p=process;process=null;if(p!=null)p.stop();if(stopping)status="Выключен";}
+    }
+}

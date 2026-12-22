@@ -68,14 +68,11 @@ class Dashboard extends StatefulWidget {
 class _DashboardState extends State<Dashboard> {
   int page = 0;
   bool loading = true, mask = true;
-  String operation = '', local = '', report = '';
+  String operation = '';
   Json config = defaults();
   Map state = {};
   final List<Json> tvs = [];
-  final torr = TextEditingController(),
-      parser = TextEditingController(),
-      key = TextEditingController();
-  bool embedded = false;
+  bool managedParser = false;
   Timer? timer;
   List get plugins => config['plugins'];
   bool get running => state['ready'] == true;
@@ -97,7 +94,8 @@ class _DashboardState extends State<Dashboard> {
     try {
       final json = await load('config');
       if (json.isNotEmpty) {
-        config = jsonDecode(json);
+        config = ownedProfile(jsonDecode(json));
+        if (jsonEncode(config) != json) await save('config', config);
       } else {
         await save('config', config);
       }
@@ -106,7 +104,6 @@ class _DashboardState extends State<Dashboard> {
       if (saved.isNotEmpty) {
         tvs.addAll((jsonDecode(saved) as List).cast<Json>());
       }
-      local = await native.invokeMethod('local') ?? '';
       await refresh();
       timer = Timer.periodic(const Duration(seconds: 4), (_) => refresh());
     } catch (_) {
@@ -117,11 +114,7 @@ class _DashboardState extends State<Dashboard> {
   }
 
   void fields() {
-    torr.text = config['torr'];
-    parser.text = config['parser'];
-    key.text = config['apiKey'];
-    embedded = config['embedded'];
-    report = '';
+    managedParser = config['managedParser'] == true;
   }
 
   Future<void> refresh() async {
@@ -132,9 +125,6 @@ class _DashboardState extends State<Dashboard> {
   @override
   void dispose() {
     timer?.cancel();
-    for (final f in [torr, parser, key]) {
-      f.dispose();
-    }
     super.dispose();
   }
 
@@ -221,64 +211,10 @@ class _DashboardState extends State<Dashboard> {
       'Телевизоры получат предыдущий набор расширений и адресов.',
       'Вернуть',
     )) {
-      await publish(jsonDecode(old), startServer: running);
+      final previous = ownedProfile(jsonDecode(old));
+      await publish({'plugins': previous['plugins']}, startServer: false);
       fields();
     }
-  }
-
-  Future<void> check() async {
-    final results = <String>[];
-    for (final p in [
-      ('TorrServer', embedded ? '' : torr.text.trim(), '/echo'),
-      ('Prowlarr', parser.text.trim(), '/ping'),
-    ]) {
-      if (p.$2.isEmpty) continue;
-      final url = checkedUrl(p.$2);
-      try {
-        final body = await fetchText(url + p.$3, limit: 8192);
-        final ok = p.$1 == 'Prowlarr'
-            ? jsonDecode(body)['status'] == 'OK'
-            : body.contains('MatriX') || body.contains('TorrServer');
-        results.add('${p.$1} · ${ok ? "отвечает" : "ответ не опознан"}');
-      } catch (_) {
-        results.add('${p.$1} · нет ответа или нужен вход');
-      }
-    }
-    report = results.isEmpty
-        ? 'Для проверки укажите адрес внешнего сервиса'
-        : results.join('\n');
-    render();
-  }
-
-  Future<void> detect() async {
-    final ip = await native.invokeMethod<String>('local') ?? '';
-    if (!privateV4(ip)) {
-      throw const FormatException('Подключите телефон к домашней Wi-Fi сети');
-    }
-    local = ip;
-    bool t = false, p = false;
-    try {
-      final r = await fetchText('http://$ip:8090/echo', limit: 8192);
-      t = r.contains('MatriX') || r.contains('TorrServer');
-    } catch (_) {}
-    try {
-      p =
-          jsonDecode(
-            await fetchText('http://$ip:9696/ping', limit: 4096),
-          )['status'] ==
-          'OK';
-    } catch (_) {}
-    if (t) {
-      embedded = false;
-      torr.text = 'http://$ip:8090';
-    }
-    if (p) {
-      if (parser.text != 'http://$ip:9696') key.clear();
-      parser.text = 'http://$ip:9696';
-    }
-    report = t || p
-        ? 'Найдено: ${[if (t) "TorrServer", if (p) "Prowlarr"].join(", ")}. Проверьте поля и сохраните.'
-        : 'На телефоне нет открытого ответа сервисов на 8090 и 9696. Укажите адреса вручную или включите встроенный TorrServer.';
   }
 
   Future<void> deploy(Json tv) async {
@@ -680,13 +616,7 @@ class _DashboardState extends State<Dashboard> {
         Icons.dns_outlined,
         running ? 'Синхронизация включена' : 'Настройки сервера',
       ),
-      note(
-        config['embedded']
-            ? 'TorrServer на телефоне'
-            : config['torr'] == ''
-            ? 'Укажите адрес Mi 8 или включите встроенный TorrServer.'
-            : config['torr'],
-      ),
+      note('Свой TorrServer и модули HomeCinema'),
       TextButton(
         onPressed: () => setState(() => page = 1),
         child: const Text('Настроить сервер'),
@@ -699,96 +629,112 @@ class _DashboardState extends State<Dashboard> {
   ];
   List<Widget> server() => [
     box([
-      section(
-        Icons.hub_outlined,
-        'Синхронизация',
-        Switch(
-          value: running,
-          onChanged: (v) => run('Служба…', () async {
-            if (v) {
-              await start();
-            } else {
-              await native.invokeMethod('stop');
-              await Future<void>.delayed(const Duration(milliseconds: 500));
-              await refresh();
-            }
-          }),
-        ),
-      ),
+      section(Icons.hub_outlined, 'Сервер дома'),
       note(
         running
             ? 'Телефон · ${state['ip']}\nПрофиль № ${config['rev']}'
-            : state['status'] ?? 'Выключена',
+            : state['status'] ?? 'Выключен',
       ),
-      if (config['embedded'] && running)
-        note('TorrServer · ${state['torrStatus']}'),
+      if (state['freeMb'] != null)
+        note('Свободное место · ${state['freeMb']} МБ'),
+      if (running) ...[
+        note('TorrServer · ${state['torrStatus'] ?? "Запуск"}'),
+        note('Prowlarr · ${state['parserStatus'] ?? "Выключен"}'),
+        TextButton.icon(
+          onPressed: () => run('Останавливаем сервисы…', () async {
+            await native.invokeMethod('stop');
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+            await refresh();
+          }),
+          icon: const Icon(Icons.stop_circle_outlined),
+          label: const Text('Остановить сервер'),
+        ),
+      ],
     ], focus: true),
     box([
-      section(Icons.dns_outlined, 'Мои сервисы'),
-      note('Если HomeDroid уже работает на этом телефоне, начните с поиска.'),
-      TextButton.icon(
-        onPressed: () => run('Проверка 8090 и 9696…', detect),
-        icon: const Icon(Icons.manage_search),
-        label: const Text('Найти на этом телефоне'),
+      section(Icons.dns_outlined, 'Мастер установки'),
+      note(
+        'HomeCinema управляет своими сервисами. При переходе со старого сервера его можно временно остановить.',
       ),
       const Divider(),
+      const ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.check_circle_outline, color: mint),
+        title: Text('TorrServer'),
+        subtitle: Text('Входит в приложение · порт 18090'),
+      ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
-        value: embedded,
-        onChanged: (v) => setState(() => embedded = v),
-        title: const Text('Встроенный TorrServer'),
+        value: managedParser,
+        onChanged: (v) => setState(() => managedParser = v),
+        title: const Text('Prowlarr'),
+        subtitle: const Text(
+          'Alpine + PRoot · загрузка модуля при первом запуске',
+        ),
       ),
-      if (embedded)
+      if (managedParser)
         note(
-          'Порт 18090, с паролем. Только для доверенной сети Wi-Fi. Трафик видео идёт по HTTP. Выключение службы остановит и TorrServer.',
-        )
-      else
-        field(torr, 'TorrServer · IP:порт'),
-      const SizedBox(height: 18),
-      title('Парсер Prowlarr'),
-      note(
-        'Необязательно. Укажите адрес действующего сервера без /api. Ключ останется на этом телефоне.',
-      ),
-      field(parser, 'Prowlarr · IP:порт'),
-      field(key, 'API-ключ', secret: true),
-      if (report.isNotEmpty) note(report),
-      TextButton(
-        onPressed: () => run('Проверяем сервисы…', check),
-        child: const Text('Проверить внешние адреса'),
+          'Понадобится интернет и свободное место от 768 МБ. Установка может занять несколько минут. Поиск работает после настройки индексаторов.',
+        ),
+      const ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(Icons.schedule_outlined),
+        title: Text('Lampac'),
+        subtitle: Text('Следующий серверный модуль'),
       ),
       button(
-        'Сохранить и включить',
-        Icons.done,
-        () => run('Применяем профиль…', () async {
-          final u = checkedUrl(parser.text);
-          if (u != config['parser'] &&
-              config['apiKey'] != '' &&
-              key.text == config['apiKey'] &&
-              u != '') {
-            if (!await confirm(
-              'Сменить сервер?',
-              'Поисковые запросы с сохранённым ключом будут отправляться на $u.',
-              'Продолжить',
-            )) {
-              return;
-            }
-          }
+        running ? 'Применить / повторить запуск' : 'Настроить и запустить',
+        Icons.play_arrow_rounded,
+        () => run('Запускаем сервер…', () async {
           await publish({
-            'embedded': embedded,
-            'torr': embedded ? '' : checkedUrl(torr.text),
-            'parser': u,
-            'apiKey': u == '' ? '' : key.text.trim(),
+            'embedded': true,
+            'managedParser': managedParser,
           }, startServer: true);
         }),
       ),
+      if (state['parserReady'] == true)
+        TextButton.icon(
+          onPressed: () => run('Открываем настройки…', () async {
+            final pass = await native.invokeMethod<String>('parserLogin') ?? '';
+            if (pass.isNotEmpty && mounted) {
+              await showDialog<void>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('Вход в Prowlarr'),
+                  content: const Text(
+                    'Имя: homecinema. Нажмите кнопку ниже, чтобы скопировать локальный пароль и открыть настройки индексаторов.',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Отмена'),
+                    ),
+                    FilledButton(
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: pass));
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        await native.invokeMethod('openParser');
+                      },
+                      child: const Text('Скопировать пароль и открыть'),
+                    ),
+                  ],
+                ),
+              );
+            } else {
+              await native.invokeMethod('openParser');
+            }
+          }),
+          icon: const Icon(Icons.settings_outlined),
+          label: const Text('Настроить индексаторы Prowlarr'),
+        ),
     ]),
     TextButton.icon(
       onPressed: () => run('Восстанавливаем…', restore),
       icon: const Icon(Icons.undo),
-      label: const Text('Вернуть предыдущий профиль'),
+      label: const Text('Вернуть предыдущий набор расширений'),
     ),
     note(
-      'Уже открытая Lampa применит новую редакцию при следующем открытии. Личные настройки ТВ сохраняются.',
+      'Изменения профиля применяются при следующем открытии Lampa. Пользовательские настройки ТВ сохраняются.',
     ),
   ];
   List<Widget> storePage() => [
@@ -850,20 +796,6 @@ class _DashboardState extends State<Dashboard> {
         ),
         note(addon['desc']!),
       ]),
-    if (privateV4(local)) ...[
-      label('Шаблоны для этого телефона'),
-      box([
-        note(
-          'Только если ваши модули уже запущены. Перед сохранением проверьте ссылку и источник.',
-        ),
-        for (final path in ['8088/tv.js', '8088/mi8-live.js', '9118/online.js'])
-          TextButton(
-            onPressed: () =>
-                run('Импорт…', () => addUrl('http://$local:$path')),
-            child: Text(path),
-          ),
-      ]),
-    ],
   ];
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -942,7 +874,7 @@ class _DashboardState extends State<Dashboard> {
                             const SizedBox(height: 16),
                             const Center(
                               child: Text(
-                                'HomeCinema   /   0.1.0   ·   alpha',
+                                'HomeCinema   /   0.1.1   ·   alpha',
                                 style: TextStyle(color: dim, fontSize: 12),
                               ),
                             ),
