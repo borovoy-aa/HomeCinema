@@ -1119,7 +1119,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
             nodeNote("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
           if (stateFresh && state['lan.mbps.${tv['id']}'] is num)
-            nodeNote('Последний тест сети: ${(state['lan.mbps.${tv['id']}'] as num).toStringAsFixed(1)} Мбит/с · отклик ${state['lan.setupMs.${tv['id']}']} мс'),
+            nodeNote('Последний тест сети: ${(state['lan.mbps.${tv['id']}'] as num).toStringAsFixed(1)} Мбит/с · отклик ${state['lan.setupMs.${tv['id']}']} мс')
           else
             nodeNote('Тест скорости: в меню NODE01 на ТВ'),
           if (adbChecks[tv['id']] != null &&
