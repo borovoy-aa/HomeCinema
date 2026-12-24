@@ -12,6 +12,7 @@ import 'ui/components.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
+import 'ui/oled_monitor.dart';
 
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
@@ -88,7 +89,7 @@ class Dashboard extends StatefulWidget {
 }
 
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
-  int page = 0;
+  int page = 0, serverArea = 0;
   bool loading = true, mask = true, stateFresh = false, metricsFresh = false;
   String operation = '';
   bool adbInstalling = false, cancelBatch = false;
@@ -99,10 +100,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final Stopwatch sampleClock = Stopwatch()..start();
   final ValueNotifier<int> monitorRevision = ValueNotifier(0);
   bool reduceMotion = false, lockMetrics = false, oledAwake = false;
+  bool oledMonitorOpen = false, oledDimmed = false;
+  int oledRequest = 0;
   bool get motion => !reduceMotion && !MediaQuery.disableAnimationsOf(context);
 
   final List<Json> tvs = [];
   final Map<String, String> adbChecks = {};
+  // A manual, authenticated ADB observation. Do not infer installation state
+  // from the linked profile, a previous deployment, or the availability of a port.
+  final Map<String, Map> tvClientChecks = {};
   int get recentTvs => tvs.where((tv) {
     final age = state['seen.${tv['id']}'];
     return stateFresh && running &&
@@ -160,7 +166,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   void selectPage(int index) {
-    setState(() => page = index);
+    setState(() {page = index; if (index == 1) serverArea = 0;});
     native.invokeMethod('tracePage', {'page': index}).catchError((_) => null);
     if (index == 1) refresh();
   }
@@ -181,12 +187,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
     foreground = lifecycle == AppLifecycleState.resumed;
-    if (!foreground && oledAwake) {
+    if (!foreground && oledMonitorOpen) {
       oledAwake = false;
+      oledDimmed = false;
       monitorRevision.value++;
+      unawaited(setOledAwake(false));
     }
     scheduleRefresh();
     if (foreground) {
+      // A resumed monitor may dim again, but never silently resume holding.
+      if (oledMonitorOpen) unawaited(setOledAwake(false));
       refresh();
       refreshSources();
     }
@@ -201,19 +211,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> starterSource() async {
+    final added = await native.invokeMethod<bool>('starterSource');
+    await refresh();
+    message(added == true ? 'Открытый источник проверен и добавлен. Проверьте поиск разрешённого материала.'
+        : 'Существующие источники сохранены. Управляйте ими в каталоге.');
+  }
+
   Future<void> chooseSource() async {
     String? raw;
     try {
       raw = await native.invokeMethod<String>('sourceCatalog');
     } on PlatformException catch (e) {
       if (!mounted) return;
-      if (await confirm(
-        'Каталог недоступен',
-        e.message ?? 'Откройте полный интерфейс.',
-        'Открыть',
-      )) {
-        await openSources();
-      }
+      message(e.message ?? 'Не удалось загрузить каталог источников. Повторите проверку.');
       return;
     }
     final rows = (jsonDecode(raw ?? '[]') as List).cast<Map>();
@@ -258,7 +269,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         : [healthRow('Состояние NODE01', 'warn', 'Не удалось прочитать свежие данные. Повторите проверку.')];
     final report = await native.invokeMethod<String>('diagnostics') ?? '';
     if (!mounted) return;
-    await showDialog<void>(
+    final action = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Проверка NODE01'),
@@ -281,6 +292,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ),
         ),
         actions: [
+          if (stateFresh && running && config['managedParser'] == true &&
+              state['parserReady'] == true && (state['indexersEnabled'] as int? ?? -1) <= 0)
+            TextButton(onPressed: () => Navigator.pop(ctx, 'sources'),
+              child: const Text('Выбрать источники')),
+          if (stateFresh && running && state['onlineReady'] != true && state['onlineProbeBusy'] != true)
+            TextButton(onPressed: () => Navigator.pop(ctx, 'online'),
+              child: const Text('Включить онлайн')),
           TextButton(
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: report));
@@ -296,6 +314,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ],
       ),
     );
+    if (!mounted) return;
+    if (action == 'sources') await chooseSource();
+    if (action == 'online') await startOnline();
   }
 
   Future<void> openSources() async {
@@ -695,7 +716,64 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     fields();
   }
 
-  Future<void> deploy(Json tv) async {
+  Map checkedClient(dynamic result) {
+    if (result is! Map ||
+        !['absent', 'outdated', 'current', 'newer'].contains(result['status']) ||
+        result['current'] is! int || result['target'] is! int ||
+        (result['current'] as int) < 0 || (result['target'] as int) <= 0) {
+      throw const FormatException('Не удалось определить версию клиента ТВ.');
+    }
+    final current = result['current'] as int;
+    final target = result['target'] as int;
+    final expected = current == 0 ? 'absent' : current < target ? 'outdated' :
+      current == target ? 'current' : 'newer';
+    if (result['status'] != expected) {
+      throw const FormatException('Некорректное состояние клиента ТВ.');
+    }
+    return result;
+  }
+
+  String tvClientSummary(Json tv) {
+    final check = tvClientChecks[tv['id']];
+    if (check == null) return tv['installed'] == true
+        ? 'Клиент: ранее установлен через NODE01 · текущая версия не проверена'
+        : 'Клиент: наличие и версия не проверены';
+    final version = check['current'];
+    final target = check['target'];
+    switch (check['status']) {
+      case 'absent': return 'Клиент NODE01 не установлен · доступна сборка $target';
+      case 'outdated': return 'Клиент: сборка $version · доступна $target';
+      case 'current': return 'Клиент уже актуален · сборка $version';
+      case 'newer': return 'Клиент: сборка $version новее доступной $target';
+      default: return 'Клиент: состояние неизвестно';
+    }
+  }
+
+  Future<void> checkTvClient(Json tv) async {
+    operation = 'Проверка клиента · ${tv['name']}';
+    adbInstalling = true;
+    scheduleRefresh();
+    render();
+    try {
+      tvClientChecks[tv['id']] = checkedClient(await native.invokeMethod('checkTvClient', tv));
+      adbChecks[tv['id']] = 'Версия клиента проверена через ADB';
+      message('${tv['name']}: ${tvClientSummary(tv)}');
+    } on PlatformException catch (e) {
+      tvClientChecks.remove(tv['id']);
+      adbChecks[tv['id']] = e.message ?? 'Не удалось проверить клиент ТВ';
+      rethrow;
+    } catch (_) {
+      tvClientChecks.remove(tv['id']);
+      adbChecks[tv['id']] = 'Не удалось проверить клиент ТВ';
+      rethrow;
+    } finally {
+      adbInstalling = false;
+      scheduleRefresh();
+      render();
+    }
+  }
+
+  Future<void> deploy(Json tv, String mode) async {
     await refresh();
     if (!stateFresh) {
       throw const FormatException('Нет свежих данных о сервере. Откройте вкладку «Сервер» и обновите состояние.');
@@ -705,19 +783,38 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!stateFresh || !running) {
       throw const FormatException('Сервер пока недоступен. Проверьте домашнюю сеть и повторите установку.');
     }
-    operation = 'Установка на ${tv['name']}';
+    operation = '${mode == 'update' ? 'Обновление' : mode == 'link' ? 'Привязка' : 'Установка'} · ${tv['name']}';
     adbInstalling = true;
     scheduleRefresh();
     render();
     try {
-      await native.invokeMethod('deploy', {...tv, 'pairPort': 0, 'code': ''});
-      adbChecks[tv['id']] = 'ADB: установка и запуск выполнены';
+      final result = checkedClient(await native.invokeMethod('deploy', {
+        ...tv, 'pairPort': 0, 'code': '', 'mode': mode,
+      }));
+      tvClientChecks[tv['id']] = result;
+      if (result['result'] == 'changed') {
+        adbChecks[tv['id']] = 'Состояние изменилось. APK не отправлен.';
+        message('${tv['name']}: состояние изменилось. Выберите действие заново.');
+        return;
+      }
+      final success = mode == 'install' ? 'installed' : mode == 'update' ? 'updated' : 'linked';
+      if (result['result'] != success || result['status'] != 'current') {
+        throw const FormatException('Не удалось подтвердить операцию на ТВ.');
+      }
+      final detail = mode == 'install' ? 'Клиент установлен'
+          : mode == 'update' ? 'Клиент обновлён' : 'Привязка клиента восстановлена';
+      adbChecks[tv['id']] = '$detail · сборка ${result['current']}. Запуск выполнен.';
       tv['installed'] = true;
       await save('tvs', tvs);
       await refresh();
-      message('Lampa установлена. Ожидаем подтверждение профиля.');
+      message('${tv['name']}: $detail. Ожидаем подтверждение профиля.');
     } on PlatformException catch (e) {
-      adbChecks[tv['id']] = e.message ?? 'Ошибка установки';
+      tvClientChecks.remove(tv['id']);
+      adbChecks[tv['id']] = e.message ?? 'Ошибка операции с клиентом';
+      rethrow;
+    } catch (_) {
+      tvClientChecks.remove(tv['id']);
+      adbChecks[tv['id']] = 'Не удалось подтвердить результат. Проверьте клиент ещё раз.';
       rethrow;
     } finally {
       adbInstalling = false;
@@ -1075,6 +1172,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       tvs.add(tv);
     } else {
       adbChecks.remove(id);
+      tvClientChecks.remove(id);
       edit.addAll(tv);
     }
     await save('tvs', tvs);
@@ -1274,42 +1372,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           () => run('Ищем ТВ в домашней сети…', discover),
         )
       else
-        button(
-          tvs.length == 1
-              ? (tvs.first['installed'] == true
-                    ? 'Обновить Lampa'
-                    : 'Установить и настроить')
-              : 'Установить на все ТВ',
-          Icons.install_desktop,
-          () => run('Подготовка…', () async {
-            if (tvs.length > 1 &&
-                !await confirm(
-                  'Установить на ${tvs.length} ТВ?',
-                  'Установка или обновление заново откроет Lampa на каждом ТВ.',
-                  'Начать',
-                )) {
-              return;
-            }
-            int failed = 0;
-            for (final tv in tvs) {
-              if (cancelBatch) break;
-              try {
-                await deploy(tv);
-              } on PlatformException catch (e) {
-                failed++;
-                message('${tv['name']}: ${e.message}');
-              }
-            }
-            if (!cancelBatch && failed > 0 && tvs.length > 1) {
-              message('Не ответили: $failed. Повторите установку отдельно.');
-            }
-          }),
-        ),
+        nodeNote('Проверяйте и обновляйте клиент на карточке нужного ТВ. '
+            'NODE01 не переустанавливает актуальную сборку.'),
       if (tvs.isEmpty)
         TextButton(
           onPressed: operation.isEmpty ? addTv : null,
           child: const Text('Добавить по IP'),
         ),
+      if (stateFresh && running) ...[
+        const Divider(),
+        Text(mediaSetupSummary(state, config), style: const TextStyle(color: dim)),
+        TextButton.icon(
+          onPressed: operation.isEmpty ? () => selectPage(1) : null,
+          icon: const Icon(Icons.play_circle_outline),
+          label: const Text('Настроить просмотр'),
+        ),
+      ],
       const Divider(),
       InkWell(
         onTap: () => selectPage(1),
@@ -1360,6 +1438,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     }
                     await native.invokeMethod('forget', {'id': tv['id']});
                     adbChecks.remove(tv['id']);
+                    tvClientChecks.remove(tv['id']);
                     tvs.remove(tv);
                     await save('tvs', tvs);
                     render();
@@ -1372,9 +1451,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ],
             ),
           ),
-          nodeNote(tv['installed'] == true
-              ? 'Клиент: ранее установлен через NODE01'
-              : 'Клиент: установка ещё не подтверждена'),
+          nodeNote(tvClientSummary(tv)),
           nodeNote(stateFresh
               ? tvConnection(state, tv['id'])
               : 'Связь: нет свежих данных'),
@@ -1388,15 +1465,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
             nodeNote("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
           if (stateFresh && state['lan.mbps.${tv['id']}'] is num)
-            nodeNote('Последний тест сети: ${(state['lan.mbps.${tv['id']}'] as num).toStringAsFixed(1)} Мбит/с · отклик ${state['lan.setupMs.${tv['id']}']} мс')
+            nodeNote('Последний LAN-тест телефон → ТВ: ${(state['lan.mbps.${tv['id']}'] as num).toStringAsFixed(1)} Мбит/с · подключение ${state['lan.setupMs.${tv['id']}']} мс')
           else
-            nodeNote('Тест скорости: в меню NODE01 на ТВ'),
-          if (adbChecks[tv['id']] != null &&
-              adbChecks[tv['id']] != 'ADB: установка и запуск выполнены')
+            nodeNote('Локальный LAN-тест: «NODE01 · Скорость сети (локальная)» на ТВ'),
+          if (adbChecks[tv['id']] != null)
             nodeNote('Последняя операция: ${adbChecks[tv['id']]}'),
-          nodeNote(tvOverrides(config, tv['id']).isEmpty
-              ? 'Расширения: общий профиль'
-              : 'Расширения: индивидуальных настроек ${tvOverrides(config, tv['id']).length}'),
+          nodeNote(managedExtensionSummary(config, tv['id'],
+              stateFresh ? state['ack.${tv['id']}'] as String? : null)),
           TextButton.icon(
             onPressed: operation.isEmpty
                 ? () => run('Применяем профиль…', () => editTvExtensions(tv))
@@ -1425,12 +1500,40 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             icon: const Icon(Icons.network_check),
             label: const Text('Проверить связь ADB'),
           ),
-          if (tvs.length > 1)
-            button(
-              tv['installed'] == true ? 'Обновить клиент' : 'Установить Lampa',
-              Icons.install_desktop,
-              () => run('Подготовка…', () => deploy(tv)),
+          if (tvClientChecks[tv['id']] == null)
+            button('Проверить состояние клиента', Icons.search,
+                () => run('Проверяем порт…', () => checkTvClient(tv)))
+          else ...[
+            TextButton.icon(
+              onPressed: operation.isEmpty
+                  ? () => run('Проверяем порт…', () => checkTvClient(tv)) : null,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Проверить версию ещё раз'),
             ),
+            if (tvClientChecks[tv['id']]?['status'] == 'absent')
+              button('Установить Lampa', Icons.install_desktop,
+                  () => run('Подготовка…', () => deploy(tv, 'install'))),
+            if (tvClientChecks[tv['id']]?['status'] == 'outdated')
+              button('Обновить Lampa', Icons.install_desktop, () async {
+                if (await confirm('Обновить клиент на ${tv['name']}?',
+                    'Встроенный ТВ-клиент будет обновлён и открыт заново. Данные сохранятся.', 'Обновить')) {
+                  await run('Подготовка…', () => deploy(tv, 'update'));
+                }
+              }),
+            if (tvClientChecks[tv['id']]?['status'] == 'current' &&
+                (!stateFresh || state['linked.${tv['id']}'] != true ||
+                  (state['seen.${tv['id']}'] as int? ?? 999) > 150))
+              TextButton.icon(
+                onPressed: operation.isEmpty ? () async {
+                  if (await confirm('Повторно привязать ${tv['name']}?',
+                      'Для проверки подписи и восстановления подключения текущий APK будет установлен поверх себя без удаления данных. Lampa откроется заново.', 'Привязать')) {
+                    await run('Подготовка…', () => deploy(tv, 'link'));
+                  }
+                } : null,
+                icon: const Icon(Icons.link),
+                label: const Text('Восстановить привязку'),
+              ),
+          ],
         ]),
       TextButton.icon(
         onPressed: () => run('Ищем ТВ…', discover),
@@ -1561,79 +1664,51 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ];
   }
 
-  Future<void> setOledAwake(bool enabled) async {
+  Future<void> setOledAwake(bool hold) async {
+    final request = ++oledRequest;
+    final active = oledMonitorOpen && foreground && mounted;
     try {
-      final applied = await native.invokeMethod<bool>('oledScreen', {'enabled': enabled});
-      if (!mounted) return;
-      oledAwake = enabled && applied == true && foreground;
-      monitorRevision.value++;
+      final applied = await native.invokeMethod<bool>('oledScreen', {
+        'enabled': active, 'keepAwake': active && hold,
+      });
+      if (!mounted || request != oledRequest) return;
+      oledDimmed = active && applied == true && oledMonitorOpen && foreground;
+      oledAwake = oledDimmed && hold;
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != oledRequest) return;
+      oledDimmed = false;
       oledAwake = false;
-      monitorRevision.value++;
     }
+    monitorRevision.value++;
   }
 
   Future<void> openOledMonitor() async {
-    if (operation.isNotEmpty) return;
-    await Navigator.of(context).push<void>(MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) => ValueListenableBuilder<int>(
-        valueListenable: monitorRevision,
-        builder: (ctx, _, child) {
-          final values = metricsFresh ? metrics : const {};
-          final shift = loadHistory.points.isEmpty ? 0 : loadHistory.points.last.ms ~/ 15000 % 4;
-          Widget row(String label, String value) => Padding(
-            padding: const EdgeInsets.symmetric(vertical: 7),
-            child: Row(children: [
-              Expanded(child: Text(label, style: const TextStyle(color: dim))),
-              Expanded(child: Text(value, textAlign: TextAlign.end,
-                style: const TextStyle(color: ink, fontWeight: FontWeight.w700, fontSize: 17))),
-            ]),
-          );
-          return Scaffold(
-            backgroundColor: Colors.black,
-            body: SafeArea(child: Center(child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 620),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Row(children: [
-                    const Icon(Icons.monitor_outlined, color: cyan),
-                    const SizedBox(width: 10),
-                    const Expanded(child: Text('NODE01 · OLED', style: TextStyle(fontSize: 23, fontWeight: FontWeight.w700))),
-                    IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close), tooltip: 'Закрыть монитор'),
-                  ]),
-                  Text(stateFresh ? headline : 'Нет свежих данных', style: const TextStyle(color: dim)),
-                  const SizedBox(height: 10),
-                  SwitchListTile(contentPadding: EdgeInsets.zero, value: oledAwake,
-                    title: const Text('Удерживать экран включённым'),
-                    subtitle: const Text('Низкая яркость. Блокировка телефона или уход из приложения отключат режим.'),
-                    onChanged: setOledAwake),
-                  if (!metricsFresh) const Text('Ожидаем свежий замер', style: TextStyle(color: Colors.amber)),
-                  const Divider(),
-                  // Subtle sample-driven displacement reduces static-panel exposure.
-                  // No extra timer; do not claim full burn-in protection.
-                  Transform.translate(offset: Offset((shift-1.5)*3, (shift%2)*3), child: Column(children: [
-                    row('CPU NODE01', '${metricNumber(values, 'appCpu', digits: 1)} %'),
-                    row('RAM NODE01 (RSS)', '${metricNumber(values, 'appRssMb')} МБ'),
-                    row('RAM свободно', '${metricNumber(values, 'ramFreeMb')} МБ'),
-                    row('Температура батареи', '${metricNumber(values, 'batteryTemp', digits: 1)} °C'),
-                    row('Батарея', '${metricNumber(values, 'batteryPercent')} %'),
-                    row('Приём / передача', '${metricNumber(values, 'rxMbps', digits: 1)} / ${metricNumber(values, 'txMbps', digits: 1)} Мбит/с'),
-                    const Divider(),
-                    ...loadCharts(oled: true),
-                  ])),
-                  const SizedBox(height: 14),
-                  const Text('Это экран приложения, а не системный AOD. Удержание экрана расходует заряд и не исключает выгорание матрицы.', style: TextStyle(color: dim, fontSize: 12)),
-                ],
-              ),
-            ))),
-          );
-        },
-      ),
-    ));
-    await setOledAwake(false);
+    if (operation.isNotEmpty || oledMonitorOpen) return;
+    oledMonitorOpen = true;
+    try {
+      await setOledAwake(false);
+      if (!mounted || !foreground) return;
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => ValueListenableBuilder<int>(
+          valueListenable: monitorRevision,
+          builder: (ctx, _, child) => NodeOledMonitor(
+            metrics: metrics,
+            fresh: metricsFresh,
+            status: stateFresh ? headline : 'Нет свежих данных',
+            dimmed: oledDimmed,
+            keepAwake: oledAwake,
+            onKeepAwake: setOledAwake,
+            onClose: () => Navigator.pop(ctx),
+            shift: loadHistory.points.isEmpty ? 0 :
+                loadHistory.points.last.ms ~/ 15000 % 4,
+          ),
+        ),
+      ));
+    } finally {
+      oledMonitorOpen = false;
+      await setOledAwake(false);
+    }
   }
 
   Widget healthGuardPanel() {
@@ -1790,40 +1865,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           'Android сообщает о повышенной тепловой нагрузке',
           style: TextStyle(color: Colors.amber),
         ),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Нативный сборщик Rust'),
-        subtitle: Text(
-          metrics['metricsBackend'] == 'rust'
-              ? 'Активен · без отдельного процесса'
-              : metrics['metricsBackend'] == 'java'
-              ? 'Java · резервный сборщик'
-              : 'Ожидаем первый замер',
-        ),
-        value: state['nativeMetrics'] != false,
-        onChanged: operation.isEmpty
-            ? (v) => run('Сохраняем…', () async {
-                await native.invokeMethod('metricsMode', {'enabled': v});
-                await refresh();
-              })
-            : null,
-      ),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: const Text('Разбор метаданных Rust'),
-        subtitle: const Text('Большие файлы метаданных · Java как резерв'),
-        value: state['nativeTorrent'] != false,
-        onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
-          await native.invokeMethod('torrentMode', {'enabled': v});
-          await refresh();
-        }) : null,
-      ),
       TextButton.icon(
         onPressed: operation.isEmpty ? refresh : null,
         icon: const Icon(Icons.refresh),
         label: const Text('Обновить показатели'),
       ),
-      button('OLED-монитор', Icons.monitor_outlined, openOledMonitor),
     ]);
   }
 
@@ -1916,7 +1962,34 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]);
   }
 
-  List<Widget> server() => [
+  static const serverSections = ['Обзор', 'Источники', 'Нагрузка', 'Диагностика', 'Настройки'];
+
+  void goServerArea(int index) {
+    if (serverArea == index) return;
+    setState(() => serverArea = index);
+  }
+
+  Widget serverNavigation() => Padding(
+    padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
+    child: Wrap(
+      spacing: 6, runSpacing: 2,
+      children: [for (var i = 0; i < serverSections.length; i++)
+        ChoiceChip(label: Text(serverSections[i], style: const TextStyle(fontSize: 12)),
+          selected: serverArea == i, onSelected: (_) => goServerArea(i))],
+    ),
+  );
+
+  List<Widget> server() {
+    switch (serverArea) {
+      case 1: return serverSources();
+      case 2: return serverResources();
+      case 3: return serverDiagnostics();
+      case 4: return serverSettings();
+      default: return serverOverview();
+    }
+  }
+
+  List<Widget> serverOverview() => [
     nodeCard([
       nodeSection(Icons.hub_outlined, headline),
       nodeNote(!stateFresh
@@ -1958,35 +2031,55 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           Icons.fact_check_outlined,
           () => run('Проверяем систему…', runDoctor),
         ),
-      TextButton.icon(
-        onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
-          await native.invokeMethod('exportLogs');
-        }) : null,
-        icon: const Icon(Icons.download_outlined),
-        label: const Text('Выгрузить журнал телефона и ТВ'),
-      ),
-      nodeNote('Проверка служб не запускает видео. Тест декодера и скорости доступны в меню NODE01 на ТВ.'),
-      if (stateFresh) ...[
+      if (running && stateFresh) ...[
         const Divider(),
-        nodeSection(Icons.science_outlined, 'Сессия испытаний'),
-        nodeNote((state['testStartedAt'] as num? ?? 0) > 0
-            ? 'Начало отмечено в журнале. После проверки нажмите «Завершить тест» и выгрузите журнал.'
-            : 'Отметьте начало и завершение проверки, чтобы отделить события теста в журнале. Дополнительных фоновых задач нет.'),
-        button((state['testStartedAt'] as num? ?? 0) > 0
-            ? 'Завершить тест' : 'Начать тест',
-          Icons.flag_outlined, () => run('Отмечаем тест…', () async {
-            await native.invokeMethod('testMark', {
-              'start': (state['testStartedAt'] as num? ?? 0) == 0,
-            });
-            await refresh();
+        nodeNote(mediaSetupSummary(state, config)),
+        if (state['onlineProbeBusy'] != true && state['onlineReady'] != true)
+          button(state['wantedOnline'] == true ? 'Повторить запуск онлайн' : 'Включить онлайн (Lampac)',
+            Icons.movie_filter_outlined, () => run('Запускаем онлайн…', startOnline)),
+        if (config['managedParser'] != true && !parserChanged)
+          button('Включить поиск', Icons.search, () => run('Запускаем сервер…', () async {
+            setState(() => managedParser = true);
+            await applyServerSettings();
           })),
+        if (state['parserReady'] == true && config['managedParser'] == true &&
+            (state['indexersEnabled'] as int? ?? -1) <= 0) ...[
+          if ((state['starterStatus'] as String? ?? '').isNotEmpty) nodeNote(state['starterStatus']),
+          button('Выбрать источники поиска', Icons.list_alt, () => run('Загружаем каталог…', chooseSource)),
+          if ((state['indexersEnabled'] as int? ?? -1) == 0)
+            TextButton.icon(
+              onPressed: operation.isEmpty ? () => run('Проверяем открытый источник…', starterSource) : null,
+              icon: const Icon(Icons.refresh), label: const Text('Подключить открытый стартовый источник')),
+        ],
       ],
     ], focus: true),
+
+    if (stateFresh) nodeCard([
+      nodeSection(Icons.movie_filter_outlined, 'Кинотеатр'),
+      for (final row in serviceRows(state, config)) serviceStatus(row),
+      button('Управление источниками', Icons.tune, () => goServerArea(1)),
+    ]),
+    nodeCard([
+      nodeSection(Icons.dashboard_outlined, 'Управление'),
+      for (final item in const [
+        (2, Icons.speed_outlined, 'Нагрузка и OLED', 'Ресурсы телефона и Health Guard'),
+        (3, Icons.fact_check_outlined, 'Проверки и журнал', 'NODE Pulse, сеть и сессия теста'),
+        (4, Icons.settings_outlined, 'Настройки станции', 'Веб-панель, обновление, резервные копии'),
+      ]) ListTile(
+        contentPadding: EdgeInsets.zero, leading: Icon(item.$2, color: accent),
+        title: Text(item.$3), subtitle: Text(item.$4),
+        trailing: const Icon(Icons.chevron_right), onTap: () => goServerArea(item.$1),
+      ),
+    ]),
+  ];
+
+  List<Widget> serverSources() => [
+    if (!stateFresh) nodeNote('Нет свежего состояния сервера.'),
     if (stateFresh) ...[
-      panelCard(),
       nodeCard([
-        nodeSection(Icons.dns_outlined, 'Сервисы'),
-        for (final row in serviceRows(state, config)) serviceStatus(row),
+        nodeSection(Icons.movie_filter_outlined, 'Подготовка кинотеатра'),
+        nodeNote('Сервер доступен — это только связь. Для просмотра выберите онлайн или настройте поиск. Воспроизведение проверяется отдельно.'),
+        serviceStatus(serviceRows(state, config)[2]),
         if (state['onlineProbeBusy'] == true || state['onlineReady'] == true)
           TextButton.icon(
             onPressed: operation.isEmpty ? () => run('Останавливаем онлайн…', () async {
@@ -1994,13 +2087,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             }) : null,
             icon: const Icon(Icons.stop_circle_outlined),
             label: Text(state['onlineReady'] == true ? 'Остановить онлайн' : 'Отменить запуск онлайн'),
-          )
-        else if (running)
-          button(
-            state['wantedOnline'] == true ? 'Повторить запуск онлайн' : 'Запустить онлайн',
-            Icons.movie_filter_outlined,
-            () => run('Запускаем онлайн…', startOnline),
           ),
+        if (running && state['onlineProbeBusy'] != true && state['onlineReady'] != true)
+          button(state['wantedOnline'] == true ? 'Повторить запуск онлайн' : 'Включить онлайн (Lampac)',
+              Icons.movie_filter_outlined, () => run('Запускаем онлайн…', startOnline)),
         if (serverActive && state['wantedOnline'] == true &&
             state['onlineProbeBusy'] != true && state['onlineReady'] != true)
           TextButton.icon(
@@ -2010,9 +2100,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             icon: const Icon(Icons.stop_circle_outlined),
             label: const Text('Отключить онлайн'),
           ),
-      ]),
+        const Divider(),
+        serviceStatus(serviceRows(state, config)[1]),
+        const Divider(),
+        serviceStatus(serviceRows(state, config)[0]),
+        if (state['onlineReady'] == true || (state['parserReady'] == true &&
+            (state['indexersEnabled'] as int? ?? 0) > 0))
+          nodeNote('После изменений вернитесь в Lampa на ТВ для применения. Состояние API не равно успешному просмотру.'),
+        TextButton.icon(
+          onPressed: operation.isEmpty ? () => selectPage(2) : null,
+          icon: const Icon(Icons.extension_outlined),
+          label: const Text('Настроить расширения')),
+      ], focus: true),
       nodeCard([
-        nodeSection(Icons.search, 'Настройка поиска'),
+        nodeSection(Icons.search, 'Дополнительно · поиск'),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: managedParser,
@@ -2023,7 +2124,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               : managedParser ? 'Включён в профиле' : 'Выключен в профиле'),
         ),
         if (managedParser)
-          nodeNote('При первой установке нужны интернет и 768 МБ свободного места. Затем добавьте хотя бы один источник.'),
+          nodeNote('При первой установке нужны интернет и 768 МБ свободного места. NODE01 один раз проверит открытый стартовый источник; существующие настройки не меняются.'),
         if (parserChanged || (serverActive && config['managedParser'] == true && state['parserReady'] != true && state['parserBusy'] != true))
           button(
             parserChanged
@@ -2035,7 +2136,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if (state['parserReady'] == true && config['managedParser'] == true) ...[
           nodeNote(state['indexerStatus'] ?? 'Источники ещё не проверены'),
           button(
-            'Настроить источники',
+            'Добавить источники',
             Icons.settings_outlined,
             () => run('Загружаем каталог…', chooseSource),
           ),
@@ -2100,8 +2201,48 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ],
       ]),
     ],
+  ];
+
+  List<Widget> serverResources() => [
+    nodeCard([
+      nodeSection(Icons.monitor_outlined, 'Монитор'),
+      nodeNote('Компактная чёрная заставка с основными показателями.'),
+      button('OLED-монитор', Icons.monitor_outlined, openOledMonitor),
+    ]),
     healthGuardPanel(),
     resourcePanel(),
+  ];
+
+  List<Widget> serverDiagnostics() => [
+    nodeCard([
+      nodeSection(Icons.fact_check_outlined, 'Проверки и отчёты'),
+      if (stateFresh)
+        button('Проверить всё', Icons.fact_check_outlined, () => run('Проверяем систему…', runDoctor)),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
+          await native.invokeMethod('exportLogs');
+        }) : null,
+        icon: const Icon(Icons.download_outlined),
+        label: const Text('Выгрузить журнал телефона и ТВ'),
+      ),
+      nodeNote('Проверка служб не запускает видео. Тест декодера и скорости доступны в меню NODE01 на ТВ.'),
+    ]),
+    if (stateFresh) ...[
+      nodeCard([
+        nodeSection(Icons.science_outlined, 'Сессия испытаний'),
+        nodeNote((state['testStartedAt'] as num? ?? 0) > 0
+            ? 'Начало отмечено в журнале. После проверки нажмите «Завершить тест» и выгрузите журнал.'
+            : 'Отметьте начало и завершение проверки, чтобы отделить события теста в журнале. Дополнительных фоновых задач нет.'),
+        button((state['testStartedAt'] as num? ?? 0) > 0
+            ? 'Завершить тест' : 'Начать тест',
+          Icons.flag_outlined, () => run('Отмечаем тест…', () async {
+            await native.invokeMethod('testMark', {
+              'start': (state['testStartedAt'] as num? ?? 0) == 0,
+            });
+            await refresh();
+          })),
+      ]),
+    ],
     nodeCard([
       nodeSection(Icons.monitor_heart_outlined, 'NODE Pulse'),
       nodeNote('Причины сбоев: запросы поиска и онлайн, LAN, фактическое качество, буфер и ресурсы. Разовый анализ существующего журнала.'),
@@ -2116,11 +2257,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (state['wifiFrequency'] is int) ...[
         nodeNote("Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм"),
         if (state['wifiLink'] is int && state['wifiLink'] > 0)
-          nodeNote("Скорость соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)"),
+          nodeNote("Скорость Wi-Fi соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)"),
       ] else nodeNote('Параметры Wi-Fi недоступны.'),
       if (state['freeMb'] != null) nodeNote('Свободное место · ${state['freeMb']} МБ'),
       nodeNote('TorrServer встроен · порт 18090. Если старый сервер мешает работе NODE01, остановите его вручную.'),
     ]),
+  ];
+
+  List<Widget> serverSettings() => [
+    if (stateFresh) panelCard(),
     nodeCard([
       nodeSection(Icons.palette_outlined, 'Оформление и экран'),
       SwitchListTile(
@@ -2186,7 +2331,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.copy_outlined),
         label: const Text('Скопировать диагностику'),
       ),
-      nodeNote('Журнал выгружается вверху вкладки. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
+      nodeNote('Журнал выгружается в разделе «Диагностика». Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
     ]),
     nodeCard([
       nodeSection(Icons.lock_outline, 'Резервная копия'),
@@ -2219,10 +2364,42 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         label: const Text('История настроек / откат расширений'),
       ),
     ]),
+    nodeCard([
+      nodeSection(Icons.memory, 'Расширенные настройки производительности'),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Нативный сборщик Rust'),
+        subtitle: Text(
+          metrics['metricsBackend'] == 'rust'
+              ? 'Активен · без отдельного процесса'
+              : metrics['metricsBackend'] == 'java'
+              ? 'Java · резервный сборщик'
+              : 'Ожидаем первый замер',
+        ),
+        value: state['nativeMetrics'] != false,
+        onChanged: operation.isEmpty
+            ? (v) => run('Сохраняем…', () async {
+                await native.invokeMethod('metricsMode', {'enabled': v});
+                await refresh();
+              })
+            : null,
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Разбор метаданных Rust'),
+        subtitle: const Text('Большие файлы метаданных · Java как резерв'),
+        value: state['nativeTorrent'] != false,
+        onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
+          await native.invokeMethod('torrentMode', {'enabled': v});
+          await refresh();
+        }) : null,
+      ),
+    ]),
     nodeNote(
       'Изменения профиля применяются при следующем открытии Lampa. Пользовательские настройки ТВ сохраняются.',
     ),
   ];
+
   Future<void> togglePlugin(Map plugin, bool enabled) async {
     final url = plugin['url'] as String;
     bool onlineVariant(String u) =>
@@ -2363,6 +2540,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         nodeNote(
           'Общий набор для всех ТВ. Исключения настраиваются в карточке телевизора. Локальные копии позволяют вернуть предыдущий код без интернета.',
         ),
+        if (plugins.isEmpty)
+          nodeNote('Управляемый профиль пуст. Расширения выбираются здесь; дополнительные встроенные модули поиска и онлайн включаются на вкладке «Сервер».'),
+        if (plugins.isEmpty)
+          button('Добавить базовое оформление', Icons.auto_awesome_outlined,
+            () => run('Применяем профиль…', () async {
+              if (!await confirm('Добавить оформление?', 'Крупные подписи и приглушённый фон. Это два локальных расширения; поиск и онлайн настраиваются отдельно.', 'Добавить')) return;
+              if (plugins.isEmpty) await publish({'plugins': catalog.take(2).map(builtin).toList()});
+            })),
+        if (plugins.isEmpty)
+          TextButton.icon(onPressed: operation.isEmpty ? () => selectPage(1) : null,
+            icon: const Icon(Icons.movie_filter_outlined), label: const Text('Настроить поиск и онлайн')),
+        nodeNote('Управляемые расширения загружаются NODE01 и не обязаны отображаться в штатном магазине Lampa. На ТВ: меню «NODE01 · Настройка».'),
         button(
           'Добавить по ссылке',
           Icons.add_link,
@@ -2513,7 +2702,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         child: Text(
                           adbInstalling
                               ? cancelBatch
-                                    ? 'Отмена установки…'
+                                    ? 'Отмена операции…'
                                     : state['adbBusy'] == true
                                     ? "$operation · ${state['adbStage']}"
                                     : operation
@@ -2535,6 +2724,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   ),
                 ),
               ],
+              if (!loading && page == 1) serverNavigation(),
               Expanded(
                 child: loading
                     ? const Center(child: CircularProgressIndicator())
@@ -2548,11 +2738,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           opacity: animation, child: child,
                         ),
                         child: ListView(
-                        key: ValueKey(page),
+                        key: ValueKey(page == 1 ? 10 + serverArea : page),
                         padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
                         children: [
                           Text(
-                            ['Телевизоры', 'Сервер', 'Расширения'][page],
+                            page == 1 ? (serverArea == 0 ? 'Сервер' : serverSections[serverArea]) : ['Телевизоры', 'Сервер', 'Расширения'][page],
                             style: const TextStyle(
                               fontSize: 31,
                               letterSpacing: -1.1,

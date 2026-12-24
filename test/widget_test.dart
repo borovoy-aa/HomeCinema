@@ -244,6 +244,20 @@ void main() {
     expect(diagnosis.last['level'], 'off');
     expect(diagnosis.last['detail'], contains('не запускает видео'));
   });
+  test('Media readiness and managed extensions report incomplete setup honestly', () {
+    final cfg = {...defaults(), 'managedParser': true};
+    final empty = {'ready': true, 'parserReady': true, 'indexersEnabled': 0,
+      'onlineReady': false, 'wantedOnline': false};
+    expect(mediaSetupSummary(empty, cfg), contains('нет источников поиска'));
+    expect(mediaSetupSummary(empty, cfg), contains('онлайн выключен'));
+    expect(mediaSetupSummary({...empty, 'onlineProbeBusy':true}, cfg), contains('онлайн запускается'));
+    expect(mediaSetupSummary({...empty, 'indexersEnabled': 2,'onlineReady':true}, cfg), contains('поиск: 2'));
+    expect(managedExtensionSummary(cfg, 'tv', null), contains('не выбраны'));
+    final active=amended(cfg, {'plugins':[builtin(catalog.first)]});
+    expect(managedExtensionSummary(active,'tv',null),contains('не подтверждено'));
+    expect(managedExtensionSummary(active,'tv','${active['rev']}:ok'),contains('профиль подтверждён'));
+    expect(managedExtensionSummary(active,'tv','${active['rev']}:error'),contains('ошибка применения'));
+  });
   testWidgets('Install, server and catalog on a small screen', (tester) async {
     tester.view.physicalSize = Platform.environment.containsKey('HC_SHOTS')
         ? const Size(780, 1740)
@@ -343,6 +357,9 @@ void main() {
         });
       }
     }
+    await tester.scrollUntilVisible(find.byType(Switch).first, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(find.byType(Switch).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
     expect(storage['config'], contains('Крупные подписи'));
@@ -370,6 +387,7 @@ void main() {
       }
       await tester.tap(find.text('Сервер').last);
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Нагрузка').first);await tester.pumpAndSettle();
       for(int i=0;i<5;i++){
         await tester.pump(const Duration(seconds:16));
         await tester.pumpAndSettle();
@@ -399,6 +417,42 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+  testWidgets('New viewing setup exposes source selection without changing settings automatically', (tester) async {
+    tester.view.physicalSize = const Size(720,1560);
+    tester.view.devicePixelRatio = 2;
+    final storage = {'config':jsonEncode({...defaults(),'managedParser':true})};
+    int sourceRequests=0, onlineStarts=0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async {
+      switch(call.method) {
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':return {'ready':true,'active':true,'torrReady':true,'parserReady':true,'indexersEnabled':0,'onlineReady':false};
+        case 'metrics':return {'ramFreeMb':1200,'ramTotalMb':4096};
+        case 'sourceCatalog':sourceRequests++;return jsonEncode([{'id':'demo','name':'Authorized fixture','installed':false}]);
+        case 'startOnlineProbe':onlineStarts++;return true;
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    final hint=find.textContaining('нет источников поиска');
+    expect(hint,findsWidgets);
+    expect(sourceRequests,0);expect(onlineStarts,0);
+    final online=find.text('Включить онлайн (Lampac)');
+    await tester.scrollUntilVisible(online,150,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(online);await tester.pumpAndSettle();
+    await tester.tap(online);await tester.pumpAndSettle();
+    expect(find.text('Запустить онлайн-сервер?'),findsOneWidget);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(onlineStarts,0);
+    final sources=find.text('Выбрать источники поиска');
+    await tester.scrollUntilVisible(sources,150,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(sources);await tester.pumpAndSettle();
+    await tester.tap(sources);await tester.pumpAndSettle();
+    expect(sourceRequests,1);
+    expect(find.text('Authorized fixture'),findsOneWidget);
+    await tester.tap(find.text('Закрыть').last);await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Server quick actions use saved settings and expose stale data', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
@@ -476,6 +530,7 @@ void main() {
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await tester.tap(find.text('Диагностика').first); await tester.pumpAndSettle();
     final begin=find.text('Начать тест');
     await tester.scrollUntilVisible(begin,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(begin);await tester.pumpAndSettle();
@@ -506,6 +561,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await tester.tap(find.text('Настройки').first); await tester.pumpAndSettle();
     final pair=find.text('Подключить браузер');
     await tester.scrollUntilVisible(pair,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(pair);await tester.pumpAndSettle();
@@ -672,6 +728,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Нагрузка').first); await tester.pumpAndSettle();
     final toggle = find.text('Защита от новых запусков');
     await tester.scrollUntilVisible(toggle, 300, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(toggle);
@@ -705,6 +762,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Нагрузка').first); await tester.pumpAndSettle();
     final rss = find.text('RAM процессов NODE01');
     await tester.scrollUntilVisible(rss, 320, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(rss);
@@ -723,7 +781,7 @@ void main() {
     tester.view.physicalSize=const Size(720,1560);
     tester.view.devicePixelRatio=2;
     final storage=<String,String>{};
-    final screens=<bool>[];
+    final screens=<List<bool>>[];
     int sample=0,starts=0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(native,(call) async {
@@ -732,7 +790,7 @@ void main() {
           case 'save':storage[call.arguments['key']]=call.arguments['value']; return true;
           case 'state':return {'ready':true,'active':true,'torrReady':true};
           case 'metrics':return {'sampleMs':++sample*15000,'appCpu':3.2,'appRssMb':250,'ramFreeMb':1300};
-          case 'oledScreen':screens.add(call.arguments['enabled'] as bool);return true;
+          case 'oledScreen':screens.add([call.arguments['enabled'] as bool,call.arguments['keepAwake'] as bool]);return true;
           case 'start':starts++;return true;
           default:return null;
         }
@@ -741,6 +799,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Нагрузка').first); await tester.pumpAndSettle();
     final oled=find.text('OLED-монитор');
     await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(oled);
@@ -748,13 +807,14 @@ void main() {
     await tester.tap(oled);
     await tester.pumpAndSettle();
     expect(find.text('NODE01 · OLED'),findsOneWidget);
-    expect(screens,isEmpty);
-    await tester.tap(find.text('Удерживать экран включённым'));
+    expect(screens,[[true,false]]);
+    await tester.tap(find.byType(Switch).last);
     await tester.pumpAndSettle();
-    expect(screens,[true]);
+    expect(screens,[[true,false],[true,true]]);
     await tester.tap(find.byTooltip('Закрыть монитор'));
     await tester.pumpAndSettle();
-    expect(screens,[true,false]);
+    expect(screens,[[true,false],[true,true],[false,false]]);
+    await tester.tap(find.text('Настройки').first);await tester.pumpAndSettle();
     final reduced=find.text('Уменьшить движение');
     await tester.scrollUntilVisible(reduced,350,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(reduced);
@@ -828,6 +888,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Настройки').first); await tester.pumpAndSettle();
     final target = find.text('История настроек / откат расширений');
     await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
     await tester.ensureVisible(target);
@@ -920,7 +981,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    final client = find.text('Клиент: ранее установлен через NODE01');
+    final client = find.textContaining('Клиент: ранее установлен через NODE01');
     await tester.scrollUntilVisible(client, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(client);
     await tester.pumpAndSettle();
@@ -933,13 +994,73 @@ void main() {
     expect(find.text('Связь: нет свежих данных'), findsOneWidget);
     expect(find.text('Профиль: нет свежего подтверждения'), findsOneWidget);
     expect(find.textContaining('Lampa на связи'), findsNothing);
-    final update = find.text('Обновить Lampa');
-    await tester.scrollUntilVisible(update, -200, scrollable: find.byType(Scrollable).first);
+    final update = find.text('Проверить состояние клиента');
+    await tester.scrollUntilVisible(update, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(update);
     await tester.pumpAndSettle();
     await tester.tap(update);
     await tester.pumpAndSettle();
     expect(deploys, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('TV action follows verified package state and never updates unknown/current client', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    final storage = <String, String>{
+      'tvs': jsonEncode([{'name':'TCL','host':'192.168.0.7','port':5555,'id':id}]),
+    };
+    var current = 11;
+    var calls = 0;
+    var deploys = 0;
+    Map report(String result) => {'status': current == 0 ? 'absent' : current < 11 ? 'outdated' : current == 11 ? 'current' : 'newer',
+      'current': current, 'target': 11, 'result': result};
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+      switch(call.method) {
+        case 'load': return storage[call.arguments['key']] ?? '';
+        case 'save': storage[call.arguments['key']] = call.arguments['value']; return true;
+        case 'state': return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0,'ack.$id':'1:ok'};
+        case 'checkTvClient': calls++; return report('checked');
+        case 'deploy':
+          expect(call.arguments['mode'], 'install');
+          deploys++;
+          current = 11;
+          return report('installed');
+        default: return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    Future<void> tapClient(String text) async {
+      final target = find.text(text);
+      await tester.scrollUntilVisible(target, 180, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Обновить Lampa'), findsNothing);
+    expect(find.text('Установить Lampa'), findsNothing);
+    await tapClient('Проверить состояние клиента');
+    expect(calls, 1);
+    expect(find.textContaining('Клиент уже актуален'), findsOneWidget);
+    expect(find.text('Обновить Lampa'), findsNothing);
+    expect(find.text('Установить Lampa'), findsNothing);
+    expect(deploys, 0);
+    current = 9;
+    await tapClient('Проверить версию ещё раз');
+    expect(find.text('Обновить Lampa'), findsOneWidget);
+    expect(find.text('Установить Lampa'), findsNothing);
+    current = 0;
+    await tapClient('Проверить версию ещё раз');
+    expect(find.text('Обновить Lampa'), findsNothing);
+    expect(find.text('Установить Lampa'), findsOneWidget);
+    await tapClient('Установить Lampa');
+    expect(deploys, 1);
+    expect(find.textContaining('Клиент уже актуален'), findsOneWidget);
+    expect(find.text('Установить Lampa'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1008,6 +1129,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Настройки').first); await tester.pumpAndSettle();
     final target = find.text('Восстановить из файла');
     await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
     await tester.ensureVisible(target);
@@ -1058,6 +1180,7 @@ void main() {
                 'adbBusy': busy,
                 'adbStage': 'Передача APK · 25%',
               };
+            case 'checkTvClient': return {'status':'absent','current':0,'target':12,'result':'checked'};
             case 'deploy':
               busy = true;
               return result.future;
@@ -1074,7 +1197,14 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Установить и настроить'));
+    final check=find.text('Проверить состояние клиента');
+    await tester.scrollUntilVisible(check,180,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(check);await tester.pumpAndSettle();
+    await tester.tap(check);await tester.pumpAndSettle();
+    final install=find.text('Установить Lampa');
+    await tester.scrollUntilVisible(install,180,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(install);await tester.pumpAndSettle();
+    await tester.tap(install);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.textContaining('Передача APK'), findsOneWidget);
@@ -1094,8 +1224,8 @@ void main() {
     expect(cancelled, true);
     expect(
       find.text('Операция отменена'),
-      findsNothing,
-    ); // batch includes TV name
+      findsOneWidget,
+    ); // explicit single-TV cancellation
     expect(find.text('Последняя операция: Операция отменена'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });

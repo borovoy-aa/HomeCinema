@@ -250,6 +250,32 @@ String serverHeadline(Map state) {
   return 'Сервер выключен';
 }
 
+/// A reachable API is not the same thing as a configured viewing route.
+String mediaSetupSummary(Map state, Json config) {
+  if (state['ready'] != true) return 'Кинотеатр: сервер не доступен';
+  final enabled = state['indexersEnabled'] as int? ?? -1;
+  final search = config['managedParser'] != true ? 'поиск выключен' :
+      state['parserReady'] != true ? 'поиск не готов' :
+      enabled < 0 ? 'источники не проверены' :
+      enabled == 0 ? 'нет источников поиска' : 'поиск: $enabled источн.';
+  final online = state['onlineReady'] == true ? 'онлайн API отвечает' :
+      state['onlineProbeBusy'] == true ? 'онлайн запускается' :
+      state['wantedOnline'] == true ? 'онлайн не готов' : 'онлайн выключен';
+  return '$search · $online';
+}
+
+String managedExtensionSummary(Json config, String id, String? ack) {
+  final overrides = tvOverrides(config, id);
+  final count = (config['plugins'] as List).whereType<Map>()
+      .where((p) => pluginEnabledFor(p, overrides)).length;
+  final revision = config['rev'];
+  if (count == 0) return 'Расширения NODE01: не выбраны';
+  final status = ack == '$revision:ok' ? 'профиль подтверждён' :
+      ack == '$revision:error' ? 'ошибка применения' :
+      ack == '$revision:pending' ? 'ожидает открытия Lampa' : 'не подтверждено';
+  return 'Расширения NODE01: выбрано $count · $status';
+}
+
 Json healthRow(String name, String level, String detail) => {
   'name': name, 'level': level, 'ok': level == 'ok', 'detail': detail,
 };
@@ -278,7 +304,7 @@ List<Json> serviceRows(Map state, Json config) {
     healthRow('Lampac · онлайн',
       !active || !onlineWanted ? 'off' : state['onlineReady'] == true ? 'ok' : 'warn',
       !active ? 'Остановлен вместе с сервером' :
-      !onlineWanted ? 'Выключен · можно запустить ниже' :
+      !onlineWanted ? 'Выключен · включите онлайн в NODE01' :
       state['onlineReady'] == true ? 'API отвечает · видео отдельно не проверено' :
       state['onlineProbeStatus'] ?? 'Не готов'),
   ];

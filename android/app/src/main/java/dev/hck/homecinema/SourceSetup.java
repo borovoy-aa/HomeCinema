@@ -11,6 +11,8 @@ import dev.hck.diag.ReadBudget;
 // validation and storage; never expose its API key or schema fields to Flutter.
 final class SourceSetup {
     private final String base,key;
+    private static final Object MUTATION=new Object();
+    static final String STARTER="Cardigann|internetarchive";
     SourceSetup(String base,String key){this.base=base;this.key=key;}
     private String call(String path,String method,JSONObject data)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(Proxy.NO_PROXY);
@@ -59,7 +61,19 @@ final class SourceSetup {
         out.sort(Comparator.comparing(r->r.optString("name").toLowerCase(Locale.ROOT)));
         return new JSONArray(out);
     }
-    synchronized void add(String requested)throws Exception{
+    // Only the public, explicitly identified archive definition is a starter.
+    // Never replace user settings, enable private sources or retry indefinitely.
+    boolean starter()throws Exception{
+        synchronized(MUTATION){
+            if(!existing().isEmpty())return false;
+            addLocked(STARTER);
+            return true;
+        }
+    }
+    void add(String requested)throws Exception{
+        synchronized(MUTATION){addLocked(requested);}
+    }
+    private void addLocked(String requested)throws Exception{
         if(requested==null||requested.length()>256)throw new IOException("Invalid source");
         if(existing().containsKey(requested))throw new IOException("Already added");
         JSONArray rows=schemas();JSONObject selected=null;

@@ -15,21 +15,25 @@ import java.io.*;
 public class MainActivity extends FlutterActivity {
     private boolean oledScreenActive, priorKeepScreen;
     private float priorBrightness=-1f;
-    private boolean setOledScreen(boolean enabled){
-        if(enabled==oledScreenActive)return true;
+    private boolean setOledScreen(boolean enabled,boolean keepAwake){
+        if(!enabled&&!oledScreenActive)return true;
         if(enabled){
             if(!hasWindowFocus()||isFinishing())return false;
             WindowManager.LayoutParams params=getWindow().getAttributes();
-            priorBrightness=params.screenBrightness;
-            priorKeepScreen=(params.flags&WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)!=0;
-            params.flags|=WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            if(!oledScreenActive){
+                priorBrightness=params.screenBrightness;
+                priorKeepScreen=(params.flags&WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)!=0;
+            }
+            if(keepAwake||priorKeepScreen)params.flags|=WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            else params.flags&=~WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
             params.screenBrightness=0.08f;
             getWindow().setAttributes(params);
             oledScreenActive=true;
         }else{
             WindowManager.LayoutParams params=getWindow().getAttributes();
             params.screenBrightness=priorBrightness;
-            if(!priorKeepScreen)params.flags&=~WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            if(priorKeepScreen)params.flags|=WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            else params.flags&=~WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
             getWindow().setAttributes(params);
             oledScreenActive=false;
         }
@@ -126,7 +130,7 @@ public class MainActivity extends FlutterActivity {
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
         s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());
-        ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("searchStatus",Hub.lastSearch);
+        ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("starterStatus",p.getString("managedStarterStatus",""));s.put("searchStatus",Hub.lastSearch);
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
@@ -162,7 +166,11 @@ public class MainActivity extends FlutterActivity {
     private void handleInner(MethodCall call,MethodChannel.Result result){
         SharedPreferences p=Hub.prefs(this);
         switch(call.method){
-            case "oledScreen":result.success(setOledScreen(Boolean.TRUE.equals(call.argument("enabled"))));return;
+            case "oledScreen":{
+                boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));
+                Object requestedHold=call.argument("keepAwake");
+                result.success(setOledScreen(enabled,requestedHold==null?enabled:Boolean.TRUE.equals(requestedHold)));return;
+            }
             case "healthGuard":{
                 boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("healthGuard",enabled).apply();result.success(true);return;
             }
@@ -433,6 +441,18 @@ public class MainActivity extends FlutterActivity {
                     }catch(Exception e){ui.post(()->result.error("sources","Не удалось загрузить каталог. Попробуйте полный интерфейс Prowlarr.",null));}
                 });
                 return;
+            case "starterSource":
+                if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
+                worker.execute(()->{
+                    try{
+                        boolean added=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey","")).starter();
+                        Hub.refreshIndexers();
+                        String status=added?"Открытый стартовый источник подключён":"Существующие источники сохранены";
+                        p.edit().putBoolean("managedStarterAttemptedV1",true).putString("managedStarterStatus",status).apply();
+                        ui.post(()->result.success(added));
+                    }catch(Exception e){p.edit().putBoolean("managedStarterAttemptedV1",true).putString("managedStarterStatus","Стартовый источник недоступен").apply();
+                        ui.post(()->result.error("source","Стартовый источник не прошёл проверку. Выберите доступный вам источник.",null));}
+                });return;
             case "addSource":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 String source=call.argument("id");
@@ -455,7 +475,7 @@ public class MainActivity extends FlutterActivity {
                 result.success(Hub.parserLogin());return;
             case "openParser":
                 if(!Hub.parserReady()){result.error("parser","Prowlarr ещё не готов",null);return;}
-                try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(ManagedRuntime.BASE)));result.success(true);}
+                try{Intent browser=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(ManagedRuntime.BASE));browser.addCategory(Intent.CATEGORY_BROWSABLE);startActivity(browser);result.success(true);}
                 catch(Exception e){result.error("browser","Нет браузера. Адрес "+ManagedRuntime.BASE,null);}
                 return;
             case "discover":discover(result);return;
@@ -478,11 +498,16 @@ public class MainActivity extends FlutterActivity {
                 catch(Exception e){result.error("adb","Журнал не прочитан; изменения заблокированы",null);}
                 return;
             }
-            case "deploy":case "pair":case "tvInspect":case "tvKey":case "tvSettings":
+            case "deploy":case "pair":case "checkTvClient":case "tvInspect":case "tvKey":case "tvSettings":
             case "tvChangePrepare":case "tvChangeApply":case "tvChangeRestore":break;
             default:result.notImplemented();return;
         }
         if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
+        final boolean clientCheck=call.method.equals("checkTvClient");
+        final String deployMode=call.method.equals("deploy")?call.argument("mode"):null;
+        if(call.method.equals("deploy")&&!("install".equals(deployMode)||"update".equals(deployMode)||"link".equals(deployMode))){
+            result.error("adb","Сначала проверьте состояние клиента",null);return;
+        }
         final boolean change=TvChange.method(call.method);
         final boolean toolbox=change||call.method.equals("tvInspect")||call.method.equals("tvKey")||call.method.equals("tvSettings");
         final String toolboxId=toolbox?call.argument("id"):null;
@@ -507,7 +532,7 @@ public class MainActivity extends FlutterActivity {
             j.thread=Thread.currentThread();
             ScheduledFuture<?> timer=timers.schedule(()->{
                 j.interrupt("Истекло время операции");j.disconnect();
-            },change?45:toolbox?25:180,TimeUnit.SECONDS);
+            },change?45:(toolbox||clientCheck)?25:180,TimeUnit.SECONDS);
             try(Installer installer=new Installer(getApplicationContext())){
                 j.installer=installer;
                 if(j.stop.get()!=null)throw new InterruptedException();
@@ -530,7 +555,8 @@ public class MainActivity extends FlutterActivity {
                         payload=installer.toolbox(target.host,target.port,toolboxKey,toolboxSetting,toolboxPackage,p.getBoolean("nativeMetrics",true),stage);
                         if(j.stop.get()==null&&payload instanceof Map)Hub.cacheToolbox(toolboxId,target.key,(Map<String,Object>)payload);
                     }
-                }else installer.run(call.argument("host"),call.argument("port"),call.argument("pairPort"),call.argument("code"),call.argument("id"),pair,stage);
+                }else if(clientCheck)payload=installer.inspectClient(call.argument("host"),call.argument("port"),stage);
+                else payload=installer.run(call.argument("host"),call.argument("port"),call.argument("pairPort"),call.argument("code"),call.argument("id"),pair,deployMode,stage);
             }catch(Exception ex){
                 String m=ex.getMessage();
                 error=m!=null&&m.matches("[А-ЯЁ].*")?m:
@@ -601,6 +627,6 @@ public class MainActivity extends FlutterActivity {
             result.success(new HashMap<>(found));},5200);
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
-    @Override protected void onPause(){setOledScreen(false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){setOledScreen(false);if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onPause(){setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
+    @Override protected void onDestroy(){setOledScreen(false,false);if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

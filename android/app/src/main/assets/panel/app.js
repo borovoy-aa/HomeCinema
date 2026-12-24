@@ -46,7 +46,7 @@ function draw(s){
     const name=document.createElement('strong');name.textContent=tv.name;
     const state=document.createElement('span');state.textContent=tv.recent?'Ответил недавно':tv.linked?'Нет свежего ответа':'Не привязан';
     row.append(name,state);
-    if(typeof tv.lanMbps==='number'){const speed=document.createElement('small');speed.textContent='Последний тест: '+number(tv.lanMbps,'Мбит/с',1);row.append(speed);}
+    if(typeof tv.lanMbps==='number'){const speed=document.createElement('small');speed.textContent='Последний LAN-тест телефон → ТВ: '+number(tv.lanMbps,'Мбит/с',1);row.append(speed);}
     const box=tv.toolbox||{};
     if(typeof box.ageSec==='number'){
       const passport=document.createElement('small');passport.textContent='Паспорт: '+[box.brand,box.model,box.android?'Android '+box.android:''].filter(Boolean).join(' · ');

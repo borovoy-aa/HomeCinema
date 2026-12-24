@@ -103,15 +103,21 @@
   }
   var diagnosticAdded=false;
   function addDiagnosticMenu(){
-    if(diagnosticAdded||!c.diagnosticMedia||!Lampa.Menu||!Lampa.Menu.addButton)return;
+    if(diagnosticAdded||!Lampa.Menu||!Lampa.Menu.addButton)return;
     diagnosticAdded=true;
-    Lampa.Menu.addButton('<span>01</span>','NODE01 · Проверка видео',function(){
+    if(c.diagnosticMedia)Lampa.Menu.addButton('<span>01</span>','NODE01 · Проверка видео',function(){
       var q={360:location.origin+'/hc-diag/360.m3u8',1080:location.origin+'/hc-diag/1080.m3u8',2160:location.origin+'/hc-diag/2160.m3u8'};
       Lampa.Menu.close();
       Lampa.Player.play({title:'NODE01 — тест без звука',url:q[360],quality:q,launch_player:'lampa',hls_type:'hlsjs'});
     });
+    if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.profileStatus==='function'){
+      Lampa.Menu.addButton('<span>01</span>','NODE01 · Настройка',function(){
+        Lampa.Menu.close();
+        window.Node01Diagnostics.profileStatus();
+      });
+    }
     if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.lanTest==='function'){
-      Lampa.Menu.addButton('<span>01</span>','NODE01 · Скорость сети',function(){
+      Lampa.Menu.addButton('<span>01</span>','NODE01 · Скорость сети (локальная)',function(){
         Lampa.Menu.close();
         window.Node01Diagnostics.lanTest();
       });

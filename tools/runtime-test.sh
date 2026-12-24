@@ -43,3 +43,6 @@ javac -d "$d" tv/src/main/java/dev/hck/tv/PinnedTls.java tv/src/main/java/dev/hc
 java -ea -cp "$d" dev.hck.tv.TvClientTest
 javac -d "$d" shared/src/main/java/dev/hck/diag/LanProbe.java test/LanProbeTest.java
 java -ea -cp "$d" dev.hck.diag.LanProbeTest
+
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/TvClientVersion.java test/TvClientVersionTest.java
+java -ea -cp "$d" dev.hck.homecinema.TvClientVersionTest

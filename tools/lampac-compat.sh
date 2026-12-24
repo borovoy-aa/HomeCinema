@@ -63,15 +63,31 @@ FROM alpine:3.25
 RUN apk --no-cache --repository https://dl-cdn.alpinelinux.org/alpine/v3.25/community add aspnetcore10-runtime icu-libs icu-data-full ca-certificates fontconfig glib libjpeg-turbo libpng libwebp
 ENV DOTNET_gcServer=0 DOTNET_GCConserveMemory=7 DOTNET_GCHeapHardLimit=0x18000000
 DOCKER
+# Generate the same private local credential shape as ManagedRuntime, not
+# a shared key or provider account. Do not include it in packaged assets.
+python3 - <<'PYAUTH'
+from pathlib import Path
+import secrets
+p=Path('passwd')
+p.unlink(missing_ok=True)
+p.touch(mode=0o600)
+p.write_text(secrets.token_hex(32))
+PYAUTH
 cid="$(docker run -d --network none --mount "type=bind,source=$(pwd),target=/lampac" -w /lampac hc-lampac-alpine-probe dotnet Core.dll)"
-trap 'docker logs "$cid" 2>&1 | tail -100; docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+trap 'docker logs "$cid" 2>&1 | tail -100; docker rm -f "$cid" >/dev/null 2>&1 || true; rm -f passwd' EXIT
 for _ in {1..90}; do
     if body="$(docker exec "$cid" wget -qO- http://127.0.0.1:19118/version?type=name 2>/dev/null)" &&
        [[ "$body" == "LOTR: The Two Towers" ]]; then
         docker exec "$cid" wget -qO /tmp/online.js http://127.0.0.1:19118/online.js
         docker exec "$cid" test -s /tmp/online.js
+        # The protected route must fail for an unregistered anonymous TV ID
+        # and respond to an authenticated local request. No film/IDs/network.
+        docker exec "$cid" wget -qO- 'http://127.0.0.1:19118/externalids?serial=0&uid=node01-selftest' |
+          python3 -c 'import json,sys; j=json.load(sys.stdin); assert j["accsdb"] and "init.conf" in j["msg"]'
+        docker exec "$cid" sh -c 'wget -qO- --header="lcrqpasswd: $(cat passwd)" "http://127.0.0.1:19118/externalids?serial=0&uid=node01-selftest"' |
+          python3 -c 'import json,sys; j=json.load(sys.stdin); assert not j.get("accsdb") and str(j["kinopoisk_id"]) == "0"'
         docker stats --no-stream --format "{{.MemUsage}} / CPU {{.CPUPerc}}" "$cid"
-        echo "Real trimmed Core and online.js respond inside Alpine musl x64"
+        echo "Real trimmed Core, online.js and protected local session respond inside Alpine musl x64"
         exit 0
     fi
     sleep 2

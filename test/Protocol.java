@@ -65,7 +65,21 @@ public class Protocol {
         ssl.init(km.getKeyManagers(),null,null);
         HttpServer parser=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         java.util.concurrent.atomic.AtomicBoolean torrReady=new java.util.concurrent.atomic.AtomicBoolean(true),onlineReady=new java.util.concurrent.atomic.AtomicBoolean(false);
-        Hub.API api=new Hub.API("127.0.0.1",memory(),"http://127.0.0.1:"+parser.getAddress().getPort(),()->true,torrReady::get,onlineReady::get);
+        HttpServer online=HttpServer.create(new InetSocketAddress("127.0.0.1",19118),0);
+        String localAccess=Identity.token();
+        java.util.concurrent.atomic.AtomicReference<String> onlineCredential=new java.util.concurrent.atomic.AtomicReference<>(localAccess);
+        java.util.concurrent.atomic.AtomicInteger onlineCalls=new java.util.concurrent.atomic.AtomicInteger();
+        online.createContext("/externalids",x->{
+            onlineCalls.incrementAndGet();
+            if(!localAccess.equals(x.getRequestHeaders().getFirst("lcrqpasswd"))){
+                x.sendResponseHeaders(403,-1);x.close();return;
+            }
+            assert !x.getRequestURI().toString().contains(localAccess);
+            byte[] data="{\"kinopoisk_id\":\"0\"}".getBytes("UTF-8");
+            x.getResponseHeaders().set("Content-Type","application/json");x.sendResponseHeaders(200,data.length);
+            x.getResponseBody().write(data);x.close();
+        });
+        Hub.API api=new Hub.API("127.0.0.1",memory(),"http://127.0.0.1:"+parser.getAddress().getPort(),()->true,torrReady::get,onlineReady::get,onlineCredential::get);
         api.makeSecure(ssl.getServerSocketFactory(),new String[]{"TLSv1.2"});
         String secret=Identity.token();
         java.util.concurrent.atomic.AtomicBoolean hasSources=new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -103,7 +117,7 @@ public class Protocol {
             .put("parser","http://invalid.example").put("apiKey","legacy-secret").toString());
         values.put("ticket."+ticket,id);values.put("expires."+ticket,System.currentTimeMillis()+60000L);
         JSONObject cfg=new JSONObject().put("host","127.0.0.1").put("id",id).put("ticket",ticket).put("pin",identity.pin());
-        parser.start();
+        parser.start();online.start();
         try{
             ParserSearch.Sources sources=ParserSearch.sources(base,secret);
             assert sources.total==2&&sources.enabled==1;
@@ -142,7 +156,20 @@ public class Protocol {
             torrReady.set(false);onlineReady.set(true);
             JSONObject onlyOnline=new JSONObject(request(cfg,"/profile",12));
             assert onlyOnline.getBoolean("online")&&onlyOnline.getString("torr").isEmpty()&&onlyOnline.getString("pass").isEmpty();
+            String endpoint="/online/externalids?serial=0";
+            denied(new JSONObject(cfg.toString()).put("key",Identity.token()),endpoint);
+            denied(cfg,"/online/admin");
+            assert onlineCalls.get()==0;
+            String protectedResult=request(cfg,endpoint,-1);
+            assert onlineCalls.get()==1&&!protectedResult.contains(localAccess);
+            assert new JSONObject(new JSONObject(protectedResult).getString("body")).getString("kinopoisk_id").equals("0");
+            onlineCredential.set("");
+            denied(cfg,endpoint);
+            assert onlineCalls.get()==1;
+            onlineCredential.set(localAccess);
             torrReady.set(true);onlineReady.set(false);
+            denied(cfg,endpoint);
+            assert onlineCalls.get()==1;
             File media=new File("android/binaries/assets/diagnostic-media");
             api.diagnosticMedia=assetName->new FileInputStream(new File(media,assetName));
             assert new JSONObject(request(cfg,"/profile",12)).getBoolean("diagnosticMedia");
@@ -220,6 +247,6 @@ public class Protocol {
             cfg.put("pin",identity.pin());values.remove("key."+id);denied(cfg,"/profile");
             api.presence.forget(id);assert api.presence.age(id,key)==-1;
             System.out.println("TLS pin, ticket replay, profile, revision, ACK, authenticated presence, parser relay, authenticated telemetry and revocation OK");
-        }finally{api.stop();parser.stop(0);}
+        }finally{api.stop();parser.stop(0);online.stop(0);}
     }
 }

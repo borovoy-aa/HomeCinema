@@ -69,7 +69,7 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Подключиться").click()
         page.get_by_role("heading",name="Станция в сети").wait_for()
         assert page.get_by_text("<img> TCL",exact=True).is_visible()
-        assert page.get_by_text("Последний тест: 45.5 Мбит/с").is_visible()
+        assert page.get_by_text("Последний LAN-тест телефон → ТВ: 45.5 Мбит/с").is_visible()
         assert page.get_by_text("Паспорт: TCL · Fixture · Android 11").is_visible()
         assert page.get_by_text("RAM доступно 1000 МБ / 2000 МБ",exact=False).is_visible()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

@@ -21,6 +21,21 @@ public class Cinema extends Activity {
     }
     final Handler ui=new Handler(Looper.getMainLooper());
     private final java.util.concurrent.atomic.AtomicLong lastOnlineNotice=new java.util.concurrent.atomic.AtomicLong(-8000);
+    private final java.util.concurrent.atomic.AtomicLong lastSearchNotice=new java.util.concurrent.atomic.AtomicLong(-10000);
+    private boolean searchDialog,profileDialog;
+    private void searchNotice(String message){
+        long now=SystemClock.elapsedRealtime(),old=lastSearchNotice.get();
+        if(now-old<10000||!lastSearchNotice.compareAndSet(old,now))return;
+        ui.post(()->{
+            if(!visible||isFinishing()||isDestroyed()||searchDialog||lanPrompt)return;
+            searchDialog=true;
+            AlertDialog d=new AlertDialog.Builder(this).setTitle("Поиск NODE01")
+                .setMessage(message+"\n\nАдрес localhost — встроенный шлюз клиента. IP телефона и API-ключ вводить вручную не нужно.")
+                .setPositiveButton("Закрыть",null).create();
+            d.setOnDismissListener(x->searchDialog=false);d.show();
+        });
+    }
+
     private void onlineNotice(String message){
         long now=SystemClock.elapsedRealtime(),old=lastOnlineNotice.get();
         if(now-old<8000||!lastOnlineNotice.compareAndSet(old,now))return;
@@ -105,12 +120,26 @@ public class Cinema extends Activity {
     // run in the background automatically or allocate the full test payload.
     public final class DiagnosticsBridge {
         @JavascriptInterface public void lanTest(){ui.post(()->runLanTest());}
+        @JavascriptInterface public void profileStatus(){ui.post(()->showProfileStatus());}
+    }
+    private void showProfileStatus(){
+        if(!visible||isDestroyed()||isFinishing()||profileDialog||searchDialog||lanPrompt||web==null||!(ORIGIN+"/index.html").equals(web.getUrl()))return;
+        JSONObject c=active;
+        String profile=c==null||!c.has("rev")?"Не получен":"№ "+c.optInt("rev")+" · "+(applied.equals("ok")?"скрипты загружены":applied.equals("error")?"ошибка применения":"применяется");
+        JSONArray rows=c==null?null:c.optJSONArray("plugins");int count=rows==null?0:rows.length();
+        String parser=c!=null&&!c.optString("parser").isEmpty()?"Настроен локальный шлюз NODE01. Источники выбираются на телефоне.":"Не включён в профиле телефона.";
+        String online=c!=null&&c.optBoolean("online")?"Модуль доступен в профиле; видео отдельно не проверено.":"Не включён или ещё не готов на телефоне.";
+        profileDialog=true;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Настройка")
+            .setMessage("Профиль: "+profile+"\n\nРасширения NODE01: "+count+" выбрано. Управляйте ими на телефоне в разделе «Расширения», а не в штатном магазине Lampa.\n\nПоиск: "+parser+"\n\nОнлайн: "+online+"\n\nПосле изменения профиля вернитесь в Lampa.")
+            .setPositiveButton("Закрыть",null).create();
+        dialog.setOnDismissListener(d->profileDialog=false);dialog.show();
     }
     private void runLanTest(){
         if(!visible||isDestroyed()||isFinishing()||lanTesting||lanPrompt)return;
         lanPrompt=true;
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверка домашней сети")
-            .setMessage("Передадим 8 МиБ от телефона к ТВ. Интернет не нужен. Остановите видео перед проверкой.")
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Локальная сеть")
+            .setMessage("Телефон → ТВ: 8 МиБ по домашней сети, без интернета. Остановите видео перед проверкой. Это не встроенный тест скорости интернета Lampa.")
             .setNegativeButton("Отмена",null)
             .setPositiveButton("Начать",(d,w)->performLanTest()).create();
         dialog.setOnDismissListener(d->lanPrompt=false);dialog.show();
@@ -125,17 +154,17 @@ public class Cinema extends Activity {
             try{
                 dev.hck.diag.LanProbe.Result sample=link.lanTest();
                 log("tv.lan_test",sample.bytes,sample.transferMs,sample.setupMs);
-                result=String.format(java.util.Locale.US,"Локальная сеть: %.1f Мбит/с · отклик %d мс",sample.mbps(),sample.setupMs);
+                result=String.format(java.util.Locale.US,"Телефон → ТВ: %.1f Мбит/с\nПередано: 8 МиБ за %d мс\nДо начала передачи (соединение/TLS): %d мс\n\nКороткий локальный замер, не скорость интернета и не гарантия 4K. При низком результате сравните 5 ГГц и Ethernet.",sample.mbps(),sample.transferMs,sample.setupMs);
             }catch(Exception e){
                 int code=e instanceof Link.Busy?429:e instanceof java.net.SocketTimeoutException?504:503;
                 // No new event on failure, so legacy phone builds can still
                 // receive the other diagnostic events.
                 log("tv.request",11,(System.nanoTime()-started)/1000000,code);
-                result=code==429?"Тест уже выполняется. Повторите через 5 секунд.":"Не удалось измерить скорость. Проверьте связь и версию NODE01.";
+                result=code==429?"Тест уже выполняется. Повторите через 5 секунд.":code==504?"Локальный тест не завершился вовремя. Проверьте Wi-Fi или Ethernet и повторите.":"Нет ответа от NODE01. Проверьте связь и версию клиента ТВ.";
             }
             syncTrace();
             final String message=result;
-            ui.post(()->{lanTesting=false;if(visible&&!isDestroyed()&&!isFinishing())Toast.makeText(this,message,Toast.LENGTH_LONG).show();});
+            ui.post(()->{lanTesting=false;if(visible&&!isDestroyed()&&!isFinishing()&&!lanPrompt){lanPrompt=true;AlertDialog d=new AlertDialog.Builder(this).setTitle("NODE01 · Результат LAN-теста").setMessage(message).setPositiveButton("Закрыть",null).create();d.setOnDismissListener(x->lanPrompt=false);d.show();}});
         });}catch(RejectedExecutionException e){lanTesting=false;}
     }
     void exitToHome(){
@@ -199,12 +228,11 @@ public class Cinema extends Activity {
                         catch(Exception ex){
                             log("tv.request",1,(System.nanoTime()-started)/1000000,ex instanceof Link.Busy?429:ex instanceof java.net.SocketTimeoutException?504:503);
                             final String reason=ex instanceof Link.NoSources
-                                ?"Поиск не настроен: добавьте источник Prowlarr на телефоне."
+                                ?"Нет включённых источников. На телефоне: NODE01 → Сервер → Выбрать источники поиска."
                                 :ex instanceof Link.Busy?"Поиск занят. Повторите чуть позже."
                                 :ex instanceof java.net.SocketTimeoutException?"Источники не ответили вовремя. Повторите поиск."
-                                :"Поиск недоступен. Проверьте Prowlarr в NODE01.";
-                            ui.post(()->{if(!isFinishing()&&!isDestroyed())
-                                Toast.makeText(Cinema.this,reason,Toast.LENGTH_LONG).show();});
+                                :"Локальный шлюз NODE01 не получил ответ. Проверьте «Сервер → Подготовка кинотеатра» на телефоне.";
+                            searchNotice(reason);
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
                         }
                     }

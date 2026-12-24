@@ -109,17 +109,13 @@ final class Installer extends AbsAdbConnectionManager {
         if(key!=null){shell(TvToolbox.command(key,nativeEnabled));return true;}
         return TvToolbox.parse(shell(TvToolbox.script()),nativeEnabled);
     }
-    void run(String host,int port,int pairPort,String code,String id,boolean onlyPair,Consumer<String> stage) throws Exception{
-        if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!InetAddress.getByName(host).isSiteLocalAddress()
-           ||port<1 || port>65535 || !id.matches("[0-9a-f]{32}"))throw new IOException("Проверьте адрес ТВ");
-        if(onlyPair){
-            if(pairPort<1||pairPort>65535||!code.matches("[0-9]{6}"))throw new IOException("Нужны порт и 6 цифр кода");
-            stage.accept("Сопряжение ADB");
-            if(!pair(host,pairPort,code))throw new IOException("Не удалось выполнить сопряжение");
-            return;
-        }
-        Hub.Snapshot initial=Hub.snapshot();
-        if(!initial.ready || !initial.ip.equals(Hub.address(app)))throw new IOException("Запустите сервер заново");
+    private TvClientVersion clientVersion() throws Exception{
+        long target=AppUpdater.version(app.getPackageManager().getPackageInfo(app.getPackageName(),0));
+        boolean installed=TvClientVersion.installed(shell("pm list packages --user current "+TvClientVersion.PACKAGE));
+        long current=installed?TvClientVersion.code(shell("dumpsys package "+TvClientVersion.PACKAGE)):0;
+        return new TvClientVersion(current,target);
+    }
+    private void connectClient(String host,int port,Consumer<String> stage)throws Exception{
         stage.accept("Проверка сетевого порта ТВ");
         String problem=probe(host,port);if(!problem.isEmpty())throw new IOException(problem);
         stage.accept("Подключение ADB · подтвердите доступ на ТВ");
@@ -127,7 +123,37 @@ final class Installer extends AbsAdbConnectionManager {
         stage.accept("ADB подключён · проверка Android");
         String sdk=shell("getprop ro.build.version.sdk").trim();
         if(!sdk.matches("[0-9]+")||Integer.parseInt(sdk)<26)throw new IOException("Требуется Android TV 8 или новее");
+    }
+    Object inspectClient(String host,int port,Consumer<String> stage)throws Exception{
+        setTimeout(12,TimeUnit.SECONDS);
+        connectClient(host,port,stage);
+        stage.accept("Проверка установленного клиента");
+        return clientVersion().report("checked");
+    }
+    Object run(String host,int port,int pairPort,String code,String id,boolean onlyPair,String mode,Consumer<String> stage) throws Exception{
+        if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!InetAddress.getByName(host).isSiteLocalAddress()
+           ||port<1 || port>65535 || !id.matches("[0-9a-f]{32}"))throw new IOException("Проверьте адрес ТВ");
+        if(onlyPair){
+            if(pairPort<1||pairPort>65535||!code.matches("[0-9]{6}"))throw new IOException("Нужны порт и 6 цифр кода");
+            stage.accept("Сопряжение ADB");
+            if(!pair(host,pairPort,code))throw new IOException("Не удалось выполнить сопряжение");
+            return true;
+        }
+        Hub.Snapshot initial=Hub.snapshot();
+        if(!initial.ready || !initial.ip.equals(Hub.address(app)))throw new IOException("Запустите сервер заново");
+        connectClient(host,port,stage);
+        stage.accept("Проверка установленного клиента");
+        TvClientVersion before=clientVersion();
+        // Always recheck the live package before any write. If the result differs from
+        // the chosen operation, return the newer observation and require a new choice.
+        if(!before.permits(mode))return before.report("changed");
+        // Even explicit current-version repair verifies the existing package signer
+        // through Android's non-destructive pm install -r before any enrolment ticket.
+        // A lookalike APK with this package name/version must never get our ticket.
         install(id,stage);
+        stage.accept("Проверка установленной версии");
+        TvClientVersion after=clientVersion();
+        if(after.current!=after.target)throw new IOException("Не удалось подтвердить установленную версию");
         stage.accept("Привязка профиля");
         Hub.Snapshot pairing=Hub.snapshot();
         if(!pairing.ready||!initial.ip.equals(pairing.ip)||!initial.pin.equals(pairing.pin))throw new IOException("Сеть изменилась. Повторите привязку ТВ");
@@ -141,5 +167,6 @@ final class Installer extends AbsAdbConnectionManager {
         stage.accept("Запуск Lampa");
         String start=shell("am start --user current -n dev.hck.tv/.Cinema");
         if(start.contains("Error")||start.contains("Exception"))throw new IOException("Откройте NODE01 TV на ТВ");
+        return after.report(mode.equals("link")?"linked":mode.equals("install")?"installed":"updated");
     }
 }

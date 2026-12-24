@@ -447,7 +447,7 @@ public class Hub extends Service {
         }
         // Each listener serves only its bound address, even while the LAN changes.
         if(destroyed)return;
-        API candidate=new API(local,prefs(this),ManagedRuntime.BASE,runtime::ready,this::isTorrReady,runtime::onlineReady);
+        API candidate=new API(local,prefs(this),ManagedRuntime.BASE,runtime::ready,this::isTorrReady,runtime::onlineReady,runtime::onlineLocalAccess);
         candidate.accepting=()->active&&!destroyed&&current==this;
         candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
@@ -596,15 +596,19 @@ public class Hub extends Service {
         private final java.util.function.BooleanSupplier parserAvailable;
         private final java.util.function.BooleanSupplier torrAvailable;
         private final java.util.function.BooleanSupplier onlineAvailable;
+        private final java.util.function.Supplier<String> onlineLocalAccess;
         API(String host,SharedPreferences p){
-            this(host,p,ManagedRuntime.BASE,Hub::parserReady,Hub::torrReady,Hub::onlineReady);
+            this(host,p,ManagedRuntime.BASE,Hub::parserReady,Hub::torrReady,Hub::onlineReady,()->{ManagedRuntime r=currentRuntime();return r==null?"":r.onlineLocalAccess();});
         }
         // Fixed loopback endpoint injected by the local protocol test only.
         API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable){
             this(host,p,managedBase,parserAvailable,torrAvailable,()->false);
         }
         API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable,java.util.function.BooleanSupplier onlineAvailable){
-            super(host,PORT);setAsyncRunner(new BoundedHttpRunner(16));this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;this.onlineAvailable=onlineAvailable;
+            this(host,p,managedBase,parserAvailable,torrAvailable,onlineAvailable,()->"");
+        }
+        API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable,java.util.function.BooleanSupplier onlineAvailable,java.util.function.Supplier<String> onlineLocalAccess){
+            super(host,PORT);setAsyncRunner(new BoundedHttpRunner(16));this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;this.onlineAvailable=onlineAvailable;this.onlineLocalAccess=onlineLocalAccess;
         }
         Response json(String s){Response r=newFixedLengthResponse(OK,"application/json; charset=utf-8",s);r.addHeader("Cache-Control","no-store");return r;}
         Response deny(){return newFixedLengthResponse(FORBIDDEN,"text/plain","Forbidden");}
@@ -676,7 +680,7 @@ public class Hub extends Service {
                 if(req.getUri().startsWith("/online/")){
                     if(!online){PhoneTrace.log("phone.online_request",dev.hck.diag.Journal.onlineRoute(req.getUri().substring(7)),0,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
                     long ts=System.nanoTime();String route=req.getUri().substring(7);int kind=dev.hck.diag.Journal.onlineRoute(route);
-                    try{Response result=json(OnlineRelay.fetch("http://127.0.0.1:19118",route,req.getQueryParameterString()).toString());PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,200);return result;}
+                    try{Response result=json(OnlineRelay.fetch(ManagedRuntime.ONLINE_BASE,route,req.getQueryParameterString(),onlineLocalAccess.get()).toString());PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,200);return result;}
                     catch(SocketTimeoutException timeout){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,504);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","ONLINE_TIMEOUT");}
                     catch(OnlineRelay.Busy busy){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,429);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","ONLINE_BUSY");}
                     catch(Exception unavailable){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}

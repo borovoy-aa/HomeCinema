@@ -50,7 +50,10 @@ final class ManagedRuntime {
         return indexers();
     }
     private volatile String onlineProbeStatus="Выключен";
+    static final String ONLINE_BASE="http://127.0.0.1:19118";
     private volatile boolean onlineReady;
+    private volatile String onlineAccess="";
+    String onlineLocalAccess(){return onlineReady()?onlineAccess:"";}
     private volatile boolean onlineAttempted;
     boolean onlineReady(){OwnedProcess p=onlineProbeProcess;return onlineReady&&p!=null&&p.alive();}
     private volatile Thread onlineProbeThread;
@@ -78,7 +81,7 @@ final class ManagedRuntime {
         onlineAttempted=false;stopOnlineProbe();
     }
     void stopOnlineProbe(){
-        onlineReady=false;Thread t=onlineProbeThread;if(t!=null)t.interrupt();
+        onlineReady=false;onlineAccess="";Thread t=onlineProbeThread;if(t!=null)t.interrupt();
         OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();
     }
     private OwnedProcess spawnOnlineProbe(String... argv)throws Exception{
@@ -142,10 +145,10 @@ final class ManagedRuntime {
             if(probeOk)runOnlineCore();
         }catch(InterruptedException stopped){onlineProbeStatus="Онлайн остановлен";}
         catch(Exception e){onlineProbeStatus="Онлайн: ошибка подготовки или запуска";}
-        finally{onlineReady=false;OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
+        finally{onlineReady=false;onlineAccess="";OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
     }
     private String onlineGet(String path,int max)throws Exception{
-        HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:19118"+path).openConnection(java.net.Proxy.NO_PROXY);
+        HttpURLConnection c=(HttpURLConnection)new URL(ONLINE_BASE+path).openConnection(java.net.Proxy.NO_PROXY);
         try{
             c.setConnectTimeout(2000);c.setReadTimeout(3000);c.setInstanceFollowRedirects(false);
             if(c.getResponseCode()!=200)throw new IOException("HTTP");
@@ -172,7 +175,18 @@ final class ManagedRuntime {
                 Files.move(stage,dir);
             }finally{GuestTar.remove(stage);}
         }
-        onlineProbeStatus="Запускаем Lampac · проверяем API";
+        // Core reads its private "passwd" on startup. Rotate for each owned
+        // process; do not edit provider accounts, expose it to TV, or disable
+        // Lampac access control. The runtime directory is app-private.
+        String access=Identity.token();
+        if(!OnlineRelay.validLocalAccess(access))throw new IOException();
+        Path passfile=dir.resolve("passwd");
+        Path passstage=Files.createTempFile(dir,".node01-access-",".tmp");
+        try{
+            Files.write(passstage,access.getBytes(StandardCharsets.US_ASCII));
+            Files.move(passstage,passfile,StandardCopyOption.REPLACE_EXISTING);
+        }finally{Files.deleteIfExists(passstage);}
+        onlineProbeStatus="Запускаем Lampac · проверяем API и локальный доступ";
         OwnedProcess running=spawnOnlineProbe("/bin/sh","-c","cd /opt/"+leaf+" && exec /usr/bin/env DOTNET_GCConserveMemory=7 DOTNET_GCHeapHardLimit=0x18000000 /usr/bin/dotnet Core.dll");
         int success=0,misses=0;
         try{
@@ -181,25 +195,28 @@ final class ManagedRuntime {
                 try{
                     if(!"LOTR: The Two Towers".equals(onlineGet("/version?type=name",128)))throw new IOException();
                     if(onlineGet("/online.js",2*1024*1024).length()<32)throw new IOException();
+                    OnlineRelay.verifySession(ONLINE_BASE,access);
                     success=1;break;
                 }catch(Exception failure){if(failure instanceof InterruptedException)throw failure;}
                 Thread.sleep(1000);
             }
-            if(success==0){onlineProbeStatus="Lampac: API не готово";return;}
-            onlineReady=true;onlineProbeStatus="Lampac запущен · API отвечает";
+            if(success==0){onlineProbeStatus="Lampac: API или локальный доступ не готов";return;}
+            cancelled();onlineAccess=access;onlineReady=true;onlineProbeStatus="Lampac запущен · локальный доступ проверен";
             Hub.event("Lampac Core отвечает локально");
             while(running.alive()){
                 Thread.sleep(30000);cancelled();
                 try{
-                    if(!"LOTR: The Two Towers".equals(onlineGet("/version?type=name",128)))throw new IOException();
-                    misses=0;onlineReady=true;onlineProbeStatus="Lampac запущен · API отвечает";
-                }catch(IOException failure){
-                    onlineReady=false;onlineProbeStatus="Lampac: API временно недоступно";
+                    OnlineRelay.verifySession(ONLINE_BASE,access);
+                    cancelled();misses=0;onlineAccess=access;onlineReady=true;onlineProbeStatus="Lampac запущен · локальный доступ проверен";
+                }catch(Exception failure){
+                    if(failure instanceof InterruptedException)throw failure;
+                    if(failure instanceof OnlineRelay.Busy)continue; // active TV requests take priority; not a health fault
+                    onlineReady=false;onlineAccess="";onlineProbeStatus="Lampac: API или локальный доступ временно недоступны";
                     if(++misses>=3)return;
                 }
             }
             onlineProbeStatus="Lampac остановился · можно повторить запуск";
-        }finally{onlineReady=false;running.stop();onlineProbeProcess=null;}
+        }finally{onlineReady=false;onlineAccess="";running.stop();onlineProbeProcess=null;}
     }
     private volatile boolean plainPtrace;
     ManagedRuntime(Context c){
@@ -389,6 +406,21 @@ final class ManagedRuntime {
             prefs.edit().putBoolean("managedParserLoginReady",true).apply();
         }catch(Exception ignored){/* do not print settings or credentials */}
     }
+    // The owner chose automatic initial setup. Try once on an empty store after
+    // the explicitly enabled search service becomes ready. Failure is actionable,
+    // not an infinite retry or a reason to prevent the parser from starting.
+    private void initialSources(){
+        if(prefs.getBoolean("managedStarterAttemptedV1",false)||stopping||parserStopping)return;
+        if(!prefs.edit().putBoolean("managedStarterAttemptedV1",true)
+                .putString("managedStarterStatus","Проверяем открытый стартовый источник…").commit())return;
+        try{
+            boolean added=new SourceSetup(BASE,key()).starter();
+            prefs.edit().putString("managedStarterStatus",added
+                ?"Открытый стартовый источник подключён":"Существующие источники сохранены").apply();
+        }catch(Exception e){prefs.edit().putString("managedStarterStatus",
+            "Стартовый источник недоступен. Можно повторить проверку вручную.").apply();}
+        lastIndexerCheck=0;checkIndexers();
+    }
     private void run(){
         try{
             ensureGuest(false);cancelled();
@@ -416,7 +448,7 @@ final class ManagedRuntime {
                     int polls=0,misses=0;
                     while(p.alive()&&!stopping&&!parserStopping){
                         boolean ok=healthy();
-                        if(ok){if(!ready){initialLogin();lastIndexerCheck=0;}ready=true;misses=0;polls=0;status="API отвечает · "+VERSION;checkIndexers();}
+                        if(ok){boolean first=!ready;if(first){initialLogin();lastIndexerCheck=0;}ready=true;misses=0;polls=0;status="API отвечает · "+VERSION;checkIndexers();if(first)initialSources();}
                         else if(!ready){if(++polls>=60)break;}
                         else if(++misses>=3){ready=false;status="API временно не отвечает";}
                         Thread.sleep(ready?15000:2000);

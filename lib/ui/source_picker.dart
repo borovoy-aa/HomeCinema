@@ -17,16 +17,22 @@ class _SourcePickerState extends State<SourcePicker> {
             filter.toLowerCase(),
           ),
         )
-        .toList();
+        .toList()
+      ..sort((a,b) {
+        int rank(Map row) => row['enabled'] == true ? 0 : row['installed'] == true ? 1 :
+            row['id'] == 'Cardigann|internetarchive' ? 2 : 3;
+        final priority = rank(a).compareTo(rank(b));
+        return priority != 0 ? priority : (a['name'] as String).compareTo(b['name'] as String);
+      });
     return AlertDialog(
-      title: const Text('Источники Prowlarr'),
+      title: const Text('Источники поиска'),
       content: SizedBox(
         width: 400,
         height: 380,
         child: Column(
           children: [
             const Text(
-              'Выберите источник, к которому у вас есть доступ. NODE01 проверит его перед сохранением.',
+              'Подключённые источники сверху. Добавляйте те, к которым у вас есть доступ; NODE01 проверит их перед сохранением.',
             ),
             const SizedBox(height: 12),
             TextField(
@@ -51,7 +57,9 @@ class _SourcePickerState extends State<SourcePicker> {
                                 ? (row['enabled'] == true
                                       ? 'Включён'
                                       : 'Добавлен, выключен')
-                                : 'Проверить и добавить',
+                                : row['id'] == 'Cardigann|internetarchive'
+                                    ? 'Открытый архив · проверить и добавить'
+                                    : 'Проверить и добавить',
                           ),
                           trailing: Icon(
                             added ? Icons.check : Icons.add_circle_outline,

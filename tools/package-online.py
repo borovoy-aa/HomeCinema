@@ -25,6 +25,7 @@ for name in paths:
     else: shutil.copy2(p,target)
 config={
     'listen':{'ip':'127.0.0.1','port':19118,'version':True},
+    'accsdb':{'enable':True}, # NODE01 authenticates local protected requests with the owned runtime passwd
     'BaseModule':{'LoadModules':['Online','VkMovie','RutubeMovie'],'SkipModules':['Music','SISI','Adult']},
     'chromium':{'enable':False},'firefox':{'enable':False},
     'online':{'spider':False},'openstat':{'enable':False},'lowMemoryMode':True,'DynamicModule':False,
