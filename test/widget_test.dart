@@ -229,6 +229,53 @@ void main() {
     expect(storage['config'], contains('Крупные подписи'));
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Restore creates a new revision without changing server flags', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    final current = {...defaults(), 'rev': 5, 'managedParser': true, 'plugins': [builtin(catalog[1])]};
+    final previous = {...defaults(), 'rev': 1, 'plugins': [builtin(catalog[0])]};
+    final storage = <String, String>{'config': jsonEncode(current)};
+    bool restarted = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load':
+              return storage[call.arguments['key']] ?? '';
+            case 'save':
+              storage[call.arguments['key']] = call.arguments['value'];
+              return true;
+            case 'state':
+              return {'ready': false};
+            case 'profileHistory':
+              return jsonEncode([{'id':'snapshot','rev':1,'plugins':1,'time':1000}]);
+            case 'profileSnapshot':
+              return jsonEncode(previous);
+            case 'start':
+              restarted = true;
+              return true;
+            default:
+              return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    final target = find.text('История настроек / откат расширений');
+    await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Редакция № 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Вернуть').last);
+    await tester.pumpAndSettle();
+    final result = jsonDecode(storage['config']!) as Map;
+    expect(result['rev'], 6);
+    expect(result['managedParser'], true);
+    expect(result['plugins'], previous['plugins']);
+    expect(restarted, false);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('ADB installation keeps scroll and cancel available', (
     tester,
   ) async {

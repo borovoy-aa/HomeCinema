@@ -14,6 +14,7 @@ import java.io.*;
 public class MainActivity extends FlutterActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
+    private ProfileHistory history(){return new ProfileHistory(new File(getFilesDir(),"profile-history"));}
     private final AppUpdater updater=new AppUpdater(this);
     private final DeviceMetrics deviceMetrics=new DeviceMetrics();
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -140,9 +141,50 @@ public class MainActivity extends FlutterActivity {
             case "load":result.success(p.getString(call.argument("key"),""));return;
             case "save":{
                 String key=call.argument("key"),value=call.argument("value");
-                SharedPreferences.Editor edit=p.edit();
-                if("config".equals(key))edit.putString("previous",p.getString("config",""));
-                edit.putString(key,value).apply();result.success(true);return;
+                if("config".equals(key)){
+                    worker.execute(()->{
+                        try{
+                            String current=p.getString("config","");
+                            if(!current.equals(value)){
+                                ProfileHistory history=history();
+                                String legacy=p.getString("previous","");
+                                if(!legacy.isEmpty()){
+                                    try{history.record(legacy,System.currentTimeMillis()-1);}catch(org.json.JSONException ignored){}
+                                }
+                                if(!current.isEmpty()){
+                                    try{history.record(current,System.currentTimeMillis());}catch(org.json.JSONException ignored){}
+                                }
+                                if(!p.edit().putString("config",value).remove("previous").commit())
+                                    throw new IOException("profile commit");
+                            }
+                            ui.post(()->result.success(true));
+                        }catch(Exception e){ui.post(()->result.error("profile","Не удалось сохранить настройки и резервную копию. Проверьте свободное место.",null));}
+                    });return;
+                }
+                p.edit().putString(key,value).apply();result.success(true);return;
+            }
+            case "profileHistory":
+                worker.execute(()->{
+                    try{
+                        ProfileHistory history=history();
+                        String legacy=p.getString("previous","");
+                        if(!legacy.isEmpty()){
+                            try{history.record(legacy,System.currentTimeMillis()-1);}catch(org.json.JSONException ignored){}
+                        }
+                        String rows=history.list().toString();ui.post(()->result.success(rows));
+                    }catch(Exception e){ui.post(()->result.error("profile","История настроек недоступна",null));}
+                });return;
+            case "profileCheckpoint":
+                worker.execute(()->{
+                    try{history().record(p.getString("config",""),System.currentTimeMillis());ui.post(()->result.success(true));}
+                    catch(Exception e){ui.post(()->result.error("profile","Не удалось сохранить контрольную точку",null));}
+                });return;
+            case "profileSnapshot":{
+                String snapshot=call.argument("id");
+                worker.execute(()->{
+                    try{String data=history().read(snapshot);ui.post(()->result.success(data));}
+                    catch(Exception e){ui.post(()->result.error("profile","Копия недоступна или повреждена. Текущий профиль сохранён.",null));}
+                });return;
             }
             case "forget":{
                 String id=call.argument("id");

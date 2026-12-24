@@ -452,20 +452,51 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ) ??
       false;
   Future<void> restore() async {
-    final old = await load('previous');
-    if (old.isEmpty) {
-      message('Нет предыдущей редакции');
+    final raw = await native.invokeMethod<String>('profileHistory') ?? '[]';
+    final rows = (jsonDecode(raw) as List).cast<Map>();
+    if (!mounted) return;
+    if (rows.isEmpty) {
+      message('История пока пуста. Сохраните контрольную точку.');
       return;
     }
-    if (await confirm(
-      'Вернуть настройки?',
-      'Телевизоры получат предыдущий набор расширений и адресов.',
+    final snapshot = await showDialog<Map>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('История настроек'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final row in rows)
+                ListTile(
+                  title: Text('Редакция № ${row['rev']} · ${row['plugins']} расширений'),
+                  subtitle: Text(DateTime.fromMillisecondsSinceEpoch(
+                    row['time'] as int,
+                  ).toLocal().toString().substring(0, 16)),
+                  onTap: () => Navigator.pop(ctx, row),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+        ],
+      ),
+    );
+    if (snapshot == null || !mounted) return;
+    final data = await native.invokeMethod<String>('profileSnapshot', {
+      'id': snapshot['id'],
+    });
+    if (data == null || !mounted) return;
+    final previous = ownedProfile(jsonDecode(data));
+    if (!await confirm(
+      'Вернуть расширения из № ${snapshot['rev']}?',
+      'Текущий набор автоматически сохранится в истории. Серверы, ключи и сопряжения с ТВ не изменятся. Изменения применятся при следующем открытии Lampa.',
       'Вернуть',
-    )) {
-      final previous = ownedProfile(jsonDecode(old));
-      await publish({'plugins': previous['plugins']}, startServer: false);
-      fields();
-    }
+    )) return;
+    await publish({'plugins': previous['plugins']}, startServer: false);
+    fields();
   }
 
   Future<void> deploy(Json tv) async {
@@ -1335,11 +1366,23 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ),
       note('Журнал ограничен по размеру. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
     ]),
-    TextButton.icon(
-      onPressed: () => run('Восстанавливаем…', restore),
-      icon: const Icon(Icons.undo),
-      label: const Text('Вернуть предыдущий набор расширений'),
-    ),
+    box([
+      section(Icons.history, 'История и откат'),
+      note('До 6 локальных редакций, общий лимит 6 МиБ. Копии не отправляются в сеть. Откат не останавливает серверы и не меняет привязки телевизоров.'),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => run('Сохраняем точку восстановления…', () async {
+          await native.invokeMethod('profileCheckpoint');
+          message('Текущая редакция сохранена.');
+        }) : null,
+        icon: const Icon(Icons.bookmark_add_outlined),
+        label: const Text('Сохранить контрольную точку'),
+      ),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => run('Восстанавливаем…', restore) : null,
+        icon: const Icon(Icons.undo),
+        label: const Text('История настроек / откат расширений'),
+      ),
+    ]),
     note(
       'Изменения профиля применяются при следующем открытии Lampa. Пользовательские настройки ТВ сохраняются.',
     ),

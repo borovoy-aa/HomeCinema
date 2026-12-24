@@ -9,7 +9,7 @@ import java.util.*;
 final class PhoneTrace {
     static volatile File files;
     private static volatile Journal journal;
-    private static final String[] METHODS={"start","stop","testSearch","stopOnlineProbe","shareProfile","startOnlineProbe","sourceCatalog","addSource","checkSources","parserLogin","openParser","discover","checkTv","cancelAdb","deploy","pair","forget","autoBoot","save","exportLogs","checkUpdate","installUpdate"};
+    private static final String[] METHODS={"start","stop","testSearch","stopOnlineProbe","shareProfile","startOnlineProbe","sourceCatalog","addSource","checkSources","parserLogin","openParser","discover","checkTv","cancelAdb","deploy","pair","forget","autoBoot","save","exportLogs","checkUpdate","installUpdate","profileHistory","profileCheckpoint","profileSnapshot"};
     static void init(Context c){files=c.getFilesDir();journal=Journal.open(files);Journal.installCrashHandler("phone.crash");}
     static int method(String name){for(int i=0;i<METHODS.length;i++)if(METHODS[i].equals(name))return i+1;return 0;}
     static void log(String code,long a,long b,long c){Journal j=journal;if(j!=null)j.log(code,a,b,c);}

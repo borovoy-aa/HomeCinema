@@ -1,0 +1,46 @@
+package dev.hck.homecinema;
+import org.json.*;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+
+public class ProfileHistoryTest{
+    static String profile(int rev,String code){
+        return new JSONObject().put("rev",rev).put("managedParser",true)
+            .put("tvs","private-pairing").put("apiKey","private-key")
+            .put("plugins",new JSONArray().put(new JSONObject().put("url","https://example.test/a.js").put("source",code))).toString();
+    }
+    static void denied(ProfileHistory h,String id)throws Exception{
+        try{h.read(id);throw new AssertionError("Unexpected access");}catch(IOException expected){}
+    }
+    public static void main(String[] args)throws Exception{
+        File dir=Files.createTempDirectory("node01-profile-history").toFile();
+        try{
+            ProfileHistory h=new ProfileHistory(dir);
+            h.record(profile(1,"original"),1000);
+            h.record(profile(1,"original"),1001);
+            assert h.list().length()==1;
+            JSONObject first=h.list().getJSONObject(0);
+            assert first.getInt("rev")==1&&first.getInt("plugins")==1;
+            String copy=h.read(first.getString("id"));
+            assert !copy.contains("private-pairing")&&!copy.contains("private-key")&&copy.contains("original");
+            denied(h,"../settings.xml");
+            // Newer revisions are retained, bounded both by entries and bytes.
+            for(int i=2;i<=10;i++)h.record(profile(i,"code"+i),1000+i);
+            JSONArray rows=h.list();assert rows.length()==ProfileHistory.MAX_ENTRIES;
+            assert rows.getJSONObject(0).getInt("rev")==10;
+            assert rows.getJSONObject(rows.length()-1).getInt("rev")==5;
+            denied(h,first.getString("id"));
+            JSONObject last=rows.getJSONObject(0);Path tamper=new File(dir,last.getString("id")).toPath();
+            Files.writeString(tamper,profile(10,"changed"));denied(h,last.getString("id"));
+            // Maximum profile-size snapshots cannot consume unbounded disk.
+            String body="x".repeat(2400000);
+            for(int i=11;i<=14;i++)h.record(profile(i,body),1000+i);
+            long size=0;for(File f:Objects.requireNonNull(dir.listFiles()))size+=f.length();
+            assert size<=ProfileHistory.MAX_TOTAL;
+            assert h.list().getJSONObject(0).getInt("rev")==14;
+            assert h.read(h.list().getJSONObject(0).getString("id")).contains(body);
+            System.out.println("Profile history: versioned copies, duplicate suppression, secret fields excluded, traversal/corruption rejected, count and disk caps");
+        }finally{for(File f:Objects.requireNonNull(dir.listFiles()))f.delete();dir.delete();}
+    }
+}
