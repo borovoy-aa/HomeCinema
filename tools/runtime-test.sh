@@ -33,3 +33,5 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RuntimeGate.java test
 java -ea -cp "$d" dev.hck.homecinema.RuntimeGateTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NetworkRecovery.java test/NetworkRecoveryTest.java
 java -ea -cp "$d" dev.hck.homecinema.NetworkRecoveryTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/StatusMetrics.java test/StatusMetricsTest.java
+java -ea -cp "$d" dev.hck.homecinema.StatusMetricsTest

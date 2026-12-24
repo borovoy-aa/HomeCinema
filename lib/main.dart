@@ -6,11 +6,15 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
+import 'telemetry_view.dart';
 
-const mint = Color(0xffb6ff78),
-    bg = Color(0xff0a131c),
-    surface = Color(0xff142330),
-    dim = Color(0xffa4bac8);
+const mint = Color(0xffb7f88b),
+    bg = Color(0xff081018),
+    surface = Color(0xff152431),
+    dim = Color(0xffb0c2cd);
+const ink = Color(0xffe6f0f3);
+const edge = Color(0xff2c414d);
+const glow = Color(0xff204d46);
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
 
@@ -27,8 +31,22 @@ class HomeCinema extends StatelessWidget {
         primary: mint,
         onPrimary: bg,
         surface: surface,
+        onSurface: ink,
+        secondary: loadBlue,
+        onSecondary: bg,
       ),
       scaffoldBackgroundColor: bg,
+      dividerTheme: const DividerThemeData(color: edge, space: 24),
+      textTheme: const TextTheme(
+        titleLarge: TextStyle(fontWeight: FontWeight.w700, letterSpacing: -.4),
+        bodyMedium: TextStyle(height: 1.3),
+      ),
+      cardTheme: CardThemeData(
+        elevation: 0,
+        color: surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      ),
+      splashFactory: InkRipple.splashFactory,
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: bg,
@@ -47,8 +65,12 @@ class HomeCinema extends StatelessWidget {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: const Color(0xff172636).withValues(alpha: .96),
-        indicatorColor: mint.withValues(alpha: .19),
+        backgroundColor: const Color(0xff192b38),
+        indicatorColor: mint.withValues(alpha: .16),
+        labelTextStyle: WidgetStateProperty.resolveWith(
+          (s) => TextStyle(fontSize: 11.5, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+              color: s.contains(WidgetState.selected) ? mint : dim),
+        ),
         elevation: 0,
         iconTheme: WidgetStateProperty.resolveWith(
           (s) => IconThemeData(
@@ -75,6 +97,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Json config = defaults();
   Map state = {};
   Map metrics = {};
+  final LoadHistory loadHistory = LoadHistory();
+  final Stopwatch sampleClock = Stopwatch()..start();
+  final ValueNotifier<int> monitorRevision = ValueNotifier(0);
+  bool reduceMotion = false, lockMetrics = false, oledAwake = false;
+  bool get motion => !reduceMotion && !MediaQuery.disableAnimationsOf(context);
+
   final List<Json> tvs = [];
   final Map<String, String> adbChecks = {};
   int get recentTvs => tvs.where((tv) {
@@ -118,6 +146,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         await save('config', config);
       }
       fields();
+      reduceMotion = await load('reduceMotion') == 'true';
+      lockMetrics = await load('lockMetrics') == 'true';
       final saved = await load('tvs');
       if (saved.isNotEmpty) {
         tvs.addAll((jsonDecode(saved) as List).cast<Json>());
@@ -153,6 +183,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
     foreground = lifecycle == AppLifecycleState.resumed;
+    if (!foreground && oledAwake) {
+      oledAwake = false;
+      monitorRevision.value++;
+    }
     scheduleRefresh();
     if (foreground) {
       refresh();
@@ -314,13 +348,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             throw const FormatException('Показатели недоступны');
           }
           final sample = Map.of(rawMetrics);
-          if (!metricsFresh || !mapEquals(metrics, sample)) {
+          final ts = sample['sampleMs'];
+          final appended = loadHistory.add(ts is int ? ts : sampleClock.elapsedMilliseconds, sample);
+          if (!metricsFresh || !mapEquals(metrics, sample) || appended) {
             metrics = sample;
             metricsFresh = true;
+            monitorRevision.value++;
             render();
           }
         } catch (_) {
-          if (metricsFresh) { metricsFresh = false; render(); }
+          if (metricsFresh) { metricsFresh = false; monitorRevision.value++; render(); }
         }
       }
       // Coarse buckets retain evidence of response age without a live clock.
@@ -338,6 +375,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       }
       if (recovered || !mapEquals(state, next)) {
         state = next;
+        monitorRevision.value++;
         render();
       }
     } catch (_) {
@@ -345,6 +383,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (stateFresh || metricsFresh) {
         stateFresh = false;
         metricsFresh = false;
+        monitorRevision.value++;
         render();
       }
     } finally {
@@ -355,6 +394,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void dispose() {
     timer?.cancel();
+    monitorRevision.dispose();
+    sampleClock.stop();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -920,17 +961,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     padding: const EdgeInsets.all(18),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(22),
-      color: focus ? null : surface,
+      color: null,
       border: Border.all(
-        color: focus ? const Color(0xff295c57) : const Color(0xff223644),
+        color: focus ? const Color(0xff3a7063) : edge,
       ),
       gradient: focus
           ? const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xff173e3b), Color(0xff102636)],
+              colors: [glow, Color(0xff132b39), Color(0xff152431)],
             )
-          : null,
+          : const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xff1b2e3b), surface],
+            ),
     ),
     child: Material(
       type: MaterialType.transparency,
@@ -954,7 +999,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   );
   Widget section(IconData icon, String name, [Widget? action]) => Row(
     children: [
-      Icon(icon, color: mint, size: 24),
+      Container(
+        width: 38, height: 38,
+        decoration: BoxDecoration(
+          color: mint.withValues(alpha: .09),
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(color: mint.withValues(alpha: .16)),
+        ),
+        child: Icon(icon, color: mint, size: 20),
+      ),
       const SizedBox(width: 12),
       Expanded(child: title(name)),
       ?action,
@@ -1193,6 +1246,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Color statusColor(dynamic level) => level == 'ok'
       ? mint : level == 'warn' ? Colors.amber : dim;
 
+  Widget metricPill(IconData icon, String text) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+    decoration: BoxDecoration(
+      color: const Color(0xff0e2029),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: edge),
+    ),
+    child: Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(icon, color: loadBlue, size: 15),
+      const SizedBox(width: 6),
+      Text(text, style: const TextStyle(color: ink, fontWeight: FontWeight.w600, fontSize: 12)),
+    ]),
+  );
+
   Widget serviceStatus(Json row) => ListTile(
     contentPadding: EdgeInsets.zero,
     dense: true,
@@ -1268,6 +1335,98 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
   }
 
+  List<Widget> loadCharts({bool oled = false}) {
+    final points = loadHistory.points;
+    final current = metricsFresh ? metrics : const {};
+    return [
+      LoadChart(points: points, title: 'CPU NODE01', value: metricNumber(current, 'appCpu', digits: 1), unit: '%',
+        primary: (p) => p.cpu, color: loadMint, minimumMax: 100, compact: oled, oled: oled),
+      const SizedBox(height: 8),
+      LoadChart(points: points, title: 'RAM NODE01', value: metricNumber(current, 'appRssMb'), unit: 'МБ RSS',
+        primary: (p) => p.rss, color: loadBlue, minimumMax: 256, compact: oled, oled: oled),
+      const SizedBox(height: 8),
+      LoadChart(points: points, title: 'Сеть · весь телефон',
+        value: '${metricNumber(current, 'rxMbps', digits: 1)} / ${metricNumber(current, 'txMbps', digits: 1)}',
+        unit: 'Мбит/с', primary: (p) => p.rx, secondary: (p) => p.tx,
+        color: loadBlue, minimumMax: 10, compact: oled, oled: oled),
+    ];
+  }
+
+  Future<void> setOledAwake(bool enabled) async {
+    try {
+      final applied = await native.invokeMethod<bool>('oledScreen', {'enabled': enabled});
+      if (!mounted) return;
+      oledAwake = enabled && applied == true && foreground;
+      monitorRevision.value++;
+    } catch (_) {
+      if (!mounted) return;
+      oledAwake = false;
+      monitorRevision.value++;
+    }
+  }
+
+  Future<void> openOledMonitor() async {
+    if (operation.isNotEmpty) return;
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => ValueListenableBuilder<int>(
+        valueListenable: monitorRevision,
+        builder: (ctx, _, child) {
+          final values = metricsFresh ? metrics : const {};
+          final shift = loadHistory.points.isEmpty ? 0 : loadHistory.points.last.ms ~/ 15000 % 4;
+          Widget row(String label, String value) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            child: Row(children: [
+              Expanded(child: Text(label, style: const TextStyle(color: dim))),
+              Expanded(child: Text(value, textAlign: TextAlign.end,
+                style: const TextStyle(color: ink, fontWeight: FontWeight.w700, fontSize: 17))),
+            ]),
+          );
+          return Scaffold(
+            backgroundColor: Colors.black,
+            body: SafeArea(child: Center(child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: ListView(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  Row(children: [
+                    const Icon(Icons.monitor_outlined, color: loadMint),
+                    const SizedBox(width: 10),
+                    const Expanded(child: Text('NODE01 · OLED', style: TextStyle(fontSize: 23, fontWeight: FontWeight.w700))),
+                    IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close), tooltip: 'Закрыть монитор'),
+                  ]),
+                  Text(stateFresh ? headline : 'Нет свежих данных', style: const TextStyle(color: dim)),
+                  const SizedBox(height: 10),
+                  SwitchListTile(contentPadding: EdgeInsets.zero, value: oledAwake,
+                    title: const Text('Удерживать экран включённым'),
+                    subtitle: const Text('Низкая яркость. Блокировка телефона или уход из приложения отключат режим.'),
+                    onChanged: setOledAwake),
+                  if (!metricsFresh) const Text('Ожидаем свежий замер', style: TextStyle(color: Colors.amber)),
+                  const Divider(),
+                  // Subtle sample-driven displacement reduces static-panel exposure.
+                  // No extra timer; do not claim full burn-in protection.
+                  Transform.translate(offset: Offset((shift-1.5)*3, (shift%2)*3), child: Column(children: [
+                    row('CPU NODE01', '${metricNumber(values, 'appCpu', digits: 1)} %'),
+                    row('RAM NODE01 (RSS)', '${metricNumber(values, 'appRssMb')} МБ'),
+                    row('RAM свободно', '${metricNumber(values, 'ramFreeMb')} МБ'),
+                    row('Температура батареи', '${metricNumber(values, 'batteryTemp', digits: 1)} °C'),
+                    row('Батарея', '${metricNumber(values, 'batteryPercent')} %'),
+                    row('Приём / передача', '${metricNumber(values, 'rxMbps', digits: 1)} / ${metricNumber(values, 'txMbps', digits: 1)} Мбит/с'),
+                    const Divider(),
+                    ...loadCharts(oled: true),
+                  ])),
+                  const SizedBox(height: 14),
+                  const Text('Это экран приложения, а не системный AOD. Удержание экрана расходует заряд и не исключает выгорание матрицы.', style: TextStyle(color: dim, fontSize: 12)),
+                ],
+              ),
+            ))),
+          );
+        },
+      ),
+    ));
+    await setOledAwake(false);
+  }
+
   Widget resourcePanel() {
     num? n(String key) => metrics[key] is num ? metrics[key] as num : null;
     final ramFree = n('ramFreeMb'),
@@ -1340,8 +1499,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 width: width,
                 child: resourceTile(
                   'Сеть',
-                  '↓ ${number(rx)}',
-                  '↑ ${number(tx)} Мбит/с',
+                  '${number(rx)} Мбит/с',
+                  'Приём · передача ${number(tx)}',
                   Icons.wifi_tethering,
                 ),
               ),
@@ -1349,6 +1508,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           );
         },
       ),
+      const SizedBox(height: 12),
+      section(Icons.show_chart, 'Динамика нагрузки'),
+      note('До 6 минут открытого экрана · только фактические замеры. Пропуски не соединяются.'),
+      ...loadCharts(),
       const SizedBox(height: 10),
       resourceTile(
         'RAM процессов NODE01',
@@ -1414,6 +1577,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.refresh),
         label: const Text('Обновить показатели'),
       ),
+      button('OLED-монитор', Icons.monitor_outlined, openOledMonitor),
     ]);
   }
 
@@ -1427,6 +1591,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               : state['status'] ?? 'Служба остановлена'),
       if (running && stateFresh)
         note('Ответили ТВ: $recentTvs из ${tvs.length} · профиль № ${config['rev']}'),
+      if (running && metricsFresh)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Wrap(spacing: 8, runSpacing: 8, children: [
+            metricPill(Icons.speed, 'CPU ${metricNumber(metrics, 'appCpu', digits: 1)}%'),
+            metricPill(Icons.memory, 'RSS ${metricNumber(metrics, 'appRssMb')} МБ'),
+            if (metrics['batteryTemp'] is num)
+              metricPill(Icons.thermostat, '${metricNumber(metrics, 'batteryTemp', digits: 1)}°C'),
+          ]),
+        ),
       if (!stateFresh)
         button('Обновить состояние', Icons.refresh, refresh)
       else if (!serverActive || !running || state['torrReady'] != true)
@@ -1456,7 +1630,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.download_outlined),
         label: const Text('Выгрузить журнал телефона и ТВ'),
       ),
-      note('Проверка служб и поиска не запускает видео. Для проверки декодера откройте тестовое видео NODE01 на ТВ.'),
+      note('Проверка служб не запускает видео. Тест декодера доступен в меню NODE01 на ТВ.'),
     ], focus: true),
     if (stateFresh) ...[
       box([
@@ -1586,6 +1760,30 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ] else note('Параметры Wi-Fi недоступны.'),
       if (state['freeMb'] != null) note('Свободное место · ${state['freeMb']} МБ'),
       note('TorrServer встроен · порт 18090. Если старый сервер мешает работе NODE01, остановите его вручную.'),
+    ]),
+    box([
+      section(Icons.palette_outlined, 'Оформление и экран'),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Уменьшить движение'),
+        subtitle: const Text('Мгновенная смена экранов, без переходов. Системные настройки доступности также учитываются.'),
+        value: reduceMotion,
+        onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
+          await save('reduceMotion', v);
+          setState(() => reduceMotion = v);
+        }) : null,
+      ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Показатели на экране блокировки'),
+        subtitle: const Text('Только CPU, RAM и скорость сети из уведомления NODE01. Видимость зависит от настроек Android.'),
+        value: lockMetrics,
+        onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
+          await save('lockMetrics', v);
+          setState(() => lockMetrics = v);
+        }) : null,
+      ),
+      note('OLED-монитор открывается из панели нагрузки. Он не подменяет системный Always-on Display.'),
     ]),
     box([
       section(Icons.system_update_alt, 'Обновление NODE01'),
@@ -1910,13 +2108,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     ),
                     const SizedBox(width: 8),
                     const Expanded(
-                      child: Text(
-                        'NODE01',
-                        style: TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -.7,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('NODE01', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: -.7)),
+                          Text('MEDIA HUB', style: TextStyle(color: dim, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1.7)),
+                        ],
                       ),
                     ),
                     Flexible(
@@ -1980,7 +2178,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               Expanded(
                 child: loading
                     ? const Center(child: CircularProgressIndicator())
-                    : ListView(
+                    : AnimatedSwitcher(
+                        duration: motion ? const Duration(milliseconds: 180) : Duration.zero,
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeIn,
+                        // Render only the incoming page; no double painting over the outgoing one.
+                        layoutBuilder: (current, previous) => current ?? const SizedBox.shrink(),
+                        transitionBuilder: (child, animation) => FadeTransition(
+                          opacity: animation, child: child,
+                        ),
+                        child: ListView(
                         key: ValueKey(page),
                         padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
                         children: [
@@ -2003,6 +2210,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           ),
                         ],
                       ),
+                    ),
               ),
             ],
           ),
@@ -2013,10 +2221,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(26),
-          child: NavigationBar(
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: edge),
+            gradient: const LinearGradient(colors: [Color(0xff233a45),Color(0xff15232f)]),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(25),
+            child: NavigationBar(
+            height: 70,
+            backgroundColor: Colors.transparent,
             selectedIndex: page,
+            animationDuration: motion ? const Duration(milliseconds: 200) : Duration.zero,
             onDestinationSelected: selectPage,
             destinations: const [
               NavigationDestination(icon: Icon(Icons.tv), label: 'Телевизоры'),
@@ -2030,6 +2247,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ),
             ],
           ),
+        ),
         ),
       ),
     ),

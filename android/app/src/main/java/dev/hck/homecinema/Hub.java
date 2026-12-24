@@ -60,6 +60,7 @@ public class Hub extends Service {
     private String notificationText="";
     private int traceState=-1,traceParser=-1,traceOnline=-1,traceBackend=-1;
     private long lastTraceMetrics;
+    private String lastMetricSummary="";
     private final DeviceMetrics traceMetrics=new DeviceMetrics();
     private static long traceNumber(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
     private void traceHealth(){
@@ -75,13 +76,14 @@ public class Hub extends Service {
             lastTraceMetrics=now;
             try{
                 Map<String,Object> m=traceMetrics.sample(this);
+                lastMetricSummary=StatusMetrics.describe(m);
                 int backend="rust".equals(m.get("metricsBackend"))?1:"java".equals(m.get("metricsBackend"))?0:-1;
                 if(backend!=traceBackend){traceBackend=backend;PhoneTrace.log("phone.metrics_backend",backend,0,0);}
                 PhoneTrace.log("phone.metrics",traceNumber(m,"ramFreeMb"),traceNumber(m,"appCpu"),traceNumber(m,"batteryTemp"));
                 PhoneTrace.log("phone.metrics_io",traceNumber(m,"diskFreeMb"),traceNumber(m,"rxMbps"),traceNumber(m,"txMbps"));
                 PhoneTrace.log("phone.metrics_memory",traceNumber(m,"appRssMb"),traceNumber(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);
                 PhoneTrace.moduleMetrics(m);
-            }catch(Exception ignored){}
+            }catch(Exception ignored){lastMetricSummary="";}
         }
     }
     static long seenAge(String id,String key){Presence p=session;return ready&&p!=null?p.age(id,key):-1;}
@@ -97,11 +99,24 @@ public class Hub extends Service {
         }
         return new int[]{fresh,linked};
     }
-    private Notification notification(String title,String detail){
+    private String publicMetricSummary(){
+        if(!"true".equals(prefs(this).getString("lockMetrics","false")))return "";
+        long age=android.os.SystemClock.elapsedRealtime()-lastTraceMetrics;
+        return lastMetricSummary.isEmpty()||age>=96000?"Ожидаем замер":lastMetricSummary;
+    }
+    private Notification notification(String title,String detail,String publicSummary){
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc_status)
+        Notification.Builder builder=new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc_status)
             .setContentTitle(title).setContentText(detail).setStyle(new Notification.BigTextStyle().bigText(detail))
-            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE);
+        if(!publicSummary.isEmpty()){
+            Notification safe=new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc_status)
+                .setContentTitle("NODE01 · Нагрузка").setContentText(publicSummary)
+                .setStyle(new Notification.BigTextStyle().bigText(publicSummary))
+                .setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PUBLIC).build();
+            builder.setPublicVersion(safe);
+        }
+        return builder.build();
     }
     private void updateNotification(){
         if(!active)return;
@@ -111,10 +126,12 @@ public class Hub extends Service {
             (!parserRequested?"выкл.":parserReady()?indexers().label():"не готов")+
             "\nLampac: "+(onlineReady()?"API отвечает":!prefs(this).getBoolean("wantedOnline",false)?"выкл.":onlineProbeStatus())+
             (lastSearch.isEmpty()?"":"\nПоиск: "+lastSearch);
-        String sig=title+"|"+detail;
+        String summary=publicMetricSummary();
+        if(!summary.isEmpty())detail+="\n"+summary;
+        String sig=title+"|"+detail+"|"+summary;
         if(!sig.equals(notificationText)){
             notificationText=sig;
-            getSystemService(NotificationManager.class).notify(29,notification(title,detail));
+            getSystemService(NotificationManager.class).notify(29,notification(title,detail,summary));
         }
     }
 
@@ -160,7 +177,7 @@ public class Hub extends Service {
         NotificationManager m=getSystemService(NotificationManager.class);
         m.createNotificationChannel(new NotificationChannel("sync","Домашняя сеть",2));
         notificationText="";
-        startForeground(29,notification("NODE01 · запуск","Проверяем сеть и серверные модули"));
+        startForeground(29,notification("NODE01 · запуск","Проверяем сеть и серверные модули",publicMetricSummary()));
         if(!prefs(this).getBoolean("wanted",false)){stopSelf();return START_NOT_STICKY;}
         active=true;
         monitor.execute(()->{

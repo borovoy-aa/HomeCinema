@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/domain.dart';
 import 'package:homecinema/main.dart';
+import 'package:homecinema/telemetry_view.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'dart:ui' as ui;
@@ -12,6 +13,22 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 void main() {
+  test('Load history is bounded, preserves missing data and handles clock resets', () {
+    final history = LoadHistory();
+    expect(history.add(0, {'appCpu':3,'appRssMb':200}), true);
+    expect(history.add(1000, {'appCpu':99}), false);
+    for(var i=1;i<=40;i++) {
+      history.add(i*15000, {'appCpu':i,'appRssMb':200+i,'rxMbps':i==39 ? -1 : i/2});
+    }
+    expect(history.points.length, LoadHistory.limit);
+    expect(history.points.last.cpu, 40);
+    expect(history.points[history.points.length-2].rx, isNull);
+    expect(history.points.first.ms, greaterThanOrEqualTo(history.points.last.ms-LoadHistory.windowMs));
+    expect(history.add(500, {'appCpu':double.nan}), true);
+    expect(history.points.length, 1);
+    expect(history.points.single.cpu, isNull);
+    expect(metricNumber({'rxMbps':double.infinity},'rxMbps'), '—');
+  });
   test('Only local addresses for media services', () {
     expect(checkedUrl('192.168.3.27:8090/'), 'http://192.168.3.27:8090');
     for (final s in [
@@ -222,6 +239,7 @@ void main() {
     final storage = <String, String>{};
     const previewTv = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     bool previewRunning = false;
+    int sample = 0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(native, (call) async {
           switch (call.method) {
@@ -239,9 +257,12 @@ void main() {
                 'version':'0.2.0-alpha.2','ip':'192.168.0.6',
               };
             case 'metrics':
-              return {'ramFreeMb':2400,'ramTotalMb':4096,'appCpu':2.3,
-                'appRssMb':350,'appProcessCount':6,'metricsBackend':'rust',
-                'diskFreeMb':12000,'diskTotalMb':64000,'rxMbps':3.2,'txMbps':2.0};
+              sample++;
+              return {'sampleMs':sample*15000,'ramFreeMb':2400,'ramTotalMb':4096,
+                'appCpu':(sample%4+1)*2.3,'appRssMb':350+sample%4*17,
+                'appProcessCount':6,'metricsBackend':'rust','batteryTemp':32.5,'batteryPercent':85,
+                'diskFreeMb':12000,'diskTotalMb':64000,'rxMbps':3.2+sample%5*5.4,'txMbps':2.0+sample%3};
+            case 'oledScreen': return true;
             case 'local':
               return '';
             default:
@@ -334,6 +355,35 @@ void main() {
           img.dispose();
         });
       }
+      await tester.tap(find.text('Сервер').last);
+      await tester.pumpAndSettle();
+      for(int i=0;i<5;i++){
+        await tester.pump(const Duration(seconds:16));
+        await tester.pumpAndSettle();
+      }
+      final graph = find.text('Динамика нагрузки');
+      await tester.scrollUntilVisible(graph, 400, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(graph);
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        final img=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final bytes=await img.toByteData(format:ui.ImageByteFormat.png);
+        File('build/graphs.png').writeAsBytesSync(bytes!.buffer.asUint8List()); img.dispose();
+      });
+      final oled=find.text('OLED-монитор');
+      await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(oled);
+      await tester.pumpAndSettle();
+      await tester.tap(oled);
+      await tester.pumpAndSettle();
+      expect(find.text('NODE01 · OLED'),findsOneWidget);
+      await tester.runAsync(() async {
+        final img=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final bytes=await img.toByteData(format:ui.ImageByteFormat.png);
+        File('build/oled.png').writeAsBytesSync(bytes!.buffer.asUint8List()); img.dispose();
+      });
+      await tester.tap(find.byTooltip('Закрыть монитор'));
+      await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
     }
   });
@@ -420,6 +470,61 @@ void main() {
     expect(find.text('Нет измерения группы'), findsNWidgets(2));
     expect(find.text('Android сообщает о нехватке памяти'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('OLED mode requires explicit keep-awake and exits safely; appearance stays local', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);
+    tester.view.devicePixelRatio=2;
+    final storage=<String,String>{};
+    final screens=<bool>[];
+    int sample=0,starts=0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native,(call) async {
+        switch(call.method){
+          case 'load':return storage[call.arguments['key']]??'';
+          case 'save':storage[call.arguments['key']]=call.arguments['value']; return true;
+          case 'state':return {'ready':true,'active':true,'torrReady':true};
+          case 'metrics':return {'sampleMs':++sample*15000,'appCpu':3.2,'appRssMb':250,'ramFreeMb':1300};
+          case 'oledScreen':screens.add(call.arguments['enabled'] as bool);return true;
+          case 'start':starts++;return true;
+          default:return null;
+        }
+      });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    final oled=find.text('OLED-монитор');
+    await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(oled);
+    await tester.pumpAndSettle();
+    await tester.tap(oled);
+    await tester.pumpAndSettle();
+    expect(find.text('NODE01 · OLED'),findsOneWidget);
+    expect(screens,isEmpty);
+    await tester.tap(find.text('Удерживать экран включённым'));
+    await tester.pumpAndSettle();
+    expect(screens,[true]);
+    await tester.tap(find.byTooltip('Закрыть монитор'));
+    await tester.pumpAndSettle();
+    expect(screens,[true,false]);
+    final reduced=find.text('Уменьшить движение');
+    await tester.scrollUntilVisible(reduced,350,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(reduced);
+    await tester.pumpAndSettle();
+    await tester.tap(reduced);
+    await tester.pumpAndSettle();
+    expect(storage['reduceMotion'],'true');
+    final lock=find.text('Показатели на экране блокировки');
+    await tester.scrollUntilVisible(lock,250,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(lock);
+    await tester.pumpAndSettle();
+    await tester.tap(lock);
+    await tester.pumpAndSettle();
+    expect(storage['lockMetrics'],'true');
+    expect(jsonDecode(storage['config']!)['rev'],1);
+    expect(starts,0);
+    expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Narrow screen with larger text keeps launch action visible', (tester) async {

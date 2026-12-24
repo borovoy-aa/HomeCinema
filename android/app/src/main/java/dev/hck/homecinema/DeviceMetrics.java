@@ -25,6 +25,7 @@ final class DeviceMetrics {
     }
     Map<String,Object> sample(Context c){
         Map<String,Object> data=new HashMap<>();
+        data.put("sampleMs",SystemClock.elapsedRealtime());
         try{
             ActivityManager.MemoryInfo m=new ActivityManager.MemoryInfo();
             c.getSystemService(ActivityManager.class).getMemoryInfo(m);

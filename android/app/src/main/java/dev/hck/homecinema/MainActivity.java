@@ -2,6 +2,7 @@ package dev.hck.homecinema;
 import android.content.*;
 import android.net.nsd.*;
 import android.os.*;
+import android.view.WindowManager;
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.*;
@@ -12,6 +13,28 @@ import java.net.*;
 import java.io.*;
 
 public class MainActivity extends FlutterActivity {
+    private boolean oledScreenActive, priorKeepScreen;
+    private float priorBrightness=-1f;
+    private boolean setOledScreen(boolean enabled){
+        if(enabled==oledScreenActive)return true;
+        if(enabled){
+            if(!hasWindowFocus()||isFinishing())return false;
+            WindowManager.LayoutParams params=getWindow().getAttributes();
+            priorBrightness=params.screenBrightness;
+            priorKeepScreen=(params.flags&WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)!=0;
+            params.flags|=WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            params.screenBrightness=0.08f;
+            getWindow().setAttributes(params);
+            oledScreenActive=true;
+        }else{
+            WindowManager.LayoutParams params=getWindow().getAttributes();
+            params.screenBrightness=priorBrightness;
+            if(!priorKeepScreen)params.flags&=~WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            getWindow().setAttributes(params);
+            oledScreenActive=false;
+        }
+        return true;
+    }
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
     private ProfileHistory history(){return new ProfileHistory(new File(getFilesDir(),"profile-history"));}
@@ -134,6 +157,7 @@ public class MainActivity extends FlutterActivity {
     private void handleInner(MethodCall call,MethodChannel.Result result){
         SharedPreferences p=Hub.prefs(this);
         switch(call.method){
+            case "oledScreen":result.success(setOledScreen(Boolean.TRUE.equals(call.argument("enabled"))));return;
             case "metricsMode":{
                 boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("nativeMetrics",enabled).apply();PhoneTrace.log("phone.metrics_backend",enabled?1:0,0,1);result.success(true);return;
             }
@@ -460,6 +484,6 @@ public class MainActivity extends FlutterActivity {
             result.success(new HashMap<>(found));},5200);
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
-    @Override protected void onPause(){PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onPause(){setOledScreen(false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
+    @Override protected void onDestroy(){setOledScreen(false);if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }
