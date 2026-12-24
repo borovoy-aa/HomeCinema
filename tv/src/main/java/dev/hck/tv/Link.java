@@ -42,7 +42,7 @@ final class Link {
             catch(Exception e){return false;}
         });
         con.setInstanceFollowRedirects(false);con.setConnectTimeout(2300);
-        con.setReadTimeout(path.startsWith("/search")?28000:6500);
+        con.setReadTimeout((path.startsWith("/search")||path.startsWith("/online/"))?28000:6500);
         con.setRequestProperty("X-Device",cfg.getString("id"));
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
@@ -70,6 +70,7 @@ final class Link {
         try{return new JSONObject(p.getString("profile","{}"));}catch(Exception e){return new JSONObject();}
     }
     String search(String query)throws Exception{return get(home(),"/search?"+query,-1,"");}
+    JSONObject online(String path,String query)throws Exception{return new JSONObject(get(home(),"/online"+path+(query==null?"":"?"+query),-1,""));}
     void ack(int rev,String state){
         try{get(home(),"/ack",rev,state);}catch(Exception ignored){}
     }
@@ -86,7 +87,7 @@ final class Link {
         }
         if(!p.contains("home"))return current();
         JSONObject cfg=home(), candidate;
-        try{candidate=new JSONObject(get(cfg,"/profile",enrolled?-1:current().optInt("rev",-1),""));}
+        try{candidate=new JSONObject(get(cfg,"/profile",enrolled?-1:current().optInt("rev",-1),current().optBoolean("online")?"online":"offline"));}
         catch(Exception original){
             // Discover a replacement address only after the old one fails.
             // Every request still pins the previously paired certificate before sending credentials.

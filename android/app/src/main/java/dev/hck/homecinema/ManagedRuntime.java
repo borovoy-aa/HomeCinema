@@ -46,19 +46,25 @@ final class ManagedRuntime {
         if(ready())checkIndexers();
         return indexers();
     }
-    private volatile String onlineProbeStatus="Не проверено";
+    private volatile String onlineProbeStatus="Выключен";
+    private volatile boolean onlineReady;
+    private volatile boolean onlineAttempted;
+    boolean onlineReady(){OwnedProcess p=onlineProbeProcess;return onlineReady&&p!=null&&p.alive();}
     private volatile Thread onlineProbeThread;
     private volatile OwnedProcess onlineProbeProcess;
     String onlineProbeStatus(){return onlineProbeStatus;}
     boolean onlineProbeBusy(){Thread t=onlineProbeThread;return t!=null&&t.isAlive();}
     synchronized boolean startOnlineProbe(){
         if(stopping||!ready()||onlineProbeBusy())return false;
+        onlineAttempted=true;
+        prefs.edit().putBoolean("wantedOnline",true).apply();
         onlineProbeStatus="Проверяем ресурсы";
         onlineProbeThread=new Thread(this::runOnlineProbe,"hc-online-probe");
         onlineProbeThread.setDaemon(true);onlineProbeThread.start();return true;
     }
+    void disableOnline(){prefs.edit().putBoolean("wantedOnline",false).apply();stopOnlineProbe();}
     void stopOnlineProbe(){
-        Thread t=onlineProbeThread;if(t!=null)t.interrupt();
+        onlineReady=false;Thread t=onlineProbeThread;if(t!=null)t.interrupt();
         OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();
     }
     private OwnedProcess spawnOnlineProbe(String... argv)throws Exception{
@@ -72,8 +78,8 @@ final class ManagedRuntime {
         try{
             ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
             ctx.getSystemService(ActivityManager.class).getMemoryInfo(mem);
-            if(mem.availMem<384L*1024*1024){onlineProbeStatus="Нужно не менее 384 МБ свободной RAM";return;}
-            if(home.getUsableSpace()<384L*1024*1024){onlineProbeStatus="Нужно не менее 384 МБ свободного места";return;}
+            if(mem.availMem<512L*1024*1024){onlineProbeStatus="Нужно не менее 512 МБ свободной RAM";return;}
+            if(home.getUsableSpace()<512L*1024*1024){onlineProbeStatus="Нужно не менее 512 МБ свободного места";return;}
             if(!new File(root,".hc-alpine-3.25.0").isFile()){onlineProbeStatus="Alpine не готова";return;}
             File dir=new File(root,"opt/homecinema-online-probe");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
@@ -85,7 +91,7 @@ final class ManagedRuntime {
             }
             onlineProbeStatus="Устанавливаем ASP.NET 10 из подписанного Alpine репозитория";
             OwnedProcess install=spawnOnlineProbe("/bin/sh","-c",
-                "apk info -e aspnetcore10-runtime >/dev/null 2>&1 || apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.25/community add --no-cache aspnetcore10-runtime");
+                "apk info -e aspnetcore10-runtime icu-libs icu-data-full ca-certificates fontconfig glib libjpeg-turbo libpng libwebp >/dev/null 2>&1 || apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.25/community add --no-cache aspnetcore10-runtime icu-libs icu-data-full ca-certificates fontconfig glib libjpeg-turbo libpng libwebp");
             try{
                 if(!install.process.waitFor(600,TimeUnit.SECONDS)){
                     onlineProbeStatus="ASP.NET 10: время установки истекло";return;
@@ -96,7 +102,8 @@ final class ManagedRuntime {
             try(ServerSocket socket=new ServerSocket(19797,1,InetAddress.getByName("127.0.0.1"))){}
             catch(IOException conflict){onlineProbeStatus="Порт локальной пробы занят";return;}
             String nonce=Identity.token().substring(0,32);
-            onlineProbeStatus="Запускаем тестовый ASP.NET HTTP-сервис";
+            onlineProbeStatus="Проверяем ASP.NET 10 в PRoot";
+            boolean probeOk=false;
             OwnedProcess running=spawnOnlineProbe("/usr/bin/dotnet","/opt/homecinema-online-probe/HomeCinema.OnlineProbe.dll",nonce);
             try{
                 for(int i=0;i<45&&running.alive();i++){
@@ -106,17 +113,74 @@ final class ManagedRuntime {
                         c=(HttpURLConnection)new URL("http://127.0.0.1:19797/health").openConnection(java.net.Proxy.NO_PROXY);
                         c.setConnectTimeout(1000);c.setReadTimeout(1000);c.setInstanceFollowRedirects(false);
                         if(c.getResponseCode()==200&&("homecinema-online-probe:"+nonce).equals(Hub.read(c.getInputStream(),128))){
-                            onlineProbeStatus="ASP.NET 10 HTTP отвечает · Lampac ещё не проверен";
-                            Hub.event("Проверка ASP.NET 10 прошла");return;
+                            probeOk=true;Hub.event("Проверка ASP.NET 10 прошла");break;
                         }
                     }catch(IOException ignored){}finally{if(c!=null)c.disconnect();}
                     Thread.sleep(1000);
                 }
-                onlineProbeStatus="ASP.NET 10: HTTP-проба не прошла";
+                if(!probeOk)onlineProbeStatus="ASP.NET 10: HTTP-проба не прошла";
             }finally{running.stop();onlineProbeProcess=null;}
-        }catch(InterruptedException stopped){onlineProbeStatus="Проверка остановлена";}
-        catch(Exception e){onlineProbeStatus="Не удалось выполнить проверку ASP.NET 10";}
-        finally{OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
+            if(probeOk)runOnlineCore();
+        }catch(InterruptedException stopped){onlineProbeStatus="Онлайн остановлен";}
+        catch(Exception e){onlineProbeStatus="Онлайн: ошибка подготовки или запуска";}
+        finally{onlineReady=false;OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
+    }
+    private String onlineGet(String path,int max)throws Exception{
+        HttpURLConnection c=(HttpURLConnection)new URL("http://127.0.0.1:19118"+path).openConnection(java.net.Proxy.NO_PROXY);
+        try{
+            c.setConnectTimeout(2000);c.setReadTimeout(3000);c.setInstanceFollowRedirects(false);
+            if(c.getResponseCode()!=200)throw new IOException("HTTP");
+            return Hub.read(c.getInputStream(),max);
+        }finally{c.disconnect();}
+    }
+    private void runOnlineCore()throws Exception{
+        cancelled();
+        try(ServerSocket socket=new ServerSocket(19118,1,InetAddress.getByName("127.0.0.1"))){}
+        catch(IOException conflict){onlineProbeStatus="Онлайн: порт 19118 занят";return;}
+        String sha;
+        try(InputStream in=ctx.getAssets().open("runtime/lampac-core.sha256")){sha=Hub.read(in,128).trim();}
+        if(!sha.matches("[0-9a-f]{64}"))throw new IOException("Invalid runtime digest");
+        File opt=new File(root,"opt");if(!opt.isDirectory()&&!opt.mkdirs())throw new IOException();
+        String leaf="node01-lampac-"+sha.substring(0,16);
+        Path dir=new File(opt,leaf).toPath(),stage=new File(opt,leaf+".stage").toPath();
+        if(!Files.isRegularFile(dir.resolve(".verified"))||!sha.equals(new String(Files.readAllBytes(dir.resolve(".verified")),StandardCharsets.US_ASCII))){
+            onlineProbeStatus="Распаковываем проверенный Lampac";
+            GuestTar.remove(stage);Files.createDirectory(stage);
+            try{
+                RuntimeZip.extract(ctx.getAssets().open("runtime/lampac-core.zip"),stage,sha);
+                Files.write(stage.resolve(".verified"),sha.getBytes(StandardCharsets.US_ASCII));
+                if(Files.exists(dir))GuestTar.remove(dir);
+                Files.move(stage,dir);
+            }finally{GuestTar.remove(stage);}
+        }
+        onlineProbeStatus="Запускаем Lampac · проверяем API";
+        OwnedProcess running=spawnOnlineProbe("/bin/sh","-c","cd /opt/"+leaf+" && exec /usr/bin/env DOTNET_GCConserveMemory=7 DOTNET_GCHeapHardLimit=0x18000000 /usr/bin/dotnet Core.dll");
+        int success=0,misses=0;
+        try{
+            for(int attempt=0;attempt<120&&running.alive();attempt++){
+                cancelled();
+                try{
+                    if(!"LOTR: The Two Towers".equals(onlineGet("/version?type=name",128)))throw new IOException();
+                    if(onlineGet("/online.js",2*1024*1024).length()<32)throw new IOException();
+                    success=1;break;
+                }catch(Exception failure){if(failure instanceof InterruptedException)throw failure;}
+                Thread.sleep(1000);
+            }
+            if(success==0){onlineProbeStatus="Lampac: API не готово";return;}
+            onlineReady=true;onlineProbeStatus="Lampac запущен · API отвечает";
+            Hub.event("Lampac Core отвечает локально");
+            while(running.alive()){
+                Thread.sleep(30000);cancelled();
+                try{
+                    if(!"LOTR: The Two Towers".equals(onlineGet("/version?type=name",128)))throw new IOException();
+                    misses=0;onlineReady=true;onlineProbeStatus="Lampac запущен · API отвечает";
+                }catch(IOException failure){
+                    onlineReady=false;onlineProbeStatus="Lampac: API временно недоступно";
+                    if(++misses>=3)return;
+                }
+            }
+            onlineProbeStatus="Lampac остановился · можно повторить запуск";
+        }finally{onlineReady=false;running.stop();onlineProbeProcess=null;}
     }
     private boolean plainPtrace;
     ManagedRuntime(Context c){
@@ -137,7 +201,7 @@ final class ManagedRuntime {
     boolean busy(){Thread t=thread;return t!=null&&t.isAlive();}
     synchronized boolean start(){
         if(busy())return !stopping;
-        stopping=false;status="Подготовка";ready=false;
+        stopping=false;status="Подготовка";ready=false;onlineAttempted=false;
         thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();return true;
     }
     void stop(){
@@ -306,7 +370,7 @@ final class ManagedRuntime {
                     int polls=0,misses=0;
                     while(p.alive()&&!stopping){
                         boolean ok=healthy();
-                        if(ok){if(!ready){initialLogin();lastIndexerCheck=0;}ready=true;misses=0;polls=0;status="API отвечает · "+VERSION;checkIndexers();}
+                        if(ok){if(!ready){initialLogin();lastIndexerCheck=0;}ready=true;misses=0;polls=0;status="API отвечает · "+VERSION;checkIndexers();if(!onlineAttempted&&prefs.getBoolean("wantedOnline",false))startOnlineProbe();}
                         else if(!ready){if(++polls>=60)break;}
                         else if(++misses>=3){ready=false;status="API временно не отвечает";}
                         Thread.sleep(ready?15000:2000);

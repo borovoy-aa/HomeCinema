@@ -25,3 +25,5 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/AdbWire.java test/Adb
 java -ea -cp "$d" dev.hck.homecinema.AdbWireTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MetricsRate.java test/MetricsRateTest.java
 java -ea -cp "$d" dev.hck.homecinema.MetricsRateTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestTar.java android/app/src/main/java/dev/hck/homecinema/RuntimeZip.java test/RuntimeZipTest.java
+java -ea -cp "$d" dev.hck.homecinema.RuntimeZipTest

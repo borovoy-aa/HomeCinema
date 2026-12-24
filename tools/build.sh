@@ -15,6 +15,7 @@ dart analyze lib test
 flutter --no-version-check test --no-pub -r expanded
 python3 tools/prepare.py
 bash tools/build-online-probe.sh
+bash tools/lampac-compat.sh --package-only
 aarch64-linux-gnu-strip --strip-unneeded android/binaries/native/arm64-v8a/libflutter.so
 flutter --no-version-check assemble -dTargetPlatform=android-arm64 -dBuildMode=release \
     -dTargetFile=lib/main.dart -dAndroidArchs=android-arm64 --output=build/pre release_android_application

@@ -28,7 +28,8 @@
     // Managed relay may wait for upstream sources and resolve public torrent metadata.
     if(c.parser && !(Number(s.getItem('parse_timeout'))>=30)) set('parse_timeout','30');
   }
-  var attempts=0, scripts=c.plugins||[];
+  var attempts=0, scripts=(c.plugins||[]).slice();
+  if(c.online)scripts.push({managedOnline:true});
   function next(i){
     if(i===scripts.length){window.hcResult=errors?'error':'ok';return;}
     var node=document.createElement('script');
@@ -37,7 +38,7 @@
     function done(){window.removeEventListener('error',recordError);next(i+1);}
     node.onload=done;
     node.onerror=function(){errors++;done();};
-    node.src='/addon/'+i+'?v='+c.rev;
+    node.src=scripts[i].managedOnline?'/hc-online/online.js':'/addon/'+i+'?v='+c.rev;
     document.body.appendChild(node);
   }
   function wait(){

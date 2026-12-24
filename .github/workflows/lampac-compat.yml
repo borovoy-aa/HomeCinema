@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['fix/homecinema-0.2-batch']
-    paths: ['tools/lampac-compat.sh', '.github/workflows/lampac-compat.yml']
+    paths: ['tools/lampac-compat.sh', 'tools/package-online.py', '.github/workflows/lampac-compat.yml']
 permissions:
   contents: read
 jobs:

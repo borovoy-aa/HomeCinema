@@ -22,7 +22,7 @@ public class Cinema extends Activity {
     volatile String applied="";
     int checks=0;
     String notified="";
-    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr");}
+    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online");}
     public void onCreate(Bundle b){
         super.onCreate(b);
         link=new Link(this);
@@ -126,6 +126,14 @@ public class Cinema extends Activity {
                                 Toast.makeText(Cinema.this,reason,Toast.LENGTH_LONG).show();});
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
                         }
+                    }
+                    if(path.startsWith("/hc-online/")){
+                        String origin=request.getRequestHeaders().get("Origin");
+                        if(!config.optBoolean("online")||!"GET".equals(request.getMethod())||origin!=null&&!ORIGIN.equals(origin))throw new IOException();
+                        JSONObject result=link.online(path.substring(10),u.getEncodedQuery());
+                        String mime=result.getString("mime");
+                        if(!java.util.Arrays.asList("application/javascript","text/javascript","application/json","text/html","text/plain").contains(mime))throw new IOException();
+                        return text(mime,result.getString("body"));
                     }
                     if(path.startsWith("/addon/")){
                         int i=Integer.parseInt(path.substring(7));

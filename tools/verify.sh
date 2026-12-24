@@ -21,4 +21,7 @@ unzip -p "$app" assets/alpine-rootfs.bin | cmp android/binaries/assets/alpine-ro
 for file in HomeCinema.OnlineProbe.dll HomeCinema.OnlineProbe.runtimeconfig.json HomeCinema.OnlineProbe.deps.json; do
     unzip -p "$app" "assets/runtime/online-probe/$file" | cmp "android/binaries/assets/runtime/online-probe/$file" -
 done
+for file in lampac-core.zip lampac-core.sha256; do
+    unzip -p "$app" "assets/runtime/$file" | cmp "android/binaries/assets/runtime/$file" -
+done
 sha256sum "$app" "$tv"

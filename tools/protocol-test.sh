@@ -14,6 +14,7 @@ jar nano org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c
 j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
 sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$sdk"
-javac -d "$d" -cp "$cp" test/Protocol.java test/SourceSetupTest.java
+javac -d "$d" -cp "$cp" test/Protocol.java test/SourceSetupTest.java test/OnlineRelayTest.java
 java -ea -cp "$cp" dev.hck.homecinema.Protocol
 java -ea -cp "$cp" dev.hck.homecinema.SourceSetupTest
+java -ea -cp "$cp" dev.hck.homecinema.OnlineRelayTest

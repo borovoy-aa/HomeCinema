@@ -44,7 +44,7 @@ public class MainActivity extends FlutterActivity {
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
         s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
         ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("searchStatus",Hub.lastSearch);
-        s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
+        s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
@@ -146,7 +146,7 @@ public class MainActivity extends FlutterActivity {
                 return;
             }
             case "startOnlineProbe":
-                if(!Hub.startOnlineProbe()){result.error("probe","Сначала дождитесь готовности Prowlarr или завершения текущей пробы",null);return;}
+                if(!Hub.startOnlineProbe()){result.error("probe","Сначала дождитесь готовности Prowlarr или остановите текущий онлайн-сервер",null);return;}
                 result.success(true);return;
             case "sourceCatalog":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}

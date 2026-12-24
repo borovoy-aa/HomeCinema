@@ -17,6 +17,8 @@ def intercept(route):
     path=parsed.path.lstrip('/')
     if path=='profile.js':
         return route.fulfill(body='window.hcProfile='+json.dumps(profile)+';',content_type='application/javascript')
+    if path=='hc-online/online.js':
+        return route.fulfill(body='window.managedOnlineLoaded=true;',content_type='application/javascript')
     if path=='addon/0':
         return route.fulfill(body='window.snapshotLoaded=true;',content_type='application/javascript')
     try:
@@ -37,11 +39,11 @@ with sync_playwright() as pw:
         assert actual==[profile['torr'],True,'prowlarr','http://localhost','']
         assert str(p.evaluate("Lampa.Storage.field('parse_timeout')")) == '30'
         p.evaluate("localStorage.setItem('hc_test_personal','kept')")
-        profile.update(rev=5,plugins=[],parser='',torr='')
+        profile.update(rev=5,plugins=[],parser='',torr='',online=True)
         p.reload()
         p.wait_for_function('window.hcResult==="ok" && window.Lampa',timeout=20000)
-        assert p.evaluate("!window.snapshotLoaded && !Lampa.Storage.field('parser_use') && !Lampa.Storage.field('torrserver_url') && localStorage.getItem('hc_test_personal')==='kept'")
-        print("Profile change, extension removal, personal storage OK")
+        assert p.evaluate("window.managedOnlineLoaded && !window.snapshotLoaded && !Lampa.Storage.field('parser_use') && !Lampa.Storage.field('torrserver_url') && localStorage.getItem('hc_test_personal')==='kept'")
+        print("Profile change, managed online script, extension removal, personal storage OK")
 
         # Exercise the actual exit action from the pinned Lampa bundle, not just the helper.
         # With all external traffic blocked, Lampa can still be at its startup

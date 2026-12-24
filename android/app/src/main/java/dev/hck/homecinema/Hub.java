@@ -43,9 +43,10 @@ public class Hub extends Service {
     static ParserSearch.Sources indexers(){return runtime==null?new ParserSearch.Sources(-1,-1):runtime.indexers();}
     static void refreshIndexers(){ManagedRuntime r=runtime;if(r!=null)r.refreshIndexers();}
     static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
-    static void stopOnlineProbe(){ManagedRuntime r=runtime;if(r!=null)r.stopOnlineProbe();}
+    static void stopOnlineProbe(){ManagedRuntime r=runtime;if(r!=null)r.disableOnline();}
     static boolean startOnlineProbe(){ManagedRuntime r=runtime;return r!=null&&r.startOnlineProbe();}
     static String onlineProbeStatus(){ManagedRuntime r=runtime;return r==null?"Не проверено":r.onlineProbeStatus();}
+    static boolean onlineReady(){ManagedRuntime r=runtime;return r!=null&&r.onlineReady();}
     static boolean onlineProbeBusy(){ManagedRuntime r=runtime;return r!=null&&r.onlineProbeBusy();}
     static boolean torrReady(){return running()&&torrHealthy;}
     private NanoHTTPD http;
@@ -300,12 +301,16 @@ public class Hub extends Service {
         private final String managedBase, boundHost;
         private final java.util.function.BooleanSupplier parserAvailable;
         private final java.util.function.BooleanSupplier torrAvailable;
+        private final java.util.function.BooleanSupplier onlineAvailable;
         API(String host,SharedPreferences p){
-            this(host,p,ManagedRuntime.BASE,Hub::parserReady,Hub::torrReady);
+            this(host,p,ManagedRuntime.BASE,Hub::parserReady,Hub::torrReady,Hub::onlineReady);
         }
         // Fixed loopback endpoint injected by the local protocol test only.
         API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable){
-            super(host,PORT);this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;
+            this(host,p,managedBase,parserAvailable,torrAvailable,()->false);
+        }
+        API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable,java.util.function.BooleanSupplier onlineAvailable){
+            super(host,PORT);this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;this.onlineAvailable=onlineAvailable;
         }
         Response json(String s){Response r=newFixedLengthResponse(OK,"application/json; charset=utf-8",s);r.addHeader("Cache-Control","no-store");return r;}
         Response deny(){return newFixedLengthResponse(FORBIDDEN,"text/plain","Forbidden");}
@@ -328,6 +333,13 @@ public class Hub extends Service {
                 if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
                     presence.record(id,key,req.getRemoteIpAddress());
                 JSONObject profile=new JSONObject(p.getString("config","{}"));
+                boolean online=onlineAvailable.getAsBoolean();
+                if(req.getUri().startsWith("/online/")){
+                    if(!online)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");
+                    try{return json(OnlineRelay.fetch("http://127.0.0.1:19118",req.getUri().substring(7),req.getQueryParameterString()).toString());}
+                    catch(Exception unavailable){return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
+                }
+                profile.put("online",online);
                 String apiKey=p.getString("managedParserKey","");
                 profile.remove("apiKey");
                 // Older TV clients receive only enabled scripts too; retain disabled
@@ -335,7 +347,7 @@ public class Hub extends Service {
                 JSONArray enabledPlugins=new JSONArray(),allPlugins=profile.optJSONArray("plugins");
                 if(allPlugins!=null)for(int i=0;i<allPlugins.length();i++){
                     JSONObject plugin=allPlugins.optJSONObject(i);
-                    if(plugin!=null&&plugin.optBoolean("enabled",true))
+                    if(plugin!=null&&plugin.optBoolean("enabled",true)&&!(online&&plugin.optString("url").matches("(?i).*/online\\.js(?:[?#].*)?")))
                         enabledPlugins.put(new JSONObject().put("name",plugin.optString("name")).put("source",plugin.optString("source")).put("url",plugin.optString("url")));
                 }
                 profile.put("plugins",enabledPlugins);
@@ -351,7 +363,7 @@ public class Hub extends Service {
                     return json("{}");
                 }
                 if(!req.getUri().equals("/profile"))return deny();
-                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev")))return json("{}");
+                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online=="online".equals(req.getHeaders().get("x-result")))return json("{}");
                 if(!torrAvailable.getAsBoolean())return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","TorrServer");
                 profile.put("torr","http://"+boundHost+":18090").put("pass",p.getString("tsPass",""));
                 return json(profile.toString());

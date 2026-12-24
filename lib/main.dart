@@ -1164,39 +1164,39 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           'Понадобится интернет и свободное место от 768 МБ. Установка может занять несколько минут. Поиск работает после настройки индексаторов.',
         ),
       const Divider(),
-      section(Icons.movie_filter_outlined, 'Онлайн · эксперимент'),
+      section(Icons.movie_filter_outlined, 'Онлайн · Lampac'),
       note(
-        'Lampac требует ASP.NET 10. Проверяем совместимость отдельно от поиска и стриминга.',
+        'Собственный онлайн-сервер NODE01. При первом запуске устанавливается ASP.NET 10; проверка API не означает проверку воспроизведения.',
       ),
       note(state['onlineProbeStatus'] ?? 'Среда ещё не проверена'),
       if (state['onlineProbeBusy'] == true)
         TextButton.icon(
           onPressed: operation.isEmpty
-              ? () => run('Останавливаем проверку…', () async {
+              ? () => run('Останавливаем онлайн…', () async {
                   await native.invokeMethod('stopOnlineProbe');
                 })
               : null,
           icon: const Icon(Icons.stop_circle_outlined),
-          label: const Text('Остановить эксперимент'),
+          label: const Text('Остановить онлайн'),
         )
       else if (state['parserReady'] == true)
         TextButton.icon(
           onPressed: operation.isEmpty
-              ? () => run('Готовим проверку…', () async {
+              ? () => run('Запускаем онлайн…', () async {
                   if (!await confirm(
-                    'Проверить онлайн-среду?',
-                    'Будет загружен ASP.NET 10 в существующую Alpine. Проверка может занять несколько минут; личные данные и рабочие модули не удаляются.',
-                    'Проверить',
+                    'Запустить онлайн-сервер?',
+                    'При необходимости будет установлен ASP.NET 10 в существующую Alpine, затем запустится Lampac. Это может занять несколько минут. Другие модули не удаляются.',
+                    'Запустить',
                   ))
                     return;
                   await native.invokeMethod('startOnlineProbe');
                   message(
-                    'Проверка запущена в фоне. Результат появится в этом разделе.',
+                    'Онлайн-сервер запускается в фоне. Статус появится здесь.',
                   );
                 })
               : null,
           icon: const Icon(Icons.science_outlined),
-          label: const Text('Проверить совместимость онлайн'),
+          label: const Text('Запустить онлайн'),
         ),
       button(
         state['active'] == true
