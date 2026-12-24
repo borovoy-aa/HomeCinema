@@ -29,7 +29,7 @@ def intercept(route):
           "online":state["online"],"onlineWanted":state["online"],"onlineBusy":False,
           "freshTvs":1,"linkedTvs":1,"sampleAgeSec":12,"freeMb":12000,"rssMb":300,
           "ramFreeMb":1400,"ramTotalMb":4096,"cpu":4.0,"batteryPercent":80,"batteryTemp":32.5,
-          "tvs":[{"name":"<img> TCL","linked":True,"recent":True,"lanMbps":45.5}],
+          "tvs":[{"name":"<img> TCL","linked":True,"recent":True,"lanMbps":45.5,"toolbox":{"brand":"TCL","model":"Fixture","android":"11","ramAvailableKb":1024000,"ramTotalKb":2048000,"diskAvailableKb":4096000,"diskTotalKb":8192000,"backend":"rust","ageSec":12}}],
           "csrf":"synthetic-csrf","admin":state["admin"],"autoBoot":state["autoBoot"],"nativeMetrics":state["nativeMetrics"],"nativeTorrent":state["nativeTorrent"],
           "health":{"enabled":state["guard"],"severity":"critical" if state["critical"] else "ok","critical":1 if state["critical"] else 0,"warning":0,"known":63,"backend":"rust","deferred":state["guard"] and state["critical"]},
           "history":[{"ageSec":60,"cpu":4,"rssMb":300},{"ageSec":12,"cpu":8,"rssMb":310}]})
@@ -63,6 +63,8 @@ with sync_playwright() as pw:
         page.get_by_role("heading",name="Станция в сети").wait_for()
         assert page.get_by_text("<img> TCL",exact=True).is_visible()
         assert page.get_by_text("Последний тест: 45.5 Мбит/с").is_visible()
+        assert page.get_by_text("Паспорт: TCL · Fixture · Android 11").is_visible()
+        assert page.get_by_text("RAM доступно 1000 МБ / 2000 МБ",exact=False).is_visible()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         page.screenshot(path="build/panel-mobile.png",full_page=True)
         page.get_by_role("button",name="Запустить онлайн").click()

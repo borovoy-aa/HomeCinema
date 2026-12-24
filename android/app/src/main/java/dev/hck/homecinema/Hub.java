@@ -29,6 +29,7 @@ public class Hub extends Service {
     private PanelManager panel;
     private final PanelHistory panelHistory=new PanelHistory();
     private final HealthGuard healthGuard=new HealthGuard();
+    private final TvToolboxCache toolboxCache=new TvToolboxCache();
     private int healthTrace=-1;
     private final java.util.concurrent.atomic.AtomicBoolean panelCommandQueued=new java.util.concurrent.atomic.AtomicBoolean();
     private ScheduledFuture<?> periodic;
@@ -135,7 +136,36 @@ public class Hub extends Service {
         Hub h=current;Presence p=h==null?null:h.session;
         return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.lanResult(id,key):null;
     }
-    static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);}
+    static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);if(h!=null)h.toolboxCache.remove(id);}
+    static final class ToolboxTarget {
+        final String host,key;final int port;
+        ToolboxTarget(String host,int port,String key){this.host=host;this.port=port;this.key=key;}
+        boolean same(ToolboxTarget other){return other!=null&&host.equals(other.host)&&port==other.port&&key.equals(other.key);}
+    }
+    // Only existing saved TVs, never an arbitrary host from a remote command.
+    // Recent authenticated presence contradicting the saved address must be resolved first.
+    static ToolboxTarget toolboxTarget(Context c,String id){
+        if(id==null||!id.matches("[0-9a-f]{32}"))return null;
+        SharedPreferences p=prefs(c);String key=p.getString("key."+id,"");
+        if(!key.matches("[0-9a-f]{64}"))return null;
+        try{
+            String raw=p.getString("tvs","[]");if(raw.length()>65536)return null;
+            JSONArray rows=new JSONArray(raw);
+            for(int i=0;i<Math.min(rows.length(),16);i++){
+                JSONObject row=rows.optJSONObject(i);if(row==null||!id.equals(row.optString("id")))continue;
+                String host=row.optString("host");int port=row.optInt("port",-1);
+                if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!InetAddress.getByName(host).isSiteLocalAddress()||port<1||port>65535)return null;
+                long age=seenAge(id,key);String peer=seenPeer(id,key);
+                if(age>=0&&age<=Presence.TTL_MS&&!host.equals(peer))return null;
+                return new ToolboxTarget(host,port,key);
+            }
+        }catch(Exception ignored){}
+        return null;
+    }
+    static void cacheToolbox(String id,String key,Map<String,Object> data){
+        Hub h=current;if(h!=null&&h.active&&!h.destroyed&&key.equals(prefs(h).getString("key."+id,"")))
+            h.toolboxCache.put(id,key,data,SystemClock.elapsedRealtime());
+    }
     static int[] tvCounts(SharedPreferences prefs){
         int linked=0,fresh=0;
         for(Map.Entry<String,?> entry:prefs.getAll().entrySet()){
@@ -240,7 +270,7 @@ public class Hub extends Service {
                 String key=p.getString("key."+id,"");boolean linked=key.length()==64;
                 long age=linked?seenAge(id,key):-1;
                 Map<String,Object> last=linked?lanResult(id,key):null;
-                result.add(new PanelStatus.Tv(name,linked,age>=0&&age<=Presence.TTL_MS,last==null?-1:panelDouble(last,"mbps")));
+                result.add(new PanelStatus.Tv(name,linked,age>=0&&age<=Presence.TTL_MS,last==null?-1:panelDouble(last,"mbps"),toolboxCache.get(id,key,SystemClock.elapsedRealtime())));
             }
         }catch(Exception ignored){}
         return result;

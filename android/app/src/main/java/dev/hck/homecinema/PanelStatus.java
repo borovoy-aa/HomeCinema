@@ -12,9 +12,10 @@ final class PanelStatus {
     final long freeMb,ramFreeMb,ramTotalMb,rssMb,batteryPercent;
     final double cpu,batteryTemp;
     static final class Tv {
-        final String name;final boolean linked,recent;final double lanMbps;
-        Tv(String name,boolean linked,boolean recent,double lanMbps){this.name=name;this.linked=linked;this.recent=recent;this.lanMbps=lanMbps;}
-        JSONObject json()throws Exception{return new JSONObject().put("name",name).put("linked",linked).put("recent",recent).put("lanMbps",metricDouble(lanMbps));}
+        final String name;final boolean linked,recent;final double lanMbps;private final Map<String,Object> toolbox;
+        Tv(String name,boolean linked,boolean recent,double lanMbps){this(name,linked,recent,lanMbps,Collections.emptyMap());}
+        Tv(String name,boolean linked,boolean recent,double lanMbps,Map<String,Object> toolbox){this.name=name;this.linked=linked;this.recent=recent;this.lanMbps=lanMbps;this.toolbox=new LinkedHashMap<>(toolbox);}
+        JSONObject json()throws Exception{return new JSONObject().put("name",name).put("linked",linked).put("recent",recent).put("lanMbps",metricDouble(lanMbps)).put("toolbox",new JSONObject(toolbox));}
     }
     private final List<Tv> tvs;
     private final JSONArray history;

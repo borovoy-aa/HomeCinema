@@ -46,6 +46,14 @@ function draw(s){
     const state=document.createElement('span');state.textContent=tv.recent?'Ответил недавно':tv.linked?'Нет свежего ответа':'Не привязан';
     row.append(name,state);
     if(typeof tv.lanMbps==='number'){const speed=document.createElement('small');speed.textContent='Последний тест: '+number(tv.lanMbps,'Мбит/с',1);row.append(speed);}
+    const box=tv.toolbox||{};
+    if(typeof box.ageSec==='number'){
+      const passport=document.createElement('small');passport.textContent='Паспорт: '+[box.brand,box.model,box.android?'Android '+box.android:''].filter(Boolean).join(' · ');
+      const kb=v=>typeof v==='number'&&v>=0?Math.round(v/1024)+' МБ':'—';
+      const resources=document.createElement('small');resources.textContent='RAM доступно '+kb(box.ramAvailableKb)+' / '+kb(box.ramTotalKb)+' · диск свободно '+kb(box.diskAvailableKb)+' / '+kb(box.diskTotalKb);
+      const detail=document.createElement('small');detail.textContent='Замер '+box.ageSec+' с назад · '+(box.backend==='rust'?'Rust':'Java (резерв)')+' · обновить на телефоне';
+      row.append(passport,resources,detail);
+    }
     list.append(row);
   }
   $('sample').textContent=typeof s.sampleAgeSec==='number'?'Последний фоновый замер '+s.sampleAgeSec+' с назад':'Нет свежего измерения';

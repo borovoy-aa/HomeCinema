@@ -53,3 +53,29 @@ JNIEXPORT jint JNICALL Java_dev_hck_homecinema_HealthPolicy_evaluateNative
     (void)env; (void)cls;
     return (jint)node01_health((uint32_t)previous,temp,thermal,ram,low,disk,battery,charging,cpu);
 }
+
+/* On-demand bounded TV resource parser (does not execute remote commands). */
+extern int32_t node01_tv_toolbox(const uint8_t *input, size_t len, uint8_t *out, size_t cap);
+JNIEXPORT jbyteArray JNICALL Java_dev_hck_homecinema_TvToolbox_parseNative
+(JNIEnv *env, jclass cls, jbyteArray input) {
+    (void)cls;
+    if (input==NULL) return NULL;
+    jsize len=(*env)->GetArrayLength(env,input);
+    if (len<1||len>65536) return NULL;
+    uint8_t out[65536];
+    jbyte *bytes=(*env)->GetByteArrayElements(env,input,NULL);
+    if(bytes==NULL)return NULL;
+    int32_t size=node01_tv_toolbox((const uint8_t *)bytes,(size_t)len,out,sizeof out);
+    (*env)->ReleaseByteArrayElements(env,input,bytes,JNI_ABORT);
+    if(size<0||size>65536)return NULL;
+    jbyteArray result=(*env)->NewByteArray(env,(jsize)size);
+    if(result&&size)(*env)->SetByteArrayRegion(env,result,0,(jsize)size,(const jbyte *)out);
+    return result;
+}
+
+extern int32_t node01_tv_key(int32_t index);
+JNIEXPORT jint JNICALL Java_dev_hck_homecinema_TvToolbox_keyNative
+(JNIEnv *env, jclass cls, jint index) {
+    (void)env; (void)cls;
+    return (jint)node01_tv_key(index);
+}

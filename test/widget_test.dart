@@ -541,6 +541,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+  testWidgets('TV Toolbox uses saved ID, diagnostic snapshot and fixed remote commands', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);
+    tester.view.devicePixelRatio=2;
+    final id = '0123456789abcdef0123456789abcdef';
+    final commands=<String>[];
+    final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
+      {'id':id,'name':'TCL','host':'192.168.1.20','port':5555,'installed':true}])};
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native,(call) async {
+        switch(call.method) {
+          case 'load':return storage[call.arguments['key']]??'';
+          case 'state':return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0};
+          case 'tvInspect':
+            expect(call.arguments['id'],id);expect(call.arguments['host'],isNull);
+            commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':1,'systemCount':20,'apps':['com.example.app'],'backend':'rust'};
+          case 'tvKey':
+            expect(call.arguments['id'],id);commands.add(call.arguments['key'] as String);return true;
+          case 'tvSettings':
+            expect(call.arguments['id'],id);commands.add(call.arguments['setting'] as String);return true;
+          default:return null;
+        }
+      });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    final open=find.text('TV Toolbox · диагностика и пульт');
+    await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(open);await tester.pumpAndSettle();
+    await tester.tap(open);await tester.pumpAndSettle();
+    final scan=find.text('Обновить диагностику');
+    await tester.ensureVisible(scan);await tester.pumpAndSettle();
+    await tester.tap(scan);await tester.pumpAndSettle();
+    expect(commands,['inspect']);
+    expect(find.textContaining('Fixture'),findsOneWidget);
+    expect(find.textContaining('RAM доступно: 1000 МБ'),findsOneWidget);
+    final storageButton=find.text('Хранилище на ТВ');await tester.ensureVisible(storageButton);
+    await tester.pumpAndSettle();await tester.tap(storageButton);await tester.pumpAndSettle();
+    expect(commands,['inspect','STORAGE']);
+    final up=find.text('Вверх');await tester.scrollUntilVisible(up,220,scrollable:find.byType(Scrollable).last);
+    await tester.ensureVisible(up);await tester.pumpAndSettle();await tester.tap(up);await tester.pumpAndSettle();
+    expect(commands,['inspect','STORAGE','UP']);
+    expect(tester.takeException(),isNull);
+    await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('Health Guard uses shared Rust snapshot and can be disabled', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;

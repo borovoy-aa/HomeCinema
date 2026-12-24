@@ -76,6 +76,20 @@ final class Installer extends AbsAdbConnectionManager {
             return "Порт ТВ закрыт или недоступен. Проверьте сетевую отладку и порт";
         }catch(Exception e){return "Не удалось связаться с портом ТВ";}
     }
+    Object toolbox(String host,int port,TvToolbox.Key key,TvToolbox.Settings setting,String pkg,boolean nativeEnabled,Consumer<String> stage)throws Exception{
+        setTimeout(12,TimeUnit.SECONDS);
+        stage.accept("Проверка сетевого порта ТВ");
+        String problem=probe(host,port);if(!problem.isEmpty())throw new IOException(problem);
+        stage.accept("Подключение ADB");if(!connect(host,port))throw new IOException("Подтвердите доступ на ТВ");
+        stage.accept(setting!=null?"Открываем настройки ТВ":key==null?"Читаем паспорт ТВ":"Отправляем кнопку пульта");
+        if(setting!=null){
+            String output=shell(TvToolbox.settingsCommand(setting,pkg));
+            if(output.contains("Error")||output.contains("Exception")||output.contains("unable to resolve"))throw new IOException("Телевизор не поддерживает этот экран настроек");
+            return true;
+        }
+        if(key!=null){shell(TvToolbox.command(key,nativeEnabled));return true;}
+        return TvToolbox.parse(shell(TvToolbox.script()),nativeEnabled);
+    }
     void run(String host,int port,int pairPort,String code,String id,boolean onlyPair,Consumer<String> stage) throws Exception{
         if(!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")||!InetAddress.getByName(host).isSiteLocalAddress()
            ||port<1 || port>65535 || !id.matches("[0-9a-f]{32}"))throw new IOException("Проверьте адрес ТВ");

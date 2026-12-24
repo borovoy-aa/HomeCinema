@@ -6,6 +6,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 mod torrent;
 mod health;
+mod tv_toolbox;
 
 const MAX_PROCESSES: usize = 512;
 

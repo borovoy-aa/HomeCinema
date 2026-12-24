@@ -463,27 +463,42 @@ public class MainActivity extends FlutterActivity {
                 if(j!=null){j.interrupt("Операция отменена");timers.execute(j::disconnect);}
                 result.success(j!=null);return;
             }
-            case "deploy":case "pair":break;
+            case "deploy":case "pair":case "tvInspect":case "tvKey":case "tvSettings":break;
             default:result.notImplemented();return;
         }
         if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
+        final boolean toolbox=call.method.equals("tvInspect")||call.method.equals("tvKey")||call.method.equals("tvSettings");
+        final String toolboxId=toolbox?call.argument("id"):null;
+        final TvToolbox.Key toolboxKey=call.method.equals("tvKey")?TvToolbox.key(call.argument("key")):null;
+        if(call.method.equals("tvKey")&&toolboxKey==null){result.error("adb","Кнопка недоступна",null);return;}
+        final TvToolbox.Settings toolboxSetting=call.method.equals("tvSettings")?TvToolbox.setting(call.argument("setting")):null;
+        final String toolboxPackage=call.method.equals("tvSettings")?call.argument("pkg"):null;
+        if(call.method.equals("tvSettings")&&(toolboxSetting==null||toolboxSetting==TvToolbox.Settings.APP&&!TvToolbox.packageName(toolboxPackage))){result.error("adb","Действие недоступно",null);return;}
+        final Hub.ToolboxTarget target=toolbox?Hub.toolboxTarget(this,toolboxId):null;
+        if(toolbox&&target==null){result.error("adb","Требуется сохранённый привязанный ТВ. Если его IP изменился, сначала обновите адрес.",null);return;}
         AdbJob j=new AdbJob();adbJob=j;
         lastAdbStage=j.stage;lastAdbResult="Выполняется";
         worker.execute(()->{
             boolean pair=call.method.equals("pair");
-            String error=null;
+            Object payload=true;String error=null;
             j.thread=Thread.currentThread();
             ScheduledFuture<?> timer=timers.schedule(()->{
                 j.interrupt("Истекло время операции");j.disconnect();
-            },180,TimeUnit.SECONDS);
+            },toolbox?25:180,TimeUnit.SECONDS);
             try(Installer installer=new Installer(getApplicationContext())){
                 j.installer=installer;
                 if(j.stop.get()!=null)throw new InterruptedException();
-                installer.run(call.argument("host"),call.argument("port"),call.argument("pairPort"),call.argument("code"),call.argument("id"),pair,stage->{
+                java.util.function.Consumer<String> stage=step->{
                     if(j.stop.get()!=null)throw new CancellationException();
-                    j.stage=stage;lastAdbStage=stage;
-                    if(!stage.startsWith("Передача APK")||stage.endsWith("· 0%"))Hub.event("ADB: "+stage);
-                });
+                    j.stage=step;lastAdbStage=step;
+                    if(!step.startsWith("Передача APK")||step.endsWith("· 0%"))Hub.event("ADB: "+step);
+                };
+                if(toolbox){
+                    Hub.ToolboxTarget current=Hub.toolboxTarget(getApplicationContext(),toolboxId);
+                    if(current==null||!target.same(current))throw new IOException("Проверьте сохранённый телевизор: адрес или привязка изменились");
+                    payload=installer.toolbox(target.host,target.port,toolboxKey,toolboxSetting,toolboxPackage,p.getBoolean("nativeMetrics",true),stage);
+                    if(j.stop.get()==null&&payload instanceof Map)Hub.cacheToolbox(toolboxId,target.key,(Map<String,Object>)payload);
+                }else installer.run(call.argument("host"),call.argument("port"),call.argument("pairPort"),call.argument("code"),call.argument("id"),pair,stage);
             }catch(Exception ex){
                 String m=ex.getMessage();
                 error=m!=null&&m.matches("[А-ЯЁ].*")?m:
@@ -493,11 +508,12 @@ public class MainActivity extends FlutterActivity {
             }
             String stopped=j.stop.get();
             if(stopped!=null)error=stopped;
-            final String resultError=error==null?null:j.stage+" · "+error;
+            final String resultError=error==null?null:j.stage+" · "+error;final Object responsePayload=payload;
+            if(toolbox)PhoneTrace.log("phone.tv_toolbox",toolboxSetting!=null?20+toolboxSetting.ordinal():toolboxKey==null?0:toolboxKey.ordinal()+1,resultError==null?1:0,0);
             ui.post(()->{
                 adbJob=null;lastAdbResult=resultError==null?"Успешно":resultError;
                 Hub.event("ADB: "+lastAdbResult);
-                if(resultError==null)result.success(true);else result.error("adb",resultError,null);
+                if(resultError==null)result.success(responsePayload);else result.error("adb",resultError,null);
             });
         });
     }

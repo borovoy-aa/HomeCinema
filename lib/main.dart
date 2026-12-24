@@ -725,6 +725,116 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> tvToolbox(Json tv) async {
+    if (!mounted) return;
+    final id = tv['id'];
+    final TextEditingController filter = TextEditingController();
+    Map? report;
+    String statusText = 'Готово к проверке. Включите сетевую отладку на ТВ.';
+    bool busy = false;
+    await showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, useSafeArea: true,
+      builder: (sheet) => StatefulBuilder(builder: (ctx, update) {
+        Future<void> perform(String method, [String? key, String? pkg]) async {
+          if (busy) return;
+          update(() { busy = true; statusText = method == 'tvInspect' ? 'Читаем данные ТВ…' : 'Отправляем команду…'; });
+          try {
+            final response = await native.invokeMethod(method, {'id': id, if (method == 'tvKey' && key != null) 'key': key, if (method == 'tvSettings' && key != null) 'setting': key, if (pkg != null) 'pkg': pkg});
+            if (!ctx.mounted) return;
+            update(() {
+              if (response is Map) { report = response; statusText = 'Паспорт обновлён. Это разовый замер.'; }
+              else { statusText = response == true ? 'Команда передана телевизору' : 'ТВ не подтвердил операцию'; }
+            });
+          } on PlatformException catch (e) {
+            if (ctx.mounted) update(() { statusText = e.message ?? 'ADB недоступен'; });
+          } catch (_) {
+            if (ctx.mounted) update(() { statusText = 'Не удалось связаться с ТВ'; });
+          } finally {
+            if (ctx.mounted) update(() { busy = false; });
+          }
+        }
+        String metric(String key) {
+          final v = report?[key];
+          return v is num && v >= 0 ? '${(v / 1024).toStringAsFixed(0)} МБ' : '—';
+        }
+        String field(String key) => report?[key]?.toString() ?? '—';
+        String count(String key) {
+          final v = report?[key];
+          return v is num && v >= 0 ? '${v.toInt()}${report?['truncated'] == true && v >= 256 ? '+' : ''}' : '—';
+        }
+        Widget remote(String label, IconData icon, String key) => SizedBox(
+          width: MediaQuery.sizeOf(ctx).width < 340 ? 72 : 86, child: OutlinedButton(onPressed: busy ? null : () => perform('tvKey', key),
+            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4)),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(icon), const SizedBox(height: 3), Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 10))])));
+        final rawApps = report?['apps'];
+        final apps = rawApps is List ? rawApps.whereType<String>().where((p) => p.toLowerCase().contains(filter.text.toLowerCase())).toList() : <String>[];
+        return SizedBox(
+          height: MediaQuery.sizeOf(sheet).height * .88,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(children: [
+                Expanded(child: Text('TV Toolbox · ${tv['name']}', style: Theme.of(sheet).textTheme.titleLarge)),
+                IconButton(onPressed: () => Navigator.pop(sheet), icon: const Icon(Icons.close), tooltip: 'Закрыть'),
+              ]),
+              Text('Адрес: ${tv['host']}:${tv['port']} · только сохранённый ТВ'),
+              const SizedBox(height: 5),
+              nodeNote('Проверьте, что адрес по-прежнему принадлежит этому телевизору. Доступ ADB подтверждается на ТВ. Лаунчер и приложения не изменяются.'),
+              if (busy) const LinearProgressIndicator(),
+              Expanded(child: ListView(children: [
+                nodeCard([
+                  nodeSection(Icons.monitor_heart_outlined, 'Паспорт телевизора'),
+                  Text(statusText),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(onPressed: busy ? null : () => perform('tvInspect'), icon: const Icon(Icons.refresh), label: const Text('Обновить диагностику')),
+                  if (busy) TextButton(onPressed: () async { await native.invokeMethod('cancelAdb'); }, child: const Text('Отменить операцию')),
+                  Wrap(spacing: 6, children: [
+                    TextButton.icon(onPressed: busy ? null : () => perform('tvSettings','STORAGE'), icon: const Icon(Icons.storage), label: const Text('Хранилище на ТВ')),
+                    TextButton.icon(onPressed: busy ? null : () => perform('tvSettings','APPS'), icon: const Icon(Icons.apps), label: const Text('Приложения на ТВ')),
+                  ]),
+                  if (report != null) ...[
+                    nodeNote('${field('brand')} · ${field('model')} · Android ${field('android')} (SDK ${field('sdk')})'),
+                    nodeNote('ABI: ${field('abi')} · ${field('size')} · ${field('density')}'),
+                    nodeNote('RAM доступно: ${metric('ramAvailableKb')} из ${metric('ramTotalKb')}'),
+                    nodeNote('Хранилище /data свободно: ${metric('diskAvailableKb')} из ${metric('diskTotalKb')}'),
+                    nodeNote('Сторонних приложений: ${count('userCount')} · системных: ${count('systemCount')}'),
+                    if (report?['truncated'] == true) nodeNote('Список ограничен 256 записями в категории.'),
+                    nodeNote('Разбор: ${field('backend') == 'rust' ? 'Rust' : 'Java (резерв)'} · размеры отдельных приложений не измерены.'),
+                    ExpansionTile(title: const Text('Сторонние приложения'), children: [
+                      TextField(controller: filter, decoration: const InputDecoration(prefixIcon: Icon(Icons.search), labelText: 'Поиск по пакету'), onChanged: (_) => update(() {})),
+                      if (apps.isEmpty) const ListTile(title: Text('Нет доступных записей')),
+                      for (final app in apps.take(40)) ListTile(dense: true, contentPadding: EdgeInsets.zero, title: Text(app, style: const TextStyle(fontSize: 12)), trailing: IconButton(onPressed: busy ? null : () => perform('tvSettings','APP',app), icon: const Icon(Icons.settings_outlined), tooltip: 'Открыть настройки приложения на ТВ')),
+                      if (apps.length > 40) const Text('Первые 40 совпадений. Уточните поиск.'),
+                    ]),
+                  ]
+                ]),
+                const SizedBox(height: 12),
+                nodeCard([
+                  nodeSection(Icons.settings_remote, 'Пульт'),
+                  nodeNote('Разовые кнопки через ADB. Не требуется менять домашний экран ТВ.'),
+                  const SizedBox(height: 8),
+                  Center(child: remote('Вверх', Icons.keyboard_arrow_up, 'UP')),
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [remote('Влево', Icons.keyboard_arrow_left, 'LEFT'), const SizedBox(width: 6), remote('OK', Icons.circle_outlined, 'OK'), const SizedBox(width: 6), remote('Вправо', Icons.keyboard_arrow_right, 'RIGHT')]),
+                  Center(child: remote('Вниз', Icons.keyboard_arrow_down, 'DOWN')),
+                  Wrap(alignment: WrapAlignment.center, spacing: 6, runSpacing: 6, children: [
+                    remote('Назад', Icons.arrow_back, 'BACK'), remote('Домой', Icons.home_outlined, 'HOME'),
+                    remote('Громче', Icons.volume_up, 'VOLUME_UP'), remote('Тише', Icons.volume_down, 'VOLUME_DOWN'),
+                    remote('Без звука', Icons.volume_off, 'MUTE'), remote('Пауза', Icons.play_arrow, 'PLAY_PAUSE'),
+                  ]),
+                ]),
+              ])),
+            ]),
+          ),
+        );
+      }),
+    );
+    filter.dispose();
+    if (busy) {
+      try { await native.invokeMethod('cancelAdb'); } catch (_) {}
+    }
+    await refresh();
+  }
+
   Future<void> addTv({String host = '', int port = 5555, Json? edit}) async {
     final name = TextEditingController(
       text: edit?['name'] ?? 'Телевизор ${tvs.length + 1}',
@@ -1143,6 +1253,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 : null,
             icon: const Icon(Icons.tune),
             label: const Text('Расширения для этого ТВ'),
+          ),
+          TextButton.icon(
+            onPressed: operation.isEmpty && stateFresh && state['linked.${tv['id']}'] == true
+                ? () => tvToolbox(tv) : null,
+            icon: const Icon(Icons.settings_remote),
+            label: const Text('TV Toolbox · диагностика и пульт'),
           ),
           TextButton.icon(
             onPressed: operation.isEmpty
