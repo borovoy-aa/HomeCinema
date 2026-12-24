@@ -6,6 +6,9 @@ from pathlib import Path
 import tempfile
 from urllib.parse import urlparse
 import zipfile
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 from playwright.sync_api import sync_playwright
 
@@ -31,37 +34,70 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                     (fixture/Path(name).name).write_bytes(phone.read(name))
     profile=dict(rev=99,parser="",torr="",plugins=[],online=False,diagnosticMedia=True)
     counts={}
+    class FixtureServer(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass # no URLs or request metadata in logs
+        def do_GET(self):
+            path=urlparse(self.path).path
+            name=path.removeprefix("/hc-diag/")
+            if not path.startswith("/hc-diag/") or "/" in name or name.startswith("."):
+                self.send_error(404)
+                return
+            counts[name]=counts.get(name,0)+1
+            status=200
+            mime="application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
+            if name=="denied.m3u8":
+                status,body=403,b"denied"
+            elif name=="invalid.m3u8":
+                body=b"<html>not a playlist</html>"
+            elif name=="cors.m3u8":
+                # Serve a valid playlist over real loopback HTTP without ACAO.
+                # Playwright route.fulfill is not a reliable test of browser CORS.
+                body=(fixture/"360.m3u8").read_bytes()
+            elif not (fixture/name).is_file():
+                status,body=404,b""
+            elif name=="360.m3u8" and counts[name]==1:
+                status,body=503,b"temporary"
+            else:
+                body=(fixture/name).read_bytes()
+            self.send_response(status)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(body)))
+            self.send_header("Cache-Control","no-store")
+            if name!="cors.m3u8":
+                self.send_header("Access-Control-Allow-Origin","http://localhost")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError):
+                pass
+
+    @contextmanager
+    def local_server():
+        with ThreadingHTTPServer(("127.0.0.1",0),FixtureServer) as server:
+            thread=Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                yield server
+            finally:
+                server.shutdown()
+                thread.join(timeout=2)
+
     def intercept(route):
         u=urlparse(route.request.url)
-        if u.hostname not in ("localhost","127.0.0.1"):
+        if u.hostname=="127.0.0.1" and u.port==server.server_port and u.path.startswith("/hc-diag/"):
+            return route.continue_()
+        if u.hostname!="localhost" or u.port is not None:
             return route.abort()
         path=u.path.lstrip("/")
         if path=="profile.js":
             return route.fulfill(body="window.hcProfile="+json.dumps(profile)+";",content_type="application/javascript")
-        if path.startswith("hc-diag/"):
-            name=path.split("/")[-1]
-            counts[name]=counts.get(name,0)+1
-            headers={"Access-Control-Allow-Origin":"http://localhost","Cache-Control":"no-store"}
-            if name=="denied.m3u8":
-                return route.fulfill(status=403,body="denied",headers=headers)
-            if name=="invalid.m3u8":
-                return route.fulfill(status=200,body="<html>not a playlist</html>",headers=headers)
-            if name=="cors.m3u8":
-                # A cross-origin reply without CORS authorization; Chromium must refuse.
-                return route.fulfill(status=200,body="#EXTM3U",content_type="application/vnd.apple.mpegurl")
-            if not (fixture/name).is_file():
-                return route.fulfill(status=404,body="",headers=headers)
-            if name=="360.m3u8" and counts[name]==1:
-                return route.fulfill(status=503,body="temporary",headers=headers)
-            mime="application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
-            return route.fulfill(body=(fixture/name).read_bytes(),headers=headers,content_type=mime)
-        if u.hostname!="localhost":
-            return route.abort()
         try:
             return route.fulfill(body=asset(path),content_type=mimetypes.guess_type(path)[0] or "application/octet-stream")
         except (KeyError,FileNotFoundError,IsADirectoryError):
             return route.fulfill(status=404,body="")
-    with sync_playwright() as pw:
+    with local_server() as server, sync_playwright() as pw:
+        media_base=f"http://127.0.0.1:{server.server_port}/hc-diag/"
         with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox","--autoplay-policy=no-user-gesture-required"]) as browser:
             page=browser.new_page()
             page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}}")
@@ -74,21 +110,27 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                 page.add_script_tag(url="http://localhost/vender/hls/hls.js")
             assert page.evaluate("hcMediaFormat('https://example.invalid/movie.MP4?link=.m3u8')")=="direct"
             assert page.evaluate("hcMediaFormat('https://example.invalid/movie.M3U8?sig=x')")=="hls"
-            page.evaluate("""()=>{
+            page.evaluate("""base=>{
                 const render=Lampa.Player.render();
                 if(render&&render[0]&&!document.contains(render[0]))document.body.appendChild(render[0]);
                 Lampa.Storage.set('video_quality_default','360');
                 Lampa.Storage.set('player_hls_method','hlsjs');
-                Lampa.Player.play({title:'Silent diagnostic',url:'http://127.0.0.1:12345/hc-diag/360.m3u8',quality:{360:'http://127.0.0.1:12345/hc-diag/360.m3u8'},launch_player:'lampa',hls_type:'hlsjs'});
-            }""")
+                Lampa.Player.play({title:'Silent diagnostic',url:base+'360.m3u8',quality:{360:base+'360.m3u8'},launch_player:'lampa',hls_type:'hlsjs'});
+            }""",media_base)
             page.wait_for_function("""()=>{const v=Lampa.PlayerVideo.video();return v&&v.videoHeight===360&&v.currentTime>0.2&&!v.paused}""",timeout=30000)
             assert counts["360.m3u8"]>=2
             assert page.evaluate("traceEvents.some(v=>v[0]===10&&v[1]===1&&(v[3]&2))")
             assert page.evaluate("traceEvents.some(v=>v[0]===10&&v[1]===3&&(v[3]&2))")
             print("Authorized cross-origin manifest 503 retried, decoded silent video and recorded manifest/fragment stages.")
             for name,stage,status in (("denied.m3u8",1,403),("invalid.m3u8",3,0),("cors.m3u8",1,0)):
-                page.evaluate("""name=>{traceEvents.length=0; Lampa.PlayerPanel.listener.send('quality',{name:'360p',url:'http://127.0.0.1:12345/hc-diag/'+name+'?opaque=secret-not-logged'});}""",name)
-                page.wait_for_function("expected=>traceEvents.some(v=>v[0]===9&&v[1]===expected[0]&&(expected[0]===3||v[2]===expected[1])&&(v[3]&3)===3)",arg=[stage,status],timeout=30000)
+                if name=="cors.m3u8":
+                    assert page.evaluate("async u=>{try{await fetch(u);return false;}catch(e){return true;}}",media_base+name), "browser must reject CORS"
+                page.evaluate("""url=>{traceEvents.length=0; Lampa.PlayerPanel.listener.send('quality',{name:'360p',url});}""",media_base+name+"?opaque=secret-not-logged")
+                try:
+                    page.wait_for_function("expected=>traceEvents.some(v=>v[0]===9&&v[1]===expected[0]&&(expected[0]===3||v[2]===expected[1])&&(v[3]&3)===3)",arg=[stage,status],timeout=30000)
+                except Exception:
+                    print("Expected stage/status",stage,status,"fixture requests",counts,"numeric trace",page.evaluate("traceEvents.slice(-40)"),flush=True)
+                    raise
                 assert page.evaluate("traceEvents.every(row=>row.every(Number.isInteger))")
                 print(name,"classified as expected; numeric trace only")
             assert page.evaluate("hcHlsErrorMessage({details:'manifestLoadError',response:{code:403,url:'https://example.invalid/?token=secret'}}).includes('403')")
