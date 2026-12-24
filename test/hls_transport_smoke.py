@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                     (fixture/Path(name).name).write_bytes(phone.read(name))
     profile=dict(rev=99,parser="",torr="",plugins=[],online=False,diagnosticMedia=True)
     counts={}
+    app_origin=""
     class FixtureServer(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass # no URLs or request metadata in logs
@@ -65,7 +66,31 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
             self.send_header("Content-Length",str(len(body)))
             self.send_header("Cache-Control","no-store")
             if name!="cors.m3u8":
-                self.send_header("Access-Control-Allow-Origin","http://localhost")
+                self.send_header("Access-Control-Allow-Origin",app_origin)
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError):
+                pass
+
+    class AppServer(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_GET(self):
+            path=urlparse(self.path).path.lstrip("/")
+            if path=="profile.js":
+                body=("window.hcProfile="+json.dumps(profile)+";").encode()
+                mime="application/javascript"
+            else:
+                try:
+                    body=asset(path)
+                except (KeyError,FileNotFoundError,IsADirectoryError):
+                    self.send_error(404)
+                    return
+                mime=mimetypes.guess_type(path)[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type",mime)
+            self.send_header("Content-Length",str(len(body)))
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -73,8 +98,8 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                 pass
 
     @contextmanager
-    def local_server():
-        with ThreadingHTTPServer(("127.0.0.1",0),FixtureServer) as server:
+    def local_server(handler):
+        with ThreadingHTTPServer(("127.0.0.1",0),handler) as server:
             thread=Thread(target=server.serve_forever,daemon=True)
             thread.start()
             try:
@@ -83,33 +108,33 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                 server.shutdown()
                 thread.join(timeout=2)
 
-    def intercept(route):
-        u=urlparse(route.request.url)
-        if u.hostname=="127.0.0.1" and u.port==server.server_port and u.path.startswith("/hc-diag/"):
-            return route.continue_()
-        if u.hostname!="localhost" or u.port is not None:
-            return route.abort()
-        path=u.path.lstrip("/")
-        if path=="profile.js":
-            return route.fulfill(body="window.hcProfile="+json.dumps(profile)+";",content_type="application/javascript")
-        try:
-            return route.fulfill(body=asset(path),content_type=mimetypes.guess_type(path)[0] or "application/octet-stream")
-        except (KeyError,FileNotFoundError,IsADirectoryError):
-            return route.fulfill(status=404,body="")
-    with local_server() as server, sync_playwright() as pw:
+    # Both origins are real loopback servers. Virtual fulfilled navigation can
+    # have different Chromium network address-space classification.
+    with local_server(AppServer) as app, local_server(FixtureServer) as server, sync_playwright() as pw:
+        app_origin=f"http://127.0.0.1:{app.server_port}"
         media_base=f"http://127.0.0.1:{server.server_port}/hc-diag/"
+        def intercept(route):
+            u=urlparse(route.request.url)
+            if u.hostname=="127.0.0.1" and u.scheme=="http" and (
+                    u.port==app.server_port or
+                    (u.port==server.server_port and u.path.startswith("/hc-diag/"))):
+                return route.continue_()
+            return route.abort()
         with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox","--autoplay-policy=no-user-gesture-required"]) as browser:
             page=browser.new_page()
             page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}}")
             page.route("**/*",intercept)
-            page.goto("http://localhost/index.html")
+            page.goto(app_origin+"/index.html")
             page.wait_for_function("window.hcResult==='ok' && window.Lampa",timeout=20000)
             page.wait_for_function("window.appready && Lampa.Player.render()",timeout=30000)
             page.wait_for_timeout(7000)
             if not page.evaluate("typeof Hls!=='undefined'"):
-                page.add_script_tag(url="http://localhost/vender/hls/hls.js")
+                page.add_script_tag(url=app_origin+"/vender/hls/hls.js")
             assert page.evaluate("hcMediaFormat('https://example.invalid/movie.MP4?link=.m3u8')")=="direct"
             assert page.evaluate("hcMediaFormat('https://example.invalid/movie.M3U8?sig=x')")=="hls"
+            # Verify real CORS transport independently before starting playback.
+            # The 403 endpoint has ACAO and must be readable as an HTTP response.
+            assert page.evaluate("async u=>(await fetch(u)).status",media_base+"denied.m3u8")==403
             page.evaluate("""base=>{
                 const render=Lampa.Player.render();
                 if(render&&render[0]&&!document.contains(render[0]))document.body.appendChild(render[0]);
@@ -117,7 +142,11 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                 Lampa.Storage.set('player_hls_method','hlsjs');
                 Lampa.Player.play({title:'Silent diagnostic',url:base+'360.m3u8',quality:{360:base+'360.m3u8'},launch_player:'lampa',hls_type:'hlsjs'});
             }""",media_base)
-            page.wait_for_function("""()=>{const v=Lampa.PlayerVideo.video();return v&&v.videoHeight===360&&v.currentTime>0.2&&!v.paused}""",timeout=30000)
+            try:
+                page.wait_for_function("""()=>{const v=Lampa.PlayerVideo.video();return v&&v.videoHeight===360&&v.currentTime>0.2&&!v.paused}""",timeout=30000)
+            except Exception:
+                print("Positive playback failed; fixture requests",counts,"numeric trace",page.evaluate("traceEvents.slice(-40)"),flush=True)
+                raise
             assert counts["360.m3u8"]>=2
             assert page.evaluate("traceEvents.some(v=>v[0]===10&&v[1]===1&&(v[3]&2))")
             assert page.evaluate("traceEvents.some(v=>v[0]===10&&v[1]===3&&(v[3]&2))")
