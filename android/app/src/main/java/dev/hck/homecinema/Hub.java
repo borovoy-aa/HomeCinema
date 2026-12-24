@@ -27,6 +27,7 @@ public class Hub extends Service {
     private volatile OwnedProcess torrent;
     private ManagedRuntime runtime;
     private PanelManager panel;
+    private final PanelHistory panelHistory=new PanelHistory();
     private final java.util.concurrent.atomic.AtomicBoolean panelCommandQueued=new java.util.concurrent.atomic.AtomicBoolean();
     private ScheduledFuture<?> periodic;
     private final java.util.concurrent.atomic.AtomicBoolean applyQueued=new java.util.concurrent.atomic.AtomicBoolean();
@@ -107,6 +108,7 @@ public class Hub extends Service {
             try{
                 Map<String,Object> m=traceMetrics.sample(this);
                 lastMetricSummary=StatusMetrics.describe(m);latestMetrics=Collections.unmodifiableMap(new HashMap<>(m));
+                if(PanelManager.enabled(this))panelHistory.add(now,m);else panelHistory.clear();
                 int backend="rust".equals(m.get("metricsBackend"))?1:"java".equals(m.get("metricsBackend"))?0:-1;
                 if(backend!=traceBackend){traceBackend=backend;PhoneTrace.log("phone.metrics_backend",backend,0,0);}
                 PhoneTrace.log("phone.metrics",traceNumber(m,"ramFreeMb"),traceNumber(m,"appCpu"),traceNumber(m,"batteryTemp"));
@@ -232,13 +234,16 @@ public class Hub extends Service {
         return result;
     }
     private PanelStatus panelSnapshot(){
+        JSONArray history;try{history=panelHistory.snapshot(SystemClock.elapsedRealtime());}catch(Exception bad){history=new JSONArray();}
         long age=lastTraceMetrics==0?-1:SystemClock.elapsedRealtime()-lastTraceMetrics;
         Map<String,Object> metrics=age>=0&&age<96000?latestMetrics:Collections.emptyMap();
         int[] tv=tvCounts(prefs(this));
         return new PanelStatus(ready,isTorrReady(),runtime.ready(),runtime.onlineReady(),runtime.onlineProbeBusy(),
             prefs(this).getBoolean("wantedOnline",false),parserRequested,tv[0],tv[1],metrics.isEmpty()?-1:age/1000,
             panelLong(metrics,"diskFreeMb"),panelLong(metrics,"ramFreeMb"),panelLong(metrics,"ramTotalMb"),panelLong(metrics,"appRssMb"),
-            panelLong(metrics,"batteryPercent"),panelDouble(metrics,"appCpu"),panelDouble(metrics,"batteryTemp"),panelTvs());
+            panelLong(metrics,"batteryPercent"),panelDouble(metrics,"appCpu"),panelDouble(metrics,"batteryTemp"),panelTvs(),
+            history,torrStatus,runtime.diagnostic(),runtime.onlineProbeStatus(),
+            prefs(this).getBoolean("autoBoot",false),prefs(this).getBoolean("nativeMetrics",true),prefs(this).getBoolean("nativeTorrent",true));
     }
     private boolean panelCommand(PanelHttp.Command command){
         if(destroyed||!active||current!=this||!runtimeStarted||!PanelManager.enabled(this)||!panelCommandQueued.compareAndSet(false,true))return false;
@@ -255,9 +260,18 @@ public class Hub extends Service {
                     case STOP_ONLINE:runtime.disableOnline();accepted=true;break;
                     case RETRY_PARSER:if(parserRequested&&!runtime.ready()&&!runtime.busy()){parserPending=true;accepted=true;}break;
                     case RETRY_TORRENT:if(!isTorrReady()){stopTorrent();torrentBudget.reset();misses=0;accepted=true;}break;
+                    case RESTART_ONLINE:runtime.restartOnline();accepted=true;break;
+                    case RESTART_PARSER:if(parserRequested){runtime.stopParser();parserPending=true;accepted=true;}break;
+                    case RESTART_TORRENT:stopTorrent();torrentBudget.reset();misses=0;accepted=true;break;
+                    case AUTOBOOT_ON:case AUTOBOOT_OFF:accepted=prefs(this).edit().putBoolean("autoBoot",command==PanelHttp.Command.AUTOBOOT_ON).commit();break;
+                    case METRICS_RUST_ON:case METRICS_RUST_OFF:accepted=prefs(this).edit().putBoolean("nativeMetrics",command==PanelHttp.Command.METRICS_RUST_ON).commit();break;
+                    case TORRENT_RUST_ON:case TORRENT_RUST_OFF:
+                        boolean nativeMode=command==PanelHttp.Command.TORRENT_RUST_ON;
+                        accepted=prefs(this).edit().putBoolean("nativeTorrent",nativeMode).commit();
+                        if(accepted)NativeTorrent.setEnabled(nativeMode);break;
                 }
                 PhoneTrace.log("phone.panel_command",command.ordinal()+1,accepted?1:0,0);
-                if(accepted)monitoredTick();
+                if(accepted&&command.ordinal()<7)monitoredTick();
             }finally{panelCommandQueued.set(false);}
         });
         return true;
@@ -333,6 +347,7 @@ public class Hub extends Service {
             public PanelStatus status(){return panelSnapshot();}
             public boolean command(PanelHttp.Command command){return panelCommand(command);}
             public boolean available(){return active&&!destroyed&&current==Hub.this&&PanelManager.enabled(Hub.this);}
+            public byte[] logs()throws IOException{return PhoneTrace.report(Hub.this);}
         });
         current=this;lastSearch="";NativeTorrent.setEnabled(prefs(this).getBoolean("nativeTorrent",true));
         periodic=MONITOR.repeat(this::monitoredTick,5,8,TimeUnit.SECONDS);

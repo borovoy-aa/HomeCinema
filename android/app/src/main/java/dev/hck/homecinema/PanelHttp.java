@@ -10,8 +10,8 @@ import static fi.iki.elonen.NanoHTTPD.Response.Status.*;
 /** Separate LAN listener. The owner must configure TLS before calling start(). */
 final class PanelHttp extends NanoHTTPD {
     static final int PORT=18762;
-    enum Command { START_ONLINE, STOP_ONLINE, RETRY_PARSER, RETRY_TORRENT }
-    interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); }
+    enum Command { START_ONLINE, STOP_ONLINE, RETRY_PARSER, RETRY_TORRENT, RESTART_ONLINE, RESTART_PARSER, RESTART_TORRENT, AUTOBOOT_ON, AUTOBOOT_OFF, METRICS_RUST_ON, METRICS_RUST_OFF, TORRENT_RUST_ON, TORRENT_RUST_OFF }
+    interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); byte[] logs()throws IOException; }
     interface Assets { InputStream open(String name)throws IOException; }
     private final String host;
     private final PanelSessions sessions;
@@ -43,9 +43,16 @@ final class PanelHttp extends NanoHTTPD {
             if("/".equals(path)||"/panel".equals(path)||"/panel/".equals(path))return asset("index.html","text/html; charset=utf-8");
             if("/panel/app.js".equals(path))return asset("app.js","application/javascript; charset=utf-8");
             if("/panel/style.css".equals(path))return asset("style.css","text/css; charset=utf-8");
-            if(!"/panel/api/status".equals(path))return message(NOT_FOUND,"Не найдено");
+            if(!"/panel/api/status".equals(path)&&!"/panel/api/logs".equals(path))return message(NOT_FOUND,"Не найдено");
             PanelSessions.Session session=sessions.authenticate(cookie(r));
             if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+            if("/panel/api/logs".equals(path)){
+                if(!session.admin)return message(FORBIDDEN,"Этот браузер подключён только для просмотра");
+                byte[] data=backend.logs();
+                if(data.length>2*1024*1024)return message(INTERNAL_ERROR,"Журнал превышает лимит");
+                Response file=newFixedLengthResponse(OK,"text/plain; charset=utf-8",new ByteArrayInputStream(data),data.length);
+                file.addHeader("Content-Disposition","attachment; filename=NODE01-diagnostics.txt");return file;
+            }
             return json(OK,backend.status().json().put("admin",session.admin).put("csrf",session.csrf));
         }
         if(r.getMethod()!=Method.POST||!origin().equals(r.getHeaders().get("origin")))

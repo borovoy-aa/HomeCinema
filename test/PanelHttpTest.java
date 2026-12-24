@@ -57,9 +57,10 @@ public final class PanelHttpTest {
         PanelSessions sessions=new PanelSessions(new PanelSessions.Store(){String value="";public String load(){return value;}public boolean save(String s){value=s;return true;}});
         AtomicInteger commands=new AtomicInteger();java.util.concurrent.atomic.AtomicBoolean enabled=new java.util.concurrent.atomic.AtomicBoolean(true);
         PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
-            public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5)));}
+            public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5)),new org.json.JSONArray(),"ready","off","off",true,true,true);}
             public boolean command(PanelHttp.Command cmd){commands.incrementAndGet();return cmd==PanelHttp.Command.START_ONLINE;}
             public boolean available(){return enabled.get();}
+            public byte[] logs(){return "redacted fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8);}
         },n->new ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         http.makeSecure(serverTls.getServerSocketFactory(),new String[]{"TLSv1.2"});http.start(3000,true);
         SSLSocketFactory client=clientTls.getSocketFactory();String origin=http.origin(),p="/panel/api/";
@@ -76,10 +77,12 @@ public final class PanelHttpTest {
             String csrf=readerStatus.getString("csrf");
             String command=new JSONObject().put("command","START_ONLINE").toString();
             assert call(client,origin,p+"command","POST",command,reader,csrf,origin).status==403;
+            assert call(client,origin,p+"logs","GET",null,reader,null,null).status==403;
             code=sessions.issue(true).code;
             String admin=cookie(call(client,origin,p+"pair","POST",new JSONObject().put("code",code).toString(),null,null,origin));
             JSONObject adminStatus=new JSONObject(call(client,origin,p+"status","GET",null,admin,null,null).body);
             assert adminStatus.getBoolean("admin");
+            assert call(client,origin,p+"logs","GET",null,admin,null,null).body.equals("redacted fixture");
             String access=adminStatus.getString("csrf");
             assert call(client,origin,p+"command","POST",command,admin,null,origin).status==403;
             assert call(client,origin,p+"command","POST",command,admin,access,"https://outside.example").status==403;

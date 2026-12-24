@@ -1,12 +1,13 @@
 """Bundled responsive Panel UI, only mocked local API. Real HTTPS is tested in PanelHttpTest."""
-import json
+import json,os
 from pathlib import Path
 import zipfile
 from playwright.sync_api import sync_playwright
 
-apk=zipfile.ZipFile("android/app/build/outputs/apk/release/app-release.apk")
+source_mode=os.environ.get("HC_LAMPA_SOURCE")=="1"
+apk=None if source_mode else zipfile.ZipFile("android/app/build/outputs/apk/release/app-release.apk")
 base="https://node01.test"
-state={"paired":False,"admin":True,"online":False,"fail":False}
+state={"paired":False,"admin":True,"online":False,"fail":False,"autoBoot":True,"nativeMetrics":True,"nativeTorrent":True}
 commands=[]
 def intercept(route):
     req=route.request
@@ -15,7 +16,8 @@ def intercept(route):
     if path in ("/panel/","/panel/app.js","/panel/style.css"):
         name="index.html" if path=="/panel/" else path.rsplit("/",1)[-1]
         mime={"index.html":"text/html","app.js":"application/javascript","style.css":"text/css"}[name]
-        return route.fulfill(body=apk.read("assets/panel/"+name),content_type=mime)
+        data=(Path("android/app/src/main/assets/panel")/name).read_bytes() if source_mode else apk.read("assets/panel/"+name)
+        return route.fulfill(body=data,content_type=mime)
     if path=="/panel/api/pair":
         assert req.method=="POST" and json.loads(req.post_data)["code"]=="12345678"
         state["paired"]=True
@@ -28,12 +30,17 @@ def intercept(route):
           "freshTvs":1,"linkedTvs":1,"sampleAgeSec":12,"freeMb":12000,"rssMb":300,
           "ramFreeMb":1400,"ramTotalMb":4096,"cpu":4.0,"batteryPercent":80,"batteryTemp":32.5,
           "tvs":[{"name":"<img> TCL","linked":True,"recent":True,"lanMbps":45.5}],
-          "csrf":"synthetic-csrf","admin":state["admin"]})
+          "csrf":"synthetic-csrf","admin":state["admin"],"autoBoot":state["autoBoot"],"nativeMetrics":state["nativeMetrics"],"nativeTorrent":state["nativeTorrent"],
+          "history":[{"ageSec":60,"cpu":4,"rssMb":300},{"ageSec":12,"cpu":8,"rssMb":310}]})
     if path=="/panel/api/command":
         assert state["admin"] and req.headers["x-node01-csrf"]=="synthetic-csrf"
         command=json.loads(req.post_data)["command"];commands.append(command)
-        state["online"]=command=="START_ONLINE"
+        if command in ("START_ONLINE","STOP_ONLINE"):state["online"]=command=="START_ONLINE"
+        if command.startswith("AUTOBOOT_"):state["autoBoot"]=command=="AUTOBOOT_ON"
         return route.fulfill(json={"accepted":True})
+    if path=="/panel/api/logs":
+        assert state["admin"]
+        return route.fulfill(body="redacted fixture",content_type="text/plain",headers={"Content-Disposition":"attachment; filename=NODE01-diagnostics.txt"})
     if path=="/panel/api/logout":
         assert req.headers["x-node01-csrf"]=="synthetic-csrf"
         state["paired"]=False
@@ -41,7 +48,7 @@ def intercept(route):
     return route.fulfill(status=404,body="")
 
 with sync_playwright() as pw:
-    with pw.chromium.launch(args=["--no-sandbox"]) as browser:
+    with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox"]) as browser:
         page=browser.new_page(viewport={"width":390,"height":844},device_scale_factor=2)
         errors=[]
         page.on("pageerror",lambda e:errors.append(str(e)))
@@ -63,6 +70,13 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Остановить онлайн").click()
         page.get_by_role("button",name="Запустить онлайн").wait_for()
         assert commands==["START_ONLINE","STOP_ONLINE"]
+        page.get_by_role("button",name="Выключить",exact=True).click()
+        page.get_by_role("button",name="Включить",exact=True).wait_for()
+        assert commands[-1]=="AUTOBOOT_OFF"
+        with page.expect_download() as download:
+            page.get_by_role("button",name="Выгрузить журнал").click()
+        assert download.value.suggested_filename=="NODE01-diagnostics.txt"
+
         state["fail"]=True
         page.get_by_role("button",name="Обновить состояние").click()
         page.get_by_text("Нет связи",exact=True).wait_for()

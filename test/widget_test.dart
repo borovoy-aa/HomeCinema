@@ -454,7 +454,7 @@ void main() {
   });
 
   testWidgets('Test session marks are explicit and do not change services', (tester) async {
-    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.physicalSize = const Size(720, 2600);
     tester.view.devicePixelRatio = 2;
     int started = 0;
     final marks = <bool>[];
@@ -482,7 +482,8 @@ void main() {
     expect(begin.hitTestable(),findsOneWidget);await tester.tap(begin);await tester.pumpAndSettle();
     expect(marks,[true]);
     final end=find.text('Завершить тест');
-    await tester.ensureVisible(end);await tester.tap(end);await tester.pumpAndSettle();
+    await tester.ensureVisible(end);await tester.pumpAndSettle();
+    expect(end.hitTestable(),findsOneWidget);await tester.tap(end);await tester.pumpAndSettle();
     expect(marks,[true,false]);expect(serviceCalls,0);
     await tester.pumpWidget(const SizedBox.shrink());
   });

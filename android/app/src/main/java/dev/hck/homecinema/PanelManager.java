@@ -19,7 +19,7 @@ final class PanelManager {
     private volatile String status="Выключена",url="",fingerprint="";
     private String observed="";
     private boolean observedEnabled;
-    private long lastAttempt;
+    private long lastAttempt,certExpires;
     private int attempts;
     PanelManager(Context context,PanelHttp.Backend backend){
         app=context.getApplicationContext();prefs=Hub.prefs(app);this.backend=backend;
@@ -57,7 +57,7 @@ final class PanelManager {
         }
         if(!enabled){status="Выключена";return;}
         if(local.isEmpty()){status="Ожидаем домашнюю сеть";return;}
-        if(ready())return;
+        if(ready()&&certExpires-System.currentTimeMillis()>7L*86400000L)return;
         close();
         long now=SystemClock.elapsedRealtime();
         if(attempts>=3){status="Не удалось запустить HTTPS панели · повторите вручную";return;}
@@ -72,7 +72,7 @@ final class PanelManager {
             candidate.makeSecure(identity.tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
             candidate.start(3000,true);
             if(!prefs.getBoolean("panelEnabled",false)||!backend.available()){candidate.stop();status="Выключена";return;}
-            listener=candidate;url="https://"+local+":"+PanelHttp.PORT+"/panel/";status="Доступна по HTTPS";PhoneTrace.log("phone.panel_tls",1,0,0);retry();
+            listener=candidate;certExpires=identity.expiresAt;url="https://"+local+":"+PanelHttp.PORT+"/panel/";status="Доступна по HTTPS";PhoneTrace.log("phone.panel_tls",1,0,0);retry();
         }catch(Exception e){
             if(candidate!=null)candidate.stop();
             status=stage==1?"Не удалось создать сертификат панели":"Не удалось открыть порт HTTPS панели";

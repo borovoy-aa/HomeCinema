@@ -19,8 +19,9 @@ final class PanelIdentity {
     final X509Certificate ca;
     final SSLContext tls;
     final String fingerprint;
-    private PanelIdentity(X509Certificate ca,SSLContext tls)throws Exception{
-        this.ca=ca;this.tls=tls;fingerprint=Identity.hex(MessageDigest.getInstance("SHA-256").digest(ca.getEncoded()));
+    final long expiresAt;
+    private PanelIdentity(X509Certificate ca,SSLContext tls,long expiresAt)throws Exception{
+        this.ca=ca;this.tls=tls;this.expiresAt=expiresAt;fingerprint=Identity.hex(MessageDigest.getInstance("SHA-256").digest(ca.getEncoded()));
     }
     static File rootFile(Context context){return new File(context.getNoBackupFilesDir(),"node01-panel-ca.cer");}
     static synchronized PanelIdentity create(Context context,String local)throws Exception{
@@ -60,7 +61,7 @@ final class PanelIdentity {
             store.setKeyEntry("panel",leaf.getPrivate(),password,new java.security.cert.Certificate[]{cert,ca});
             KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());km.init(store,password);
             SSLContext ssl=SSLContext.getInstance("TLS");ssl.init(km.getKeyManagers(),null,null);
-            return new PanelIdentity(ca,ssl);
+            return new PanelIdentity(ca,ssl,cert.getNotAfter().getTime());
         }finally{Arrays.fill(password,'\0');}
     }
 }

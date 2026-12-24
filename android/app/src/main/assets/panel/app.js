@@ -6,12 +6,37 @@ function say(value){$('message').textContent=value||'';}
 function show(active){$('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
 function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+' '+suffix:'—';}
+function chart(id,points,key,color,maxValue){
+  const canvas=$(id),width=Math.max(1,canvas.clientWidth),height=112,dpr=Math.min(2,window.devicePixelRatio||1);
+  canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);
+  const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.clearRect(0,0,width,height);
+  ctx.strokeStyle='#29334b';ctx.lineWidth=1;
+  for(let i=0;i<=4;i++){const y=4+(height-8)*i/4;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(width,y);ctx.stroke();}
+  const maxAge=Math.max(60,...points.map(p=>typeof p.ageSec==='number'?p.ageSec:0));
+  const valid=points.filter(p=>typeof p[key]==='number'&&Number.isFinite(p[key]));
+  const limit=maxValue||Math.max(256,...valid.map(p=>p[key]*1.15));
+  if(!valid.length){ctx.fillStyle='#a1abc8';ctx.font='12px system-ui';ctx.fillText('Нет замеров',8,22);return;}
+  ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2;ctx.beginPath();let active=false;
+  for(const point of points){
+    if(typeof point[key]!=='number'||!Number.isFinite(point[key])||!Number.isFinite(point.ageSec)){active=false;continue;}
+    const x=Math.max(0,width-2-point.ageSec/maxAge*(width-4));
+    const y=height-4-Math.min(limit,Math.max(0,point[key]))/limit*(height-8);
+    if(active)ctx.lineTo(x,y);else ctx.moveTo(x,y);active=true;
+  }
+  ctx.stroke();
+  if(valid.length===1){
+    const p=valid[0],x=Math.max(0,width-2-p.ageSec/maxAge*(width-4)),y=height-4-Math.min(limit,p[key])/limit*(height-8);
+    ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fill();
+  }
+}
+function visible(command,show){document.querySelector('[data-command="'+command+'"]').hidden=!show;}
 function draw(s){
   csrf=s.csrf;admin=s.admin===true;last=s;show(true);
   $('role').textContent=admin?'Управление':'Только просмотр';
   $('headline').textContent=s.gateway?'Станция в сети':'Ожидаем сервисы';
   $('health').textContent='ТВ недавно ответили: '+s.freshTvs+' / '+s.linkedTvs;
   status('gateway',s.gateway);status('torrent',s.torrent);status('parser',s.parser);status('online',s.online,s.onlineBusy&&!s.online);
+  $('torrent-detail').textContent=s.torrentDetail||'Воспроизведение';$('parser-detail').textContent=s.parserDetail||'Поиск';$('online-detail').textContent=s.onlineDetail||'Онлайн';
   const tvs=Array.isArray(s.tvs)?s.tvs:[];
   const list=$('tv-list');list.textContent='';
   if(!tvs.length){const empty=document.createElement('p');empty.textContent='Нет сохранённых ТВ';list.append(empty);}
@@ -31,6 +56,20 @@ function draw(s){
   $('stop-online').hidden=!admin||(!s.online&&!s.onlineBusy&&!s.onlineWanted);
   document.querySelector('[data-command="RETRY_TORRENT"]').hidden=!admin||s.torrent;
   document.querySelector('[data-command="RETRY_PARSER"]').hidden=!admin||s.parser||!s.parserWanted;
+  visible('RESTART_ONLINE',admin&&s.online);
+  visible('RESTART_PARSER',admin&&s.parser);
+  visible('RESTART_TORRENT',admin&&s.torrent);
+  $('settings').hidden=!admin;
+  $('boot-mode').textContent=s.autoBoot?'Включён':'Выключен';
+  $('metrics-mode').textContent=s.nativeMetrics?'Rust (с резервом Java)':'Java';
+  $('torrent-mode').textContent=s.nativeTorrent?'Rust (с резервом Java)':'Java';
+  visible('AUTOBOOT_ON',admin&&!s.autoBoot);visible('AUTOBOOT_OFF',admin&&s.autoBoot);
+  visible('METRICS_RUST_ON',admin&&!s.nativeMetrics);visible('METRICS_RUST_OFF',admin&&s.nativeMetrics);
+  visible('TORRENT_RUST_ON',admin&&!s.nativeTorrent);visible('TORRENT_RUST_OFF',admin&&s.nativeTorrent);
+  const history=Array.isArray(s.history)?s.history:[];
+  $('cpu-last').textContent=number(s.cpu,'%');$('rss-last').textContent=number(s.rssMb,'МБ');
+  chart('cpu-chart',history,'cpu','#a4b0ff',100);chart('rss-chart',history,'rssMb','#76dffc',0);
+
 }
 async function post(path,body,auth=true){
   const headers={'Content-Type':'application/json'};
@@ -65,7 +104,8 @@ $('pairform').addEventListener('submit',async e=>{
 document.querySelectorAll('[data-command]').forEach(button=>button.addEventListener('click',async()=>{
   if(!csrf||!admin||working||button.disabled)return;
   if(button.dataset.command==='STOP_ONLINE'&&!confirm('Остановить онлайн-модуль? Это может прервать воспроизведение.'))return;
-  if(button.dataset.command==='RETRY_TORRENT'&&!confirm('Повторить запуск TorrServer? Текущий поток может быть прерван.'))return;
+  if((button.dataset.command==='RETRY_TORRENT'||button.dataset.command.startsWith('RESTART_'))&&!confirm('Перезапустить выбранный модуль? Текущий поток или поиск могут быть прерваны.'))return;
+  if(button.dataset.command.startsWith('AUTOBOOT_')&&!confirm('Изменить автозапуск NODE01 после перезагрузки телефона?'))return;
   working=true;document.querySelectorAll('.admin').forEach(b=>b.disabled=true);
   try{
     const response=await post('command',{command:button.dataset.command});
@@ -76,6 +116,7 @@ document.querySelectorAll('[data-command]').forEach(button=>button.addEventListe
   finally{working=false;if(last&&$('connection').textContent==='Связь есть')draw(last);}
 }));
 $('refresh').addEventListener('click',refresh);
+$('logs').addEventListener('click',()=>{if(admin&&csrf&&!$('logs').disabled)window.location.assign(api+'logs');});
 $('logout').addEventListener('click',async()=>{
   if(!csrf||working)return;
   try{const response=await post('logout',{});if(!response.ok){say(await response.text());return;}csrf='';admin=false;last=null;show(false);schedule();say('Доступ отозван.');}
