@@ -372,8 +372,9 @@ public class Hub extends Service {
                 boolean online=onlineAvailable.getAsBoolean();
                 if(req.getUri().startsWith("/online/")){
                     if(!online)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");
-                    try{return json(OnlineRelay.fetch("http://127.0.0.1:19118",req.getUri().substring(7),req.getQueryParameterString()).toString());}
-                    catch(Exception unavailable){return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
+                    long ts=System.nanoTime();String route=req.getUri().substring(7);int kind=dev.hck.diag.Journal.onlineRoute(route);
+                    try{Response result=json(OnlineRelay.fetch("http://127.0.0.1:19118",route,req.getQueryParameterString()).toString());PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,200);return result;}
+                    catch(Exception unavailable){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
                 }
                 profile.put("online",online);
                 String apiKey=p.getString("managedParserKey","");

@@ -14,7 +14,7 @@ public final class Journal {
     private static final Set<String> CODES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "phone.start","phone.stop","phone.page","phone.action","phone.method","phone.ok","phone.error",
         "phone.lifecycle","phone.service","phone.parser","phone.online","phone.torrent",
-        "phone.network","phone.adb","phone.search","phone.export","phone.crash","phone.metrics","phone.metrics_io",
+        "phone.network","phone.adb","phone.search","phone.online_request","phone.export","phone.crash","phone.metrics","phone.metrics_io",
         "tv.start","tv.stop","tv.key","tv.click","tv.screen","tv.media","tv.playquality","tv.web_error",
         "tv.request","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
     )));
@@ -54,6 +54,11 @@ public final class Journal {
         // remains monotonic while the process lives; server preserves source clock.
     }
     public static boolean code(String name){return CODES.contains(name);}
+    public static int onlineRoute(String path){
+        String[] routes={"/online.js","/lite/events","/lifeevents","/externalids","/lite/withsearch","/lite/vkmovie","/lite/rutubemovie","/lite/rutubemovie/play"};
+        for(int i=0;i<routes.length;i++)if(routes[i].equals(path))return i+2;
+        return 10;
+    }
     public synchronized void log(String name,long a,long b,long c){
         if(!code(name))return;
         long now=System.currentTimeMillis();

@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Read a NODE01 v1 diagnostic export locally; never fetch or transmit anything."""
+from __future__ import annotations
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+
+MAX_BYTES = 2 * 1024 * 1024
+
+def parse(path: Path):
+    if path.stat().st_size > MAX_BYTES:
+        raise ValueError("NODE01 export exceeds the expected bounded size")
+    rows, bad = [], 0
+    section = None
+    legends = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line in ("[PHONE]", "[TV]"):
+            section = line
+            continue
+        if section is None:
+            k, sep, value = line.partition(": ")
+            if sep and k in {"Methods","Hub events","ADB","Parser","Online","Actions"}:
+                legends[k] = [v.strip() for v in value.split(",")]
+            continue
+        if not line or line.startswith("No TV events"):
+            continue
+        fields=line.split("\t")
+        try:
+            if section=="[PHONE]" and len(fields)==6:
+                ts, seq, code, a,b,c=fields
+                origin="phone";received=int(ts)
+            elif section=="[TV]" and len(fields)==8:
+                slot, rx, ts, seq, code,a,b,c=fields
+                origin=f"tv-{int(slot)}";received=int(rx)
+            else:
+                raise ValueError()
+            if not re.fullmatch(r"(?:phone|tv|journal)\.[a-z_]+",code):
+                raise ValueError()
+            row={"source":origin,"ts":int(ts),"seq":int(seq),"received":received,"code":code,"a":int(a),"b":int(b),"c":int(c)}
+            if not 0<row["ts"]<4_000_000_000_000 or not 0<received<4_000_000_000_000:
+                raise ValueError()
+            rows.append(row)
+        except (ValueError, OverflowError):
+            bad+=1
+    return sorted(rows,key=lambda r:(r["ts"],r["source"],r["seq"])),bad,legends
+
+def label(r, legends):
+    group={"phone.method":"Methods","phone.ok":"Methods","phone.error":"Methods","phone.service":"Hub events","phone.adb":"ADB","phone.parser":"Parser","phone.online":"Online","phone.action":"Actions"}.get(r["code"])
+    a=r["a"]
+    if group and 0<a<=len(legends.get(group,[])):
+        return legends[group][a-1]
+    if r["code"] in ("phone.online_request","tv.request"):
+        routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown"]
+        return f'{routes[a-1]} {r["b"]}ms status={r["c"]}' if 0<a<=len(routes) else ""
+    if r["code"]=="tv.playquality":
+        return f'{a}x{r["b"]}'
+    if r["code"]=="tv.media":
+        seq="loadstart loadedmetadata play playing pause waiting stalled seeking seeked ended error resize".split()
+        if 0<a<=len(seq):
+            return f'{seq[a-1]} at {r["b"]}s, error={r["c"]}'
+    if r["code"]=="phone.network":
+        names=["active","HTTPS","TorrServer","Prowlarr","Lampac"]
+        return ", ".join(f"{name}={'yes' if a&(1<<i) else 'no'}" for i,name in enumerate(names))
+    return ""
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("export",type=Path)
+    p.add_argument("--tail",type=int,default=1000,help="number of timeline events to print")
+    args=p.parse_args()
+    rows,bad,legends=parse(args.export)
+    print("Sources:",dict(Counter(r["source"] for r in rows)),f"| ignored malformed rows: {bad}")
+    errors=[r for r in rows if r["code"].endswith(("error","crash")) or r["code"] in ("tv.request","phone.online_request") and r["c"]!=200 or r["code"]=="phone.search" and r["a"]!=200 or r["code"]=="tv.media" and r["a"] in (6,7,11)]
+    print("Error and buffering markers:",dict(Counter(r["code"] for r in errors)))
+    if not any(r["source"].startswith("tv-") for r in rows):
+        print("No TV events received: establish pairing/sync before interpreting TV behavior.")
+    for r in rows[-args.tail:] if args.tail>0 else []:
+        t=datetime.fromtimestamp(r["ts"]/1000,tz=timezone.utc).isoformat(timespec="milliseconds")
+        print(f'{t} {r["source"]:7} {r["code"]:21} {r["a"]:8} {r["b"]:8} {r["c"]:8} {label(r,legends)}')
+    if any(r["source"].startswith("tv-") and abs(r["received"]-r["ts"])>120000 for r in rows):
+        print("Some TV events arrived >2 minutes later than their device timestamps (offline buffering or clock difference).")
+
+if __name__=="__main__":
+    main()

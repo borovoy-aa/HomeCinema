@@ -156,7 +156,7 @@ public class Cinema extends Activity {
                     if(path.startsWith("/hc-online/")){
                         String origin=request.getRequestHeaders().get("Origin");
                         if(!config.optBoolean("online")||!"GET".equals(request.getMethod())||origin!=null&&!ORIGIN.equals(origin))throw new IOException();
-                        long started=System.nanoTime();JSONObject result=link.online(path.substring(10),u.getEncodedQuery());log("tv.request",2,(System.nanoTime()-started)/1000000,200);
+                        long started=System.nanoTime();JSONObject result=link.online(path.substring(10),u.getEncodedQuery());log("tv.request",dev.hck.diag.Journal.onlineRoute(path.substring(10)),(System.nanoTime()-started)/1000000,200);
                         String mime=result.getString("mime");
                         if(!java.util.Arrays.asList("application/javascript","text/javascript","application/json","text/html","text/plain").contains(mime))throw new IOException();
                         return text(mime,result.getString("body"));
@@ -170,7 +170,7 @@ public class Cinema extends Activity {
                         path.endsWith(".html")?"text/html":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".json")?"application/json":
                         android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(path));
                     return new WebResourceResponse(mime==null?"application/octet-stream":mime,null,getAssets().open(path.equals("/bridge.js")?"bridge.js":"lampa"+path));
-                }catch(Exception e){if(path.startsWith("/hc-online/"))log("tv.request",2,0,1);return new WebResourceResponse("text/plain","utf-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));}
+                }catch(Exception e){if(path.startsWith("/hc-online/"))log("tv.request",dev.hck.diag.Journal.onlineRoute(path.substring(10)),0,1);return new WebResourceResponse("text/plain","utf-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));}
             }
             public void onPageFinished(WebView w,String url){if(w==web&&url.equals(ORIGIN+"/index.html"))check(w,config.optInt("rev",-1));}
         });
