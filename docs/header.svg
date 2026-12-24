@@ -1,22 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1040" height="244" viewBox="0 0 1040 244">
-  <title>HomeCinema · Android и Android TV</title>
-  <rect width="1040" height="244" rx="26" fill="#0b1720"/>
-  <g transform="translate(43,38) scale(.74)">
-    <path d="M16 33 48 13 80 33V72Q80 78 73 78H23Q16 78 16 72Z" fill="#62e6bb"/>
-    <path d="M39 33 64 49 39 65Z" fill="#0b1720"/>
+  <title>NODE01 · Media Hub</title>
+  <defs>
+    <linearGradient id="panel" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#292e56"/><stop offset="1" stop-color="#171d2d"/>
+    </linearGradient>
+  </defs>
+  <rect width="1040" height="244" rx="26" fill="#0a0d17"/>
+  <rect x="18" y="18" width="1004" height="208" rx="21" fill="url(#panel)" stroke="#343d58"/>
+  <g transform="translate(44 24) scale(.78)">
+    <path fill="#79d8f5" fill-rule="evenodd" d="M33,27Q20,27 20,41V67Q20,81 33,81H49Q62,81 62,67V41Q62,27 49,27Z M34,42L50,54L34,66Z"/>
+    <path fill="#a4b0ff" d="M70,39L83,27H91V81H77V45L70,51Z"/>
   </g>
   <g font-family="Arial, Helvetica, sans-serif">
-    <text x="121" y="88" font-weight="700" font-size="49" fill="#f3f8f8">HomeCinema</text>
-    <text x="55" y="143" font-size="24" fill="#acbdc9">Настройка Lampa с телефона</text>
-    <text x="56" y="196" font-size="15" font-weight="700" letter-spacing="2" fill="#62e6bb">ANDROID  /  ANDROID TV     •     0.1.0 ALPHA</text>
+    <text x="131" y="82" font-weight="700" font-size="49" fill="#ecf0ff">NODE01</text>
+    <text x="55" y="142" font-size="23" fill="#b6bfd5">Домашний медиасервер и управление ТВ</text>
+    <text x="56" y="190" font-size="15" font-weight="700" letter-spacing="2" fill="#a4b0ff">MEDIA HUB  /  ANDROID + ANDROID TV</text>
   </g>
-  <g stroke="#62e6bb" stroke-width="5" stroke-linecap="round" fill="none">
-    <rect x="712" y="47" width="264" height="140" rx="11"/>
+  <g stroke="#a4b0ff" stroke-width="4" stroke-linecap="round" fill="none">
+    <rect x="712" y="47" width="264" height="140" rx="12"/>
     <path d="M801 203h86M844 188v15"/>
-    <path d="M827 91l44 26-44 26Z" stroke="none" fill="#62e6bb"/>
-    <rect x="544" y="62" width="78" height="137" rx="15"/>
-    <path d="M574 184h18m-30-80h42m-42 23h42m-42 23h42"/>
-    <path d="M641 128h54" stroke-dasharray="2 11"/>
+    <path d="M827 91l44 26-44 26Z" stroke="none" fill="#79d8f5"/>
+    <rect x="556" y="62" width="78" height="137" rx="15"/>
+    <path d="M586 184h18m-30-80h42m-42 23h42m-42 23h42"/>
+    <path d="M650 128h44" stroke-dasharray="2 11" stroke="#79d8f5"/>
   </g>
-  <path d="M573 104h0m20 23h0m-16 23h0" stroke="#fff" stroke-width="12" stroke-linecap="round"/>
+  <path d="M585 104h0m20 23h0m-16 23h0" stroke="#79d8f5" stroke-width="10" stroke-linecap="round"/>
 </svg>

@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/domain.dart';
 import 'package:homecinema/main.dart';
 import 'package:homecinema/telemetry_view.dart';
+import 'package:homecinema/palette.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'dart:ui' as ui;
@@ -13,6 +14,18 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 void main() {
+  test('NODE01 identity uses distinct health and interaction colors with clear contrast', () {
+    double contrast(Color light, Color dark) =>
+        (light.computeLuminance()+0.05)/(dark.computeLuminance()+0.05);
+    expect(accent, isNot(successColor));
+    expect(cyan, isNot(successColor));
+    expect({loadCpu, loadRam, loadReceive, loadSend}.length, 4);
+    expect(contrast(accent, bg), greaterThanOrEqualTo(4.5));
+    expect(contrast(ink, surface), greaterThanOrEqualTo(4.5));
+    expect(contrast(dim, surface), greaterThanOrEqualTo(4.5));
+    expect(contrast(successColor, surface), greaterThanOrEqualTo(4.5));
+    expect(contrast(accent, glow), greaterThanOrEqualTo(4.5));
+  });
   test('Load history is bounded, preserves missing data and handles clock resets', () {
     final history = LoadHistory();
     expect(history.add(0, {'appCpu':3,'appRssMb':200}), true);

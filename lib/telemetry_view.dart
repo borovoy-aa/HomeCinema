@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
+import 'palette.dart';
 
 /// Strictly bounded in-memory history for the visible dashboard. No sampling
 /// timer, no disk writes, and no background plotting. Each point is an already
@@ -31,9 +32,6 @@ class LoadHistory {
   }
 }
 
-const loadMint = Color(0xffb7f88b);
-const loadBlue = Color(0xff79c9ff);
-const loadViolet = Color(0xffb8a2ff);
 double chartCeiling(List<LoadPoint> points, double minimum,
     double? Function(LoadPoint) first, double? Function(LoadPoint)? second) {
   double maximum=minimum;
@@ -75,15 +73,15 @@ class LoadChart extends StatelessWidget {
     final valid = points.where((p) => primary(p) != null ||
         (secondary != null && secondary!(p) != null)).length;
     final ceiling=chartCeiling(points,minimumMax,primary,secondary);
-    final textColor = oled ? const Color(0xffa4a8a7) : const Color(0xffafc1cd);
+    final textColor = oled ? const Color(0xffa4a8a7) : dim;
     return Semantics(
       label: '$title $value $unit. Замеров: $valid.',
       child: Container(
         padding: EdgeInsets.all(compact ? 10 : 14),
         decoration: BoxDecoration(
-          color: oled ? Colors.black : const Color(0xff142632),
+          color: oled ? Colors.black : chartBackground,
           borderRadius: BorderRadius.circular(compact ? 16 : 20),
-          border: Border.all(color: oled ? const Color(0xff242b29) : const Color(0xff29404f)),
+          border: Border.all(color: oled ? const Color(0xff242b29) : edge),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -111,7 +109,7 @@ class LoadChart extends StatelessWidget {
               const SizedBox(height: 4),
               Wrap(spacing: 12, runSpacing: 4, children: [
                 legend('Приём', color, textColor),
-                legend('Передача', loadViolet, textColor),
+                legend('Передача', loadSend, textColor),
               ]),
             ],
           ],
@@ -136,7 +134,7 @@ class _LoadPainter extends CustomPainter {
     final end = points.last.ms;
     final start = points.first.ms;
     final span = math.max(15000, end-start);
-    final grid = Paint()..color = (oled ? const Color(0xff202726) : const Color(0xff294251))..strokeWidth = 1;
+    final grid = Paint()..color = (oled ? const Color(0xff202726) : chartGrid)..strokeWidth = 1;
     for(final y in [0.25, .5, .75]) {
       canvas.drawLine(Offset(0,size.height*y), Offset(size.width,size.height*y), grid);
     }
@@ -176,7 +174,7 @@ class _LoadPainter extends CustomPainter {
       }
     }
     series(primary,color,true);
-    if(secondary != null) series(secondary!,loadViolet,false);
+    if(secondary != null) series(secondary!,loadSend,false);
   }
   @override
   bool shouldRepaint(covariant _LoadPainter old) =>

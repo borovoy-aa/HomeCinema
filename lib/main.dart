@@ -7,14 +7,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
 import 'telemetry_view.dart';
+import 'palette.dart';
 
-const mint = Color(0xffb7f88b),
-    bg = Color(0xff081018),
-    surface = Color(0xff152431),
-    dim = Color(0xffb0c2cd);
-const ink = Color(0xffe6f0f3);
-const edge = Color(0xff2c414d);
-const glow = Color(0xff204d46);
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
 
@@ -28,11 +22,11 @@ class HomeCinema extends StatelessWidget {
       useMaterial3: true,
       brightness: Brightness.dark,
       colorScheme: const ColorScheme.dark(
-        primary: mint,
+        primary: accent,
         onPrimary: bg,
         surface: surface,
         onSurface: ink,
-        secondary: loadBlue,
+        secondary: cyan,
         onSecondary: bg,
       ),
       scaffoldBackgroundColor: bg,
@@ -65,16 +59,16 @@ class HomeCinema extends StatelessWidget {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: const Color(0xff192b38),
-        indicatorColor: mint.withValues(alpha: .16),
+        backgroundColor: navigationSurface,
+        indicatorColor: accent.withValues(alpha: .16),
         labelTextStyle: WidgetStateProperty.resolveWith(
           (s) => TextStyle(fontSize: 11.5, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
-              color: s.contains(WidgetState.selected) ? mint : dim),
+              color: s.contains(WidgetState.selected) ? accent : dim),
         ),
         elevation: 0,
         iconTheme: WidgetStateProperty.resolveWith(
           (s) => IconThemeData(
-            color: s.contains(WidgetState.selected) ? mint : dim,
+            color: s.contains(WidgetState.selected) ? accent : dim,
           ),
         ),
       ),
@@ -963,18 +957,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       borderRadius: BorderRadius.circular(22),
       color: null,
       border: Border.all(
-        color: focus ? const Color(0xff3a7063) : edge,
+        color: focus ? focusEdge : edge,
       ),
       gradient: focus
           ? const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [glow, Color(0xff132b39), Color(0xff152431)],
+              colors: [glow, focusMid, surface],
             )
           : const LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xff1b2e3b), surface],
+              colors: [cardHighlight, surface],
             ),
     ),
     child: Material(
@@ -1002,11 +996,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       Container(
         width: 38, height: 38,
         decoration: BoxDecoration(
-          color: mint.withValues(alpha: .09),
+          color: accent.withValues(alpha: .09),
           borderRadius: BorderRadius.circular(13),
-          border: Border.all(color: mint.withValues(alpha: .16)),
+          border: Border.all(color: accent.withValues(alpha: .16)),
         ),
-        child: Icon(icon, color: mint, size: 20),
+        child: Icon(icon, color: accent, size: 20),
       ),
       const SizedBox(width: 12),
       Expanded(child: title(name)),
@@ -1127,7 +1121,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 9),
           child: Row(children: [
-            Icon(Icons.dns_outlined, color: stateFresh && running ? mint : dim, size: 20),
+            Icon(Icons.dns_outlined, color: stateFresh && running ? successColor : dim, size: 20),
             const SizedBox(width: 10),
             Expanded(child: Text(headline)),
             const Icon(Icons.chevron_right, color: dim),
@@ -1244,17 +1238,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ? Icons.check_circle_outline
       : level == 'warn' ? Icons.error_outline : Icons.remove_circle_outline;
   Color statusColor(dynamic level) => level == 'ok'
-      ? mint : level == 'warn' ? Colors.amber : dim;
+      ? successColor : level == 'warn' ? Colors.amber : dim;
 
   Widget metricPill(IconData icon, String text) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
     decoration: BoxDecoration(
-      color: const Color(0xff0e2029),
+      color: metricBackground,
       borderRadius: BorderRadius.circular(14),
       border: Border.all(color: edge),
     ),
     child: Row(mainAxisSize: MainAxisSize.min, children: [
-      Icon(icon, color: loadBlue, size: 15),
+      Icon(icon, color: cyan, size: 15),
       const SizedBox(width: 6),
       Text(text, style: const TextStyle(color: ink, fontWeight: FontWeight.w600, fontSize: 12)),
     ]),
@@ -1278,9 +1272,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     padding: const EdgeInsets.all(12),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(16),
-      border: Border.all(color: const Color(0xff344b5d)),
+      border: Border.all(color: edge),
       gradient: const LinearGradient(
-        colors: [Color(0xff223849), Color(0xff142331)],
+        colors: [cardHighlight, chartBackground],
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
       ),
@@ -1290,7 +1284,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       children: [
         Row(
           children: [
-            Icon(icon, size: 16, color: mint),
+            Icon(icon, size: 16, color: accent),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
@@ -1327,7 +1321,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
-      leading: Icon(Icons.memory, size: 19, color: count == null ? dim : mint),
+      leading: Icon(Icons.memory, size: 19, color: count == null ? dim : accent),
       title: Text(title),
       subtitle: Text(count == null
           ? 'Нет измерения группы'
@@ -1340,15 +1334,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final current = metricsFresh ? metrics : const {};
     return [
       LoadChart(points: points, title: 'CPU NODE01', value: metricNumber(current, 'appCpu', digits: 1), unit: '%',
-        primary: (p) => p.cpu, color: loadMint, minimumMax: 100, compact: oled, oled: oled),
+        primary: (p) => p.cpu, color: loadCpu, minimumMax: 100, compact: oled, oled: oled),
       const SizedBox(height: 8),
       LoadChart(points: points, title: 'RAM NODE01', value: metricNumber(current, 'appRssMb'), unit: 'МБ RSS',
-        primary: (p) => p.rss, color: loadBlue, minimumMax: 256, compact: oled, oled: oled),
+        primary: (p) => p.rss, color: loadRam, minimumMax: 256, compact: oled, oled: oled),
       const SizedBox(height: 8),
       LoadChart(points: points, title: 'Сеть · весь телефон',
         value: '${metricNumber(current, 'rxMbps', digits: 1)} / ${metricNumber(current, 'txMbps', digits: 1)}',
         unit: 'Мбит/с', primary: (p) => p.rx, secondary: (p) => p.tx,
-        color: loadBlue, minimumMax: 10, compact: oled, oled: oled),
+        color: loadReceive, minimumMax: 10, compact: oled, oled: oled),
     ];
   }
 
@@ -1390,7 +1384,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 padding: const EdgeInsets.all(20),
                 children: [
                   Row(children: [
-                    const Icon(Icons.monitor_outlined, color: loadMint),
+                    const Icon(Icons.monitor_outlined, color: cyan),
                     const SizedBox(width: 10),
                     const Expanded(child: Text('NODE01 · OLED', style: TextStyle(fontSize: 23, fontWeight: FontWeight.w700))),
                     IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close), tooltip: 'Закрыть монитор'),
@@ -2124,7 +2118,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
                             Icon(Icons.circle,
-                              color: !stateFresh ? Colors.amber : running ? mint : serverActive ? Colors.amber : dim,
+                              color: !stateFresh ? Colors.amber : running ? successColor : serverActive ? Colors.amber : dim,
                               size: 8),
                             const SizedBox(width: 6),
                             Flexible(child: Text(headline,
@@ -2144,7 +2138,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                       (state['updateTotal'] as num)).clamp(0.0, 1.0).toDouble(),
                   )
                 else
-                  const SizedBox(height: 2, child: ColoredBox(color: mint)),
+                  const SizedBox(height: 2, child: ColoredBox(color: accent)),
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: Row(
@@ -2225,7 +2219,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(26),
             border: Border.all(color: edge),
-            gradient: const LinearGradient(colors: [Color(0xff233a45),Color(0xff15232f)]),
+            gradient: const LinearGradient(colors: [navigationHighlight,navigationSurface]),
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(25),
@@ -2260,7 +2254,7 @@ class _NodeMark extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     canvas.save();
     canvas.scale(size.width / 108, size.height / 108);
-    final paint = Paint()..color = mint;
+    final paint = Paint()..color = cyan;
     final zero = Path()..fillType = PathFillType.evenOdd;
     zero.addRRect(
       RRect.fromRectAndRadius(
@@ -2282,7 +2276,7 @@ class _NodeMark extends CustomPainter {
       ..lineTo(77, 45)
       ..lineTo(70, 51)
       ..close();
-    canvas.drawPath(one, paint);
+    canvas.drawPath(one, paint..color = accent);
     canvas.restore();
   }
 
