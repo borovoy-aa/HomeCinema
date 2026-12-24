@@ -47,7 +47,7 @@ public class MainActivity extends FlutterActivity {
         s.put("active",Hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
-        s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
+        s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());
         ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("searchStatus",Hub.lastSearch);
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);

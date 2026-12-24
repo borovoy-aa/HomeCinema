@@ -69,7 +69,7 @@ class Dashboard extends StatefulWidget {
 
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   int page = 0;
-  bool loading = true, mask = true;
+  bool loading = true, mask = true, stateFresh = false, metricsFresh = false;
   String operation = '';
   bool adbInstalling = false, cancelBatch = false;
   Json config = defaults();
@@ -89,6 +89,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   bool foreground = true, refreshing = false;
   List get plugins => config['plugins'];
   bool get running => state['ready'] == true;
+  bool get serverActive => running || state['active'] == true;
+  bool get parserChanged => managedParser != (config['managedParser'] == true);
+  bool get downloadingUpdate => operation.startsWith('Скачиваем и проверяем APK');
+  String get headline => stateFresh ? serverHeadline(state) : 'Нет свежих данных';
   Future<String> load(String k) async =>
       await native.invokeMethod<String>('load', {'key': k}) ?? '';
   Future<void> save(String k, dynamic value) =>
@@ -209,7 +213,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Future<void> runDoctor() async {
     await native.invokeMethod('checkSources');
     await refresh();
-    if (state['parserReady'] == true &&
+    if (stateFresh && state['parserReady'] == true &&
         (state['indexersEnabled'] as int? ?? -1) > 0) {
       await native.invokeMethod<String>('testSearch', {
         'query': 'Big Buck Bunny',
@@ -217,7 +221,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       await refresh();
     }
     if (!mounted) return;
-    final checks = diagnosisRows(state, config, tvs.length, recentTvs);
+    final checks = stateFresh
+        ? diagnosisRows(state, config, tvs.length, recentTvs)
+        : [healthRow('Состояние NODE01', 'warn', 'Не удалось прочитать свежие данные. Повторите проверку.')];
     final report = await native.invokeMethod<String>('diagnostics') ?? '';
     if (!mounted) return;
     await showDialog<void>(
@@ -294,15 +300,28 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (refreshing || !mounted) return;
     refreshing = true;
     try {
-      final next = Map.of(await native.invokeMethod('state') ?? {});
+      final raw = await native.invokeMethod('state');
+      if (raw is! Map || raw['ready'] is! bool) {
+        throw const FormatException('Состояние недоступно');
+      }
+      final next = Map.of(raw);
+      final recovered = !stateFresh;
+      stateFresh = true;
       if (foreground && page == 1) {
         try {
-          final sample = Map.of(await native.invokeMethod('metrics') ?? {});
-          if (!mapEquals(metrics, sample)) {
+          final rawMetrics = await native.invokeMethod('metrics');
+          if (rawMetrics is! Map || rawMetrics.isEmpty) {
+            throw const FormatException('Показатели недоступны');
+          }
+          final sample = Map.of(rawMetrics);
+          if (!metricsFresh || !mapEquals(metrics, sample)) {
             metrics = sample;
+            metricsFresh = true;
             render();
           }
-        } catch (_) {}
+        } catch (_) {
+          if (metricsFresh) { metricsFresh = false; render(); }
+        }
       }
       // Coarse buckets retain evidence of response age without a live clock.
       for (final k in next.keys.toList()) {
@@ -317,12 +336,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               : 0;
         }
       }
-      if (!mapEquals(state, next)) {
+      if (recovered || !mapEquals(state, next)) {
         state = next;
         render();
       }
     } catch (_) {
-      // Keep the last snapshot on a transient platform-channel failure.
+      // Retain last values, but never label a stale snapshot as current.
+      if (stateFresh || metricsFresh) {
+        stateFresh = false;
+        metricsFresh = false;
+        render();
+      }
     } finally {
       refreshing = false;
     }
@@ -406,13 +430,43 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     for (int i = 0; i < 45; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await refresh();
-      if (running) return;
+      if (stateFresh && running) return;
     }
-    if (state['active'] == true) {
+    if (stateFresh && state['active'] == true) {
       message('Служба запущена и ожидает домашнюю сеть.');
       return;
     }
     throw const FormatException('Нет связи со службой. Проверьте разрешения.');
+  }
+
+  Future<void> applyServerSettings() async {
+    if (parserChanged) {
+      await publish({'embedded': true, 'managedParser': managedParser}, startServer: true);
+    } else {
+      await start();
+      if (stateFresh && running) message('Сервер доступен. Состояние модулей проверяется отдельно.');
+    }
+  }
+
+  Future<void> stopServer() async {
+    if (!await confirm(
+      'Остановить сервер?',
+      'Поиск и воспроизведение через NODE01 на ТВ могут прерваться. Настройки сохранятся.',
+      'Остановить',
+    )) return;
+    await native.invokeMethod('stop');
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    await refresh();
+  }
+
+  Future<void> startOnline() async {
+    if (!await confirm(
+      'Запустить онлайн-сервер?',
+      'При первом запуске NODE01 подготовит Alpine и ASP.NET 10. Это может занять несколько минут. Prowlarr не обязателен.',
+      'Запустить',
+    )) return;
+    await native.invokeMethod('startOnlineProbe');
+    message('Онлайн-сервер запускается в фоне.');
   }
 
   Future<void> publish(Json patch, {bool startServer = false}) async {
@@ -919,6 +973,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           onPressed: operation.isEmpty ? addTv : null,
           child: const Text('Добавить по IP'),
         ),
+      const Divider(),
+      InkWell(
+        onTap: () => selectPage(1),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Row(children: [
+            Icon(Icons.dns_outlined, color: stateFresh && running ? mint : dim, size: 20),
+            const SizedBox(width: 10),
+            Expanded(child: Text(headline)),
+            const Icon(Icons.chevron_right, color: dim),
+          ]),
+        ),
+      ),
     ], focus: true),
     if (tvs.isNotEmpty) ...[
       label('Мои телевизоры'),
@@ -1105,12 +1172,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         : null;
     return box([
       section(Icons.monitor_heart_outlined, 'Нагрузка устройства'),
+      if (!metricsFresh) note(metrics.isEmpty
+          ? 'Показатели ещё не получены.'
+          : 'Последний замер · обновление недоступно.'),
       note(
         'CPU показывает процессы NODE01, сеть — весь телефон. Фоновые замеры реже и сохраняются в диагностике.',
       ),
       LayoutBuilder(
         builder: (context, layout) {
-          final width = (layout.maxWidth - 10) / 2;
+          final largeText = MediaQuery.textScalerOf(context).scale(14) >= 19;
+          final width = largeText || layout.maxWidth < 250
+              ? layout.maxWidth : (layout.maxWidth - 10) / 2;
           return Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -1200,47 +1272,94 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> server() => [
     box([
-      section(Icons.hub_outlined, 'Сервер дома'),
-      note(
-        running
-            ? 'Локальная сеть · ${state['ip']}\nПрофиль № ${config['rev']}'
-            : state['status'] ?? 'Выключен',
-      ),
-      if (running)
-        note('Доступность сервера не гарантирует поиск и воспроизведение.'),
-      if (state['active'] != true && !running)
-        note('Запустите сервер в мастере ниже. Настройки и привязки сохранены.'),
-      if (state['wifiFrequency'] is int) ...[
-        note(
-          "Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм",
+      section(Icons.hub_outlined, headline),
+      note(!stateFresh
+          ? 'Последнее состояние может быть устаревшим. Обновите данные.'
+          : running
+              ? 'Локальная сеть · ${state['ip'] ?? '—'}'
+              : state['status'] ?? 'Служба остановлена'),
+      if (running && stateFresh)
+        note('Ответили ТВ: $recentTvs из ${tvs.length} · профиль № ${config['rev']}'),
+      if (!stateFresh)
+        button('Обновить состояние', Icons.refresh, refresh)
+      else if (!serverActive || !running || state['torrReady'] != true)
+        button(
+          !serverActive
+              ? parserChanged ? 'Запустить и применить настройки' : 'Запустить сервер'
+              : 'Повторить запуск сервера',
+          Icons.play_arrow_rounded,
+          () => run('Запускаем сервер…', applyServerSettings),
         ),
-        if (state['wifiLink'] is int && state['wifiLink'] > 0)
-          note(
-            "Скорость соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)",
-          ),
-      ],
-      if (state['freeMb'] != null)
-        note('Свободное место · ${state['freeMb']} МБ'),
-      if (state['active'] == true || running) ...[
+      if (stateFresh && serverActive)
+        TextButton.icon(
+          onPressed: operation.isEmpty ? () => run('Останавливаем сервисы…', stopServer) : null,
+          icon: const Icon(Icons.stop_circle_outlined),
+          label: const Text('Остановить сервер'),
+        ),
+      if (stateFresh)
+        button(
+          'Проверить всё',
+          Icons.fact_check_outlined,
+          () => run('Проверяем систему…', runDoctor),
+        ),
+      note('Проверка служб и поиска не запускает видео. Для проверки декодера откройте тестовое видео NODE01 на ТВ.'),
+    ], focus: true),
+    if (stateFresh) ...[
+      box([
+        section(Icons.dns_outlined, 'Сервисы'),
         for (final row in serviceRows(state, config)) serviceStatus(row),
-        if (state['parserReady'] == true) ...[
-          note(state['indexerStatus'] ?? 'Проверяем источники'),
-          if ((state['indexersEnabled'] as int? ?? -1) <= 0) ...[
-            const SizedBox(height: 8),
-            const Text(
-              'Поиск не готов',
-              style: TextStyle(
-                color: Colors.amber,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            note('Для поиска нужен хотя бы один включённый источник.'),
-            button(
-              'Настроить источники',
-              Icons.settings_outlined,
-              () => run('Загружаем каталог…', chooseSource),
-            ),
-          ],
+        if (state['onlineProbeBusy'] == true || state['onlineReady'] == true)
+          TextButton.icon(
+            onPressed: operation.isEmpty ? () => run('Останавливаем онлайн…', () async {
+              await native.invokeMethod('stopOnlineProbe');
+            }) : null,
+            icon: const Icon(Icons.stop_circle_outlined),
+            label: Text(state['onlineReady'] == true ? 'Остановить онлайн' : 'Отменить запуск онлайн'),
+          )
+        else if (running)
+          button(
+            state['wantedOnline'] == true ? 'Повторить запуск онлайн' : 'Запустить онлайн',
+            Icons.movie_filter_outlined,
+            () => run('Запускаем онлайн…', startOnline),
+          ),
+        if (serverActive && state['wantedOnline'] == true &&
+            state['onlineProbeBusy'] != true && state['onlineReady'] != true)
+          TextButton.icon(
+            onPressed: operation.isEmpty ? () => run('Останавливаем онлайн…', () async {
+              await native.invokeMethod('stopOnlineProbe');
+            }) : null,
+            icon: const Icon(Icons.stop_circle_outlined),
+            label: const Text('Отключить онлайн'),
+          ),
+      ]),
+      box([
+        section(Icons.search, 'Настройка поиска'),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: managedParser,
+          onChanged: operation.isEmpty ? (v) => setState(() => managedParser = v) : null,
+          title: const Text('Prowlarr'),
+          subtitle: Text(parserChanged
+              ? 'Изменение ещё не применено'
+              : managedParser ? 'Включён в профиле' : 'Выключен в профиле'),
+        ),
+        if (managedParser)
+          note('При первой установке нужны интернет и 768 МБ свободного места. Затем добавьте хотя бы один источник.'),
+        if (parserChanged || (serverActive && config['managedParser'] == true && state['parserReady'] != true && state['parserBusy'] != true))
+          button(
+            parserChanged
+                ? serverActive ? 'Применить настройки поиска' : 'Сохранить и запустить'
+                : 'Повторить запуск поиска',
+            Icons.settings_outlined,
+            () => run('Запускаем сервер…', applyServerSettings),
+          ),
+        if (state['parserReady'] == true && config['managedParser'] == true) ...[
+          note(state['indexerStatus'] ?? 'Источники ещё не проверены'),
+          button(
+            'Настроить источники',
+            Icons.settings_outlined,
+            () => run('Загружаем каталог…', chooseSource),
+          ),
           TextButton.icon(
             onPressed: operation.isEmpty
                 ? () => run('Проверяем источники…', refreshSources)
@@ -1292,117 +1411,32 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             icon: const Icon(Icons.search),
             label: const Text('Проверить поиск'),
           ),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => run('Открываем источники…', openSources)
+                : null,
+            icon: const Icon(Icons.settings_outlined),
+            label: const Text('Полные настройки Prowlarr'),
+          ),
         ],
-        TextButton.icon(
-          onPressed: () => run('Останавливаем сервисы…', () async {
-            await native.invokeMethod('stop');
-            await Future<void>.delayed(const Duration(milliseconds: 500));
-            await refresh();
-          }),
-          icon: const Icon(Icons.stop_circle_outlined),
-          label: const Text('Остановить сервер'),
-        ),
-      ],
-    ], focus: true),
+      ]),
+    ],
     resourcePanel(),
     box([
-      section(Icons.dns_outlined, 'Мастер установки'),
-      note(
-        'NODE01 управляет своими сервисами. При переходе со старого сервера его можно временно остановить.',
-      ),
-      const Divider(),
-      const ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.check_circle_outline, color: mint),
-        title: Text('TorrServer'),
-        subtitle: Text('Входит в приложение · порт 18090'),
-      ),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        value: managedParser,
-        onChanged: operation.isEmpty
-            ? (v) => setState(() => managedParser = v)
-            : null,
-        title: const Text('Prowlarr'),
-        subtitle: const Text(
-          'Alpine + PRoot · загрузка модуля при первом запуске',
-        ),
-      ),
-      if (managedParser)
-        note(
-          'Понадобится интернет и свободное место от 768 МБ. Установка может занять несколько минут. Поиск работает после настройки индексаторов.',
-        ),
-      const Divider(),
-      section(Icons.movie_filter_outlined, 'Онлайн · Lampac'),
-      note(
-        'Собственный онлайн-сервер NODE01. При первом запуске устанавливается ASP.NET 10; проверка API не означает проверку воспроизведения.',
-      ),
-      note(state['onlineProbeStatus'] ?? 'Среда ещё не проверена'),
-      if (state['onlineProbeBusy'] == true)
-        TextButton.icon(
-          onPressed: operation.isEmpty
-              ? () => run('Останавливаем онлайн…', () async {
-                  await native.invokeMethod('stopOnlineProbe');
-                })
-              : null,
-          icon: const Icon(Icons.stop_circle_outlined),
-          label: Text(state['onlineReady'] == true ? 'Остановить онлайн' : 'Отменить запуск онлайн'),
-        )
-      else if (state['active'] == true && state['ready'] == true)
-        TextButton.icon(
-          onPressed: operation.isEmpty
-              ? () => run('Запускаем онлайн…', () async {
-                  if (!await confirm(
-                    'Запустить онлайн-сервер?',
-                    'При необходимости будет подготовлена общая Alpine и установлен ASP.NET 10, затем запустится Lampac. Prowlarr не обязателен. Это может занять несколько минут.',
-                    'Запустить',
-                  ))
-                    return;
-                  await native.invokeMethod('startOnlineProbe');
-                  message(
-                    'Онлайн-сервер запускается в фоне. Статус появится здесь.',
-                  );
-                })
-              : null,
-          icon: const Icon(Icons.science_outlined),
-          label: const Text('Запустить онлайн'),
-        ),
-      button(
-        state['active'] == true
-            ? 'Применить / повторить запуск'
-            : 'Настроить и запустить',
-        Icons.play_arrow_rounded,
-        () => run('Запускаем сервер…', () async {
-          await publish({
-            'embedded': true,
-            'managedParser': managedParser,
-          }, startServer: true);
-        }),
-      ),
-      if (state['parserReady'] == true)
-        TextButton.icon(
-          onPressed: operation.isEmpty
-              ? () => run('Открываем источники…', openSources)
-              : null,
-          icon: const Icon(Icons.settings_outlined),
-          label: const Text('Полные настройки Prowlarr'),
-        ),
-    ]),
-    box([
-      section(Icons.fact_check_outlined, 'Проверка всей системы'),
-      note(
-        'Проверяет службы, пробный поиск свободного материала и последнее подтверждение телевизоров. Ничего не переустанавливает.',
-      ),
-      button(
-        'Проверить всё',
-        Icons.fact_check_outlined,
-        () => run('Проверяем систему…', runDoctor),
-      ),
+      section(Icons.network_check, 'Локальная сеть'),
+      if (!stateFresh) note('Последние полученные данные.'),
+      if (state['wifiFrequency'] is int) ...[
+        note("Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм"),
+        if (state['wifiLink'] is int && state['wifiLink'] > 0)
+          note("Скорость соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)"),
+      ] else note('Параметры Wi-Fi недоступны.'),
+      if (state['freeMb'] != null) note('Свободное место · ${state['freeMb']} МБ'),
+      note('TorrServer встроен · порт 18090. Если старый сервер мешает работе NODE01, остановите его вручную.'),
     ]),
     box([
       section(Icons.system_update_alt, 'Обновление NODE01'),
       note('Версия: ${state['version'] ?? '—'}. Проверяем GitHub только по запросу. После обновления телефона обновите клиент ТВ через NODE01.'),
-      if ((state['updateTotal'] as num? ?? 0) > 0)
+      if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
         note('Скачано ${((state['updateBytes'] as num? ?? 0) / 1048576).floor()} из ${((state['updateTotal'] as num) / 1048576).ceil()} МБ'),
       button(
         'Проверить обновление',
@@ -1675,29 +1709,28 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                    InkWell(
-                      onTap: () => selectPage(1),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.circle,
-                            color: running ? mint : state['active'] == true ? Colors.amber : dim,
-                            size: 8,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            serverHeadline(state),
-                            style: const TextStyle(color: dim, fontSize: 12),
-                          ),
-                        ],
+                    Flexible(
+                      child: InkWell(
+                        onTap: () => selectPage(1),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Icon(Icons.circle,
+                              color: !stateFresh ? Colors.amber : running ? mint : serverActive ? Colors.amber : dim,
+                              size: 8),
+                            const SizedBox(width: 6),
+                            Flexible(child: Text(headline,
+                              textAlign: TextAlign.end,
+                              style: const TextStyle(color: dim, fontSize: 12))),
+                          ],
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
               if (operation.isNotEmpty) ...[
-                if ((state['updateTotal'] as num? ?? 0) > 0 &&
-                    operation.startsWith('Проверяем обновление'))
+                if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
                   LinearProgressIndicator(
                     value: ((state['updateBytes'] as num? ?? 0) /
                       (state['updateTotal'] as num)).clamp(0.0, 1.0).toDouble(),

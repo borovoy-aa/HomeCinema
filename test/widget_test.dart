@@ -269,6 +269,81 @@ void main() {
     expect(storage['config'], contains('Крупные подписи'));
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Server quick actions use saved settings and expose stale data', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    final storage = <String, String>{'config': jsonEncode(defaults())};
+    bool running = false, fail = false;
+    int startCalls = 0, stopCalls = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load': return storage[call.arguments['key']] ?? '';
+            case 'save': storage[call.arguments['key']] = call.arguments['value']; return true;
+            case 'state':
+              if (fail) throw PlatformException(code: 'state');
+              return {'ready': running, 'active': running, 'torrReady': running,
+                'status': running ? 'Работает' : 'Выключен'};
+            case 'metrics': return {'ramFreeMb': 1900, 'ramTotalMb': 4096};
+            case 'start': startCalls++; running = true; return true;
+            case 'stop': stopCalls++; running = false; return true;
+            default: return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    final start = find.text('Запустить сервер');
+    expect(start.hitTestable(), findsOneWidget);
+    expect(find.text('Проверить всё').hitTestable(), findsOneWidget);
+    await tester.tap(start);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(startCalls, 1);
+    expect(jsonDecode(storage['config']!)['rev'], 1);
+    expect(find.text('Остановить сервер').hitTestable(), findsOneWidget);
+    fail = true;
+    await tester.pump(const Duration(seconds: 16));
+    await tester.pumpAndSettle();
+    expect(find.text('Нет свежих данных'), findsWidgets);
+    expect(find.text('Остановить сервер'), findsNothing);
+    fail = false;
+    await tester.tap(find.text('Обновить состояние'));
+    await tester.pumpAndSettle();
+    expect(find.text('Остановить сервер').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Остановить сервер'));
+    await tester.pumpAndSettle();
+    expect(stopCalls, 0); // Explicit confirmation before interrupting TV playback.
+    await tester.tap(find.text('Отмена').last);
+    await tester.pumpAndSettle();
+    expect(stopCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Narrow screen with larger text keeps launch action visible', (tester) async {
+    tester.view.physicalSize = const Size(640, 1440);
+    tester.view.devicePixelRatio = 2;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load': return '';
+            case 'save': return true;
+            case 'state': return {'ready': false, 'active': false};
+            default: return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Запустить сервер').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('Restore creates a new revision without changing server flags', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;

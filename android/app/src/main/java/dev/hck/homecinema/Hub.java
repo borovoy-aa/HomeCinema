@@ -39,7 +39,8 @@ public class Hub extends Service {
 
     static String parserStatus(){return runtime==null?"Выключен":runtime.status();}
     static String parserDiagnostic(){return runtime==null?"Выключен":runtime.diagnostic();}
-    static boolean parserReady(){return runtime!=null&&runtime.ready();}
+    static boolean parserReady(){ManagedRuntime r=runtime;return r!=null&&r.ready();}
+    static boolean parserBusy(){ManagedRuntime r=runtime;return r!=null&&r.busy();}
     static volatile String lastSearch="";
     static ParserSearch.Sources indexers(){return runtime==null?new ParserSearch.Sources(-1,-1):runtime.indexers();}
     static void refreshIndexers(){ManagedRuntime r=runtime;if(r!=null)r.refreshIndexers();}
