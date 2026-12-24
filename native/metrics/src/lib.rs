@@ -8,7 +8,26 @@ mod torrent;
 
 const MAX_PROCESSES: usize = 512;
 
+fn parse_uid(line: &[u8]) -> Option<u32> {
+    std::str::from_utf8(line).ok().and_then(|s| s.split_ascii_whitespace().next()).and_then(|s| s.parse().ok())
+}
+
 fn real_uid<R: BufRead>(mut reader: R) -> io::Result<Option<u32>> {
+    // Linux exposes Uid close to the beginning of status. Inspect complete
+    // lines in the first existing buffer without allocating or copying lines.
+    // A partial line or unusual layout uses the original streaming parser.
+    let buf = reader.fill_buf()?;
+    if let Some(last_newline) = buf.iter().rposition(|&b| b == b'\n') {
+        for line in buf[..last_newline].split(|&b| b == b'\n') {
+            if let Some(uids) = line.strip_prefix(b"Uid:") {
+                return Ok(parse_uid(uids));
+            }
+        }
+    }
+    real_uid_stream(reader)
+}
+
+fn real_uid_stream<R: BufRead>(mut reader: R) -> io::Result<Option<u32>> {
     let mut line = Vec::with_capacity(128);
     loop {
         line.clear();
@@ -16,7 +35,7 @@ fn real_uid<R: BufRead>(mut reader: R) -> io::Result<Option<u32>> {
             return Ok(None);
         }
         if let Some(uids) = line.strip_prefix(b"Uid:") {
-            return Ok(std::str::from_utf8(uids).ok().and_then(|s| s.split_ascii_whitespace().next()).and_then(|s| s.parse().ok()));
+            return Ok(parse_uid(uids));
         }
     }
 }
@@ -113,6 +132,40 @@ mod tests {
         assert_eq!(stat_counters(fixture_stat(1,2,3,-9).as_bytes()),Some((3,3,-1,77)));
         assert_eq!(real_uid(Cursor::new(b"Name:\ttest\nUid:\t1002\t1003\t1004\t1005\n")).unwrap(),Some(1002));
         assert_eq!(real_uid(Cursor::new(b"Name:\tmissing\n")).unwrap(),None);
+    }
+    #[test]
+    fn uid_fast_path_parity() {
+        let fixtures: &[&[u8]] = &[
+            b"Name:\ttest\nPid:\t10\nUid:\t1002\t1003\t1004\t1005\n",
+            b"XUid:\t55\nUid:\t42\n", b"Uid:\t42", b"Uid:\tbad\nUid:\t55\n",
+            b"Name:\ttest\n", b"Uid:\t4294967296\n", b"Uid:\t42\xff\n",
+        ];
+        for input in fixtures {
+            for capacity in 1..128 {
+                let a = real_uid(BufReader::with_capacity(capacity, Cursor::new(*input))).unwrap();
+                let b = real_uid_stream(BufReader::with_capacity(capacity, Cursor::new(*input))).unwrap();
+                assert_eq!(a, b);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "explicit microbenchmark; no timing assertion on CI"]
+    fn uid_microbenchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let input = b"Name:\tnode01\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t12345\nNgid:\t0\nPid:\t12345\nPPid:\t1\nTracerPid:\t0\nUid:\t1002\t1002\t1002\t1002\nGid:\t1002\t1002\t1002\t1002\n";
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..500_000 {
+                assert_eq!(black_box(real_uid_stream(Cursor::new(black_box(input))).unwrap()), Some(1002));
+            }
+            let old = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..500_000 {
+                assert_eq!(black_box(real_uid(Cursor::new(black_box(input))).unwrap()), Some(1002));
+            }
+            println!("UID scan 500k: prior {:?}, current {:?}", old, start.elapsed());
+        }
     }
     #[test]
     fn own_uid_and_capacity(){

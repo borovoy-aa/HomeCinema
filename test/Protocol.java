@@ -83,7 +83,9 @@ public class Protocol {
             }
             byte[] data=new JSONArray()
                 .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example")
-                    .put("downloadUrl","http://localhost/?apikey="+secret).put("extra",secret))
+                    .put("downloadUrl","http://localhost/?apikey="+secret).put("extra",secret).put("seeders",2))
+                .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example").put("seeders",9))
+                .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example&tr=udp%3A%2F%2Ftest.invalid").put("seeders",1))
                 .put(new JSONObject().put("protocol","torrent").put("downloadUrl","http://localhost/?apikey="+secret))
                 .put(new JSONObject().put("protocol","torrent").put("downloadUrl",base+"/1/download?apikey="+secret))
                 .toString().getBytes("UTF-8");
@@ -178,7 +180,9 @@ public class Protocol {
             hasSources.set(true);
             String results=request(cfg,"/search?query=example&categories=2000",-1);
             assert queries.get()==1;
-            assert !results.contains(secret)&&new JSONArray(results).length()==2&&results.contains("magnet:")&&results.contains(hash);
+            assert !results.contains(secret)&&new JSONArray(results).length()==3&&results.contains("magnet:")&&results.contains(hash);
+            assert new JSONArray(results).getJSONObject(0).getInt("seeders")==9;
+            assert Hub.lastSearch.contains("дублей 1");
             PhoneTrace.files=Files.createTempDirectory("trace-protocol").toFile();
             long time=System.currentTimeMillis();
             String batch=new JSONArray().put(time+"\t"+(time*1000)+"\ttv.key\t22\t0\t0").toString();

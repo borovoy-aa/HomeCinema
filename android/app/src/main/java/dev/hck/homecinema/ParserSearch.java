@@ -54,7 +54,7 @@ final class ParserSearch {
             if(code!=200)throw new IOException("HTTP "+code);
             src=new JSONArray(Hub.read(c.getInputStream(),4*1024*1024));
         }finally{c.disconnect();}
-        JSONArray safe=new JSONArray();
+        SearchResults distinct=new SearchResults();
         int torrents=0,unresolved=0,attempts=0;
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(4);
         for(int i=0;i<src.length();i++){
@@ -74,10 +74,11 @@ final class ParserSearch {
             for(String field:new String[]{"title","indexer","size","publishDate","seeders","leechers"})
                 if(item.has(field))result.put(field,item.get(field));
             if(!key.isEmpty()&&result.toString().toLowerCase(Locale.ROOT).contains(key.toLowerCase(Locale.ROOT))){unresolved++;continue;}
-            safe.put(result);
+            distinct.add(result);
         }
+        JSONArray safe=distinct.rows();
         String status=torrents==0?"Источники не вернули результатов":
-            "Найдено "+torrents+" · передано "+safe.length()+(unresolved>0?" · без доступной magnet-ссылки "+unresolved:"");
+            "Найдено "+torrents+" · передано "+safe.length()+(distinct.duplicates()>0?" · дублей "+distinct.duplicates():"")+(unresolved>0?" · без доступной magnet-ссылки "+unresolved:"");
         return new Result(safe,status);
     }
     private static HttpURLConnection open(String url,String key,int timeout)throws Exception{
