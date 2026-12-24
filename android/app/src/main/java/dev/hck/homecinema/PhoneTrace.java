@@ -10,7 +10,7 @@ final class PhoneTrace {
     static volatile File files;
     private static volatile Journal journal;
     private static final String[] METHODS={"start","stop","testSearch","stopOnlineProbe","shareProfile","startOnlineProbe","sourceCatalog","addSource","checkSources","parserLogin","openParser","discover","checkTv","cancelAdb","deploy","pair","forget","autoBoot","save","exportLogs"};
-    static void init(Context c){files=c.getFilesDir();journal=Journal.open(files);}
+    static void init(Context c){files=c.getFilesDir();journal=Journal.open(files);Journal.installCrashHandler("phone.crash");}
     static int method(String name){for(int i=0;i<METHODS.length;i++)if(METHODS[i].equals(name))return i+1;return 0;}
     static void log(String code,long a,long b,long c){Journal j=journal;if(j!=null)j.log(code,a,b,c);}
     static int category(String value,String... names){
@@ -38,19 +38,20 @@ final class PhoneTrace {
         File root=files;if(root==null)throw new IOException("not ready");
         String version="unknown";try{version=c.getPackageManager().getPackageInfo(c.getPackageName(),0).versionName;}catch(Exception ignored){}
         String header="NODE01 diagnostics v1 | "+version+" | Android API "+android.os.Build.VERSION.SDK_INT+"\n"+
-            "Phone columns: unix_ms sequence code a b c\nTV columns: slot unix_ms sequence code a b c\n"+
+            "Phone columns: unix_ms sequence code a b c\nTV columns: slot received_unix_ms tv_unix_ms sequence code a b c\n"+
             "Methods: "+String.join(", ",METHODS)+"\nHub events: "+String.join(", ",HUB_EVENTS)+"\n"+
             "ADB: "+String.join(", ",ADB_STAGES)+"\nParser: "+String.join(", ",PARSER_STATES)+"\nOnline: "+String.join(", ",ONLINE_STATES)+"\n"+
             "Actions: discover, prepare, check port, catalog, check sources, search, stop services, stop online, start online, start server, open sources, doctor, save, restore, add extension, export, import, profile, journal.\n"+
             "TV click: main,movie,tv,search,favorite,history,settings,play,online,torrent,book,like,back; media: loadstart,loadedmetadata,play,playing,pause,waiting,stalled,seeking,seeked,ended,error,resize.\n"+
             "TV quality: width height; media: event elapsed_sec error_code; request: route 1=search 2=online, duration_ms, status; metrics: RAM free MB, app CPU%, battery °C; metrics_io: disk free MB, rx Mbps, tx Mbps; network bitmask 1=active 2=HTTPS 4=Torr 8=parser 16=online.\n"+
+            "Crash: 1=OOM 2=state 3=security 4=null 5=IO 6=other; own frame hash and source line, never exception message.\n"+
             "Numeric enum index starts at 1; 0 means unknown. No raw queries, titles, URLs, credentials or device IDs.\n";
         File dir=new File(c.getCacheDir(),"diagnostics");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
         File target=new File(dir,"NODE01-diagnostics.txt"),tmp=new File(dir,"NODE01-diagnostics.tmp");
         try(OutputStream out=new FileOutputStream(tmp)){
             out.write(header.getBytes(StandardCharsets.UTF_8));
             out.write("\n[PHONE]\n".getBytes(StandardCharsets.UTF_8));out.write(journal.snapshot().getBytes(StandardCharsets.UTF_8));
-            out.write("\n[TV]\n".getBytes(StandardCharsets.UTF_8));out.write(Journal.remoteSnapshot(root).getBytes(StandardCharsets.UTF_8));
+            out.write("\n[TV]\n".getBytes(StandardCharsets.UTF_8));String remote=Journal.remoteSnapshot(root);out.write((remote.isEmpty()?"No TV events received yet.\n":remote).getBytes(StandardCharsets.UTF_8));
         }
         java.nio.file.Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         return target;

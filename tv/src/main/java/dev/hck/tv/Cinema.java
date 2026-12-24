@@ -34,7 +34,7 @@ public class Cinema extends Activity {
     static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online");}
     public void onCreate(Bundle b){
         super.onCreate(b);
-        link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());log("tv.start",Build.VERSION.SDK_INT,0,0);
+        link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());dev.hck.diag.Journal.installCrashHandler("tv.crash");log("tv.start",Build.VERSION.SDK_INT,0,0);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff0b1720);
         TextView welcome=new TextView(this);

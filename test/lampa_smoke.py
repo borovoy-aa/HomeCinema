@@ -29,7 +29,7 @@ def intercept(route):
 with sync_playwright() as pw:
     with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=['--no-sandbox']) as browser:
         p=browser.new_page()
-        p.add_init_script("window.HomeCinemaExit={exit:function(){window.exitRequests=(window.exitRequests||0)+1;}}")
+        p.add_init_script("window.HomeCinemaExit={exit:function(){window.exitRequests=(window.exitRequests||0)+1;}}; window.traceEvents=[]; window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}}")
         p.on('pageerror',lambda e: print('Page error',str(e)[:128]))
         p.route('**/*',intercept)
         p.goto('http://localhost/index.html')
@@ -44,6 +44,15 @@ with sync_playwright() as pw:
         p.wait_for_function('window.hcResult==="ok" && window.Lampa',timeout=20000)
         assert p.evaluate("window.managedOnlineLoaded && !window.snapshotLoaded && !Lampa.Storage.field('parser_use') && !Lampa.Storage.field('torrserver_url') && localStorage.getItem('hc_test_personal')==='kept'")
         print("Profile change, managed online script, extension removal, personal storage OK")
+        p.evaluate("""()=>{
+            const button=document.createElement('button');button.setAttribute('data-action','search');
+            button.textContent='private input should never be logged';document.body.append(button);button.click();
+            const video=document.createElement('video');document.body.append(video);
+            video.dispatchEvent(new Event('waiting'));button.remove();video.remove();
+        }""")
+        assert p.evaluate("traceEvents.some(x=>x[0]===1&&x[1]===4) && traceEvents.some(x=>x[0]===3&&x[1]===6)")
+        assert not p.evaluate("JSON.stringify(traceEvents).includes('private input')")
+        print("TV click and playback diagnostics use numeric events, not private text")
 
         # Exercise the actual exit action from the pinned Lampa bundle, not just the helper.
         # With all external traffic blocked, Lampa can still be at its startup

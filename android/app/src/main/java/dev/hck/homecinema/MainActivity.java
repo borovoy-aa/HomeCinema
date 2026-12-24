@@ -313,5 +313,7 @@ public class MainActivity extends FlutterActivity {
         ui.postDelayed(()->{done.set(true);if(multicast!=null&&multicast.isHeld())multicast.release();for(NsdManager.DiscoveryListener d:listeners)try{nsd.stopServiceDiscovery(d);}catch(Exception ignored){}
             result.success(new HashMap<>(found));},5200);
     }
-    @Override protected void onDestroy(){AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
+    @Override protected void onPause(){PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
+    @Override protected void onDestroy(){PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

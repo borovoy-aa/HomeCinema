@@ -84,6 +84,7 @@ final class Link {
             JSONObject cfg=home();if(!cfg.has("key"))return;
             String pin=cfg.optString("pin");
             long cursor=p.getLong("trace.cursor",0);
+            if(cursor>System.currentTimeMillis()*1000+300000000L)cursor=0;
             if(p.contains("trace.pin")&&!pin.equals(p.getString("trace.pin","")))cursor=System.currentTimeMillis()*1000;
             for(int i=0;i<4;i++){
                 java.util.List<String> rows=journal.after(cursor,128);

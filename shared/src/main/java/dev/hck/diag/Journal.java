@@ -24,9 +24,29 @@ public final class Journal {
     private long last, dropped;
     private boolean scheduled;
     private static Journal instance;
+    private static boolean crashHandlerInstalled;
     public static synchronized Journal open(File files){
         if(instance==null)instance=new Journal(new File(files,"node01-diagnostics"));
         return instance;
+    }
+    public static synchronized void installCrashHandler(String code){
+        if(crashHandlerInstalled||instance==null||!Arrays.asList("phone.crash","tv.crash").contains(code))return;
+        crashHandlerInstalled=true;
+        Thread.UncaughtExceptionHandler old=Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
+            try{
+                int kind=error instanceof OutOfMemoryError?1:error instanceof IllegalStateException?2:error instanceof SecurityException?3:
+                         error instanceof NullPointerException?4:error instanceof IOException?5:6;
+                long frame=0,line=0;
+                for(StackTraceElement e:error.getStackTrace()){
+                    if(e.getClassName().startsWith("dev.hck.")){
+                        frame=(e.getClassName()+"#"+e.getMethodName()).hashCode();line=e.getLineNumber();break;
+                    }
+                }
+                instance.log(code,kind,frame,line);instance.flush();
+            }catch(Throwable ignored){}
+            if(old!=null)old.uncaughtException(thread,error);
+        });
     }
     public Journal(File folder){
         dir=folder;current=new File(dir,"events.tsv");previous=new File(dir,"events.old.tsv");
@@ -80,7 +100,7 @@ public final class Journal {
         try{
             for(int i:new int[]{0,1,3,4,5})Long.parseLong(s[i]);
             long time=Long.parseLong(s[0]),seq=Long.parseLong(s[1]);
-            return time>0&&time<4000000000000L&&seq>=time*1000&&seq-time*1000<10000000L;
+            return time>0&&time<4000000000000L&&seq>0;
         }catch(NumberFormatException e){return false;}
     }
     public synchronized String snapshot()throws IOException{return String.join("\n",after(0,20000));}
@@ -88,10 +108,10 @@ public final class Journal {
     // Store in a separate ring with anonymized slot number, no device address.
     public static synchronized void appendRemote(File files,int slot,List<String> rows)throws IOException{
         if(slot<1||slot>128||rows.size()>128)throw new IOException("invalid batch");
-        StringBuilder data=new StringBuilder();
+        StringBuilder data=new StringBuilder();long received=System.currentTimeMillis();
         for(String row:rows){
             if(!valid(row)||!(row.split("\t")[2].startsWith("tv.")||row.split("\t")[2].equals("journal.drop")))throw new IOException("invalid event");
-            data.append(slot).append('\t').append(row).append('\n');
+            data.append(slot).append('\t').append(received).append('\t').append(row).append('\n');
         }
         File folder=new File(files,"node01-diagnostics");
         if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("journal directory");
@@ -109,9 +129,9 @@ public final class Journal {
             if(!f.isFile()||f.length()>FILE_LIMIT)continue;
             try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(f),StandardCharsets.UTF_8))){
                 for(String row;(row=reader.readLine())!=null;){
-                    int idx=row.indexOf('\t');if(idx<1||!valid(row.substring(idx+1)))continue;
+                    int idx=row.indexOf('\t'),second=row.indexOf('\t',idx+1);if(idx<1||second<idx+1||!valid(row.substring(second+1)))continue;
                     // Retry after a lost ACK can repeat a batch; omit duplicates from export.
-                    if(seen.add(row))out.append(row).append('\n');
+                    if(seen.add(row.substring(0,idx)+"\t"+row.substring(second+1)))out.append(row).append('\n');
                 }
             }
         }return out.toString();
