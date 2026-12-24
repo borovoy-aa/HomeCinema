@@ -4,7 +4,12 @@ from pathlib import Path
 import json,mimetypes,os,zipfile
 from urllib.parse import urlparse
 profile=dict(rev=4,parser='http://192.168.10.5:9696',torr='http://192.168.10.5:8090',plugins=[{}])
-apk=zipfile.ZipFile('tv/build/outputs/apk/release/tv-release.apk')
+source_mode=os.environ.get('HC_LAMPA_SOURCE')=='1'
+apk=None if source_mode else zipfile.ZipFile('tv/build/outputs/apk/release/tv-release.apk')
+def asset(path):
+    if source_mode:
+        return (Path('tv/src/main/assets/bridge.js') if path=='bridge.js' else Path('tv/generated/assets/lampa')/path).read_bytes()
+    return apk.read(('assets/' if path=='bridge.js' else 'assets/lampa/')+path)
 def intercept(route):
     parsed=urlparse(route.request.url)
     if parsed.hostname!='localhost':
@@ -15,13 +20,14 @@ def intercept(route):
     if path=='addon/0':
         return route.fulfill(body='window.snapshotLoaded=true;',content_type='application/javascript')
     try:
-        data=apk.read(('assets/' if path=='bridge.js' else 'assets/lampa/')+path)
+        data=asset(path)
         route.fulfill(body=data,content_type=mimetypes.guess_type(path)[0] or 'application/octet-stream')
-    except KeyError:
+    except (KeyError, FileNotFoundError, IsADirectoryError):
         route.fulfill(status=404,body='')
 with sync_playwright() as pw:
     with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=['--no-sandbox']) as browser:
         p=browser.new_page()
+        p.add_init_script("window.HomeCinemaExit={exit:function(){window.exitRequests=(window.exitRequests||0)+1;}}")
         p.on('pageerror',lambda e: print('Page error',str(e)[:128]))
         p.route('**/*',intercept)
         p.goto('http://localhost/index.html')
@@ -36,3 +42,27 @@ with sync_playwright() as pw:
         p.wait_for_function('window.hcResult==="ok" && window.Lampa',timeout=20000)
         assert p.evaluate("!window.snapshotLoaded && !Lampa.Storage.field('parser_use') && !Lampa.Storage.field('torrserver_url') && localStorage.getItem('hc_test_personal')==='kept'")
         print("Profile change, extension removal, personal storage OK")
+
+        # Exercise the actual exit action from the pinned Lampa bundle, not just the helper.
+        # With all external traffic blocked, Lampa can still be at its startup
+        # screen. Initialize the actual activity subsystem so its exit callback
+        # is registered, and test the confirmation without remote UI services.
+        p.evaluate("""()=>{
+            if(!window.appready) Lampa.Activity.init();
+            Lampa.Storage.set('platform','');
+        }""")
+        p.wait_for_timeout(2200)
+        p.evaluate("""()=>{
+            var original=Lampa.Select.show;
+            var handled=false;
+            Lampa.Select.show=function(options){
+                var exit=options.items&&options.items.find(x=>x.out===true);
+                if(exit){handled=true;options.onSelect(exit);}
+                else original.apply(this,arguments);
+            };
+            Lampa.Activity.listener.send('backward',{count:1});
+            Lampa.Select.show=original;
+            if(!handled)throw Error('Actual exit handler did not open');
+        }""")
+        assert p.evaluate("window.exitRequests") == 1
+        print("Lampa exit reached the native exit bridge exactly once")

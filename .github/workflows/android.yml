@@ -2,7 +2,7 @@ name: Android
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
 permissions:
   contents: read
 jobs:

@@ -41,6 +41,7 @@ public class Hub extends Service {
     static boolean parserReady(){return runtime!=null&&runtime.ready();}
     static volatile String lastSearch="";
     static ParserSearch.Sources indexers(){return runtime==null?new ParserSearch.Sources(-1,-1):runtime.indexers();}
+    static void refreshIndexers(){ManagedRuntime r=runtime;if(r!=null)r.refreshIndexers();}
     static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
     static boolean torrReady(){return running()&&torrHealthy;}
     private NanoHTTPD http;
@@ -68,7 +69,7 @@ public class Hub extends Service {
     private void updateNotification(){
         if(!active)return;
         int[] tv=tvCounts(prefs(this));
-        String title=ready?"HomeCinema · ТВ "+tv[0]+"/"+tv[1]+" на связи":"HomeCinema · "+status;
+        String title=ready?"HomeCinema · ТВ "+tv[0]+"/"+tv[1]+" недавно ответили":"HomeCinema · "+status;
         String detail="TorrServer: "+(torrReady()?"готов":"не готов")+" · Prowlarr: "+
             (!parserRequested?"выкл.":parserReady()?indexers().label():"не готов")+
             (lastSearch.isEmpty()?"":"\nПоиск: "+lastSearch);
@@ -348,6 +349,11 @@ public class Hub extends Service {
             if(!profile.optBoolean("managedParser")||q==null||q.length()>256||q.isEmpty())return deny();
             if(key.isEmpty()||!parserAvailable.getAsBoolean())return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
             try{
+                ParserSearch.Sources sources=ParserSearch.sources(base,key);
+                if(sources.enabled==0){
+                    lastSearch=sources.label();
+                    return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","NO_SOURCES");
+                }
                 ParserSearch.Result result=ParserSearch.search(base,key,q,req.getParms().get("type"),
                     req.getParameters().getOrDefault("categories",Collections.emptyList()));
                 lastSearch=result.status;

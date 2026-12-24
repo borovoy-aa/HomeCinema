@@ -1,5 +1,5 @@
 """Materialize pinned redistribution dependencies. No secrets or user data."""
-import os, shutil, subprocess, hashlib, zipfile
+import os, shutil, subprocess, hashlib, zipfile, sys
 from pathlib import Path
 b = Path('android/binaries')
 n = b/'native/arm64-v8a'
@@ -30,7 +30,14 @@ f=dest/'app.min.js'
 js=f.read_text()
 marker='  function close$3() {'
 assert js.count(marker)==1
-f.write_text(js.replace(marker, marker+"\n    if (typeof window.hcNativeExit === 'function') { window.hcNativeExit(); return; }"))
+js=js.replace(marker, marker+"\n    if (typeof window.hcNativeExit === 'function') { window.hcNativeExit(); return; }")
+# Confirmed exit must reach native before out() navigates browser history.
+marker="            if (a.out) {\n              out();"
+assert js.count(marker)==1
+js=js.replace(marker, "            if (a.out) {\n              if (typeof window.hcNativeExit === 'function') { window.hcNativeExit(); return; }\n              out();")
+f.write_text(js)
+if '--lampa-only' in sys.argv:
+    raise SystemExit(0)
 get('https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-android-arm64','168045641261c30cef6ce035ad0d14cda74b143f242f844a0733b04680401522',n/'libtorrserver.so')
 for url,digest in [
 ('https://jitpack.io/com/github/MuntashirAkon/libadb-android/3.1.1/libadb-android-3.1.1.aar','e6fcb495a20a507ca4a125afc9c554e838a84b3a15fbcc29f7deafd0f88bbb58'),

@@ -90,7 +90,8 @@ public class MainActivity extends FlutterActivity {
                 getSystemService(android.app.ActivityManager.class).getMemoryInfo(mem);
                 String network="нет";try{Hub.address(this);network="есть";}catch(Exception ignored){}
                 // Deliberately omit addresses, profile, credentials, query text and process output.
-                String report="HomeCinema 0.1.4\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
+                String version="неизвестна";try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception ignored){}
+                String report="HomeCinema "+version+"\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
                     "\nУстройство: "+Build.MODEL+" / "+String.join(",",Build.SUPPORTED_ABIS)+
                     "\nСвободно RAM: "+mem.availMem/1048576+" / "+mem.totalMem/1048576+" МБ"+
                     "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
@@ -130,6 +131,13 @@ public class MainActivity extends FlutterActivity {
                 });
                 return;
             }
+            case "checkSources":
+                if(!Hub.parserReady()){result.success(false);return;}
+                worker.execute(()->{
+                    Hub.refreshIndexers();
+                    ui.post(()->result.success(true));
+                });
+                return;
             case "parserLogin":
                 result.success(Hub.parserLogin());return;
             case "openParser":

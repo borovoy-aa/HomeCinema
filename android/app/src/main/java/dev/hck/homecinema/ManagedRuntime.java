@@ -34,12 +34,17 @@ final class ManagedRuntime {
     private volatile ParserSearch.Sources indexers=new ParserSearch.Sources(-1,-1);
     private volatile long lastIndexerCheck;
     ParserSearch.Sources indexers(){return ready()?indexers:new ParserSearch.Sources(-1,-1);}
-    private void checkIndexers(){
+    private synchronized void checkIndexers(){
         long now=System.nanoTime();
         if(lastIndexerCheck!=0&&now-lastIndexerCheck<java.util.concurrent.TimeUnit.SECONDS.toNanos(45))return;
         lastIndexerCheck=now;
         try{indexers=ParserSearch.sources(BASE,key());}
         catch(Exception e){indexers=new ParserSearch.Sources(-1,-1);}
+    }
+    synchronized ParserSearch.Sources refreshIndexers(){
+        lastIndexerCheck=0;
+        if(ready())checkIndexers();
+        return indexers();
     }
     private boolean plainPtrace;
     ManagedRuntime(Context c){

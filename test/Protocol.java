@@ -49,11 +49,13 @@ public class Protocol {
         Hub.API api=new Hub.API("127.0.0.1",memory(),"http://127.0.0.1:"+parser.getAddress().getPort(),()->true,()->true);
         api.makeSecure(ssl.getServerSocketFactory(),new String[]{"TLSv1.2"});
         String secret=Identity.token();
+        java.util.concurrent.atomic.AtomicBoolean hasSources=new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicInteger queries=new java.util.concurrent.atomic.AtomicInteger();
         parser.createContext("/api/v1/indexer",x->{
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
                 x.sendResponseHeaders(401,-1);x.close();return;
             }
-            byte[] data=("[{\"protocol\":\"torrent\",\"enable\":true},{\"protocol\":\"torrent\",\"enable\":false},{\"protocol\":\"usenet\",\"enable\":true}]").getBytes("UTF-8");
+            byte[] data=(hasSources.get()?"[{\"protocol\":\"torrent\",\"enable\":true},{\"protocol\":\"torrent\",\"enable\":false},{\"protocol\":\"usenet\",\"enable\":true}]":"[]").getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
         String base="http://127.0.0.1:"+parser.getAddress().getPort();
@@ -62,6 +64,7 @@ public class Protocol {
             x.sendResponseHeaders(200,torrent.length);x.getResponseBody().write(torrent);x.close();
         });
         parser.createContext("/api/v1/search",x->{
+            queries.incrementAndGet();
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
                 x.sendResponseHeaders(401,-1);x.close();return;
             }
@@ -115,7 +118,14 @@ public class Protocol {
             assert new JSONObject(request(cfg,"/profile",-1)).getString("torr").equals("http://127.0.0.1:18090");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
+            hasSources.set(false);
+            try{request(cfg,"/search?query=example&categories=2000",-1);throw new AssertionError("Expected no sources");}
+            catch(IOException expected){assert expected.getClass().getSimpleName().equals("NoSources"):expected;}
+            assert queries.get()==0;
+            assert Hub.lastSearch.contains("Нет индексаторов");
+            hasSources.set(true);
             String results=request(cfg,"/search?query=example&categories=2000",-1);
+            assert queries.get()==1;
             assert !results.contains(secret)&&new JSONArray(results).length()==2&&results.contains("magnet:")&&results.contains(hash);
             cfg.put("pin",Identity.token());denied(cfg,"/profile");
             cfg.put("pin",identity.pin());values.remove("key."+id);denied(cfg,"/profile");

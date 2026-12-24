@@ -142,7 +142,49 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
     foreground = lifecycle == AppLifecycleState.resumed;
     scheduleRefresh();
-    if (foreground) refresh();
+    if (foreground) {
+      refresh();
+      refreshSources();
+    }
+  }
+
+  Future<void> refreshSources() async {
+    try {
+      await native.invokeMethod('checkSources');
+      await refresh();
+    } catch (_) {
+      // The server can be stopped while the app is in the background.
+    }
+  }
+
+  Future<void> openSources() async {
+    final pass = await native.invokeMethod<String>('parserLogin') ?? '';
+    if (pass.isNotEmpty && mounted) {
+      final agreed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Вход в Prowlarr'),
+          content: const Text(
+            'Имя: homecinema. Скопируйте локальный пароль, откройте Indexers и добавьте разрешённый источник. Затем вернитесь сюда.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Открыть и скопировать пароль'),
+            ),
+          ],
+        ),
+      );
+      if (agreed != true) return;
+      await Clipboard.setData(ClipboardData(text: pass));
+      await native.invokeMethod('openParser');
+    } else {
+      await native.invokeMethod('openParser');
+    }
   }
 
   Future<void> refresh() async {
@@ -150,10 +192,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     refreshing = true;
     try {
       final next = Map.of(await native.invokeMethod('state') ?? {});
-      // Only a change of freshness matters; elapsed seconds are not a UI clock.
+      // Coarse buckets retain evidence of response age without a live clock.
       for (final k in next.keys.toList()) {
         if (k is String && k.startsWith('seen.') && next[k] is int) {
-          next[k] = next[k] <= 150 ? 0 : 151;
+          final age = next[k] as int;
+          next[k] = age > 150
+              ? 151
+              : age >= 120
+              ? 120
+              : age >= 60
+              ? 60
+              : 0;
         }
       }
       if (!mapEquals(state, next)) {
@@ -594,7 +643,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       note(
         tvs.isEmpty
             ? 'Подключите телефон и Android TV к одной сети. HomeCinema установит Lampa и передаст профиль с этого телефона.'
-            : 'ТВ на связи: $recentTvs из ${tvs.length} · Расширений: ${plugins.length}',
+            : 'Недавно ответили: $recentTvs из ${tvs.length} ТВ · Расширений: ${plugins.length}',
       ),
       if (tvs.isEmpty)
         button(
@@ -748,10 +797,35 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         note('Prowlarr · ${state['parserStatus'] ?? "Выключен"}'),
         if (state['parserReady'] == true) ...[
           note(state['indexerStatus'] ?? 'Проверяем источники'),
+          if ((state['indexersEnabled'] as int? ?? -1) <= 0) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Поиск не готов',
+              style: TextStyle(
+                color: Colors.amber,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            note('Для поиска нужен хотя бы один включённый источник.'),
+            button(
+              'Настроить источники',
+              Icons.settings_outlined,
+              () => run('Открываем источники…', openSources),
+            ),
+          ],
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => run('Проверяем источники…', refreshSources)
+                : null,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Проверить источники'),
+          ),
           if (state['searchStatus'] is String && state['searchStatus'] != '')
             note('Последний поиск: ${state['searchStatus']}'),
           TextButton.icon(
-            onPressed: operation.isEmpty
+            onPressed:
+                operation.isEmpty &&
+                    (state['indexersEnabled'] as int? ?? -1) > 0
                 ? () => run('Проверяем поиск…', () async {
                     final query = TextEditingController(text: 'Big Buck Bunny');
                     final value = await showDialog<String>(
@@ -847,38 +921,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           }, startServer: true);
         }),
       ),
-      if (state['parserReady'] == true)
+      if (state['parserReady'] == true &&
+          (state['indexersEnabled'] as int? ?? -1) > 0)
         TextButton.icon(
-          onPressed: () => run('Открываем настройки…', () async {
-            final pass = await native.invokeMethod<String>('parserLogin') ?? '';
-            if (pass.isNotEmpty && mounted) {
-              await showDialog<void>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: const Text('Вход в Prowlarr'),
-                  content: const Text(
-                    'Имя: homecinema. Нажмите кнопку ниже, чтобы скопировать локальный пароль и открыть настройки индексаторов.',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Отмена'),
-                    ),
-                    FilledButton(
-                      onPressed: () async {
-                        await Clipboard.setData(ClipboardData(text: pass));
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        await native.invokeMethod('openParser');
-                      },
-                      child: const Text('Скопировать пароль и открыть'),
-                    ),
-                  ],
-                ),
-              );
-            } else {
-              await native.invokeMethod('openParser');
-            }
-          }),
+          onPressed: operation.isEmpty
+              ? () => run('Открываем источники…', openSources)
+              : null,
           icon: const Icon(Icons.settings_outlined),
           label: const Text('Настроить индексаторы Prowlarr'),
         ),
@@ -1017,18 +1065,31 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         children: [
                           Icon(
                             Icons.circle,
-                            color: running ? mint : dim,
+                            color: !running
+                                ? dim
+                                : state['torrReady'] != true ||
+                                      (config['managedParser'] == true &&
+                                          (state['indexersEnabled'] as int? ??
+                                                  -1) <=
+                                              0)
+                                ? Colors.amber
+                                : mint,
                             size: 8,
                           ),
                           const SizedBox(width: 6),
                           Text(
                             running
-                                ? (state['torrReady'] == true &&
-                                          (!managedParser ||
-                                              state['indexersEnabled'] is int &&
-                                                  state['indexersEnabled'] > 0)
-                                      ? 'Сервер включён'
-                                      : 'Не всё настроено')
+                                ? (state['torrReady'] != true
+                                      ? 'TorrServer не готов'
+                                      : config['managedParser'] == true &&
+                                            state['parserReady'] != true
+                                      ? 'Prowlarr не готов'
+                                      : config['managedParser'] == true &&
+                                            (state['indexersEnabled'] as int? ??
+                                                    -1) <=
+                                                0
+                                      ? 'Поиск не настроен'
+                                      : 'Сервисы запущены')
                                 : state['active'] == true
                                 ? 'Сервер: ожидание'
                                 : 'Сервер выключен',
@@ -1092,7 +1153,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           const SizedBox(height: 16),
                           const Center(
                             child: Text(
-                              'HomeCinema   /   0.1.5   ·   alpha',
+                              'HomeCinema   /   0.1.6   ·   alpha',
                               style: TextStyle(color: dim, fontSize: 12),
                             ),
                           ),

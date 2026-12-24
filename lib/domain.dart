@@ -51,7 +51,7 @@ String newId() {
 }
 
 String syncStatus(String? ack, int rev) {
-  if (ack == '$rev:ok') return 'Настройки приняты · № $rev';
+  if (ack == '$rev:ok') return 'Последний применённый профиль · № $rev';
   if (ack == '$rev:error') return 'Ошибка в Lampa · проверьте расширения';
   if (ack == '$rev:pending') return 'Применятся при открытии Lampa';
   return 'Нет подтверждения · № $rev';
@@ -64,9 +64,11 @@ String tvConnection(Map state, String id) {
   final seconds = state['seen.$id'];
   if (seconds is! int) return 'Lampa ещё не ответила после запуска сервера';
   if (seconds > 150) {
-    return 'Нет свежей связи';
+    return 'Нет свежей связи · ответ был более 2 минут назад';
   }
-  return 'Lampa на связи';
+  if (seconds < 60) return 'Lampa на связи · ответ менее минуты назад';
+  if (seconds < 120) return 'Последний ответ Lampa · 1 минуту назад';
+  return 'Последний ответ Lampa · 2 минуты назад';
 }
 
 Json defaults() => {

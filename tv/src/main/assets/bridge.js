@@ -1,6 +1,12 @@
 (function () {
   'use strict';
-  window.hcNativeExit=function(){window.location.assign('homecinema://exit');};
+  window.hcNativeExit=function(){
+    if(window.HomeCinemaExit && typeof window.HomeCinemaExit.exit==='function'){
+      window.HomeCinemaExit.exit();
+    }else{
+      window.location.assign('homecinema://exit');
+    }
+  };
   var c=window.hcProfile||{}, s=window.localStorage, errors=0;
   delete window.hcProfile;
   function set(k,v){

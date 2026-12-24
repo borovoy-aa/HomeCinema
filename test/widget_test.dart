@@ -76,7 +76,7 @@ void main() {
   test('Only the applied revision counts', () {
     expect(amended(defaults(), {'rev': 0})['rev'], 2);
     expect(syncStatus('2:ok', 3), contains('Нет'));
-    expect(syncStatus('3:ok', 3), contains('приняты'));
+    expect(syncStatus('3:ok', 3), contains('применённый'));
     expect(syncStatus('3:pending', 3), contains('открытии'));
   });
   test('Saved ACK never means current network connection', () {
@@ -84,6 +84,8 @@ void main() {
     final state = {'ready': true, 'ack.tv': '3:ok', 'linked.tv': true};
     expect(tvConnection(state, id), contains('не ответила'));
     expect(tvConnection({...state, 'seen.tv': 5}, id), contains('на связи'));
+    expect(tvConnection({...state, 'seen.tv': 61}, id), contains('1 минуту'));
+    expect(tvConnection({...state, 'seen.tv': 122}, id), contains('2 минуты'));
     expect(
       tvConnection({...state, 'seen.tv': 151}, id),
       contains('Нет свежей'),

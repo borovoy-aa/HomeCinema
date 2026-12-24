@@ -11,6 +11,7 @@ import java.util.concurrent.*;
 import java.util.Locale;
 
 final class Link {
+    static final class NoSources extends IOException {}
     final SharedPreferences p;
     private final Context ctx;
     Link(Context c){ctx=c.getApplicationContext();p=c.getSharedPreferences("hc",0);}
@@ -46,7 +47,17 @@ final class Link {
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
         try{
-            if(con.getResponseCode()!=200)throw new IOException();
+            int response=con.getResponseCode();
+            if(response!=200){
+                if(path.startsWith("/search")&&response==503){
+                    try(InputStream error=con.getErrorStream()){
+                        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+                        if(error!=null)for(int n;(n=error.read())!=-1&&bytes.size()<64;)bytes.write(n);
+                        if("NO_SOURCES".equals(bytes.toString("UTF-8")))throw new NoSources();
+                    }
+                }
+                throw new IOException("HTTP "+response);
+            }
             try(InputStream in=con.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
                 byte[] buf=new byte[16384];int n;
                 while((n=in.read(buf))!=-1){if(out.size()+n>6291456)throw new IOException();out.write(buf,0,n);}

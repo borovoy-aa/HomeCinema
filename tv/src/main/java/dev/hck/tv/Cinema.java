@@ -75,6 +75,20 @@ public class Cinema extends Activity {
         WebResourceResponse r=new WebResourceResponse(type,"UTF-8",new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8)));
         r.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control","no-store"));return r;
     }
+    // Only an exit command, no general native access or sensitive data.
+    public final class ExitBridge {
+        @JavascriptInterface public void exit(){ui.post(()->exitToHome());}
+    }
+    void exitToHome(){
+        if(!visible||isFinishing()||isDestroyed())return;
+        try{
+            android.content.Intent home=new android.content.Intent(android.content.Intent.ACTION_MAIN);
+            home.addCategory(android.content.Intent.CATEGORY_HOME);
+            home.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(home);
+        }catch(Exception ignored){moveTaskToBack(true);}
+        finishAndRemoveTask();
+    }
     void open(JSONObject config){
         active=config;checks=0;applied="";notified="";
         root.removeAllViews();if(web!=null)web.destroy();
@@ -83,12 +97,13 @@ public class Cinema extends Activity {
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
         settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        web.addJavascriptInterface(new ExitBridge(),"HomeCinemaExit");
         web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient(){
             public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){
                 if(r.isForMainFrame()&&"homecinema://exit".equals(r.getUrl().toString())&&w==web
                     &&(ORIGIN+"/index.html").equals(w.getUrl())){
-                    finishAndRemoveTask();return true;
+                    exitToHome();return true;
                 }
                 return r.isForMainFrame()&&!r.getUrl().toString().equals(ORIGIN+"/index.html");
             }
@@ -104,8 +119,11 @@ public class Cinema extends Activity {
                         if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
                         try{return text("application/json",link.search(u.getEncodedQuery()));}
                         catch(Exception ex){
+                            final String reason=ex instanceof Link.NoSources
+                                ?"Поиск не настроен: добавьте источник Prowlarr на телефоне."
+                                :"Поиск недоступен. Проверьте Prowlarr в HomeCinema.";
                             ui.post(()->{if(!isFinishing()&&!isDestroyed())
-                                Toast.makeText(Cinema.this,"Поиск недоступен. Проверьте Prowlarr в HomeCinema.",Toast.LENGTH_LONG).show();});
+                                Toast.makeText(Cinema.this,reason,Toast.LENGTH_LONG).show();});
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
                         }
                     }
@@ -137,8 +155,8 @@ public class Cinema extends Activity {
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         if(web!=null && e.getKeyCode()==KeyEvent.KEYCODE_BACK){
-            if(e.getAction()==KeyEvent.ACTION_DOWN){
-                web.evaluateJavascript("document.dispatchEvent(new KeyboardEvent('keydown',{keyCode:8,which:8,bubbles:true}))",null);
+            if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){
+                web.evaluateJavascript("(function(){var e=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});Object.defineProperty(e,'keyCode',{get:function(){return 8;}});Object.defineProperty(e,'which',{get:function(){return 8;}});document.dispatchEvent(e);})()",null);
             }
             return true;
         }
