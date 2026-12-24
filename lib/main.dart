@@ -731,6 +731,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     String filter = '';
     Map? report;
     Map? baseline;
+    Map changeHistory = {};
+    bool historyUnavailable = false;
+    try {
+      final value = await native.invokeMethod('tvChangeHistory', {'id':id});
+      if (value is Map) changeHistory = value;
+    } catch (_) { historyUnavailable = true; }
+    if (!mounted) return;
     String statusText = 'Готово к проверке. Включите сетевую отладку на ТВ.';
     bool busy = false;
     await showModalBottomSheet<void>(
@@ -755,6 +762,54 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             if (ctx.mounted) update(() { statusText = 'Не удалось связаться с ТВ'; });
           } finally {
             if (ctx.mounted) update(() { busy = false; });
+          }
+        }
+        const pilotPackages = {
+          'com.google.android.youtube.tvmusic','com.google.android.play.games',
+          'com.google.android.videos','com.xiaomi.mimusic2',
+        };
+        Future<void> changePackage(String? pkg, {bool restore = false}) async {
+          if (busy || historyUnavailable) return;
+          update(() { busy = true; statusText = restore ? 'Проверяем журнал…' : 'Проверка безопасности пакета…'; });
+          try {
+            if (restore) {
+              final name = changeHistory['package'];
+              final yes = await showDialog<bool>(context: ctx, builder: (dialog) => AlertDialog(
+                title: const Text('Восстановить приложение?'),
+                content: Text('Вернуть $name к его точному исходному состоянию. Только на том же ТВ и той же прошивке.'),
+                actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Отмена')),
+                  FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Восстановить'))]));
+              if (yes != true || !ctx.mounted) { if(ctx.mounted) update(() {statusText = 'Операция отменена';}); return; }
+              await native.invokeMethod('tvChangeRestore', {'id': id});
+              if (ctx.mounted) update(() { statusText = 'Исходное состояние подтверждено. Обновите диагностику.'; });
+            } else {
+              final checked = await native.invokeMethod('tvChangePrepare', {'id': id,'pkg': pkg});
+              if (!ctx.mounted) return;
+              if (checked is! Map || checked['package'] != pkg || checked['permit'] is! String) {
+                update(() {statusText = 'Предварительная проверка не подтверждена';}); return;
+              }
+              final yes = await showDialog<bool>(context: ctx, builder: (dialog) => AlertDialog(
+                title: const Text('Отключить одно приложение?'),
+                content: Text('$pkg\n\nРучной эксперимент: приложение перестанет работать, данные не удаляются. NODE01 сохранит исходное состояние перед командой. Пройдите проверку пульта, HOME, HDMI, звука и сети. Без ADB автоматический возврат невозможен.'),
+                actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Отмена')),
+                  FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Отключить'))]));
+              if (yes != true || !ctx.mounted) { if(ctx.mounted) update(() {statusText = 'Операция отменена';}); return; }
+              update(() { statusText = 'Отключаем и проверяем результат…'; });
+              await native.invokeMethod('tvChangeApply', {'id': id,'pkg':pkg,'permit':checked['permit']});
+              if (ctx.mounted) update(() { statusText = 'Отключение подтверждено. Обновите диагностику.'; });
+            }
+          } on PlatformException catch(e) {
+            if (ctx.mounted) update(() { statusText = e.message ?? 'Операция не подтверждена. Проверьте журнал.'; });
+          } catch (_) {
+            if (ctx.mounted) update(() { statusText = 'Операция не подтверждена. Проверьте журнал.'; });
+          } finally {
+            try {
+              final value=await native.invokeMethod('tvChangeHistory', {'id':id});
+              if(ctx.mounted) update(() { changeHistory = value is Map ? value : {}; historyUnavailable=false; });
+            } catch (_) {
+              if(ctx.mounted) update(() { historyUnavailable=true; });
+            }
+            if(ctx.mounted) update(() {busy=false;});
           }
         }
         String metric(String key) {
@@ -811,13 +866,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         };
         Widget recommendation(Map entry, bool review) {
           final pkg = entry['package'];
-          return ListTile(dense: true, contentPadding: EdgeInsets.zero,
-            title: Text(pkg?.toString() ?? '—', style: const TextStyle(fontSize: 12)),
-            subtitle: Text(reasons[entry['reason']] ?? 'Недостаточно данных'),
-            leading: Icon(review ? Icons.info_outline : Icons.lock_outline, size: 18),
-            trailing: review && pkg is String ? IconButton(
-              onPressed: busy ? null : () => perform('tvSettings','APP',pkg),
-              icon: const Icon(Icons.settings_outlined), tooltip: 'Открыть штатные настройки') : null);
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            ListTile(dense: true, contentPadding: EdgeInsets.zero,
+              title: Text(pkg?.toString() ?? '—', style: const TextStyle(fontSize: 12)),
+              subtitle: Text(reasons[entry['reason']] ?? 'Недостаточно данных'),
+              leading: Icon(review ? Icons.info_outline : Icons.lock_outline, size: 18),
+              trailing: review && pkg is String ? IconButton(
+                onPressed: busy ? null : () => perform('tvSettings','APP',pkg),
+                icon: const Icon(Icons.settings_outlined), tooltip: 'Открыть штатные настройки') : null),
+            if (review && pkg is String && pilotPackages.contains(pkg))
+              TextButton.icon(onPressed: busy || historyUnavailable || changeHistory['active'] == true
+                ? null : () => changePackage(pkg), icon: const Icon(Icons.verified_user_outlined),
+                label: const Text('Проверить отключение')),
+          ]);
         }
         return SizedBox(
           height: MediaQuery.sizeOf(sheet).height * .88,
@@ -830,7 +891,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ]),
               Text('Адрес: ${tv['host']}:${tv['port']} · только сохранённый ТВ'),
               const SizedBox(height: 5),
-              nodeNote('Проверьте, что адрес по-прежнему принадлежит этому телевизору. Доступ ADB подтверждается на ТВ. Лаунчер и приложения не изменяются.'),
+              nodeNote('Проверьте адрес и доступ ADB. Диагностика не меняет лаунчер. Изменения приложений только отдельным подтверждённым действием.'),
               if (busy) const LinearProgressIndicator(),
               Expanded(child: ListView(children: [
                 nodeCard([
@@ -843,6 +904,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     TextButton.icon(onPressed: busy ? null : () => perform('tvSettings','STORAGE'), icon: const Icon(Icons.storage), label: const Text('Хранилище на ТВ')),
                     TextButton.icon(onPressed: busy ? null : () => perform('tvSettings','APPS'), icon: const Icon(Icons.apps), label: const Text('Приложения на ТВ')),
                   ]),
+                  if (historyUnavailable) nodeNote('Журнал изменений недоступен. Отключение заблокировано.'),
+                  if (changeHistory['active'] == true) ...[
+                    nodeNote('Журнал: ${changeHistory['package']} · ${changeHistory['phase'] == 'disabled' ? 'отключено' : 'результат требует проверки'}'),
+                    OutlinedButton.icon(onPressed: busy || historyUnavailable ? null : () => changePackage(null, restore: true),
+                      icon: const Icon(Icons.restore), label: const Text('Вернуть исходное состояние')),
+                  ],
+                  if (changeHistory['phase'] == 'restored') nodeNote('Последнее изменение восстановлено: ${changeHistory['package']}'),
                   if (report != null) ...[
                     nodeNote('${field('brand')} · ${field('model')} · Android ${field('android')} (SDK ${field('sdk')})'),
                     nodeNote('ABI: ${field('abi')} · ${field('size')} · ${field('density')}'),
@@ -861,7 +929,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           nodeNote('От первого замера: доступная RAM ${delta('ramAvailableKb')} · свободно на диске ${delta('diskAvailableKb')}. Это изменение показателей, не доказательство эффекта.'),
                           TextButton(onPressed: busy ? null : () => update(() { baseline = report; }), child: const Text('Начать новый замер до/после')),
                         ],
-                        nodeNote('Только анализ. Кандидаты не гарантируют прирост RAM. NODE01 не отключает пакеты, не удаляет данные и не меняет HOME.'),
+                        nodeNote('Кандидаты не гарантируют прирост RAM. Ручной пилот только для нескольких необязательных приложений после проверки. Не удаляем данные и не меняем HOME.'),
                         if (candidates.isNotEmpty) ...[
                           const Text('Проверить вручную · открываются штатные настройки'),
                           for (final entry in candidates) recommendation(entry, true),
@@ -1267,6 +1335,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               onSelected: (v) async {
                 if (v == 'edit') {
                   await addTv(edit: tv);
+                  return;
+                }
+                try {
+                  final change = await native.invokeMethod('tvChangeHistory', {'id':tv['id']});
+                  if (change is Map && change['active'] == true) {
+                    await confirm('Есть изменение ТВ', 'Сначала верните исходное состояние в TV Toolbox.', 'Понятно');
+                    return;
+                  }
+                } catch (_) {
+                  await confirm('Журнал недоступен', 'Не удалось проверить состояние изменений. Отвязка отменена.', 'Понятно');
                   return;
                 }
                 if (await confirm(

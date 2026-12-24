@@ -594,6 +594,63 @@ void main() {
     await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('TV change requires confirmation and can restore from journal', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);
+    tester.view.devicePixelRatio=2;
+    final id='0123456789abcdef0123456789abcdef';
+    const pkg='com.google.android.youtube.tvmusic';
+    Map<String,dynamic> history={};
+    final commands=<String>[];
+    final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
+      {'id':id,'name':'TCL','host':'192.168.1.20','port':5555,'installed':true}])};
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native,(call) async {
+        switch(call.method) {
+          case 'load':return storage[call.arguments['key']]??'';
+          case 'state':return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0};
+          case 'tvChangeHistory':return history;
+          case 'tvInspect':return {'brand':'TCL','model':'Fixture','android':'11','optimizationProfile':'generic',
+            'optimization':[{'package':pkg,'reason':'unused_app','action':'REVIEW'}],'backend':'rust'};
+          case 'tvChangePrepare':
+            expect(call.arguments['id'],id);expect(call.arguments['pkg'],pkg);
+            commands.add('prepare');return {'package':pkg,'permit':'test','original':0};
+          case 'tvChangeApply':
+            expect(call.arguments['permit'],'test');expect(call.arguments['pkg'],pkg);
+            commands.add('apply');history={'package':pkg,'phase':'disabled','active':true};return history;
+          case 'tvChangeRestore':
+            commands.add('restore');history={'package':pkg,'phase':'restored','active':false};return history;
+          default:return null;
+        }
+      });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    final open=find.text('TV Toolbox · диагностика и пульт');
+    await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(open);await tester.pumpAndSettle();
+    await tester.tap(open);await tester.pumpAndSettle();
+    final scan=find.text('Обновить диагностику');
+    await tester.ensureVisible(scan);await tester.pumpAndSettle();await tester.tap(scan);await tester.pumpAndSettle();
+    final advisor=find.text('Оптимизация ТВ · 1 кандидатов');
+    await tester.ensureVisible(advisor);await tester.pumpAndSettle();await tester.tap(advisor);await tester.pumpAndSettle();
+    final check=find.text('Проверить отключение');
+    await tester.scrollUntilVisible(check,180,scrollable:find.byType(Scrollable).last);
+    await tester.ensureVisible(check);await tester.pumpAndSettle();
+    await tester.tap(check);await tester.pump();await tester.pump(const Duration(milliseconds:400));
+    expect(commands,['prepare']);expect(find.text('Отключить одно приложение?'),findsOneWidget);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(commands,['prepare']);
+    await tester.ensureVisible(check);await tester.pumpAndSettle();
+    await tester.tap(check);await tester.pump();await tester.pump(const Duration(milliseconds:400));
+    await tester.tap(find.text('Отключить'));await tester.pumpAndSettle();
+    expect(commands,['prepare','prepare','apply']);
+    final restore=find.text('Вернуть исходное состояние');
+    await tester.ensureVisible(restore);await tester.pumpAndSettle();
+    await tester.tap(restore);await tester.pump();await tester.pump(const Duration(milliseconds:400));
+    await tester.tap(find.text('Восстановить').last);await tester.pumpAndSettle();
+    expect(commands,['prepare','prepare','apply','restore']);
+    expect(tester.takeException(),isNull);
+    await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('Health Guard uses shared Rust snapshot and can be disabled', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;

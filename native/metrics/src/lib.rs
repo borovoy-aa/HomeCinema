@@ -8,6 +8,7 @@ mod torrent;
 mod health;
 mod tv_toolbox;
 mod tv_optimize;
+mod tv_change;
 
 const MAX_PROCESSES: usize = 512;
 

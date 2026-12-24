@@ -79,3 +79,15 @@ JNIEXPORT jint JNICALL Java_dev_hck_homecinema_TvToolbox_keyNative
     (void)env; (void)cls;
     return (jint)node01_tv_key(index);
 }
+
+/* The write gate is evaluated against the live, bounded package snapshot. */
+extern int32_t node01_tv_change_check(const uint8_t *input,size_t len);
+JNIEXPORT jint JNICALL Java_dev_hck_homecinema_TvChange_checkNative
+(JNIEnv *env,jclass cls,jbyteArray input){
+    (void)cls;if(!input)return -1;
+    jsize len=(*env)->GetArrayLength(env,input);if(len<1||len>65536)return -1;
+    jbyte *bytes=(*env)->GetByteArrayElements(env,input,NULL);if(!bytes)return -1;
+    int32_t state=node01_tv_change_check((const uint8_t *)bytes,(size_t)len);
+    (*env)->ReleaseByteArrayElements(env,input,bytes,JNI_ABORT);
+    return (jint)state;
+}
