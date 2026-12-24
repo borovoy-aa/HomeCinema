@@ -52,6 +52,45 @@ final class ProfileHistory {
         }
         return result;
     }
+    private static JSONObject findPlugin(JSONObject profile,String url){
+        JSONArray plugins=profile.optJSONArray("plugins");
+        if(plugins!=null)for(int i=0;i<plugins.length();i++){
+            JSONObject p=plugins.optJSONObject(i);
+            if(p!=null&&url.equals(p.optString("url")))return p;
+        }
+        return null;
+    }
+    /** On-demand, bounded scan on the existing worker. Only metadata leaves this method. */
+    synchronized JSONArray versions(String current,String url)throws Exception{
+        JSONObject live=findPlugin(profile(current),url);
+        if(live==null)throw new JSONException("extension not installed");
+        Set<String> hashes=new HashSet<>();
+        hashes.add(hash(live.optString("source").getBytes(StandardCharsets.UTF_8)));
+        JSONArray result=new JSONArray(),rows=list();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            try{
+                JSONObject plugin=findPlugin(new JSONObject(read(row.getString("id"))),url);
+                if(plugin==null||!(plugin.opt("source") instanceof String))continue;
+                String source=plugin.getString("source");
+                if(source.trim().isEmpty())continue;
+                byte[] bytes=source.getBytes(StandardCharsets.UTF_8);
+                String digest=hash(bytes);
+                if(hashes.add(digest))result.put(new JSONObject().put("id",row.getString("id"))
+                    .put("rev",row.getInt("rev")).put("time",row.getLong("time"))
+                    .put("hash",digest).put("bytes",bytes.length));
+            }catch(Exception ignored){/* Corrupt snapshots are never offered. */}
+        }
+        return result;
+    }
+    synchronized String pluginSource(String current,String snapshot,String url)throws Exception{
+        JSONObject live=findPlugin(profile(current),url);
+        JSONObject old=findPlugin(new JSONObject(read(snapshot)),url);
+        if(live==null||old==null||!(old.opt("source") instanceof String))throw new IOException("extension not found");
+        String source=old.getString("source");
+        if(source.trim().isEmpty())throw new IOException("empty extension");
+        return source;
+    }
     synchronized void record(String raw,long now)throws Exception{
         JSONObject p=profile(raw);byte[] data=p.toString().getBytes(StandardCharsets.UTF_8);
         if(data.length>MAX_PROFILE)throw new IOException("profile too large");

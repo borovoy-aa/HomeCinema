@@ -52,7 +52,7 @@ public class MainActivity extends FlutterActivity {
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
-        s.put("freeMb",getFilesDir().getUsableSpace()/1048576);s.put("nativeMetrics",p.getBoolean("nativeMetrics",true));
+        s.put("freeMb",getFilesDir().getUsableSpace()/1048576);s.put("nativeMetrics",p.getBoolean("nativeMetrics",true));s.put("nativeTorrent",p.getBoolean("nativeTorrent",true));
         for(Map.Entry<String,?> entry:p.getAll().entrySet()){
             if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());
             if(entry.getKey().startsWith("key.")&&entry.getValue() instanceof String){
@@ -85,6 +85,9 @@ public class MainActivity extends FlutterActivity {
         switch(call.method){
             case "metricsMode":{
                 boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("nativeMetrics",enabled).apply();PhoneTrace.log("phone.metrics_backend",enabled?1:0,0,1);result.success(true);return;
+            }
+            case "torrentMode":{
+                boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("nativeTorrent",enabled).apply();NativeTorrent.setEnabled(enabled);result.success(true);return;
             }
             case "traceAction":{
                 Number n=call.argument("action");if(n!=null&&n.intValue()>=0&&n.intValue()<64)PhoneTrace.log("phone.action",n.intValue(),0,0);
@@ -179,6 +182,20 @@ public class MainActivity extends FlutterActivity {
                     try{history().record(p.getString("config",""),System.currentTimeMillis());ui.post(()->result.success(true));}
                     catch(Exception e){ui.post(()->result.error("profile","Не удалось сохранить контрольную точку",null));}
                 });return;
+            case "profilePluginHistory":{
+                String url=call.argument("url");
+                worker.execute(()->{
+                    try{String rows=history().versions(p.getString("config",""),url).toString();ui.post(()->result.success(rows));}
+                    catch(Exception e){ui.post(()->result.error("profile","История расширения недоступна",null));}
+                });return;
+            }
+            case "profilePluginSource":{
+                String snapshot=call.argument("id"),url=call.argument("url");
+                worker.execute(()->{
+                    try{String source=history().pluginSource(p.getString("config",""),snapshot,url);ui.post(()->result.success(source));}
+                    catch(Exception e){ui.post(()->result.error("profile","Копия расширения недоступна или повреждена. Текущий профиль сохранён.",null));}
+                });return;
+            }
             case "profileSnapshot":{
                 String snapshot=call.argument("id");
                 worker.execute(()->{

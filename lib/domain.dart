@@ -145,6 +145,16 @@ bool conflictingOnline(Iterable<String> urls) =>
     urls.any((u) => u.toLowerCase().endsWith('/online.js')) &&
     urls.any((u) => u.toLowerCase().endsWith('/mi8-live.js'));
 
+// A per-extension rollback preserves all metadata, enable flags and overrides.
+List? restorePluginCode(Json profile, String url, String source) {
+  if (source.trim().isEmpty) throw const FormatException('Копия расширения пуста');
+  final plugins = profile['plugins'] as List;
+  final match = plugins.where((p) => p['url'] == url).toList();
+  if (match.length != 1) throw const FormatException('Расширение больше не установлено');
+  if (match.single['source'] == source) return null;
+  return [for (final p in plugins) if (p['url'] == url) {...p, 'source': source} else p];
+}
+
 Json amended(Json current, Json changes) {
   final next = {...current, ...changes, 'rev': current['rev'] + 1};
   final urls = <String>{}, activeUrls = <String>{};

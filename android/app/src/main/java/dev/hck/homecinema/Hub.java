@@ -177,7 +177,7 @@ public class Hub extends Service {
     @Override public void onCreate(){
         super.onCreate();
         PhoneTrace.init(this);PhoneTrace.log("phone.start",1,0,0);
-        runtime=new ManagedRuntime(this);lastSearch="";
+        runtime=new ManagedRuntime(this);lastSearch="";NativeTorrent.setEnabled(prefs(this).getBoolean("nativeTorrent",true));
         monitor.scheduleWithFixedDelay(()->{
             synchronized(this){
                 if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}finally{traceHealth();updateNotification();}

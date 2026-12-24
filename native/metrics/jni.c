@@ -20,3 +20,26 @@ JNIEXPORT jlongArray JNICALL Java_dev_hck_homecinema_NativeMetrics_collectNative
     }
     return array;
 }
+
+/* Bounded metadata scan. No thread/network and no JVM pin held during blocking I/O. */
+extern int32_t node01_scan_torrent(const uint8_t *bytes, size_t size, int32_t *out, size_t capacity);
+JNIEXPORT jintArray JNICALL Java_dev_hck_homecinema_NativeTorrent_scanNative
+(JNIEnv *env, jclass cls, jbyteArray input) {
+    (void)cls;
+    if (input == NULL) return NULL;
+    jsize size = (*env)->GetArrayLength(env, input);
+    if (size < 1 || size > 1024*1024) return NULL;
+    jbyte *bytes = (*env)->GetByteArrayElements(env, input, NULL);
+    if (bytes == NULL) return NULL;
+    int32_t rows[514];
+    int32_t count = node01_scan_torrent((const uint8_t *)bytes, (size_t)size, rows, 514);
+    (*env)->ReleaseByteArrayElements(env, input, bytes, JNI_ABORT);
+    if (count < 0 || count > 514 || count%2 != 0) return NULL;
+    jintArray result = (*env)->NewIntArray(env, (jsize)count);
+    if (result && count) {
+        jint copy[514];
+        for (int32_t i=0;i<count;i++) copy[i]=(jint)rows[i];
+        (*env)->SetIntArrayRegion(env,result,0,(jsize)count,copy);
+    }
+    return result;
+}

@@ -138,6 +138,19 @@ void main() {
       'tvOverrides': {id: {'/mi8-live.js': true}},
     }), throwsFormatException);
   });
+  test('One-extension rollback preserves other extensions and TV overrides', () {
+    const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    final a = {...builtin(catalog.first), 'enabled': false};
+    final b = builtin(catalog[1]);
+    final cfg = amended(defaults(), {'plugins': [a, b], 'tvOverrides': {id: {a['url']: true}}});
+    final list = restorePluginCode(cfg, a['url'] as String, 'previous code')!;
+    final reverted = amended(cfg, {'plugins': list});
+    expect(reverted['rev'], cfg['rev'] + 1);
+    expect(reverted['plugins'][0], {...a, 'source': 'previous code'});
+    expect(reverted['plugins'][1], b);
+    expect(tvOverrides(reverted, id), {a['url']: true});
+    expect(restorePluginCode(reverted, a['url'] as String, 'previous code'), isNull);
+  });
   test('Only the applied revision counts', () {
     expect(amended(defaults(), {'rev': 0})['rev'], 2);
     expect(syncStatus('2:ok', 3), contains('Нет'));
@@ -442,6 +455,47 @@ void main() {
     expect(cfg['plugins'], [plugin]);
     expect(tvOverrides(cfg, first), {plugin['url']: false});
     expect(tvOverrides(cfg, second), isEmpty);
+    expect(restarted, false);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Restore one extension without modifying the second or starting services', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    final a = {...builtin(catalog.first), 'enabled': false};
+    final b = builtin(catalog[1]);
+    final current = amended(defaults(), {'plugins': [a, b]});
+    final storage = <String, String>{'config': jsonEncode(current)};
+    bool restarted = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load': return storage[call.arguments['key']] ?? '';
+            case 'save': storage[call.arguments['key']] = call.arguments['value']; return true;
+            case 'state': return {'ready': true, 'active': true};
+            case 'profilePluginHistory': return jsonEncode([{'id':'one','rev':1,'time':1000,'hash':'1234567890123456','bytes':10}]);
+            case 'profilePluginSource': return 'older code';
+            case 'start': restarted = true; return true;
+            default: return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Расширения').last);
+    await tester.pumpAndSettle();
+    final target = find.text('Предыдущая версия').first;
+    await tester.scrollUntilVisible(target, 300, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(find.text('Редакция № 1'), findsOneWidget);
+    await tester.tap(find.text('Редакция № 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Вернуть код').last);
+    await tester.pumpAndSettle();
+    final cfg = jsonDecode(storage['config']!);
+    expect(cfg['rev'], 3);
+    expect(cfg['plugins'], [{...a, 'source': 'older code'}, b]);
     expect(restarted, false);
     await tester.pumpWidget(const SizedBox.shrink());
   });

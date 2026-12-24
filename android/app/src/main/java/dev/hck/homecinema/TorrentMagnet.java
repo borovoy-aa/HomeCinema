@@ -16,6 +16,30 @@ final class TorrentMagnet {
     private TorrentMagnet(byte[] bytes){b=bytes;}
     static String from(byte[] bytes)throws Exception{
         if(bytes.length==0||bytes.length>1024*1024)return "";
+        // Very small payloads don't need JNI. Large binary pieces benefit from zero-copy scanning.
+        if(bytes.length>=16384){
+            String nativeResult=fromNative(bytes);
+            if(nativeResult!=null)return nativeResult;
+        }
+        return fromJava(bytes);
+    }
+    static String fromNative(byte[] bytes)throws Exception{
+        int[] ranges=NativeTorrent.scan(bytes);
+        if(ranges==null)return null;
+        if(ranges.length==0)return "";
+        if(ranges.length<2||ranges.length>514||ranges.length%2!=0)return null;
+        int start=ranges[0],end=ranges[1];
+        if(start<0||end<=start||end>bytes.length||bytes[start]!='d'||bytes[end-1]!='e')return null;
+        TorrentMagnet t=new TorrentMagnet(bytes);t.start=start;t.end=end;
+        for(int i=2;i<ranges.length;i+=2){
+            int offset=ranges[i],length=ranges[i+1];
+            if(offset<0||length<0||offset>bytes.length||length>bytes.length-offset)return null;
+            t.addTracker(new String(bytes,offset,length,StandardCharsets.UTF_8));
+        }
+        return t.magnet();
+    }
+    static String fromJava(byte[] bytes)throws Exception{
+        if(bytes.length==0||bytes.length>1024*1024)return "";
         TorrentMagnet t=new TorrentMagnet(bytes);
         if(t.peek()!='d')return "";
         t.pos++;
@@ -28,7 +52,7 @@ final class TorrentMagnet {
                     String k=t.string();
                     if("private".equals(k)){
                         if(t.peek()!='i')return "";
-                        t.pos++;t.privateTorrent=!"0".equals(t.integer());
+                        t.pos++;t.privateTorrent|=!"0".equals(t.integer());
                     }else t.skip(2);
                 }
                 t.pos++;t.end=t.pos;
@@ -38,11 +62,15 @@ final class TorrentMagnet {
         }
         t.pos++;
         if(t.pos!=bytes.length||t.start<0||t.privateTorrent)return "";
+        return t.magnet();
+    }
+    private String magnet()throws Exception{
         MessageDigest sha=MessageDigest.getInstance("SHA-1");
-        sha.update(bytes,t.start,t.end-t.start);
+        sha.update(b,start,end-start);
+        final String hex="0123456789abcdef";
         StringBuilder out=new StringBuilder("magnet:?xt=urn:btih:");
-        for(byte v:sha.digest())out.append(String.format(Locale.ROOT,"%02x",v&255));
-        for(String tr:t.trackers)out.append("&tr=").append(URLEncoder.encode(tr,"UTF-8"));
+        for(byte v:sha.digest()){out.append(hex.charAt((v&255)>>>4));out.append(hex.charAt(v&15));}
+        for(String tr:trackers)out.append("&tr=").append(URLEncoder.encode(tr,"UTF-8"));
         return out.toString();
     }
     private int peek()throws IOException{if(pos>=b.length)throw new IOException();return b[pos]&255;}

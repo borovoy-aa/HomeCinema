@@ -25,6 +25,15 @@ public class ProfileHistoryTest{
             String copy=h.read(first.getString("id"));
             assert !copy.contains("private-pairing")&&!copy.contains("private-key")&&copy.contains("original");
             denied(h,"../settings.xml");
+            h.record(profile(2,"other"),1002);
+            h.record(profile(3,"original"),1003);
+            JSONArray versions=h.versions(profile(4,"current"),"https://example.test/a.js");
+            assert versions.length()==2;
+            assert versions.getJSONObject(0).getInt("rev")==3;
+            assert !versions.toString().contains("original")&&!versions.toString().contains("other");
+            assert h.pluginSource(profile(4,"current"),versions.getJSONObject(0).getString("id"),"https://example.test/a.js").equals("original");
+            assert h.versions(profile(4,"original"),"https://example.test/a.js").length()==1;
+            try{h.pluginSource(profile(4,"current"),versions.getJSONObject(0).getString("id"),"https://example.test/not-installed.js");throw new AssertionError();}catch(IOException expected){}
             // Newer revisions are retained, bounded both by entries and bytes.
             for(int i=2;i<=10;i++)h.record(profile(i,"code"+i),1000+i);
             JSONArray rows=h.list();assert rows.length()==ProfileHistory.MAX_ENTRIES;

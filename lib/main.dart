@@ -1262,6 +1262,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               })
             : null,
       ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Разбор метаданных Rust'),
+        subtitle: const Text('Большие файлы метаданных · Java как резерв'),
+        value: state['nativeTorrent'] != false,
+        onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
+          await native.invokeMethod('torrentMode', {'enabled': v});
+          await refresh();
+        }) : null,
+      ),
       TextButton.icon(
         onPressed: operation.isEmpty ? refresh : null,
         icon: const Icon(Icons.refresh),
@@ -1591,11 +1601,55 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     render();
   }
 
+  Future<void> restorePlugin(Map plugin) async {
+    final url = plugin['url'] as String;
+    final raw = await native.invokeMethod<String>('profilePluginHistory', {'url': url}) ?? '[]';
+    final rows = (jsonDecode(raw) as List).cast<Map>();
+    if (!mounted) return;
+    if (rows.isEmpty) {
+      message('Предыдущих отличающихся версий этого расширения нет.');
+      return;
+    }
+    final snapshot = await showDialog<Map>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Версии · ${plugin['name']}'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              note('Локальные копии. Изменится только код этого расширения, не его включение или настройки ТВ.'),
+              for (final row in rows)
+                ListTile(
+                  title: Text('Редакция № ${row['rev']}'),
+                  subtitle: Text('${DateTime.fromMillisecondsSinceEpoch(row['time'] as int).toLocal().toString().substring(0, 16)} · ${((row['bytes'] as int) / 1024).ceil()} КиБ\nSHA-256: ${row['hash']}…'),
+                  onTap: () => Navigator.pop(ctx, row),
+                ),
+            ],
+          ),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена'))],
+      ),
+    );
+    if (snapshot == null || !mounted) return;
+    if (!await confirm(
+      'Вернуть код из № ${snapshot['rev']}?',
+      'Текущий код сохранится в истории. Другие расширения, настройки и привязки ТВ не изменятся. Сеть не нужна.',
+      'Вернуть код',
+    )) return;
+    final source = await native.invokeMethod<String>('profilePluginSource', {'id': snapshot['id'], 'url': url});
+    if (source == null || source.isEmpty || !mounted) return;
+    final next = restorePluginCode(config, url, source);
+    if (next == null) { message('Код уже актуален.'); return; }
+    await publish({'plugins': next});
+  }
+
   List<Widget> storePage() => [
     box([
       section(Icons.extension_outlined, 'Расширения дома'),
       note(
-        'Выбранный набор получат все ваши ТВ. До следующего обновления хранится локальная копия каждого скрипта.',
+        'Общий набор для всех ТВ. Исключения настраиваются в карточке телевизора. Локальные копии позволяют вернуть предыдущий код без интернета.',
       ),
       button(
         'Добавить по ссылке',
@@ -1635,13 +1689,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ),
           ),
           SwitchListTile(
-            title: const Text('Включено на ТВ'),
+            title: const Text('Включено по умолчанию'),
             contentPadding: EdgeInsets.zero,
             value: p['enabled'] != false,
             onChanged: operation.isEmpty
                 ? (v) => run('Применяем профиль…', () => togglePlugin(p, v))
                 : null,
           ),
+          note(p['url'].startsWith('built:')
+              ? 'Встроенное расширение · NODE01'
+              : 'Из вашей ссылки · код хранится на телефоне'),
           if (!p['url'].startsWith('built:')) ...[
             note(p['url']),
             TextButton(
@@ -1652,9 +1709,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               child: const Text('Проверить обновление'),
             ),
           ],
+          TextButton.icon(
+            onPressed: operation.isEmpty ? () => run('Восстанавливаем…', () => restorePlugin(p)) : null,
+            icon: const Icon(Icons.history),
+            label: const Text('Предыдущая версия'),
+          ),
         ]),
     ],
-    label('Каталог'),
+    label('Встроенный каталог'),
     for (final addon in catalog)
       box([
         section(
