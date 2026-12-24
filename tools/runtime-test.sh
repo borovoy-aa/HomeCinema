@@ -29,3 +29,5 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestTar.java android
 java -ea -cp "$d" dev.hck.homecinema.RuntimeZipTest
 javac -d "$d" shared/src/main/java/dev/hck/diag/Journal.java test/JournalTest.java
 java -ea -cp "$d" dev.hck.diag.JournalTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RuntimeGate.java test/RuntimeGateTest.java
+java -ea -cp "$d" dev.hck.homecinema.RuntimeGateTest

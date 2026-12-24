@@ -52,7 +52,8 @@ public class Protocol {
         SSLContext ssl=SSLContext.getInstance("TLS");
         ssl.init(km.getKeyManagers(),null,null);
         HttpServer parser=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
-        Hub.API api=new Hub.API("127.0.0.1",memory(),"http://127.0.0.1:"+parser.getAddress().getPort(),()->true,()->true);
+        java.util.concurrent.atomic.AtomicBoolean torrReady=new java.util.concurrent.atomic.AtomicBoolean(true),onlineReady=new java.util.concurrent.atomic.AtomicBoolean(false);
+        Hub.API api=new Hub.API("127.0.0.1",memory(),"http://127.0.0.1:"+parser.getAddress().getPort(),()->true,torrReady::get,onlineReady::get);
         api.makeSecure(ssl.getServerSocketFactory(),new String[]{"TLSv1.2"});
         String secret=Identity.token();
         java.util.concurrent.atomic.AtomicBoolean hasSources=new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -123,6 +124,11 @@ public class Protocol {
             assert !profile.contains("must-not-send") && new JSONObject(profile).getJSONArray("plugins").length()==1;
             assert request(cfg,"/profile",12).equals("{}");
             assert new JSONObject(request(cfg,"/profile",-1)).getString("torr").equals("http://127.0.0.1:18090");
+            // Online profile remains available when the Torrent service is down.
+            torrReady.set(false);onlineReady.set(true);
+            JSONObject onlyOnline=new JSONObject(request(cfg,"/profile",12));
+            assert onlyOnline.getBoolean("online")&&onlyOnline.getString("torr").isEmpty()&&onlyOnline.getString("pass").isEmpty();
+            torrReady.set(true);onlineReady.set(false);
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
             hasSources.set(false);

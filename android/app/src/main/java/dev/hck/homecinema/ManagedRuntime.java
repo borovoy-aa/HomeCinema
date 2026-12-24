@@ -28,7 +28,9 @@ final class ManagedRuntime {
     private final File home,root,tmp,proc,libs;
     private volatile Thread thread;
     private volatile OwnedProcess process;
-    private volatile boolean stopping;
+    private volatile boolean stopping,parserStopping;
+    private final RuntimeGate gate=new RuntimeGate();
+
     private volatile boolean ready;
     private volatile String status="Выключен";
     private volatile ParserSearch.Sources indexers=new ParserSearch.Sources(-1,-1);
@@ -55,12 +57,15 @@ final class ManagedRuntime {
     String onlineProbeStatus(){return onlineProbeStatus;}
     boolean onlineProbeBusy(){Thread t=onlineProbeThread;return t!=null&&t.isAlive();}
     synchronized boolean startOnlineProbe(){
-        if(stopping||!ready()||onlineProbeBusy())return false;
+        if(stopping||onlineProbeBusy())return false;
         onlineAttempted=true;
         prefs.edit().putBoolean("wantedOnline",true).apply();
         onlineProbeStatus="Проверяем ресурсы";
         onlineProbeThread=new Thread(this::runOnlineProbe,"hc-online-probe");
         onlineProbeThread.setDaemon(true);onlineProbeThread.start();return true;
+    }
+    synchronized void startWantedOnline(){
+        if(!onlineAttempted&&prefs.getBoolean("wantedOnline",false))startOnlineProbe();
     }
     void disableOnline(){prefs.edit().putBoolean("wantedOnline",false).apply();stopOnlineProbe();}
     void stopOnlineProbe(){
@@ -79,8 +84,8 @@ final class ManagedRuntime {
             ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
             ctx.getSystemService(ActivityManager.class).getMemoryInfo(mem);
             if(mem.availMem<512L*1024*1024){onlineProbeStatus="Нужно не менее 512 МБ свободной RAM";return;}
-            if(home.getUsableSpace()<512L*1024*1024){onlineProbeStatus="Нужно не менее 512 МБ свободного места";return;}
-            if(!new File(root,".hc-alpine-3.25.0").isFile()){onlineProbeStatus="Alpine не готова";return;}
+            if(ctx.getFilesDir().getUsableSpace()<512L*1024*1024){onlineProbeStatus="Нужно не менее 512 МБ свободного места";return;}
+            ensureGuest(true);cancelled();
             File dir=new File(root,"opt/homecinema-online-probe");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
             for(String file:new String[]{"HomeCinema.OnlineProbe.dll","HomeCinema.OnlineProbe.runtimeconfig.json","HomeCinema.OnlineProbe.deps.json"}){
@@ -89,6 +94,10 @@ final class ManagedRuntime {
                     byte[] b=new byte[4096];int n;while((n=in.read(b))>0){cancelled();out.write(b,0,n);}
                 }
             }
+            onlineProbeStatus="Ожидаем установку системных пакетов";
+            gate.lockPackages();
+            try{
+            cancelled();
             onlineProbeStatus="Устанавливаем ASP.NET 10 из подписанного Alpine репозитория";
             OwnedProcess install=spawnOnlineProbe("/bin/sh","-c",
                 "apk info -e aspnetcore10-runtime icu-libs icu-data-full ca-certificates fontconfig glib libjpeg-turbo libpng libwebp >/dev/null 2>&1 || apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.25/community add --no-cache aspnetcore10-runtime icu-libs icu-data-full ca-certificates fontconfig glib libjpeg-turbo libpng libwebp");
@@ -98,6 +107,7 @@ final class ManagedRuntime {
                 }
                 if(install.process.exitValue()!=0){onlineProbeStatus="ASP.NET 10 не установлен: сеть или пакет недоступны";return;}
             }finally{install.stop();onlineProbeProcess=null;}
+            }finally{gate.unlockPackages();}
             cancelled();
             try(ServerSocket socket=new ServerSocket(19797,1,InetAddress.getByName("127.0.0.1"))){}
             catch(IOException conflict){onlineProbeStatus="Порт локальной пробы занят";return;}
@@ -182,7 +192,7 @@ final class ManagedRuntime {
             onlineProbeStatus="Lampac остановился · можно повторить запуск";
         }finally{onlineReady=false;running.stop();onlineProbeProcess=null;}
     }
-    private boolean plainPtrace;
+    private volatile boolean plainPtrace;
     ManagedRuntime(Context c){
         ctx=c.getApplicationContext();prefs=Hub.prefs(c);
         home=new File(c.getFilesDir(),"runtime");root=new File(home,"alpine");tmp=new File(home,"tmp");
@@ -191,7 +201,7 @@ final class ManagedRuntime {
     String status(){return status;}
     String diagnostic(){
         String s=status;
-        for(String prefix:new String[]{"Выключен","Подготовка","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API отвечает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","Повреждён Alpine","Незавершённая Linux-среда"})
+        for(String prefix:new String[]{"Выключен","Подготовка","Ожидаем Linux-среду","Ожидаем установку системных пакетов","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API отвечает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","Повреждён Alpine","Незавершённая Linux-среда"})
             if(s.startsWith(prefix))return prefix;
         return "Неизвестная ошибка среды";
     }
@@ -200,29 +210,31 @@ final class ManagedRuntime {
     String loginPassword(){return prefs.getBoolean("managedParserLoginReady",false)?prefs.getString("managedParserPassword",""):"";}
     boolean busy(){Thread t=thread;return t!=null&&t.isAlive();}
     synchronized boolean start(){
-        if(busy())return !stopping;
-        stopping=false;status="Подготовка";ready=false;onlineAttempted=false;
+        if(stopping)return false;
+        if(busy())return !parserStopping;
+        parserStopping=false;status="Подготовка";ready=false;
         thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();return true;
     }
-    void stop(){
-        stopping=true;ready=false;stopOnlineProbe();
+    void stop(){stopping=true;stopOnlineProbe();stopParser();}
+    void stopParser(){
+        parserStopping=true;ready=false;
         Thread t=thread;
         if(t!=null)t.interrupt();
         OwnedProcess p=process;if(p!=null)p.stop();
         status="Выключен";
     }
-    private void cancelled()throws InterruptedException{if(stopping||Thread.currentThread().isInterrupted())throw new InterruptedException();}
+    private void cancelled()throws InterruptedException{if(stopping||Thread.currentThread()==thread&&parserStopping||Thread.currentThread().isInterrupted())throw new InterruptedException();}
     private static void write(File f,String value)throws IOException{
         f.getParentFile().mkdirs();
         Files.write(f.toPath(),value.getBytes(StandardCharsets.UTF_8));
     }
-    private void unpack()throws Exception{
+    private void unpack(boolean online)throws Exception{
         if(!home.isDirectory()&&!home.mkdirs())throw new IOException("Нет хранилища");
         tmp.mkdirs();proc.mkdirs();
         if(new File(root,".hc-alpine-3.25.0").isFile()&&new File(root,"etc/alpine-release").isFile())return;
         if(root.exists())throw new IOException("Незавершённая Linux-среда: требуется восстановление");
-        if(home.getUsableSpace()<768L*1024*1024)throw new IOException("Освободите не менее 768 МБ для Prowlarr");
-        status="Распаковка Alpine 3.25";
+        if(home.getUsableSpace()<768L*1024*1024)throw new IOException("Освободите не менее 768 МБ для Linux");
+        stage(online,"Распаковка Alpine 3.25");
         File stage=new File(home,"alpine.partial"),archive=new File(tmp,"alpine.tgz");
         GuestTar.remove(stage.toPath());
         try{
@@ -285,7 +297,7 @@ final class ManagedRuntime {
         cancelled();
         OwnedProcess p=new OwnedProcess(command(argv),environment(),home,out);
         process=p;
-        if(stopping){p.stop();throw new InterruptedException();}
+        if(stopping||parserStopping||Thread.currentThread().isInterrupted()){p.stop();throw new InterruptedException();}
         return p;
     }
     private int execute(File output,int timeout,String... args)throws Exception{
@@ -295,13 +307,33 @@ final class ManagedRuntime {
             return p.process.exitValue();
         }finally{p.stop();process=null;}
     }
-    private boolean probe(){
-        File out=new File(tmp,"probe");try{
-            if(execute(out,25,"/bin/sh","-c","/bin/true; /bin/true; date +%s")!=0||out.length()>32768)return false;
+    private void stage(boolean online,String text){if(online)onlineProbeStatus=text;else status=text;}
+    // Shared root preparation is serialized and interruptible; neither module
+    // owns the other's process slot. apk operations are separately serialized.
+    private void ensureGuest(boolean online)throws Exception{
+        stage(online,"Ожидаем Linux-среду");
+        gate.prepare(()->{
+            cancelled();
+            unpack(online);cancelled();prepareGuest();
+            stage(online,"Проверка PRoot");
+            if(!probe(online)){cancelled();plainPtrace=true;if(!probe(online))throw new IOException("Linux не запустился на этом Android");}
+        });
+        cancelled();
+    }
+    private boolean probe(boolean online)throws InterruptedException{
+        File out=new File(tmp,"probe");OwnedProcess owned=null;
+        try{
+            cancelled();
+            owned=new OwnedProcess(command("/bin/sh","-c","/bin/true; /bin/true; date +%s"),environment(),home,out);
+            if(online)onlineProbeProcess=owned;else process=owned;
+            cancelled();
+            if(!owned.process.waitFor(25,TimeUnit.SECONDS)||owned.process.exitValue()!=0||out.length()>32768)return false;
             String[] lines=new String(Files.readAllBytes(out.toPath()),StandardCharsets.UTF_8).trim().split("\\R");
             long epoch=Long.parseLong(lines[lines.length-1]);
             return Math.abs(epoch-System.currentTimeMillis()/1000)<86400;
-        }catch(Exception e){return false;}finally{out.delete();}
+        }catch(InterruptedException e){throw e;}
+        catch(Exception e){return false;}
+        finally{if(owned!=null)owned.stop();if(online)onlineProbeProcess=null;else process=null;out.delete();}
     }
     private void configuration()throws Exception{
         String key=key();if(key.isEmpty()){key=Identity.token().substring(0,32);if(!prefs.edit().putString("managedParserKey",key).commit())throw new IOException("Не удалось сохранить ключ");}
@@ -348,16 +380,19 @@ final class ManagedRuntime {
     }
     private void run(){
         try{
-            unpack();cancelled();prepareGuest();
-            status="Проверка PRoot";if(!probe()){plainPtrace=true;if(!probe())throw new IOException("Linux не запустился на этом Android");}
-            cancelled();
+            ensureGuest(false);cancelled();
             File marker=new File(root,"opt/Prowlarr/.homecinema-build");
             boolean current=marker.isFile()&&APP_SHA.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8).trim());
             if(!current){
                 if(home.getUsableSpace()<768L*1024*1024)throw new IOException("Освободите не менее 768 МБ для Prowlarr");
-                status="Загрузка и установка Prowlarr (до 15–25 мин)";
-                int result=execute(new File("/dev/null"),1500,"/bin/sh","/root/prowlarr-install.sh");
-                if(result!=0)throw new IOException(InstallResult.message(result));
+                status="Ожидаем установку системных пакетов";
+                gate.lockPackages();
+                try{
+                    cancelled();
+                    status="Загрузка и установка Prowlarr (до 15–25 мин)";
+                    int result=execute(new File("/dev/null"),1500,"/bin/sh","/root/prowlarr-install.sh");
+                    if(result!=0)throw new IOException(InstallResult.message(result));
+                }finally{gate.unlockPackages();}
             }
             configuration();
             for(int attempt=0;attempt<4;attempt++){
@@ -368,9 +403,9 @@ final class ManagedRuntime {
                 OwnedProcess p=spawn(new File("/dev/null"),"/opt/Prowlarr/Prowlarr","-nobrowser","-data=/var/lib/prowlarr");
                 try{
                     int polls=0,misses=0;
-                    while(p.alive()&&!stopping){
+                    while(p.alive()&&!stopping&&!parserStopping){
                         boolean ok=healthy();
-                        if(ok){if(!ready){initialLogin();lastIndexerCheck=0;}ready=true;misses=0;polls=0;status="API отвечает · "+VERSION;checkIndexers();if(!onlineAttempted&&prefs.getBoolean("wantedOnline",false))startOnlineProbe();}
+                        if(ok){if(!ready){initialLogin();lastIndexerCheck=0;}ready=true;misses=0;polls=0;status="API отвечает · "+VERSION;checkIndexers();}
                         else if(!ready){if(++polls>=60)break;}
                         else if(++misses>=3){ready=false;status="API временно не отвечает";}
                         Thread.sleep(ready?15000:2000);
@@ -381,7 +416,7 @@ final class ManagedRuntime {
             }
             status="Ошибка запуска · лимит повторов";
         }catch(InterruptedException e){status="Выключен";}
-        catch(Exception e){status=stopping?"Выключен":e instanceof IOException&&e.getMessage()!=null?e.getMessage():"Не удалось запустить Linux/Prowlarr"; }
-        finally{ready=false;OwnedProcess p=process;process=null;if(p!=null)p.stop();if(stopping)status="Выключен";}
+        catch(Exception e){status=stopping||parserStopping?"Выключен":e instanceof IOException&&e.getMessage()!=null?e.getMessage():"Не удалось запустить Linux/Prowlarr"; }
+        finally{ready=false;OwnedProcess p=process;process=null;if(p!=null)p.stop();if(stopping||parserStopping)status="Выключен";}
     }
 }

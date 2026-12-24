@@ -113,7 +113,7 @@ final class Link {
         }
         if(!p.contains("home"))return current();
         JSONObject cfg=home(), candidate;
-        try{candidate=new JSONObject(get(cfg,"/profile",enrolled?-1:current().optInt("rev",-1),current().optBoolean("online")?"online":"offline"));}
+        try{candidate=new JSONObject(get(cfg,"/profile",enrolled?-1:current().optInt("rev",-1),(current().optBoolean("online")?"online":"offline")+(current().optString("torr").isEmpty()?".no-torr":".torr")));}
         catch(Exception original){
             // Discover a replacement address only after the old one fails.
             // Every request still pins the previously paired certificate before sending credentials.

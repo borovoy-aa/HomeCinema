@@ -44,7 +44,7 @@ public class Hub extends Service {
     static void refreshIndexers(){ManagedRuntime r=runtime;if(r!=null)r.refreshIndexers();}
     static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
     static void stopOnlineProbe(){ManagedRuntime r=runtime;if(r!=null)r.disableOnline();}
-    static boolean startOnlineProbe(){ManagedRuntime r=runtime;return r!=null&&r.startOnlineProbe();}
+    static boolean startOnlineProbe(){ManagedRuntime r=runtime;return active&&r!=null&&r.startOnlineProbe();}
     static String onlineProbeStatus(){ManagedRuntime r=runtime;return r==null?"Не проверено":r.onlineProbeStatus();}
     static boolean onlineReady(){ManagedRuntime r=runtime;return r!=null&&r.onlineReady();}
     static boolean onlineProbeBusy(){ManagedRuntime r=runtime;return r!=null&&r.onlineProbeBusy();}
@@ -162,7 +162,7 @@ public class Hub extends Service {
                     JSONObject config=new JSONObject(prefs(this).getString("config","{}"));
                     parserRequested=config.optBoolean("managedParser");
                     parserPending=parserRequested;parserRecoveryUsed=false;parserNetworkLost=false;
-                    if(!parserRequested)runtime.stop();
+                    if(!parserRequested)runtime.stopParser();
                 }catch(Exception e){event("Ошибка профиля");}
                 try{tick();}finally{traceHealth();updateNotification();}
             }
@@ -244,6 +244,7 @@ public class Hub extends Service {
         }
         if(dnsRefreshPending){runtime.refreshDns();dnsRefreshPending=false;}
         if(parserRequested&&parserPending&&runtime.start())parserPending=false;
+        runtime.startWantedOnline();
         if(runtime.ready())parserNetworkLost=false;
         if(!local.equals(torrentIp)){
             stopTorrent();torrentIp=local;torrentBudget.reset();misses=0;
@@ -400,9 +401,12 @@ public class Hub extends Service {
                     return json("{}");
                 }
                 if(!req.getUri().equals("/profile"))return deny();
-                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online=="online".equals(req.getHeaders().get("x-result")))return json("{}");
-                if(!torrAvailable.getAsBoolean())return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","TorrServer");
-                profile.put("torr","http://"+boundHost+":18090").put("pass",p.getString("tsPass",""));
+                boolean torr=torrAvailable.getAsBoolean();
+                String last=req.getHeaders().getOrDefault("x-result","");
+                boolean hadOnline=last.equals("online")||last.startsWith("online.");
+                boolean hadTorr=!last.endsWith(".no-torr"); // old client assumes its last TorrServer was available
+                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr)return json("{}");
+                profile.put("torr",torr?"http://"+boundHost+":18090":"").put("pass",torr?p.getString("tsPass",""):"");
                 return json(profile.toString());
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}
         }

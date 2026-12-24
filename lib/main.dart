@@ -1190,13 +1190,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           icon: const Icon(Icons.stop_circle_outlined),
           label: const Text('Остановить онлайн'),
         )
-      else if (state['parserReady'] == true)
+      else if (state['active'] == true && state['ready'] == true)
         TextButton.icon(
           onPressed: operation.isEmpty
               ? () => run('Запускаем онлайн…', () async {
                   if (!await confirm(
                     'Запустить онлайн-сервер?',
-                    'При необходимости будет установлен ASP.NET 10 в существующую Alpine, затем запустится Lampac. Это может занять несколько минут. Другие модули не удаляются.',
+                    'При необходимости будет подготовлена общая Alpine и установлен ASP.NET 10, затем запустится Lampac. Prowlarr не обязателен. Это может занять несколько минут.',
                     'Запустить',
                   ))
                     return;

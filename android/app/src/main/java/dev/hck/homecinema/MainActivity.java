@@ -179,7 +179,7 @@ public class MainActivity extends FlutterActivity {
                 return;
             }
             case "startOnlineProbe":
-                if(!Hub.startOnlineProbe()){result.error("probe","Сначала дождитесь готовности Prowlarr или остановите текущий онлайн-сервер",null);return;}
+                if(!Hub.startOnlineProbe()){result.error("probe","Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);return;}
                 result.success(true);return;
             case "sourceCatalog":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
