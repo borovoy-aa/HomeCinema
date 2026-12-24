@@ -93,7 +93,9 @@ public class Cinema extends Activity {
     }
     WebResourceResponse text(String type,String data){
         WebResourceResponse r=new WebResourceResponse(type,"UTF-8",new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8)));
-        r.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control","no-store"));return r;
+        java.util.Map<String,String> headers=new java.util.HashMap<>();
+        headers.put("Cache-Control","no-store");headers.put("Cross-Origin-Resource-Policy","same-origin");
+        r.setResponseHeaders(headers);return r;
     }
     // Only an exit command, no general native access or sensitive data.
     public final class ExitBridge {
@@ -114,7 +116,7 @@ public class Cinema extends Activity {
         log("tv.profile",config.optInt("rev",-1),config.optBoolean("online")?1:0,0);
         active=config;checks=0;applied="";notified="";
         root.removeAllViews();if(web!=null)web.destroy();
-        web=new WebView(this);web.setBackgroundColor(0xff0b1720);
+        web=new WebView(this);web.setBackgroundColor(0xff0a0d17);
         WebSettings settings=web.getSettings();
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
         settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
@@ -146,7 +148,10 @@ public class Cinema extends Activity {
                 if(!"localhost".equals(u.getHost())||!"http".equals(u.getScheme())||u.getPort()!=-1)return null;
                 String path=u.getPath();
                 try{
-                    if("/profile.js".equals(path))return text("application/javascript","window.hcProfile="+config.toString()+";");
+                    if("/profile.js".equals(path)){
+                        if(!LocalResourcePolicy.allowed(request.getRequestHeaders()))throw new IOException();
+                        return text("application/javascript","window.hcProfile="+config.toString()+";");
+                    }
                     if("/api/v1/search".equals(path)){
                         if(!"GET".equals(request.getMethod())||u.getEncodedQuery()==null||u.getEncodedQuery().length()>4096)return text("application/json","[]");
                         String origin=request.getRequestHeaders().get("Origin");
@@ -197,6 +202,7 @@ public class Cinema extends Activity {
                         }
                     }
                     if(path.startsWith("/addon/")){
+                        if(!LocalResourcePolicy.allowed(request.getRequestHeaders()))throw new IOException();
                         int i=Integer.parseInt(path.substring(7));
                         return text("application/javascript",config.getJSONArray("plugins").getJSONObject(i).getString("source"));
                     }

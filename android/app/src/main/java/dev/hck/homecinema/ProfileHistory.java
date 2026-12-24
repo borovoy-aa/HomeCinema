@@ -13,6 +13,9 @@ final class ProfileHistory {
     static final int MAX_ENTRIES=6, MAX_PROFILE=3000000;
     static final long MAX_TOTAL=6L*1024*1024;
     private static final Pattern FILE=Pattern.compile("([0-9]{1,14})-([0-9]{1,10})-([0-9]{1,6})-([0-9a-f]{16})\\.json");
+    // Instances may overlap briefly across Activity recreation. Serialize the
+    // shared snapshot files, including temporary-file cleanup and retention.
+    private static final Object STORAGE_LOCK = new Object();
     private final File dir;
     ProfileHistory(File dir){this.dir=dir;}
     private static JSONObject profile(String raw)throws JSONException{
@@ -41,7 +44,10 @@ final class ProfileHistory {
     private static long timestamp(String n){
         Matcher m=FILE.matcher(n);return m.matches()?Long.parseLong(m.group(1)):0;
     }
-    synchronized JSONArray list(){
+    JSONArray list(){
+        synchronized(STORAGE_LOCK){return listLocked();}
+    }
+    private JSONArray listLocked(){
         JSONArray result=new JSONArray();
         for(File f:entries()){
             Matcher m=FILE.matcher(f.getName());if(!m.matches()||f.length()>MAX_PROFILE)continue;
@@ -61,7 +67,10 @@ final class ProfileHistory {
         return null;
     }
     /** On-demand, bounded scan on the existing worker. Only metadata leaves this method. */
-    synchronized JSONArray versions(String current,String url)throws Exception{
+    JSONArray versions(String current,String url)throws Exception{
+        synchronized(STORAGE_LOCK){return versionsLocked(current,url);}
+    }
+    private JSONArray versionsLocked(String current,String url)throws Exception{
         JSONObject live=findPlugin(profile(current),url);
         if(live==null)throw new JSONException("extension not installed");
         Set<String> hashes=new HashSet<>();
@@ -83,7 +92,10 @@ final class ProfileHistory {
         }
         return result;
     }
-    synchronized String pluginSource(String current,String snapshot,String url)throws Exception{
+    String pluginSource(String current,String snapshot,String url)throws Exception{
+        synchronized(STORAGE_LOCK){return pluginSourceLocked(current,snapshot,url);}
+    }
+    private String pluginSourceLocked(String current,String snapshot,String url)throws Exception{
         JSONObject live=findPlugin(profile(current),url);
         JSONObject old=findPlugin(new JSONObject(read(snapshot)),url);
         if(live==null||old==null||!(old.opt("source") instanceof String))throw new IOException("extension not found");
@@ -91,7 +103,10 @@ final class ProfileHistory {
         if(source.trim().isEmpty())throw new IOException("empty extension");
         return source;
     }
-    synchronized void record(String raw,long now)throws Exception{
+    void record(String raw,long now)throws Exception{
+        synchronized(STORAGE_LOCK){recordLocked(raw,now);}
+    }
+    private void recordLocked(String raw,long now)throws Exception{
         JSONObject p=profile(raw);byte[] data=p.toString().getBytes(StandardCharsets.UTF_8);
         if(data.length>MAX_PROFILE)throw new IOException("profile too large");
         String suffix="-"+p.getInt("rev")+"-"+p.getJSONArray("plugins").length()+"-"+hash(data)+".json";
@@ -113,7 +128,10 @@ final class ProfileHistory {
             }
         }finally{Files.deleteIfExists(tmp.toPath());}
     }
-    synchronized String read(String id)throws Exception{
+    String read(String id)throws Exception{
+        synchronized(STORAGE_LOCK){return readLocked(id);}
+    }
+    private String readLocked(String id)throws Exception{
         if(id==null||!FILE.matcher(id).matches())throw new IOException("invalid snapshot");
         File file=new File(dir,id);
         if(!file.isFile()||file.length()>MAX_PROFILE)throw new IOException("invalid snapshot");

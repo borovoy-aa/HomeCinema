@@ -14,7 +14,7 @@ public final class BoundedHttpRunnerTest {
 
     public static void main(String[] args)throws Exception {
         NanoHTTPD server=new NanoHTTPD("127.0.0.1",0) {
-            @Override public Response serve(IHTTPSession request){return newFixedLengthResponse("fixture");}
+            @Override public Response serve(IHTTPSession request){Response response=newFixedLengthResponse("fixture");response.closeConnection(true);return response;}
         };
         BoundedHttpRunner runner=new BoundedHttpRunner(2);
         server.setAsyncRunner(runner);
@@ -32,8 +32,19 @@ public final class BoundedHttpRunnerTest {
             try(Socket recovered=new Socket("127.0.0.1",port)){
                 awaitCount(runner,2);
                 recovered.setSoTimeout(1500);
-                recovered.getOutputStream().write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                recovered.getOutputStream().write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
                 assert new String(recovered.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.US_ASCII).contains("fixture");
+            }
+            // Old clients may leave HTTP/1.1 keep-alive enabled. Sequential
+            // bursts must not fill slots with idle connections after a reply.
+            b.close();awaitCount(runner,0);
+            for(int i=0;i<20;i++){
+                try(Socket client=new Socket("127.0.0.1",port)){
+                    client.setSoTimeout(1500);
+                    client.getOutputStream().write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    assert new String(client.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.US_ASCII).contains("fixture");
+                }
+                awaitCount(runner,0);
             }
         }finally{server.stop();}
         awaitCount(runner,0);

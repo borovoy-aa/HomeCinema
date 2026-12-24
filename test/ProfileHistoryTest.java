@@ -49,6 +49,25 @@ public class ProfileHistoryTest{
             assert size<=ProfileHistory.MAX_TOTAL;
             assert h.list().getJSONObject(0).getInt("rev")==14;
             assert h.read(h.list().getJSONObject(0).getString("id")).contains(body);
+            // Different Activity instances have independent ProfileHistory
+            // objects but share the same on-disk staging and retention.
+            ProfileHistory other=new ProfileHistory(dir);
+            java.util.concurrent.ExecutorService pool=java.util.concurrent.Executors.newFixedThreadPool(2);
+            try{
+                java.util.concurrent.Future<?> firstWrite=pool.submit(()->{
+                    try{for(int i=20;i<25;i++)h.record(profile(i,"first"+i),1000+i);}
+                    catch(Exception e){throw new RuntimeException(e);}
+                });
+                java.util.concurrent.Future<?> secondWrite=pool.submit(()->{
+                    try{for(int i=25;i<30;i++)other.record(profile(i,"second"+i),1000+i);}
+                    catch(Exception e){throw new RuntimeException(e);}
+                });
+                firstWrite.get(5,java.util.concurrent.TimeUnit.SECONDS);
+                secondWrite.get(5,java.util.concurrent.TimeUnit.SECONDS);
+                JSONArray concurrent=h.list();
+                assert concurrent.length()<=ProfileHistory.MAX_ENTRIES;
+                for(int i=0;i<concurrent.length();i++)h.read(concurrent.getJSONObject(i).getString("id"));
+            }finally{pool.shutdownNow();}
             System.out.println("Profile history: versioned copies, duplicate suppression, secret fields excluded, traversal/corruption rejected, count and disk caps");
         }finally{for(File f:Objects.requireNonNull(dir.listFiles()))f.delete();dir.delete();}
     }

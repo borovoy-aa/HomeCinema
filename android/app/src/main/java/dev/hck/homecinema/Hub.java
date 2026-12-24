@@ -60,7 +60,8 @@ public class Hub extends Service {
         }
     }
     static Snapshot snapshot(){return new Snapshot(current);}
-    private static ManagedRuntime currentRuntime(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.runtimeStarted?h.runtime:null;}
+    private static ManagedRuntime currentRuntime(Hub h){return h!=null&&h.active&&!h.destroyed&&h.runtimeStarted?h.runtime:null;}
+    private static ManagedRuntime currentRuntime(){return currentRuntime(current);}
     static String parserStatus(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.status();}
     static String parserDiagnostic(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.diagnostic();}
     static boolean parserReady(){ManagedRuntime r=currentRuntime();return r!=null&&r.ready();}
@@ -77,7 +78,7 @@ public class Hub extends Service {
     static boolean torrReady(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.isTorrReady();}
     private boolean isTorrReady(){return isRunning()&&torrHealthy;}
     static OwnedProcess[] moduleProcesses(){
-        Hub h=current;ManagedRuntime r=currentRuntime();
+        Hub h=current;ManagedRuntime r=currentRuntime(h);
         return new OwnedProcess[]{h==null||h.destroyed?null:h.torrent,r==null?null:r.parserProcess(),r==null?null:r.onlineProcess()};
     }
     private NanoHTTPD http;
@@ -444,6 +445,13 @@ public class Hub extends Service {
             return json(new JSONObject().put("key",key).toString());
         }
         public Response serve(IHTTPSession req){
+            // The connection limit must not be occupied by idle keep-alive
+            // sockets from old TV clients (which create one TLS context/request).
+            Response response=serveRequest(req);
+            response.closeConnection(true);
+            return response;
+        }
+        private Response serveRequest(IHTTPSession req){
             try{
                 if(!accepting.getAsBoolean())return deny();
                 boolean telemetry=req.getUri().equals("/telemetry")&&req.getMethod()==Method.POST;

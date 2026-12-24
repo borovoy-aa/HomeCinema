@@ -39,3 +39,5 @@ javac -d "$d" shared/src/main/java/dev/hck/diag/ReadBudget.java test/ReadBudgetT
 java -ea -cp "$d" dev.hck.diag.ReadBudgetTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/ServiceWork.java test/ServiceWorkTest.java
 java -ea -cp "$d" dev.hck.homecinema.ServiceWorkTest
+javac -d "$d" tv/src/main/java/dev/hck/tv/PinnedTls.java tv/src/main/java/dev/hck/tv/LocalResourcePolicy.java test/TvClientTest.java
+java -ea -cp "$d" dev.hck.tv.TvClientTest
