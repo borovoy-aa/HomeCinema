@@ -1,0 +1,119 @@
+package dev.hck.diag;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+// Fixed-schema, private local diagnostics. No arbitrary messages or payloads.
+// Buffered file writes are scheduled only while new events exist.
+public final class Journal {
+    public static final int FILE_LIMIT=256*1024;
+    private static final int QUEUE_LIMIT=256;
+    private static final Set<String> CODES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "phone.start","phone.stop","phone.page","phone.action","phone.method","phone.ok","phone.error",
+        "phone.lifecycle","phone.service","phone.parser","phone.online","phone.torrent",
+        "phone.network","phone.adb","phone.search","phone.export","phone.crash","phone.metrics","phone.metrics_io",
+        "tv.start","tv.stop","tv.key","tv.click","tv.screen","tv.media","tv.playquality","tv.web_error",
+        "tv.request","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
+    )));
+    private final File dir, current, previous;
+    private final ScheduledExecutorService writer=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"node01-journal");t.setDaemon(true);return t;});
+    private final ArrayDeque<String> queue=new ArrayDeque<>();
+    private long last, dropped;
+    private boolean scheduled;
+    private static Journal instance;
+    public static synchronized Journal open(File files){
+        if(instance==null)instance=new Journal(new File(files,"node01-diagnostics"));
+        return instance;
+    }
+    public Journal(File folder){
+        dir=folder;current=new File(dir,"events.tsv");previous=new File(dir,"events.old.tsv");
+        // Do not read old logs on the main thread. The timestamp-derived sequence
+        // remains monotonic while the process lives; server preserves source clock.
+    }
+    public static boolean code(String name){return CODES.contains(name);}
+    public synchronized void log(String name,long a,long b,long c){
+        if(!code(name))return;
+        long now=System.currentTimeMillis();
+        long seq=Math.max(last+1,now*1000);last=seq;
+        if(queue.size()>=QUEUE_LIMIT){queue.removeFirst();dropped++;}
+        queue.addLast(now+"\t"+seq+"\t"+name+"\t"+a+"\t"+b+"\t"+c);
+        schedule();
+    }
+    private synchronized void schedule(){
+        if(!scheduled){scheduled=true;writer.schedule(()->{try{flush();}catch(IOException ignored){}},2,TimeUnit.SECONDS);}
+    }
+    public synchronized void flush()throws IOException{
+        scheduled=false;
+        if(queue.isEmpty())return;
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("journal directory");
+        if(dropped>0){
+            long now=System.currentTimeMillis();long seq=Math.max(last+1,now*1000);last=seq;
+            queue.addLast(now+"\t"+seq+"\tjournal.drop\t"+dropped+"\t0\t0");dropped=0;
+        }
+        String data=String.join("\n",queue)+"\n";byte[] bytes=data.getBytes(StandardCharsets.UTF_8);
+        if(current.length()+bytes.length>FILE_LIMIT){
+            Files.deleteIfExists(previous.toPath());
+            if(current.isFile())Files.move(current.toPath(),previous.toPath());
+        }
+        try(OutputStream out=new FileOutputStream(current,true)){out.write(bytes);}
+        queue.clear();
+    }
+    public synchronized List<String> after(long seq,int count)throws IOException{
+        flush();List<String> rows=new ArrayList<>();
+        for(File f:new File[]{previous,current}){
+            if(!f.isFile())continue;
+            try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(f),StandardCharsets.UTF_8))){
+                for(String row;(row=reader.readLine())!=null;){
+                    if(!valid(row))continue;
+                    if(sequence(row)>seq){rows.add(row);if(rows.size()>=count)return rows;}
+                }
+            }
+        }return rows;
+    }
+    public static long sequence(String row){try{return Long.parseLong(row.split("\t",3)[1]);}catch(Exception e){return -1;}}
+    public static boolean valid(String row){
+        if(row==null||row.length()>180)return false;
+        String[] s=row.split("\t",-1);if(s.length!=6||!code(s[2]))return false;
+        try{
+            for(int i:new int[]{0,1,3,4,5})Long.parseLong(s[i]);
+            long time=Long.parseLong(s[0]),seq=Long.parseLong(s[1]);
+            return time>0&&time<4000000000000L&&seq>=time*1000&&seq-time*1000<10000000L;
+        }catch(NumberFormatException e){return false;}
+    }
+    public synchronized String snapshot()throws IOException{return String.join("\n",after(0,20000));}
+    // TV rows are accepted only after authentication and schema validation.
+    // Store in a separate ring with anonymized slot number, no device address.
+    public static synchronized void appendRemote(File files,int slot,List<String> rows)throws IOException{
+        if(slot<1||slot>128||rows.size()>128)throw new IOException("invalid batch");
+        StringBuilder data=new StringBuilder();
+        for(String row:rows){
+            if(!valid(row)||!(row.split("\t")[2].startsWith("tv.")||row.split("\t")[2].equals("journal.drop")))throw new IOException("invalid event");
+            data.append(slot).append('\t').append(row).append('\n');
+        }
+        File folder=new File(files,"node01-diagnostics");
+        if(!folder.isDirectory()&&!folder.mkdirs())throw new IOException("journal directory");
+        File now=new File(folder,"tv.tsv"),old=new File(folder,"tv.old.tsv");
+        byte[] bytes=data.toString().getBytes(StandardCharsets.UTF_8);
+        if(now.length()+bytes.length>FILE_LIMIT){
+            Files.deleteIfExists(old.toPath());if(now.isFile())Files.move(now.toPath(),old.toPath());
+        }
+        try(OutputStream out=new FileOutputStream(now,true)){out.write(bytes);}
+    }
+    public static synchronized String remoteSnapshot(File files)throws IOException{
+        File folder=new File(files,"node01-diagnostics");StringBuilder out=new StringBuilder();
+        Set<String> seen=new HashSet<>();
+        for(File f:new File[]{new File(folder,"tv.old.tsv"),new File(folder,"tv.tsv")}){
+            if(!f.isFile()||f.length()>FILE_LIMIT)continue;
+            try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(f),StandardCharsets.UTF_8))){
+                for(String row;(row=reader.readLine())!=null;){
+                    int idx=row.indexOf('\t');if(idx<1||!valid(row.substring(idx+1)))continue;
+                    // Retry after a lost ACK can repeat a batch; omit duplicates from export.
+                    if(seen.add(row))out.append(row).append('\n');
+                }
+            }
+        }return out.toString();
+    }
+}

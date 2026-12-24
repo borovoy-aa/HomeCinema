@@ -31,7 +31,7 @@ public class Hub extends Service {
     private static final ArrayDeque<String> journal=new ArrayDeque<>();
     static synchronized void event(String message){
         if(journal.size()>=30)journal.removeFirst();
-        journal.addLast(message);
+        journal.addLast(message);PhoneTrace.event(message);
     }
     static synchronized String events(){return String.join("\n", journal);}
     static String discoveryName(String fingerprint){return "hc-"+fingerprint.substring(0,16);}
@@ -52,6 +52,28 @@ public class Hub extends Service {
     private NanoHTTPD http;
     private static volatile Presence session;
     private String notificationText="";
+    private int traceState=-1,traceParser=-1,traceOnline=-1;
+    private long lastTraceMetrics;
+    private final DeviceMetrics traceMetrics=new DeviceMetrics();
+    private static long traceNumber(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
+    private void traceHealth(){
+        int mask=(active?1:0)|(ready?2:0)|(torrReady()?4:0)|(parserReady()?8:0)|(onlineReady()?16:0);
+        int parser=PhoneTrace.parser(parserStatus()),online=PhoneTrace.online(onlineProbeStatus());
+        if(mask!=traceState){traceState=mask;PhoneTrace.log("phone.network",mask,0,0);}
+        if(parser!=traceParser){traceParser=parser;PhoneTrace.log("phone.parser",parser,0,0);}
+        if(online!=traceOnline){traceOnline=online;PhoneTrace.log("phone.online",online,0,0);}
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(active&&(lastTraceMetrics==0||now-lastTraceMetrics>=48000)){
+            // Reuse the existing HomeDroid-inspired lightweight sample, only while
+            // the foreground service runs, and no faster than every 48 seconds.
+            lastTraceMetrics=now;
+            try{
+                Map<String,Object> m=traceMetrics.sample(this);
+                PhoneTrace.log("phone.metrics",traceNumber(m,"ramFreeMb"),traceNumber(m,"appCpu"),traceNumber(m,"batteryTemp"));
+                PhoneTrace.log("phone.metrics_io",traceNumber(m,"diskFreeMb"),traceNumber(m,"rxMbps"),traceNumber(m,"txMbps"));
+            }catch(Exception ignored){}
+        }
+    }
     static long seenAge(String id,String key){Presence p=session;return ready&&p!=null?p.age(id,key):-1;}
     static String seenPeer(String id,String key){Presence p=session;return ready&&p!=null?p.peer(id,key):"";}
     static void forgetSeen(String id){Presence p=session;if(p!=null)p.forget(id);}
@@ -142,17 +164,18 @@ public class Hub extends Service {
                     parserPending=parserRequested;parserRecoveryUsed=false;parserNetworkLost=false;
                     if(!parserRequested)runtime.stop();
                 }catch(Exception e){event("Ошибка профиля");}
-                try{tick();}finally{updateNotification();}
+                try{tick();}finally{traceHealth();updateNotification();}
             }
         });
         return START_STICKY;
     }
     @Override public void onCreate(){
         super.onCreate();
+        PhoneTrace.init(this);PhoneTrace.log("phone.start",1,0,0);
         runtime=new ManagedRuntime(this);lastSearch="";
         monitor.scheduleWithFixedDelay(()->{
             synchronized(this){
-                if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}finally{updateNotification();}
+                if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}finally{traceHealth();updateNotification();}
             }
         },5,8,TimeUnit.SECONDS);
     }
@@ -293,7 +316,7 @@ public class Hub extends Service {
     public synchronized void onDestroy(){
         active=false;monitor.shutdownNow();closeGateway();
         if(runtime!=null)runtime.stop();
-        stopTorrent();status="Выключен";ip="";event("Служба остановлена");super.onDestroy();
+        stopTorrent();status="Выключен";ip="";event("Служба остановлена");PhoneTrace.log("phone.stop",1,0,0);super.onDestroy();
     }
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
@@ -324,12 +347,25 @@ public class Hub extends Service {
         }
         public Response serve(IHTTPSession req){
             try{
-                if(req.getMethod()!=Method.GET)return deny();
+                boolean telemetry=req.getUri().equals("/telemetry")&&req.getMethod()==Method.POST;
+                if(req.getMethod()!=Method.GET&&!telemetry)return deny();
                 String id=req.getHeaders().getOrDefault("x-device","");
                 if(!id.matches("[0-9a-f]{32}"))return deny();
                 String key=req.getHeaders().getOrDefault("x-access","");
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 if(key.length()!=64||!key.equals(p.getString("key."+id,"")))return deny();
+                if(telemetry){
+                    if(PhoneTrace.files==null)return deny();
+                    int size=Integer.parseInt(req.getHeaders().getOrDefault("content-length","0"));
+                    if(size<=0||size>24576)return deny();
+                    Map<String,String> body=new HashMap<>();req.parseBody(body);
+                    JSONArray batch=new JSONArray(body.getOrDefault("postData","[]"));
+                    if(batch.length()<1||batch.length()>128)return deny();
+                    List<String> rows=new ArrayList<>();
+                    for(int i=0;i<batch.length();i++)rows.add(batch.getString(i));
+                    dev.hck.diag.Journal.appendRemote(PhoneTrace.files,PhoneTrace.slot(p,id),rows);
+                    return json(new JSONObject().put("accepted",batch.length()).toString());
+                }
                 if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
                     presence.record(id,key,req.getRemoteIpAddress());
                 JSONObject profile=new JSONObject(p.getString("config","{}"));
@@ -354,7 +390,7 @@ public class Hub extends Service {
                 profile.put("parser",profile.optBoolean("managedParser")?managedBase:"");
                 profile.put("embedded",true);profile.remove("torr");
                 int rev=profile.optInt("rev",0);
-                if(req.getUri().equals("/search"))return search(profile,apiKey,req);
+                if(req.getUri().equals("/search")){long ts=System.nanoTime();Response response=search(profile,apiKey,req);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
                 if(req.getUri().equals("/ack")){
                     int n=Integer.parseInt(req.getHeaders().get("x-rev"));
                     String result=req.getHeaders().get("x-result");

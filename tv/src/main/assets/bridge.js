@@ -7,6 +7,27 @@
       window.location.assign('homecinema://exit');
     }
   };
+  function trace(type,a,b,c){
+    try{if(window.Node01Trace)window.Node01Trace.event(type,a||0,b||0,c||0);}catch(e){}
+  }
+  var actions=['main','movie','tv','search','favorite','history','settings','play','online','torrent','book','like','back'];
+  document.addEventListener('click',function(e){
+    var el=e.target&&e.target.closest?e.target.closest('[data-action],button,.selector'):null;
+    if(!el){trace(1,0);return;}
+    var a=el.getAttribute('data-action')||'';
+    trace(1,actions.indexOf(a)+1,el.tagName==='BUTTON'?1:0);
+  },true);
+  var media=['loadstart','loadedmetadata','play','playing','pause','waiting','stalled','seeking','seeked','ended','error','resize'];
+  media.forEach(function(name){
+    document.addEventListener(name,function(e){
+      var v=e.target;
+      if(!v||v.tagName!=='VIDEO')return;
+      trace(3,media.indexOf(name)+1,Math.min(100000,Math.round(v.currentTime||0)),v.error?v.error.code:0);
+      if(name==='loadedmetadata'||name==='resize'||name==='playing')trace(4,v.videoWidth||0,v.videoHeight||0,0);
+    },true);
+  });
+  window.addEventListener('error',function(){trace(5,1);});
+  window.addEventListener('unhandledrejection',function(){trace(5,2);});
   var c=window.hcProfile||{}, s=window.localStorage, errors=0;
   delete window.hcProfile;
   function set(k,v){
@@ -43,6 +64,12 @@
   }
   function wait(){
     if(window.Lampa && Lampa.Storage && Lampa.Listener && document.body){
+      try{
+        if(Lampa.Listener&&Lampa.Listener.follow)Lampa.Listener.follow('activity',function(e){
+          var types=['start','stop','archive','destroy','refresh','toggle'];
+          trace(2,types.indexOf(e.type)+1);
+        });
+      }catch(e){}
       next(0);
     }else if(attempts++<320)setTimeout(wait,100);
     else window.hcResult='error';

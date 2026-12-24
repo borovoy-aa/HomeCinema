@@ -31,6 +31,12 @@ public class Protocol {
         try{return (String)get.invoke(null,cfg,path,rev,"ok");}
         catch(InvocationTargetException e){throw (Exception)e.getCause();}
     }
+    static String post(JSONObject cfg,String body)throws Exception{
+        Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("request",JSONObject.class,String.class,int.class,String.class,String.class);
+        method.setAccessible(true);
+        try{return (String)method.invoke(null,cfg,"/telemetry",-1,"",body);}
+        catch(InvocationTargetException e){throw (Exception)e.getCause();}
+    }
     static void denied(JSONObject cfg,String path)throws Exception{
         try{request(cfg,path,-1);throw new AssertionError("Unexpected access");}catch(IOException expected){}
     }
@@ -128,10 +134,19 @@ public class Protocol {
             String results=request(cfg,"/search?query=example&categories=2000",-1);
             assert queries.get()==1;
             assert !results.contains(secret)&&new JSONArray(results).length()==2&&results.contains("magnet:")&&results.contains(hash);
+            PhoneTrace.files=Files.createTempDirectory("trace-protocol").toFile();
+            long time=System.currentTimeMillis();
+            String batch=new JSONArray().put(time+"\t"+(time*1000)+"\ttv.key\t22\t0\t0").toString();
+            assert new JSONObject(post(cfg,batch)).getInt("accepted")==1;
+            assert dev.hck.diag.Journal.remoteSnapshot(PhoneTrace.files).contains("tv.key");
+            try{post(cfg,new JSONArray().put("password=private").toString());throw new AssertionError();}catch(IOException expected){}
+            JSONObject bad=new JSONObject(cfg.toString()).put("key",Identity.token());
+            try{post(bad,batch);throw new AssertionError();}catch(IOException expected){}
+            assert !dev.hck.diag.Journal.remoteSnapshot(PhoneTrace.files).contains("password");
             cfg.put("pin",Identity.token());denied(cfg,"/profile");
             cfg.put("pin",identity.pin());values.remove("key."+id);denied(cfg,"/profile");
             api.presence.forget(id);assert api.presence.age(id,key)==-1;
-            System.out.println("TLS pin, ticket replay, profile, revision, ACK, authenticated presence, parser relay and revocation OK");
+            System.out.println("TLS pin, ticket replay, profile, revision, ACK, authenticated presence, parser relay, authenticated telemetry and revocation OK");
         }finally{api.stop();parser.stop(0);}
     }
 }

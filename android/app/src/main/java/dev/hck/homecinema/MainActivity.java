@@ -32,9 +32,10 @@ public class MainActivity extends FlutterActivity {
         void disconnect(){Installer i=installer;if(i!=null)try{i.disconnect();}catch(Exception ignored){}}
     }
     @Override public void configureFlutterEngine(FlutterEngine engine){
-        super.configureFlutterEngine(engine);
+        super.configureFlutterEngine(engine);PhoneTrace.init(this);PhoneTrace.log("phone.lifecycle",1,0,0);
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"homecinema/android").setMethodCallHandler(this::handle);
     }
+    private static long number(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
     Map<String,Object> state(){
         SharedPreferences p=Hub.prefs(this);
         Map<String,Object> s=new HashMap<>();
@@ -66,10 +67,42 @@ public class MainActivity extends FlutterActivity {
         return s;
     }
     private void handle(MethodCall call,MethodChannel.Result result){
+        int code=PhoneTrace.method(call.method);long started=System.nanoTime();
+        if(code==0){handleInner(call,result);return;}
+        PhoneTrace.log("phone.method",code,0,0);
+        handleInner(call,new MethodChannel.Result(){
+            public void success(Object value){PhoneTrace.log("phone.ok",code,(System.nanoTime()-started)/1000000,0);result.success(value);}
+            public void error(String error,String msg,Object details){PhoneTrace.log("phone.error",code,(System.nanoTime()-started)/1000000,0);result.error(error,msg,details);}
+            public void notImplemented(){PhoneTrace.log("phone.error",code,0,1);result.notImplemented();}
+        });
+    }
+    private void handleInner(MethodCall call,MethodChannel.Result result){
         SharedPreferences p=Hub.prefs(this);
         switch(call.method){
+            case "traceAction":{
+                Number n=call.argument("action");if(n!=null&&n.intValue()>=0&&n.intValue()<64)PhoneTrace.log("phone.action",n.intValue(),0,0);
+                result.success(true);return;
+            }
+            case "tracePage":{
+                Number n=call.argument("page");if(n!=null&&n.intValue()>=0&&n.intValue()<5)PhoneTrace.log("phone.page",n.intValue(),0,0);
+                result.success(true);return;
+            }
+            case "exportLogs":
+                worker.execute(()->{
+                    try{
+                        PhoneTrace.log("phone.export",1,0,0);File file=PhoneTrace.export(this);
+                        ui.post(()->{
+                            try{
+                                android.net.Uri uri=androidx.core.content.FileProvider.getUriForFile(this,getPackageName()+".diagnostics",file);
+                                Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                send.setClipData(ClipData.newRawUri("NODE01 diagnostics",uri));
+                                startActivity(Intent.createChooser(send,"Отправить журнал NODE01"));result.success(true);
+                            }catch(Exception e){result.error("share","Не удалось открыть отправку журнала",null);}
+                        });
+                    }catch(Exception e){ui.post(()->result.error("journal","Не удалось подготовить журнал",null));}
+                });return;
             case "state":result.success(state());return;
-            case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);ui.post(()->result.success(m));});return;
+            case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));ui.post(()->result.success(m));});return;
             case "load":result.success(p.getString(call.argument("key"),""));return;
             case "save":{
                 String key=call.argument("key"),value=call.argument("value");

@@ -13,8 +13,17 @@ import org.json.*;
 public class Cinema extends Activity {
     private static final String ORIGIN="http://localhost";
     final ExecutorService worker=Executors.newSingleThreadExecutor();
+    final ExecutorService logWorker=Executors.newSingleThreadExecutor();
+    final java.util.concurrent.atomic.AtomicBoolean syncing=new java.util.concurrent.atomic.AtomicBoolean();
+    private void syncTrace(){
+        if(logWorker.isShutdown()||!syncing.compareAndSet(false,true))return;
+        try{logWorker.execute(()->{try{link.syncLogs(journal);}finally{syncing.set(false);}});}catch(RejectedExecutionException e){syncing.set(false);}
+    }
     final Handler ui=new Handler(Looper.getMainLooper());
     Link link;
+    dev.hck.diag.Journal journal;
+    private volatile int linkState=-1;
+    private void log(String name,long a,long b,long c){if(journal!=null)journal.log(name,a,b,c);}
     WebView web;
     FrameLayout root;
     volatile JSONObject active;
@@ -25,7 +34,7 @@ public class Cinema extends Activity {
     static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online");}
     public void onCreate(Bundle b){
         super.onCreate(b);
-        link=new Link(this);
+        link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());log("tv.start",Build.VERSION.SDK_INT,0,0);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff0b1720);
         TextView welcome=new TextView(this);
@@ -36,7 +45,7 @@ public class Cinema extends Activity {
     }
     @Override protected void onResume(){super.onResume();visible=true;refresh(true);}
     @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);refresh(true);}
-    @Override protected void onPause(){visible=false;ui.removeCallbacks(tick);super.onPause();}
+    @Override protected void onPause(){visible=false;log("tv.screen",0,0,0);syncTrace();ui.removeCallbacks(tick);super.onPause();}
     final Runnable tick=()->refresh(false);
     void refresh(boolean allowOpen){
         if(isDestroyed()||isFinishing())return;
@@ -46,11 +55,13 @@ public class Cinema extends Activity {
             boolean failed=false;
             try{
                 JSONObject current=link.poll();
+                if(linkState!=1){linkState=1;log("tv.link",1,0,0);}
+                syncTrace();
                 JSONObject a=active;
                 String outcome=applied;
                 if(a!=null&&profileVersion(a).equals(profileVersion(current))&&!outcome.isEmpty())
                     link.ack(current.optInt("rev",-1),outcome);
-            }catch(Exception e){failed=true;}
+            }catch(Exception e){failed=true;if(linkState!=0){linkState=0;log("tv.link",0,0,0);}}
             boolean error=failed;
             JSONObject c=link.current();
             ui.post(()->{
@@ -80,6 +91,7 @@ public class Cinema extends Activity {
         @JavascriptInterface public void exit(){ui.post(()->exitToHome());}
     }
     void exitToHome(){
+        log("tv.exit",1,0,0);syncTrace();
         if(!visible||isFinishing()||isDestroyed())return;
         try{
             android.content.Intent home=new android.content.Intent(android.content.Intent.ACTION_MAIN);
@@ -90,6 +102,7 @@ public class Cinema extends Activity {
         finishAndRemoveTask();
     }
     void open(JSONObject config){
+        log("tv.profile",config.optInt("rev",-1),config.optBoolean("online")?1:0,0);
         active=config;checks=0;applied="";notified="";
         root.removeAllViews();if(web!=null)web.destroy();
         web=new WebView(this);web.setBackgroundColor(0xff0b1720);
@@ -98,7 +111,13 @@ public class Cinema extends Activity {
         settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         web.addJavascriptInterface(new ExitBridge(),"HomeCinemaExit");
-        web.setWebChromeClient(new WebChromeClient());
+        web.addJavascriptInterface(new TraceBridge(),"Node01Trace");
+        web.setWebChromeClient(new WebChromeClient(){
+            @Override public boolean onConsoleMessage(ConsoleMessage msg){
+                if(msg.messageLevel()==ConsoleMessage.MessageLevel.ERROR)log("tv.js_error",1,0,0);
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient(){
             public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){
                 if(r.isForMainFrame()&&"homecinema://exit".equals(r.getUrl().toString())&&w==web
@@ -106,6 +125,12 @@ public class Cinema extends Activity {
                     exitToHome();return true;
                 }
                 return r.isForMainFrame()&&!r.getUrl().toString().equals(ORIGIN+"/index.html");
+            }
+            @Override public void onReceivedError(WebView w,WebResourceRequest req,WebResourceError error){
+                log("tv.web_error",error.getErrorCode(),req.isForMainFrame()?1:0,0);
+            }
+            @Override public void onReceivedHttpError(WebView w,WebResourceRequest req,WebResourceResponse res){
+                if(req.isForMainFrame()||res.getStatusCode()>=500)log("tv.web_error",res.getStatusCode(),req.isForMainFrame()?1:0,1);
             }
             public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest request){
                 Uri u=request.getUrl();
@@ -117,8 +142,9 @@ public class Cinema extends Activity {
                         if(!"GET".equals(request.getMethod())||u.getEncodedQuery()==null||u.getEncodedQuery().length()>4096)return text("application/json","[]");
                         String origin=request.getRequestHeaders().get("Origin");
                         if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
-                        try{return text("application/json",link.search(u.getEncodedQuery()));}
+                        try{long started=System.nanoTime();String body=link.search(u.getEncodedQuery());log("tv.request",1,(System.nanoTime()-started)/1000000,200);return text("application/json",body);}
                         catch(Exception ex){
+                            log("tv.request",1,0,ex instanceof Link.NoSources?503:1);
                             final String reason=ex instanceof Link.NoSources
                                 ?"Поиск не настроен: добавьте источник Prowlarr на телефоне."
                                 :"Поиск недоступен. Проверьте Prowlarr в NODE01.";
@@ -130,7 +156,7 @@ public class Cinema extends Activity {
                     if(path.startsWith("/hc-online/")){
                         String origin=request.getRequestHeaders().get("Origin");
                         if(!config.optBoolean("online")||!"GET".equals(request.getMethod())||origin!=null&&!ORIGIN.equals(origin))throw new IOException();
-                        JSONObject result=link.online(path.substring(10),u.getEncodedQuery());
+                        long started=System.nanoTime();JSONObject result=link.online(path.substring(10),u.getEncodedQuery());log("tv.request",2,(System.nanoTime()-started)/1000000,200);
                         String mime=result.getString("mime");
                         if(!java.util.Arrays.asList("application/javascript","text/javascript","application/json","text/html","text/plain").contains(mime))throw new IOException();
                         return text(mime,result.getString("body"));
@@ -144,7 +170,7 @@ public class Cinema extends Activity {
                         path.endsWith(".html")?"text/html":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".json")?"application/json":
                         android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(path));
                     return new WebResourceResponse(mime==null?"application/octet-stream":mime,null,getAssets().open(path.equals("/bridge.js")?"bridge.js":"lampa"+path));
-                }catch(Exception e){return new WebResourceResponse("text/plain","utf-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));}
+                }catch(Exception e){if(path.startsWith("/hc-online/"))log("tv.request",2,0,1);return new WebResourceResponse("text/plain","utf-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));}
             }
             public void onPageFinished(WebView w,String url){if(w==web&&url.equals(ORIGIN+"/index.html"))check(w,config.optInt("rev",-1));}
         });
@@ -156,12 +182,29 @@ public class Cinema extends Activity {
             if(isDestroyed()||isFinishing()||view!=web)return;
             if("\"loading\"".equals(r)&&checks++<40){ui.postDelayed(()->check(view,n),1000);return;}
             boolean ok="\"ok\"".equals(r);
-            applied=ok?"ok":"error";
+            applied=ok?"ok":"error";log("tv.profile",n,ok?1:0,1);
             worker.execute(()->link.ack(n,ok?"ok":"error"));
             if(!ok)Toast.makeText(this,"Проверьте расширения в NODE01",Toast.LENGTH_LONG).show();
         });
     }
+    public final class TraceBridge{
+        private long window;private int count;
+        @JavascriptInterface public synchronized void event(int type,int a,int b,int c){
+            long now=SystemClock.elapsedRealtime();if(now-window>=1000){window=now;count=0;}
+            if(++count>20||a<0||a>100000||b<0||b>100000||c<0||c>100000)return;
+            if(type==1&&(a>13||b>1||c!=0)||type==2&&(a>6||b!=0||c!=0)||
+               type==3&&(a<1||a>12||c>4)||type==4&&(a>16384||b>16384||c!=0)||
+               type==5&&(a>2||b!=0||c!=0))return;
+            String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":null;
+            if(code!=null)log(code,a,b,c);
+        }
+    }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
+        int key=e.getKeyCode();
+        if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0&&
+            (key>=KeyEvent.KEYCODE_DPAD_UP&&key<=KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_BACK||key==KeyEvent.KEYCODE_ENTER||
+            key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||key==KeyEvent.KEYCODE_MEDIA_PLAY||key==KeyEvent.KEYCODE_MEDIA_PAUSE||key==KeyEvent.KEYCODE_MEDIA_STOP))
+            log("tv.key",key,0,0);
         if(web!=null && e.getKeyCode()==KeyEvent.KEYCODE_BACK){
             if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){
                 web.evaluateJavascript("(function(){var e=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});Object.defineProperty(e,'keyCode',{get:function(){return 8;}});Object.defineProperty(e,'which',{get:function(){return 8;}});document.dispatchEvent(e);})()",null);
@@ -171,7 +214,7 @@ public class Cinema extends Activity {
         return super.dispatchKeyEvent(e);
     }
     @Override protected void onDestroy(){
-        ui.removeCallbacksAndMessages(null);worker.shutdownNow();
+        log("tv.stop",1,0,0);syncTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
         root.removeAllViews();if(web!=null)web.destroy();super.onDestroy();
     }
 }

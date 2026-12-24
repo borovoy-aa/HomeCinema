@@ -129,6 +129,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   void selectPage(int index) {
     setState(() => page = index);
+    native.invokeMethod('tracePage', {'page': index}).catchError((_) => null);
     if (index == 1) refresh();
   }
 
@@ -346,6 +347,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Future<void> run(String text, Future<void> Function() task) async {
     if (operation.isNotEmpty) return;
+    const actions = [
+      'Ищем ТВ', 'Подготовка', 'Проверяем порт', 'Загружаем каталог',
+      'Проверяем источники', 'Проверяем поиск', 'Останавливаем сервисы',
+      'Останавливаем онлайн', 'Запускаем онлайн', 'Запускаем сервер',
+      'Открываем источники', 'Проверяем систему', 'Сохраняем',
+      'Восстанавливаем', 'Загружаем расширение', 'Экспорт', 'Импорт',
+      'Применяем профиль', 'Готовим журнал',
+    ];
+    final action = actions.indexWhere((prefix) => text.startsWith(prefix)) + 1;
+    native.invokeMethod('traceAction', {'action': action}).catchError((_) => null);
     operation = text;
     scheduleRefresh();
     cancelBatch = false;
@@ -1260,6 +1271,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.copy_outlined),
         label: const Text('Скопировать диагностику'),
       ),
+      TextButton.icon(
+        onPressed: () => run('Готовим журнал…', () async {
+          await native.invokeMethod('exportLogs');
+        }),
+        icon: const Icon(Icons.download_outlined),
+        label: const Text('Выгрузить журнал телефона и ТВ'),
+      ),
+      note('Журнал ограничен по размеру. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
     ]),
     TextButton.icon(
       onPressed: () => run('Восстанавливаем…', restore),

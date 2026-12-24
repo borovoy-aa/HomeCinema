@@ -20,7 +20,8 @@ final class Link {
         StringBuilder b=new StringBuilder();for(byte v:raw)b.append(String.format(Locale.US,"%02x",v&255));
         return b.toString();
     }
-    private static String get(JSONObject cfg,String path,int rev,String status) throws Exception{
+    private static String get(JSONObject cfg,String path,int rev,String status) throws Exception{return request(cfg,path,rev,status,null);}
+    private static String request(JSONObject cfg,String path,int rev,String status,String body) throws Exception{
         String host=cfg.getString("host"),pin=cfg.getString("pin");
         X509TrustManager trust=new X509TrustManager(){
             public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
@@ -47,6 +48,12 @@ final class Link {
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
         try{
+            if(body!=null){
+                byte[] bytes=body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                con.setRequestMethod("POST");con.setDoOutput(true);con.setFixedLengthStreamingMode(bytes.length);
+                con.setRequestProperty("Content-Type","application/json; charset=utf-8");
+                try(OutputStream out=con.getOutputStream()){out.write(bytes);}
+            }
             int response=con.getResponseCode();
             if(response!=200){
                 if(path.startsWith("/search")&&response==503){
@@ -71,6 +78,24 @@ final class Link {
     }
     String search(String query)throws Exception{return get(home(),"/search?"+query,-1,"");}
     JSONObject online(String path,String query)throws Exception{return new JSONObject(get(home(),"/online"+path+(query==null?"":"?"+query),-1,""));}
+    void syncLogs(dev.hck.diag.Journal journal){
+        if(!p.contains("home"))return;
+        try{
+            JSONObject cfg=home();if(!cfg.has("key"))return;
+            String pin=cfg.optString("pin");
+            long cursor=p.getLong("trace.cursor",0);
+            if(p.contains("trace.pin")&&!pin.equals(p.getString("trace.pin","")))cursor=System.currentTimeMillis()*1000;
+            for(int i=0;i<4;i++){
+                java.util.List<String> rows=journal.after(cursor,128);
+                if(rows.isEmpty())return;
+                JSONObject answer=new JSONObject(request(cfg,"/telemetry",-1,"",new JSONArray(rows).toString()));
+                if(answer.optInt("accepted")!=rows.size())return;
+                cursor=dev.hck.diag.Journal.sequence(rows.get(rows.size()-1));
+                p.edit().putLong("trace.cursor",cursor).putString("trace.pin",pin).apply();
+                if(rows.size()<128)return;
+            }
+        }catch(Exception ignored){/* keep local ring; retry on next profile poll */}
+    }
     void ack(int rev,String state){
         try{get(home(),"/ack",rev,state);}catch(Exception ignored){}
     }

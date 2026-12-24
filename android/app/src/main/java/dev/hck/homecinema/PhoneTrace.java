@@ -1,0 +1,58 @@
+package dev.hck.homecinema;
+
+import android.content.*;
+import dev.hck.diag.Journal;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+final class PhoneTrace {
+    static volatile File files;
+    private static volatile Journal journal;
+    private static final String[] METHODS={"start","stop","testSearch","stopOnlineProbe","shareProfile","startOnlineProbe","sourceCatalog","addSource","checkSources","parserLogin","openParser","discover","checkTv","cancelAdb","deploy","pair","forget","autoBoot","save","exportLogs"};
+    static void init(Context c){files=c.getFilesDir();journal=Journal.open(files);}
+    static int method(String name){for(int i=0;i<METHODS.length;i++)if(METHODS[i].equals(name))return i+1;return 0;}
+    static void log(String code,long a,long b,long c){Journal j=journal;if(j!=null)j.log(code,a,b,c);}
+    static int category(String value,String... names){
+        for(int i=0;i<names.length;i++)if(value.startsWith(names[i]))return i+1;
+        return 0;
+    }
+    private static final String[] HUB_EVENTS={"Запрошен запуск","Ошибка профиля","Ошибка проверки","Обнаружение в сети","mDNS недоступен","HTTPS готов","Локальная сеть пропала","Локальная сеть изменилась","Один повтор Prowlarr","Сетевой адрес TorrServer","Не удалось открыть HTTPS","TorrServer не отвечает","TorrServer запущен","Ошибка запуска TorrServer","Служба остановлена","Проверка ASP.NET 10","Lampac Core отвечает","ADB: "};
+    private static final String[] ADB_STAGES={"Сопряжение ADB","Проверка сетевого порта","Подключение ADB","ADB подключён","Передача APK","Установка APK","Привязка профиля","Запуск Lampa","Готово","Ошибка"};
+    private static final String[] PARSER_STATES={"Выключен","Подготовка","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","API отвечает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Освободите","Порт","Не удалось","Ошибка"};
+    private static final String[] ONLINE_STATES={"Выключен","Проверяем ресурсы","Нужно не менее","Alpine не готова","Устанавливаем ASP.NET","ASP.NET 10:","ASP.NET 10 не установлен","Порт локальной пробы","Проверяем ASP.NET","Распаковываем","Запускаем Lampac","Lampac запущен","Lampac: API","Lampac остановился","Онлайн остановлен","Онлайн: ошибка","Онлайн: порт"};
+    static void event(String value){
+        int code=category(value,HUB_EVENTS);
+        if(code==18)log("phone.adb",category(value.substring(5),ADB_STAGES),0,0);
+        else log("phone.service",code,0,0);
+    }
+    static int parser(String s){return category(s,PARSER_STATES);}
+    static int online(String s){return category(s,ONLINE_STATES);}
+    static synchronized int slot(SharedPreferences p,String id){
+        int slot=p.getInt("trace.slot."+id,0);if(slot>0)return slot;
+        int next=p.getInt("trace.nextSlot",1);if(next>128)return 0;
+        if(p.edit().putInt("trace.slot."+id,next).putInt("trace.nextSlot",next+1).commit())return next;
+        return 0;
+    }
+    static File export(Context c)throws IOException{
+        File root=files;if(root==null)throw new IOException("not ready");
+        String version="unknown";try{version=c.getPackageManager().getPackageInfo(c.getPackageName(),0).versionName;}catch(Exception ignored){}
+        String header="NODE01 diagnostics v1 | "+version+" | Android API "+android.os.Build.VERSION.SDK_INT+"\n"+
+            "Phone columns: unix_ms sequence code a b c\nTV columns: slot unix_ms sequence code a b c\n"+
+            "Methods: "+String.join(", ",METHODS)+"\nHub events: "+String.join(", ",HUB_EVENTS)+"\n"+
+            "ADB: "+String.join(", ",ADB_STAGES)+"\nParser: "+String.join(", ",PARSER_STATES)+"\nOnline: "+String.join(", ",ONLINE_STATES)+"\n"+
+            "Actions: discover, prepare, check port, catalog, check sources, search, stop services, stop online, start online, start server, open sources, doctor, save, restore, add extension, export, import, profile, journal.\n"+
+            "TV click: main,movie,tv,search,favorite,history,settings,play,online,torrent,book,like,back; media: loadstart,loadedmetadata,play,playing,pause,waiting,stalled,seeking,seeked,ended,error,resize.\n"+
+            "TV quality: width height; media: event elapsed_sec error_code; request: route 1=search 2=online, duration_ms, status; metrics: RAM free MB, app CPU%, battery °C; metrics_io: disk free MB, rx Mbps, tx Mbps; network bitmask 1=active 2=HTTPS 4=Torr 8=parser 16=online.\n"+
+            "Numeric enum index starts at 1; 0 means unknown. No raw queries, titles, URLs, credentials or device IDs.\n";
+        File dir=new File(c.getCacheDir(),"diagnostics");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
+        File target=new File(dir,"NODE01-diagnostics.txt"),tmp=new File(dir,"NODE01-diagnostics.tmp");
+        try(OutputStream out=new FileOutputStream(tmp)){
+            out.write(header.getBytes(StandardCharsets.UTF_8));
+            out.write("\n[PHONE]\n".getBytes(StandardCharsets.UTF_8));out.write(journal.snapshot().getBytes(StandardCharsets.UTF_8));
+            out.write("\n[TV]\n".getBytes(StandardCharsets.UTF_8));out.write(Journal.remoteSnapshot(root).getBytes(StandardCharsets.UTF_8));
+        }
+        java.nio.file.Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return target;
+    }
+}

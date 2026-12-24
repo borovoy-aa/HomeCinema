@@ -1,4 +1,5 @@
 android {
     namespace 'dev.hck.tv'
     sourceSets.main.assets.srcDir 'generated/assets'
+    sourceSets.main.java.srcDir '../shared/src/main/java'
 }
