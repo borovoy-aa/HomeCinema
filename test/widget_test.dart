@@ -969,13 +969,22 @@ void main() {
     expect(find.text('Профиль TCL'), findsOneWidget);
     expect(find.text('Настроено 1 из 1'), findsOneWidget);
     final toggle=find.byKey(ValueKey('enabled:${plugin['url']}'));
-    await tester.scrollUntilVisible(toggle,180,scrollable:find.byType(Scrollable).first);
-    await tester.ensureVisible(toggle);
-    await tester.tap(toggle);
+    final list = find.byType(ListView).first;
+    // A lazily built card can be mounted below the navigation bar. Scroll
+    // until the actual control, rather than its render object, is tappable.
+    for (var i = 0; i < 8 && toggle.hitTestable().evaluate().isEmpty; i++) {
+      await tester.drag(list, const Offset(0, -180));
+      await tester.pumpAndSettle();
+    }
+    expect(toggle.hitTestable(), findsOneWidget);
+    await tester.tap(toggle.hitTestable());
     await tester.pumpAndSettle();
-    final zero=find.text('Настроено 0 из 1');
-    await tester.scrollUntilVisible(zero,-180,scrollable:find.byType(Scrollable).first);
-    expect(zero, findsOneWidget);
+    final zero = find.text('Настроено 0 из 1');
+    for (var i = 0; i < 8 && zero.hitTestable().evaluate().isEmpty; i++) {
+      await tester.drag(list, const Offset(0, 180));
+      await tester.pumpAndSettle();
+    }
+    expect(zero.hitTestable(), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('extension-scope')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Xiaomi').last);
