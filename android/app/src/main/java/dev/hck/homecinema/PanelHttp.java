@@ -10,7 +10,8 @@ import static fi.iki.elonen.NanoHTTPD.Response.Status.*;
 /** Separate LAN listener. The owner must configure TLS before calling start(). */
 final class PanelHttp extends NanoHTTPD {
     static final int PORT=18762;
-    enum Command { START_ONLINE, STOP_ONLINE, RETRY_PARSER, RETRY_TORRENT, RESTART_ONLINE, RESTART_PARSER, RESTART_TORRENT, AUTOBOOT_ON, AUTOBOOT_OFF, METRICS_RUST_ON, METRICS_RUST_OFF, TORRENT_RUST_ON, TORRENT_RUST_OFF }
+    enum Command { START_ONLINE, STOP_ONLINE, RETRY_PARSER, RETRY_TORRENT, RESTART_ONLINE, RESTART_PARSER, RESTART_TORRENT, AUTOBOOT_ON, AUTOBOOT_OFF, METRICS_RUST_ON, METRICS_RUST_OFF, TORRENT_RUST_ON, TORRENT_RUST_OFF, HEALTH_ON, HEALTH_OFF }
+    static boolean heavy(Command c){return c==Command.START_ONLINE||c==Command.RETRY_PARSER||c==Command.RETRY_TORRENT||c==Command.RESTART_ONLINE||c==Command.RESTART_PARSER||c==Command.RESTART_TORRENT;}
     interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); byte[] logs()throws IOException; }
     interface Assets { InputStream open(String name)throws IOException; }
     private final String host;

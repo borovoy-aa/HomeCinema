@@ -66,6 +66,17 @@ function draw(s){
   visible('AUTOBOOT_ON',admin&&!s.autoBoot);visible('AUTOBOOT_OFF',admin&&s.autoBoot);
   visible('METRICS_RUST_ON',admin&&!s.nativeMetrics);visible('METRICS_RUST_OFF',admin&&s.nativeMetrics);
   visible('TORRENT_RUST_ON',admin&&!s.nativeTorrent);visible('TORRENT_RUST_OFF',admin&&s.nativeTorrent);
+  const guard=s.health||{}, critical=guard.critical|0, warning=guard.warning|0;
+  const labels={critical:'Критическая нагрузка',warning:'Есть предупреждения',ok:'Норма',partial:'Норма по доступным датчикам',unknown:'Нет свежего замера'};
+  $('guard-state').textContent=labels[guard.severity]||labels.unknown;
+  $('guard-state').className=critical?'guard-critical':warning?'guard-warning':'';
+  const causes=[[1,'Температура батареи'],[2,'Тепловое состояние Android'],[4,'Свободная RAM'],[8,'Свободное место'],[16,'Низкий заряд'],[32,'CPU NODE01']];
+  $('guard-reasons').textContent=causes.filter(x=>(critical|warning)&x[0]).map(x=>((critical&x[0])?'Критично: ':'Внимание: ')+x[1]).join(' · ');
+  $('guard-details').textContent=(guard.backend==='rust'?'Rust':guard.backend==='java'?'Java (резерв)':'Нет данных')+(guard.known>0&&guard.known!==63?' · Часть датчиков недоступна':'');
+  $('guard-deferred').hidden=guard.deferred!==true;
+  $('guard-mode').textContent=guard.enabled?'Защита включена':'Только предупреждения';
+  visible('HEALTH_ON',admin&&!guard.enabled);visible('HEALTH_OFF',admin&&guard.enabled);
+  if(guard.deferred===true)document.querySelectorAll('[data-command="START_ONLINE"],[data-command^="RETRY_"],[data-command^="RESTART_"]').forEach(b=>b.disabled=true);
   const history=Array.isArray(s.history)?s.history:[];
   $('cpu-last').textContent=number(s.cpu,'%');$('rss-last').textContent=number(s.rssMb,'МБ');
   chart('cpu-chart',history,'cpu','#a4b0ff',100);chart('rss-chart',history,'rssMb','#76dffc',0);
@@ -105,6 +116,7 @@ document.querySelectorAll('[data-command]').forEach(button=>button.addEventListe
   if(!csrf||!admin||working||button.disabled)return;
   if(button.dataset.command==='STOP_ONLINE'&&!confirm('Остановить онлайн-модуль? Это может прервать воспроизведение.'))return;
   if((button.dataset.command==='RETRY_TORRENT'||button.dataset.command.startsWith('RESTART_'))&&!confirm('Перезапустить выбранный модуль? Текущий поток или поиск могут быть прерваны.'))return;
+  if(button.dataset.command==='HEALTH_ON'&&!confirm('При критических ресурсах новые запуски будут отложены. Включить защиту?'))return;
   if(button.dataset.command.startsWith('AUTOBOOT_')&&!confirm('Изменить автозапуск NODE01 после перезагрузки телефона?'))return;
   working=true;document.querySelectorAll('.admin').forEach(b=>b.disabled=true);
   try{

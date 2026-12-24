@@ -121,6 +121,7 @@ public class MainActivity extends FlutterActivity {
         s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
         s.put("testStartedAt",p.getLong("testStartedAt",0));
         s.putAll(Hub.panelInfo(this));
+        s.put("health",Hub.healthInfo(this));
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
@@ -162,6 +163,9 @@ public class MainActivity extends FlutterActivity {
         SharedPreferences p=Hub.prefs(this);
         switch(call.method){
             case "oledScreen":result.success(setOledScreen(Boolean.TRUE.equals(call.argument("enabled"))));return;
+            case "healthGuard":{
+                boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("healthGuard",enabled).apply();result.success(true);return;
+            }
             case "metricsMode":{
                 boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("nativeMetrics",enabled).apply();PhoneTrace.log("phone.metrics_backend",enabled?1:0,0,1);result.success(true);return;
             }
@@ -408,7 +412,7 @@ public class MainActivity extends FlutterActivity {
                     boolean started=Hub.startOnlineProbe();
                     ui.post(()->{
                         if(started)result.success(true);
-                        else result.error("probe","Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);
+                        else result.error("probe",Hub.healthDeferred()?"Health Guard отложил запуск: проверьте ресурсы телефона":"Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);
                     });
                 });return;
             case "sourceCatalog":

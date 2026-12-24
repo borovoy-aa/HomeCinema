@@ -43,3 +43,13 @@ JNIEXPORT jintArray JNICALL Java_dev_hck_homecinema_NativeTorrent_scanNative
     }
     return result;
 }
+
+/* Resource classification: compact integer flags, no allocation or extra workers. */
+extern uint32_t node01_health(uint32_t previous, int32_t temp, int32_t thermal,
+    int32_t ram, int32_t low, int32_t disk, int32_t battery, int32_t charging, int32_t cpu);
+JNIEXPORT jint JNICALL Java_dev_hck_homecinema_HealthPolicy_evaluateNative
+(JNIEnv *env, jclass cls, jint previous, jint temp, jint thermal, jint ram, jint low,
+ jint disk, jint battery, jint charging, jint cpu) {
+    (void)env; (void)cls;
+    return (jint)node01_health((uint32_t)previous,temp,thermal,ram,low,disk,battery,charging,cpu);
+}

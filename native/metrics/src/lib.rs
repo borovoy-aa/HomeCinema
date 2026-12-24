@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 mod torrent;
+mod health;
 
 const MAX_PROCESSES: usize = 512;
 

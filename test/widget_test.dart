@@ -541,6 +541,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+  testWidgets('Health Guard uses shared Rust snapshot and can be disabled', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    var guard = true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native, (call) async {
+        switch (call.method) {
+          case 'load': return '';
+          case 'save': return true;
+          case 'state': return {'ready': true, 'active': true, 'health': {
+            'enabled': guard, 'severity': 'critical', 'critical': 1,
+            'warning': 0, 'known': 63, 'sampleAgeSec': 2, 'backend': 'rust', 'deferred': guard}};
+          case 'metrics': return {};
+          case 'healthGuard': guard = call.arguments['enabled'] == true; return true;
+          default: return null;
+        }
+      });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    final toggle = find.text('Защита от новых запусков');
+    await tester.scrollUntilVisible(toggle, 300, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('Критическая нагрузка'), findsOneWidget);
+    expect(find.textContaining('Критично · Температура батареи'), findsOneWidget);
+    expect(find.textContaining('Расчёт: Rust'), findsOneWidget);
+    expect(find.textContaining('Новые запуски модулей отложены'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(guard, false);
+    expect(find.textContaining('Новые запуски модулей отложены'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('Resource panel distinguishes device RAM and visible process RSS', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;

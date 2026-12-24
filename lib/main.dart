@@ -375,6 +375,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               : 0;
         }
       }
+      // Nested health snapshot otherwise compares by map identity after each channel
+      // call. Reuse equal values and bucket the age to avoid needless screen rebuilds.
+      if (next['health'] is Map) {
+        final health = Map.of(next['health'] as Map);
+        final age = health['sampleAgeSec'];
+        if (age is int && age >= 0) health['sampleAgeSec'] = (age ~/ 15) * 15;
+        final prior = state['health'];
+        next['health'] = prior is Map && mapEquals(prior, health) ? prior : health;
+      }
       stateFresh = true;
       if (recovered || !mapEquals(state, next)) {
         state = next;
@@ -1361,6 +1370,43 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     await setOledAwake(false);
   }
 
+  Widget healthGuardPanel() {
+    final h = stateFresh && state['health'] is Map ? state['health'] as Map : const {};
+    final enabled = h['enabled'] == true;
+    final critical = (h['critical'] as num?)?.toInt() ?? 0;
+    final warnings = (h['warning'] as num?)?.toInt() ?? 0;
+    final known = (h['known'] as num?)?.toInt() ?? 0;
+    const causes = <int, String>{1: 'Температура батареи', 2: 'Тепловое состояние Android', 4: 'Свободная RAM', 8: 'Свободное место', 16: 'Низкий заряд', 32: 'CPU NODE01'};
+    final severity = h['severity'];
+    final description = severity == 'critical' ? 'Критическая нагрузка'
+        : severity == 'warning' ? 'Есть предупреждения'
+        : severity == 'ok' ? 'Норма'
+        : severity == 'partial' ? 'Норма по доступным датчикам'
+        : 'Нет свежего замера';
+    return nodeCard([
+      nodeSection(Icons.health_and_safety_outlined, 'Health Guard'),
+      Text(description, style: TextStyle(fontWeight: FontWeight.w700,
+        color: critical != 0 ? Colors.redAccent : warnings != 0 ? Colors.amber : null)),
+      for (final e in causes.entries)
+        if (((critical | warnings) & e.key) != 0)
+          nodeNote('${(critical & e.key) != 0 ? 'Критично' : 'Внимание'} · ${e.value}'),
+      if (known != 63 && known != 0) nodeNote('Часть показателей недоступна; это не означает, что с ними всё в порядке.'),
+      if (h['deferred'] == true) nodeNote('Новые запуски модулей отложены. Текущие процессы не останавливаются системой защиты.'),
+      if (h['backend'] == 'rust' || h['backend'] == 'java')
+        nodeNote('Расчёт: ${h['backend'] == 'rust' ? 'Rust' : 'Java (резерв)'} · замер от ${h['sampleAgeSec']} с назад'),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Защита от новых запусков'),
+        subtitle: const Text('При критических показателях отложить запуск модулей. Предупреждения работают и без защиты.'),
+        value: enabled,
+        onChanged: stateFresh && operation.isEmpty ? (v) => run('Сохраняем режим Health Guard…', () async {
+          await native.invokeMethod('healthGuard', {'enabled': v});
+          await refresh();
+        }) : null,
+      ),
+    ]);
+  }
+
   Widget resourcePanel() {
     num? n(String key) => metrics[key] is num ? metrics[key] as num : null;
     final ramFree = n('ramFreeMb'),
@@ -1788,6 +1834,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ],
       ]),
     ],
+    healthGuardPanel(),
     resourcePanel(),
     nodeCard([
       nodeSection(Icons.network_check, 'Локальная сеть'),

@@ -59,8 +59,10 @@ def label(r, legends):
             return f'LAN {a*8/(r["b"]*1000):.1f} Mbps, body {r["b"]}ms, setup {r["c"]}ms'
         return "invalid LAN test"
     if r["code"]=="phone.panel_command":
-        names={1:"start online",2:"stop online",3:"retry parser",4:"retry torrent",5:"restart online",6:"restart parser",7:"restart torrent",8:"autoboot on",9:"autoboot off",10:"Rust metrics on",11:"Rust metrics off",12:"Rust torrent metadata on",13:"Rust torrent metadata off"}
+        names={1:"start online",2:"stop online",3:"retry parser",4:"retry torrent",5:"restart online",6:"restart parser",7:"restart torrent",8:"autoboot on",9:"autoboot off",10:"Rust metrics on",11:"Rust metrics off",12:"Rust torrent metadata on",13:"Rust torrent metadata off",14:"Health Guard on",15:"Health Guard off"}
         return f'panel {names.get(a,"unknown")}, accepted={r["b"]}'
+    if r["code"]=="phone.health_guard":
+        return f'Health Guard warning mask={a}, critical mask={r["b"]}, known mask={r["c"]}'
     if r["code"]=="phone.test_mark":
         return f'test {"start" if a==1 else "end" if a==2 else "unknown"}, service mask={r["b"]}, fresh TVs={r["c"]}'
     if r["code"] in ("phone.diag_media","tv.diag_media"):

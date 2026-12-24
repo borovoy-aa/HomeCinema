@@ -28,6 +28,8 @@ public class Hub extends Service {
     private ManagedRuntime runtime;
     private PanelManager panel;
     private final PanelHistory panelHistory=new PanelHistory();
+    private final HealthGuard healthGuard=new HealthGuard();
+    private int healthTrace=-1;
     private final java.util.concurrent.atomic.AtomicBoolean panelCommandQueued=new java.util.concurrent.atomic.AtomicBoolean();
     private ScheduledFuture<?> periodic;
     private final java.util.concurrent.atomic.AtomicBoolean applyQueued=new java.util.concurrent.atomic.AtomicBoolean();
@@ -75,7 +77,13 @@ public class Hub extends Service {
     static void refreshIndexers(){ManagedRuntime r=currentRuntime();if(r!=null)r.refreshIndexers();}
     static String parserLogin(){ManagedRuntime r=currentRuntime();return r==null?"":r.loginPassword();}
     static void stopOnlineProbe(){ManagedRuntime r=currentRuntime();if(r!=null)r.disableOnline();}
-    static boolean startOnlineProbe(){ManagedRuntime r=currentRuntime();return r!=null&&r.startOnlineProbe();}
+    static boolean startOnlineProbe(){Hub h=current;ManagedRuntime r=currentRuntime(h);return r!=null&&!h.healthDefers()&&r.startOnlineProbe();}
+    private boolean healthDefers(){return healthGuard.defers(SystemClock.elapsedRealtime(),prefs(this).getBoolean("healthGuard",false));}
+    static boolean healthDeferred(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.healthDefers();}
+    static Map<String,Object> healthInfo(Context c){
+        Hub h=current;boolean enabled=prefs(c).getBoolean("healthGuard",false);
+        return h==null||!h.active||h.destroyed?new HealthGuard().info(SystemClock.elapsedRealtime(),enabled):h.healthGuard.info(SystemClock.elapsedRealtime(),enabled);
+    }
     static String onlineProbeStatus(){ManagedRuntime r=currentRuntime();return r==null?"Не проверено":r.onlineProbeStatus();}
     static boolean onlineReady(){ManagedRuntime r=currentRuntime();return r!=null&&r.onlineReady();}
     static boolean onlineProbeBusy(){ManagedRuntime r=currentRuntime();return r!=null&&r.onlineProbeBusy();}
@@ -108,6 +116,9 @@ public class Hub extends Service {
             try{
                 Map<String,Object> m=traceMetrics.sample(this);
                 lastMetricSummary=StatusMetrics.describe(m);latestMetrics=Collections.unmodifiableMap(new HashMap<>(m));
+                HealthPolicy.Assessment assessment=healthGuard.update(now,m,prefs(this).getBoolean("nativeMetrics",true));
+                int signature=assessment.warning|(assessment.critical<<8)|(assessment.known<<16);
+                if(signature!=healthTrace){healthTrace=signature;PhoneTrace.log("phone.health_guard",assessment.warning,assessment.critical,assessment.known);}
                 if(PanelManager.enabled(this))panelHistory.add(now,m);else panelHistory.clear();
                 int backend="rust".equals(m.get("metricsBackend"))?1:"java".equals(m.get("metricsBackend"))?0:-1;
                 if(backend!=traceBackend){traceBackend=backend;PhoneTrace.log("phone.metrics_backend",backend,0,0);}
@@ -163,6 +174,7 @@ public class Hub extends Service {
             "\nLampac: "+(onlineReady()?"API отвечает":!prefs(this).getBoolean("wantedOnline",false)?"выкл.":onlineProbeStatus())+
             (lastSearch.isEmpty()?"":"\nПоиск: "+lastSearch);
         String summary=publicMetricSummary();
+        if(healthDefers())detail+="\nHealth Guard: новые запуски отложены";
         if(!summary.isEmpty())detail+="\n"+summary;
         String sig=title+"|"+detail+"|"+summary;
         if(!sig.equals(notificationText)){
@@ -243,11 +255,11 @@ public class Hub extends Service {
             panelLong(metrics,"diskFreeMb"),panelLong(metrics,"ramFreeMb"),panelLong(metrics,"ramTotalMb"),panelLong(metrics,"appRssMb"),
             panelLong(metrics,"batteryPercent"),panelDouble(metrics,"appCpu"),panelDouble(metrics,"batteryTemp"),panelTvs(),
             history,torrStatus,runtime.diagnostic(),runtime.onlineProbeStatus(),
-            prefs(this).getBoolean("autoBoot",false),prefs(this).getBoolean("nativeMetrics",true),prefs(this).getBoolean("nativeTorrent",true));
+            prefs(this).getBoolean("autoBoot",false),prefs(this).getBoolean("nativeMetrics",true),prefs(this).getBoolean("nativeTorrent",true),healthInfo(this));
     }
     private boolean panelCommand(PanelHttp.Command command){
         if(destroyed||!active||current!=this||!runtimeStarted||!PanelManager.enabled(this)||!panelCommandQueued.compareAndSet(false,true))return false;
-        if(command==PanelHttp.Command.RETRY_TORRENT&&isTorrReady()||
+        if(healthDefers()&&PanelHttp.heavy(command)||command==PanelHttp.Command.RETRY_TORRENT&&isTorrReady()||
            command==PanelHttp.Command.RETRY_PARSER&&(!parserRequested||runtime.ready()||runtime.busy())){
             panelCommandQueued.set(false);return false;
         }
@@ -255,6 +267,7 @@ public class Hub extends Service {
             try{
                 if(destroyed||!active||current!=this||!PanelManager.enabled(this))return;
                 boolean accepted=false;
+                if(healthDefers()&&PanelHttp.heavy(command)){PhoneTrace.log("phone.panel_command",command.ordinal()+1,0,0);return;}
                 switch(command){
                     case START_ONLINE:accepted=!runtime.onlineReady()&&runtime.startOnlineProbe();break;
                     case STOP_ONLINE:runtime.disableOnline();accepted=true;break;
@@ -263,6 +276,7 @@ public class Hub extends Service {
                     case RESTART_ONLINE:runtime.restartOnline();accepted=true;break;
                     case RESTART_PARSER:if(parserRequested){runtime.stopParser();parserPending=true;accepted=true;}break;
                     case RESTART_TORRENT:stopTorrent();torrentBudget.reset();misses=0;accepted=true;break;
+                    case HEALTH_ON:case HEALTH_OFF:accepted=prefs(this).edit().putBoolean("healthGuard",command==PanelHttp.Command.HEALTH_ON).commit();break;
                     case AUTOBOOT_ON:case AUTOBOOT_OFF:accepted=prefs(this).edit().putBoolean("autoBoot",command==PanelHttp.Command.AUTOBOOT_ON).commit();break;
                     case METRICS_RUST_ON:case METRICS_RUST_OFF:accepted=prefs(this).edit().putBoolean("nativeMetrics",command==PanelHttp.Command.METRICS_RUST_ON).commit();break;
                     case TORRENT_RUST_ON:case TORRENT_RUST_OFF:
@@ -362,6 +376,7 @@ public class Hub extends Service {
             }
             retiring=null;
             runtimeStarted=true;
+            if(prefs(this).getBoolean("healthGuard",false))traceHealth();
             tick();
         }catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}
         finally{if(!destroyed&&current==this){traceHealth();updateNotification();panel.sync(observedIp);}}
@@ -437,12 +452,13 @@ public class Hub extends Service {
         if(destroyed)return;
         if(dnsRefreshPending){runtime.refreshDns();dnsRefreshPending=false;}
         if(destroyed)return;
-        if(parserRequested&&parserPending&&runtime.start())parserPending=false;
+        boolean allowStarts=!healthDefers();
+        if(allowStarts&&parserRequested&&parserPending&&runtime.start())parserPending=false;
         boolean wantedOnline=prefs(this).getBoolean("wantedOnline",false);
-        if(onlineRecovery.shouldRetry(wantedOnline,runtime.onlineReady(),runtime.onlineProbeBusy())){
+        if(allowStarts&&onlineRecovery.shouldRetry(wantedOnline,runtime.onlineReady(),runtime.onlineProbeBusy())){
             if(runtime.startOnlineRecovery())event("Один повтор Lampac после восстановления Wi-Fi");
         }
-        runtime.startWantedOnline();
+        if(allowStarts)runtime.startWantedOnline();
         if(runtime.ready())parserNetworkLost=false;
         if(destroyed)return;
         if(!local.equals(torrentIp)){
@@ -468,6 +484,7 @@ public class Hub extends Service {
             stopTorrent();event("TorrServer не отвечает");
         }
         torrHealthy=false;torrentBudget.unhealthy();
+        if(!allowStarts){torrStatus="Запуск отложен · Health Guard";return;}
         if(torrentBudget.take(now)){startTorrent();misses=0;}
         else if(torrentBudget.exhausted())torrStatus="Ошибка запуска · лимит повторов";
     }
