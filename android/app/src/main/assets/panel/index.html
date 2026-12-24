@@ -22,6 +22,11 @@
     <div class="chart"><div><strong>CPU</strong><span id="cpu-last">—</span></div><canvas id="cpu-chart" role="img" aria-label="История CPU NODE01"></canvas></div>
     <div class="chart"><div><strong>RSS</strong><span id="rss-last">—</span></div><canvas id="rss-chart" role="img" aria-label="История памяти NODE01"></canvas></div>
   </section>
+  <section class="card" id="pulse-card" hidden><h2>NODE Pulse</h2><p>Разовый анализ журнала: поиск, онлайн, LAN, плеер и ресурсы. Время ТВ — получение сервером.</p>
+    <div class="pulse-controls"><button class="secondary" id="pulse-refresh">Обновить Pulse</button>
+      <label for="pulse-filter">События</label><select id="pulse-filter"><option value="all">Все</option><option value="issues">Проблемы</option><option value="network">Сеть</option><option value="search">Поиск</option><option value="online">Онлайн</option><option value="playback">Плеер</option><option value="resources">Ресурсы</option><option value="tests">Тесты</option></select></div>
+    <p id="pulse-summary" role="status" aria-live="polite">Нажмите обновить для снимка журнала.</p><div id="pulse-events"></div>
+  </section>
   <section id="settings" class="card" hidden><h2>Настройки станции</h2>
     <div class="setting"><div><strong>Health Guard</strong><p id="guard-mode">—</p></div><button class="secondary admin" data-command="HEALTH_ON" hidden>Включить защиту</button><button class="secondary admin" data-command="HEALTH_OFF" hidden>Выключить защиту</button></div>
     <div class="setting"><div><strong>Автозапуск после перезагрузки</strong><p id="boot-mode">—</p></div><button class="secondary admin" data-command="AUTOBOOT_ON" hidden>Включить</button><button class="secondary admin" data-command="AUTOBOOT_OFF" hidden>Выключить</button></div>

@@ -14,7 +14,7 @@ public final class Journal {
     private static final Set<String> CODES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "phone.start","phone.test_mark","phone.panel_command","phone.panel_tls","phone.tv_toolbox","phone.stop","phone.page","phone.action","phone.method","phone.ok","phone.error",
         "phone.lifecycle","phone.service","phone.parser","phone.online","phone.torrent",
-        "phone.network","phone.adb","phone.search","phone.online_request","phone.diag_media","phone.export","phone.crash","phone.metrics","phone.metrics_io","phone.metrics_backend","phone.health_guard","phone.metrics_memory","phone.torr_load","phone.parser_load","phone.online_load",
+        "phone.network","phone.adb","phone.search","phone.search_result","phone.online_request","phone.diag_media","phone.export","phone.crash","phone.metrics","phone.metrics_io","phone.metrics_backend","phone.health_guard","phone.metrics_memory","phone.torr_load","phone.parser_load","phone.online_load",
         "tv.start","tv.stop","tv.key","tv.click","tv.screen","tv.media","tv.playquality","tv.buffer","tv.quality_requested","tv.player_phase","tv.web_error",
         "tv.request","tv.lan_test","tv.diag_media","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
     )));
@@ -137,6 +137,41 @@ public final class Journal {
         }catch(NumberFormatException e){return false;}
     }
     public String snapshot()throws IOException{return String.join("\n",after(0,20000));}
+    private static final int PULSE_LIMIT=64*1024;
+    private static final class Tail{
+        final String text;final boolean cut;
+        Tail(String text,boolean cut){this.text=text;this.cut=cut;}
+    }
+    private static Tail suffix(File file,int max)throws IOException{
+        if(!file.isFile())return new Tail("",false);
+        try(RandomAccessFile in=new RandomAccessFile(file,"r")){
+            long len=in.length();
+            if(len>FILE_LIMIT)return new Tail("",true);
+            if(max<=0)return new Tail("",len>0);
+            int n=(int)Math.min(len,max);long start=len-n;
+            byte[] b=new byte[n];in.seek(start);in.readFully(b);
+            int from=0;if(start>0){while(from<n&&b[from]!='\n')from++;if(from<n)from++;}
+            return new Tail(new String(b,from,n-from,StandardCharsets.UTF_8),start>0);
+        }
+    }
+    private static Tail tailPair(File old,File current)throws IOException{
+        // At most 64 KiB total per origin. Read the latest ring first.
+        Tail recent=suffix(current,PULSE_LIMIT);
+        int bytes=recent.text.getBytes(StandardCharsets.UTF_8).length;
+        Tail earlier=recent.cut?new Tail("",true):suffix(old,Math.max(0,PULSE_LIMIT-bytes-1));
+        return new Tail(earlier.text+(earlier.text.isEmpty()?"":"\n")+recent.text,recent.cut||earlier.cut);
+    }
+    private static synchronized Tail remoteTail(File folder)throws IOException{
+        return tailPair(new File(folder,"tv.old.tsv"),new File(folder,"tv.tsv"));
+    }
+    /** Called only by manual Pulse inspection, never a periodic poll. */
+    public String pulseSnapshot()throws IOException{
+        Tail phone;
+        synchronized(diskLock){flushLocked();phone=tailPair(previous,current);}
+        Tail tv=remoteTail(dir);
+        return (phone.cut?"PHONE_CUT":"PHONE")+"\n"+phone.text+"\n"+(tv.cut?"TV_CUT":"TV")+"\n"+tv.text;
+    }
+
     // TV rows are accepted only after authentication and schema validation.
     // Store in a separate ring with anonymized slot number, no device address.
     public static synchronized void appendRemote(File files,int slot,List<String> rows)throws IOException{

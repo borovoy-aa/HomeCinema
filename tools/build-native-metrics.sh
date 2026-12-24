@@ -19,7 +19,8 @@ javac -d "$host" android/app/src/main/java/dev/hck/homecinema/NativeMetrics.java
   android/app/src/main/java/dev/hck/homecinema/NativeTorrent.java android/app/src/main/java/dev/hck/homecinema/TorrentMagnet.java test/NativeTorrentTest.java \
   android/app/src/main/java/dev/hck/homecinema/HealthPolicy.java android/app/src/main/java/dev/hck/homecinema/HealthGuard.java test/HealthPolicyTest.java \
   android/app/src/main/java/dev/hck/homecinema/TvToolbox.java android/app/src/main/java/dev/hck/homecinema/TvToolboxCache.java test/TvToolboxTest.java \
-  android/app/src/main/java/dev/hck/homecinema/TvChange.java test/TvChangeTest.java
+  android/app/src/main/java/dev/hck/homecinema/TvChange.java test/TvChangeTest.java \
+  android/app/src/main/java/dev/hck/homecinema/PulseReport.java test/PulseReportTest.java
 java -ea -cp "$host" dev.hck.homecinema.ModuleMetricsTest
 java -ea -Djava.library.path="$host/empty" -cp "$host" dev.hck.homecinema.NativeMetricsTest "$(id -u)"
 java -ea -Djava.library.path="$host" -cp "$host" dev.hck.homecinema.NativeMetricsTest "$(id -u)" native
@@ -31,6 +32,8 @@ java -ea -Djava.library.path="$host/empty" -cp "$host" dev.hck.homecinema.TvTool
 java -ea -Djava.library.path="$host" -cp "$host" dev.hck.homecinema.TvToolboxTest native
 java -ea -Djava.library.path="$host/empty" -cp "$host" dev.hck.homecinema.TvChangeTest
 java -ea -Djava.library.path="$host" -cp "$host" dev.hck.homecinema.TvChangeTest native
+java -ea -Djava.library.path="$host/empty" -cp "$host" dev.hck.homecinema.PulseReportTest
+java -ea -Djava.library.path="$host" -cp "$host" dev.hck.homecinema.PulseReportTest native
 cargo +"$toolchain" build --locked --release --target aarch64-linux-android --manifest-path native/metrics/Cargo.toml
 mkdir -p android/binaries/native/arm64-v8a
 "$llvm/aarch64-linux-android26-clang" -shared -fPIC -O2 -Wl,--gc-sections -Wl,--exclude-libs,ALL \
@@ -44,6 +47,7 @@ mkdir -p android/binaries/native/arm64-v8a
 "$llvm/llvm-nm" -D android/binaries/native/arm64-v8a/libnode_metrics.so | grep Java_dev_hck_homecinema_TvToolbox_parseNative
 "$llvm/llvm-nm" -D android/binaries/native/arm64-v8a/libnode_metrics.so | grep Java_dev_hck_homecinema_TvToolbox_keyNative
 "$llvm/llvm-nm" -D android/binaries/native/arm64-v8a/libnode_metrics.so | grep Java_dev_hck_homecinema_TvChange_checkNative
+"$llvm/llvm-nm" -D android/binaries/native/arm64-v8a/libnode_metrics.so | grep Java_dev_hck_homecinema_PulseReport_analyzeNative
 du -h android/binaries/native/arm64-v8a/libnode_metrics.so
 license_dir="$(rustc +"$toolchain" --print sysroot)/share/doc/rust"
 mkdir -p android/binaries/assets/licenses/rust

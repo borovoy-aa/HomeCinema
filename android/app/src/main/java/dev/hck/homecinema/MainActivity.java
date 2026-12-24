@@ -272,6 +272,9 @@ public class MainActivity extends FlutterActivity {
                 PhoneTrace.log("phone.test_mark",start?1:2,mask,Hub.tvCounts(p)[0]);
                 result.success(true);return;
             }
+            case "pulse":metricsWorker.execute(()->{
+                Map<String,Object> report=PhoneTrace.pulse(this);ui.post(()->result.success(report));
+            });return;
             case "state":result.success(state());return;
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
             case "load":result.success(p.getString(call.argument("key"),""));return;

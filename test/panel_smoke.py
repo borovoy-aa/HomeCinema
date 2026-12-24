@@ -9,6 +9,7 @@ apk=None if source_mode else zipfile.ZipFile("android/app/build/outputs/apk/rele
 base="https://node01.test"
 state={"paired":False,"admin":True,"online":False,"fail":False,"autoBoot":True,"nativeMetrics":True,"nativeTorrent":True,"guard":False,"critical":False}
 commands=[]
+pulse_requests=[]
 def intercept(route):
     req=route.request
     if not req.url.startswith(base+"/"):return route.abort()
@@ -33,6 +34,12 @@ def intercept(route):
           "csrf":"synthetic-csrf","admin":state["admin"],"autoBoot":state["autoBoot"],"nativeMetrics":state["nativeMetrics"],"nativeTorrent":state["nativeTorrent"],
           "health":{"enabled":state["guard"],"severity":"critical" if state["critical"] else "ok","critical":1 if state["critical"] else 0,"warning":0,"known":63,"backend":"rust","deferred":state["guard"] and state["critical"]},
           "history":[{"ageSec":60,"cpu":4,"rssMb":300},{"ageSec":12,"cpu":8,"rssMb":310}]})
+    if path=="/panel/api/pulse":
+        assert state["paired"] and state["admin"]
+        pulse_requests.append(1)
+        return route.fulfill(json={"available":True,"at":1700000000100,"observations":2,"warnings":1,"errors":1,
+          "events":[{"at":1700000000000,"slot":1,"category":"playback","level":1,"title":"Буферизация","detail":"Завершено за 3.0 с"},
+          {"at":1700000000001,"slot":0,"category":"search","level":2,"title":"Ошибка запроса Prowlarr","detail":"10 мс"}]})
     if path=="/panel/api/command":
         assert state["admin"] and req.headers["x-node01-csrf"]=="synthetic-csrf"
         command=json.loads(req.post_data)["command"];commands.append(command)
@@ -66,6 +73,13 @@ with sync_playwright() as pw:
         assert page.get_by_text("Паспорт: TCL · Fixture · Android 11").is_visible()
         assert page.get_by_text("RAM доступно 1000 МБ / 2000 МБ",exact=False).is_visible()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        assert pulse_requests==[]
+        page.get_by_role("button",name="Обновить Pulse").click()
+        page.get_by_text("Буферизация",exact=True).wait_for()
+        assert page.get_by_text("Ошибка запроса Prowlarr",exact=True).is_visible()
+        page.locator("#pulse-filter").select_option("search")
+        assert page.get_by_text("Буферизация",exact=True).count()==0
+        assert pulse_requests==[1]
         page.screenshot(path="build/panel-mobile.png",full_page=True)
         page.get_by_role("button",name="Запустить онлайн").click()
         page.get_by_role("button",name="Остановить онлайн").wait_for()
@@ -109,5 +123,6 @@ with sync_playwright() as pw:
         page.get_by_text("Только просмотр",exact=True).wait_for()
         assert page.get_by_role("button",name="Запустить онлайн").count()==0
         assert not page.get_by_role("button",name="Включить защиту").is_visible()
+        assert not page.locator("#pulse-card").is_visible() and pulse_requests==[1]
         assert not errors,errors
         print("Panel UI: responsive mobile viewport, explicit login, TV metrics, command and confirmation, stale controls, logout and read-only role")

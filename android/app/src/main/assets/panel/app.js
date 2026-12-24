@@ -1,9 +1,10 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let csrf='', admin=false, timer=null, fetching=false, working=false, last=null;
+let pulse=null,pulseBusy=false;
 const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
-function show(active){$('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
+function show(active){if(!active){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
 function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
@@ -68,6 +69,7 @@ function draw(s){
   visible('RESTART_PARSER',admin&&s.parser);
   visible('RESTART_TORRENT',admin&&s.torrent);
   $('settings').hidden=!admin;
+  $('pulse-card').hidden=!admin;if(!admin){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';}
   $('boot-mode').textContent=s.autoBoot?'Включён':'Выключен';
   $('metrics-mode').textContent=s.nativeMetrics?'Rust (с резервом Java)':'Java';
   $('torrent-mode').textContent=s.nativeTorrent?'Rust (с резервом Java)':'Java';
@@ -135,6 +137,36 @@ document.querySelectorAll('[data-command]').forEach(button=>button.addEventListe
   }catch(e){say('Команда не подтверждена. Проверьте состояние.');}
   finally{working=false;if(last&&$('connection').textContent==='Связь есть')draw(last);}
 }));
+function drawPulse(){
+  const list=$('pulse-events');list.textContent='';
+  if(!pulse)return;
+  if(!pulse.available){$('pulse-summary').textContent=pulse.reason||'Нет отчёта';return;}
+  const date=new Date(pulse.at);
+  $('pulse-summary').textContent='Снимок '+date.toLocaleTimeString('ru-RU')+' · до 60 мин · Rust · событий '+pulse.observations+' · внимание '+pulse.warnings+' · ошибок '+pulse.errors+(pulse.sourceCut||pulse.rowsCut?' · ограниченный хвост журнала':'');
+  const filter=$('pulse-filter').value;
+  const events=(Array.isArray(pulse.events)?pulse.events:[]).filter(e=>filter==='all'||(filter==='issues'?e.level>0:e.category===filter)).slice(0,80);
+  if(!events.length){const empty=document.createElement('p');empty.textContent='Нет подходящих наблюдений; это не подтверждает отсутствие проблем.';list.append(empty);}
+  for(const event of events){
+    const item=document.createElement('div');item.className='pulse-row '+(event.level===2?'pulse-error':event.level===1?'pulse-warning':'');
+    const meta=document.createElement('small');meta.textContent=new Date(event.at).toLocaleTimeString('ru-RU')+' · '+(event.slot===0?'Телефон':'ТВ №'+event.slot+' · получено');
+    const title=document.createElement('strong');title.textContent=event.title;
+    const detail=document.createElement('p');detail.textContent=event.detail;
+    item.append(meta,title,detail);list.append(item);
+  }
+}
+$('pulse-refresh').addEventListener('click',async()=>{
+  if(!admin||!csrf||pulseBusy)return;
+  pulseBusy=true;$('pulse-refresh').disabled=true;const session=csrf;
+  $('pulse-summary').textContent='Читаем локальный журнал…';
+  try{
+    const response=await fetch(api+'pulse',{credentials:'same-origin',cache:'no-store'});
+    if(!response.ok)throw Error('Unavailable');
+    const result=await response.json();if(!admin||csrf!==session)return;
+    pulse=result;drawPulse();
+  }catch(e){if(admin&&csrf===session){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Не удалось получить снимок журнала.';}}
+  finally{pulseBusy=false;$('pulse-refresh').disabled=false;}
+});
+$('pulse-filter').addEventListener('change',drawPulse);
 $('refresh').addEventListener('click',refresh);
 $('logs').addEventListener('click',()=>{if(admin&&csrf&&!$('logs').disabled)window.location.assign(api+'logs');});
 $('logout').addEventListener('click',async()=>{

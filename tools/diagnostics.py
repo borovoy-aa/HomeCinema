@@ -51,6 +51,9 @@ def label(r, legends):
     a=r["a"]
     if group and 0<a<=len(legends.get(group,[])):
         return legends[group][a-1]
+    if r["code"]=="phone.search_result":
+        outcomes=["success","parser unavailable","no enabled sources","busy","timeout","parser error"]
+        return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
     if r["code"] in ("phone.online_request","tv.request"):
         routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown","LAN test"]
         return f'{routes[a-1]} {r["b"]}ms status={r["c"]}' if 0<a<=len(routes) else ""

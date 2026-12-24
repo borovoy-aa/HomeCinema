@@ -22,6 +22,7 @@ public class JournalTest {
         assert Files.size(root.resolve("local/events.tsv"))<=Journal.FILE_LIMIT;
         assert Files.size(root.resolve("local/events.old.tsv"))<=Journal.FILE_LIMIT;
         j.log("tv.exit",1,0,0);assert j.snapshot().contains("tv.exit");
+        String pulse=j.pulseSnapshot();assert pulse.startsWith("PHONE_CUT\n")&&pulse.contains("tv.exit")&&pulse.getBytes(java.nio.charset.StandardCharsets.UTF_8).length<132000;
         Journal.appendRemote(root.toFile(),1,two);Journal.appendRemote(root.toFile(),1,two);
         String remote=Journal.remoteSnapshot(root.toFile());
         assert remote.lines().count()==2;

@@ -12,7 +12,7 @@ final class PanelHttp extends NanoHTTPD {
     static final int PORT=18762;
     enum Command { START_ONLINE, STOP_ONLINE, RETRY_PARSER, RETRY_TORRENT, RESTART_ONLINE, RESTART_PARSER, RESTART_TORRENT, AUTOBOOT_ON, AUTOBOOT_OFF, METRICS_RUST_ON, METRICS_RUST_OFF, TORRENT_RUST_ON, TORRENT_RUST_OFF, HEALTH_ON, HEALTH_OFF }
     static boolean heavy(Command c){return c==Command.START_ONLINE||c==Command.RETRY_PARSER||c==Command.RETRY_TORRENT||c==Command.RESTART_ONLINE||c==Command.RESTART_PARSER||c==Command.RESTART_TORRENT;}
-    interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); byte[] logs()throws IOException; }
+    interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); byte[] logs()throws IOException; Map<String,Object> pulse(); }
     interface Assets { InputStream open(String name)throws IOException; }
     private final String host;
     private final PanelSessions sessions;
@@ -44,9 +44,13 @@ final class PanelHttp extends NanoHTTPD {
             if("/".equals(path)||"/panel".equals(path)||"/panel/".equals(path))return asset("index.html","text/html; charset=utf-8");
             if("/panel/app.js".equals(path))return asset("app.js","application/javascript; charset=utf-8");
             if("/panel/style.css".equals(path))return asset("style.css","text/css; charset=utf-8");
-            if(!"/panel/api/status".equals(path)&&!"/panel/api/logs".equals(path))return message(NOT_FOUND,"Не найдено");
+            if(!"/panel/api/status".equals(path)&&!"/panel/api/logs".equals(path)&&!"/panel/api/pulse".equals(path))return message(NOT_FOUND,"Не найдено");
             PanelSessions.Session session=sessions.authenticate(cookie(r));
             if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+            if("/panel/api/pulse".equals(path)){
+                if(!session.admin)return message(FORBIDDEN,"Этот браузер подключён только для просмотра");
+                return json(OK,new JSONObject(backend.pulse()));
+            }
             if("/panel/api/logs".equals(path)){
                 if(!session.admin)return message(FORBIDDEN,"Этот браузер подключён только для просмотра");
                 byte[] data=backend.logs();

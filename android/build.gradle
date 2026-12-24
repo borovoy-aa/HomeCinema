@@ -18,8 +18,8 @@ subprojects {
         defaultConfig {
             minSdk 26
             targetSdk 35
-            versionCode Integer.parseInt(System.getenv("HC_CODE") ?: '10')
-            versionName System.getenv('HC_VERSION') ?: '0.2.0-alpha.3'
+            versionCode Integer.parseInt(System.getenv("HC_CODE") ?: '11')
+            versionName System.getenv('HC_VERSION') ?: '0.2.0-alpha.4'
         }
         compileOptions {
             sourceCompatibility JavaVersion.VERSION_17

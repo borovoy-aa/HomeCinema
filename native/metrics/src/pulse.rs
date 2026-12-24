@@ -1,0 +1,116 @@
+//! NODE Pulse: bounded, read-only interpretation of the existing numeric journal.
+//! TV chronology uses receipt time, not untrusted device clock. No network I/O.
+use std::collections::BTreeSet;
+const MAX_INPUT:usize=132_000;
+const MAX_OUTPUT:usize=24_576;
+const WINDOW:i64=3_600_000;
+const MAX_ROWS:usize=80;
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+struct Event { at:i64,seq:i64,slot:i64,kind:i64,category:i64,level:i64,a:i64,b:i64,c:i64 }
+fn valid_ms(v:i64)->bool{(0..=600_000).contains(&v)}
+fn http_level(code:i64)->i64{if code==429{1}else if code>=400||code<200{2}else{0}}
+fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
+    let phone=slot==0;
+    let row=match code{
+        "phone.network" if phone&&(0..=31).contains(&a)=>(1,1,if a&1!=0&&a&2==0{1}else{0}),
+        "tv.link" if !phone&&(0..=1).contains(&a)=>(2,1,if a==0{2}else{0}),
+        "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
+        "tv.request" if !phone&&(1..=11).contains(&a)&&valid_ms(b)&&(c==0||c==1||(100..=599).contains(&c))=>
+            (4,if a==1{2}else if a==11{1}else{3},http_level(c)),
+        "phone.search_result" if phone&&(0..=5).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
+            (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3{1}else{2}),
+        "phone.online_request" if phone&&(2..=10).contains(&a)&&valid_ms(b)&&(100..=599).contains(&c)=>(6,3,http_level(c)),
+        "tv.buffer" if !phone&&(1..=3).contains(&a)&&valid_ms(b)&&(1..=3).contains(&c)=>
+            (7,4,if c==2&&((a==1&&b>=5000)||(a==2&&b>=2000)||(a==3&&b>=3000)){1}else{0}),
+        "tv.playquality" if !phone&&(1..=16384).contains(&a)&&(1..=16384).contains(&b)=>(8,4,0),
+        "tv.quality_requested" if !phone&&(0..=16384).contains(&a)=>(9,4,0),
+        "tv.player_phase" if !phone&&(1..=5).contains(&a)=>(10,4,0),
+        "tv.media" if !phone&&a==11&&(0..=10).contains(&c)=>(11,4,2),
+        "phone.health_guard" if phone&&(0..=63).contains(&a)&&(0..=63).contains(&b)&&(0..=63).contains(&c)=>
+            (12,5,if b>0{2}else if a>0{1}else{0}),
+        "phone.test_mark" if phone&&(1..=2).contains(&a)=>(13,6,0),
+        "phone.diag_media"|"tv.diag_media" if (phone==code.starts_with("phone."))&&matches!(a,360|1080|2160)&&valid_ms(b)&&(100..=599).contains(&c)=>
+            (14,6,http_level(c)),
+        "journal.drop" if (1..=1_000_000).contains(&a)=>(15,6,1),
+        _=>return None,
+    };
+    Some(row)
+}
+fn parse(input:&str,now:i64)->String{
+    let mut section=0;
+    let mut source_cut=false;
+    let mut seen=BTreeSet::new();
+    let mut events=Vec::new();
+    for line in input.lines(){
+        if line=="PHONE"||line=="PHONE_CUT"{section=1;source_cut|=line.ends_with("_CUT");continue;}
+        if line=="TV"||line=="TV_CUT"{section=2;source_cut|=line.ends_with("_CUT");continue;}
+        if line.len()>220{continue}
+        let mut fields=line.split('\t');
+        let (slot,at,tv_time) = match section{
+            1=>{let Some(t)=fields.next().and_then(|f|f.parse::<i64>().ok())else{continue};(0,t,t)},
+            2=>{
+                let Some(s)=fields.next().and_then(|f|f.parse::<i64>().ok()).filter(|s|(1..=128).contains(s))else{continue};
+                let Some(t)=fields.next().and_then(|f|f.parse::<i64>().ok())else{continue};
+                let Some(v)=fields.next().and_then(|f|f.parse::<i64>().ok())else{continue};(s,t,v)
+            },
+            _=>continue,
+        };
+        if at<=0||at>now||at<now.saturating_sub(WINDOW)||tv_time<=0||tv_time>=4_000_000_000_000{continue}
+        let Some(seq)=fields.next().and_then(|v|v.parse::<i64>().ok()).filter(|n|*n>0)else{continue};
+        let Some(code)=fields.next()else{continue};
+        let (Some(a),Some(b),Some(c))=(fields.next().and_then(|v|v.parse::<i64>().ok()),fields.next().and_then(|v|v.parse::<i64>().ok()),fields.next().and_then(|v|v.parse::<i64>().ok()))else{continue};
+        if fields.next().is_some(){continue}
+        let Some((kind,category,level))=classify(code,slot,a,b,c)else{continue};
+        if !seen.insert((slot,seq)){continue}
+        events.push(Event{at,seq,slot,kind,category,level,a,b,c});
+    }
+    events.sort_unstable_by_key(|e|(e.at,e.slot,e.seq));
+    let count=events.len();
+    let warnings=events.iter().filter(|e|e.level==1).count();
+    let errors=events.iter().filter(|e|e.level==2).count();
+    let first=events.first().map_or(0,|e|e.at);
+    let mut output=format!("PULSE1\t{now}\t{first}\t{count}\t{warnings}\t{errors}\t{}\t{}\n",u8::from(source_cut),u8::from(count>MAX_ROWS));
+    // Reserve up to 20 slots for older problems: a burst of normal requests
+    // must not hide the latest evidence of a real fault in the Issues filter.
+    let mut chosen=BTreeSet::new();
+    for i in (0..count).rev().take(60){chosen.insert(i);}
+    for i in (0..count.saturating_sub(60)).rev().filter(|i|events[*i].level>0).take(20){chosen.insert(i);}
+    for i in (0..count).rev(){if chosen.len()>=MAX_ROWS{break}chosen.insert(i);}
+    for index in chosen.into_iter().rev(){
+        let e=events[index];
+        // No raw log messages, URLs, package names, queries, or device identifiers.
+        output.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",e.at,e.slot,e.kind,e.category,e.level,e.a,e.b,e.c));
+    }
+    output
+}
+/// # Safety
+/// input and out must be valid nonoverlapping buffers of the indicated size.
+#[no_mangle]
+pub unsafe extern "C" fn node01_pulse(input:*const u8,len:usize,now:i64,out:*mut u8,cap:usize)->i32{
+    if input.is_null()||out.is_null()||len>MAX_INPUT||len==0||cap>MAX_OUTPUT||cap==0||!(1..4_000_000_000_000).contains(&now){return -1}
+    let bytes=unsafe{std::slice::from_raw_parts(input,len)};
+    let Ok(s)=std::str::from_utf8(bytes)else{return -1};
+    let result=parse(s,now);if result.len()>cap{return -1}
+    unsafe{std::ptr::copy_nonoverlapping(result.as_ptr(),out,result.len())};
+    result.len() as i32
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn evidence_and_receipt_order(){
+        let raw="PHONE\n10000\t1\tphone.search_result\t0\t0\t15\n10001\t2\tphone.online_request\t6\t4000\t504\n10002\t3\tphone.network\t0\t0\t0\nTV_CUT\n1\t10020\t8000\t4\ttv.buffer\t2\t3000\t2\n1\t10021\t8000\t4\ttv.buffer\t2\t3000\t2\n2\t10022\t8000\t1\ttv.playquality\t1920\t1080\t0\n2\t10023\t8000\t2\ttv.quality_requested\t2160\t0\t0\n1\t10030\t8000\t5\ttv.player_phase\t5\t0\t0\n1\t10031\t8000\t6\tphone.search_result\t0\t2\t15\ninvalid\n";
+        let out=parse(raw,10100);
+        assert!(out.starts_with("PULSE1\t10100\t10000\t7\t2\t1\t1\t0\n"),"{out}");
+        assert!(out.contains("10020\t1\t7\t4\t1\t2\t3000\t2"));
+        assert!(!out.contains("10021"));assert!(!out.contains("10031"));
+        assert!(out.contains("10022\t2\t8\t4\t0\t1920\t1080"));
+        assert!(out.contains("10023\t2\t9\t4\t0\t2160"));
+        assert!(parse(raw,3_700_000).starts_with("PULSE1\t3700000\t0\t0"));
+    }
+    #[test] fn bounded_latest(){
+        let mut s="PHONE\n".to_owned();for i in 1..=150{s.push_str(&format!("{i}\t{i}\tphone.search_result\t0\t1\t25\n"));}
+        let out=parse(&s,200);assert_eq!(out.lines().count(),81);assert!(out.starts_with("PULSE1\t200\t1\t150\t0\t0\t0\t1"));
+        s.push_str("2\t999\tphone.search_result\t4\t-1\t5000\n");
+        let retained=parse(&s,200);assert!(retained.contains("2\t0\t5\t2\t2\t4\t-1\t5000"));
+    }
+}

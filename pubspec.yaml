@@ -1,7 +1,7 @@
 name: homecinema
 description: "HomeCinema Android manager."
 publish_to: 'none'
-version: 0.2.0-alpha.3+10
+version: 0.2.0-alpha.4+11
 
 environment:
   sdk: ^3.14.4

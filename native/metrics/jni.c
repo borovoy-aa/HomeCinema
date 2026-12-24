@@ -91,3 +91,17 @@ JNIEXPORT jint JNICALL Java_dev_hck_homecinema_TvChange_checkNative
     (*env)->ReleaseByteArrayElements(env,input,bytes,JNI_ABORT);
     return (jint)state;
 }
+
+extern int32_t node01_pulse(const uint8_t *input,size_t len,int64_t now,uint8_t *out,size_t cap);
+JNIEXPORT jbyteArray JNICALL Java_dev_hck_homecinema_PulseReport_analyzeNative
+(JNIEnv *env,jclass cls,jbyteArray input,jlong now){
+    (void)cls;if(!input)return NULL;
+    jsize len=(*env)->GetArrayLength(env,input);if(len<1||len>132000)return NULL;
+    uint8_t out[24576];jbyte *bytes=(*env)->GetByteArrayElements(env,input,NULL);if(!bytes)return NULL;
+    int32_t size=node01_pulse((const uint8_t*)bytes,(size_t)len,(int64_t)now,out,sizeof out);
+    (*env)->ReleaseByteArrayElements(env,input,bytes,JNI_ABORT);
+    if(size<0||size>24576)return NULL;
+    jbyteArray result=(*env)->NewByteArray(env,(jsize)size);
+    if(result&&size)(*env)->SetByteArrayRegion(env,result,0,(jsize)size,(const jbyte*)out);
+    return result;
+}

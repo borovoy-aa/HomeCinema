@@ -11,6 +11,7 @@ import 'palette.dart';
 import 'ui/components.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
+import 'ui/pulse.dart';
 
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
@@ -2101,6 +2102,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ],
     healthGuardPanel(),
     resourcePanel(),
+    nodeCard([
+      nodeSection(Icons.monitor_heart_outlined, 'NODE Pulse'),
+      nodeNote('Причины сбоев: запросы поиска и онлайн, LAN, фактическое качество, буфер и ресурсы. Разовый анализ существующего журнала.'),
+      FilledButton.icon(onPressed: () => showModalBottomSheet<void>(
+        context: context, isScrollControlled: true, useSafeArea: true,
+        builder: (_) => NodePulseSheet(load: () => native.invokeMethod('pulse'))),
+        icon: const Icon(Icons.timeline), label: const Text('Открыть NODE Pulse')),
+    ]),
     nodeCard([
       nodeSection(Icons.network_check, 'Локальная сеть'),
       if (!stateFresh) nodeNote('Последние полученные данные.'),

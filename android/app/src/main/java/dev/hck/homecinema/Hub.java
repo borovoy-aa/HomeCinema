@@ -392,6 +392,7 @@ public class Hub extends Service {
             public boolean command(PanelHttp.Command command){return panelCommand(command);}
             public boolean available(){return active&&!destroyed&&current==Hub.this&&PanelManager.enabled(Hub.this);}
             public byte[] logs()throws IOException{return PhoneTrace.report(Hub.this);}
+            public Map<String,Object> pulse(){return PhoneTrace.pulse(Hub.this);}
         });
         current=this;lastSearch="";NativeTorrent.setEnabled(prefs(this).getBoolean("nativeTorrent",true));
         periodic=MONITOR.repeat(this::monitoredTick,5,8,TimeUnit.SECONDS);
@@ -673,7 +674,7 @@ public class Hub extends Service {
                 JSONObject profile=new JSONObject(p.getString("config","{}"));
                 boolean online=onlineAvailable.getAsBoolean();
                 if(req.getUri().startsWith("/online/")){
-                    if(!online)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");
+                    if(!online){PhoneTrace.log("phone.online_request",dev.hck.diag.Journal.onlineRoute(req.getUri().substring(7)),0,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
                     long ts=System.nanoTime();String route=req.getUri().substring(7);int kind=dev.hck.diag.Journal.onlineRoute(route);
                     try{Response result=json(OnlineRelay.fetch("http://127.0.0.1:19118",route,req.getQueryParameterString()).toString());PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,200);return result;}
                     catch(SocketTimeoutException timeout){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,504);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","ONLINE_TIMEOUT");}
@@ -710,23 +711,32 @@ public class Hub extends Service {
         Response search(JSONObject profile,String key,IHTTPSession req)throws Exception{
             String base=managedBase,q=req.getParms().get("query");
             if(!profile.optBoolean("managedParser")||q==null||q.length()>256||q.isEmpty())return deny();
-            if(key.isEmpty()||!parserAvailable.getAsBoolean())return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
+            long started=System.nanoTime();
+            if(key.isEmpty()||!parserAvailable.getAsBoolean()){
+                PhoneTrace.log("phone.search_result",1,-1,0);
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
+            }
             try{
                 ParserSearch.Result result=ParserSearch.search(base,key,q,req.getParms().get("type"),
                     req.getParameters().getOrDefault("categories",Collections.emptyList()));
                 lastSearch=result.status;
+                PhoneTrace.log("phone.search_result",0,result.rows.length(),(System.nanoTime()-started)/1000000);
                 return json(result.rows.toString());
             }catch(ParserSearch.NoSources e){
                 lastSearch=e.sources.label();
+                PhoneTrace.log("phone.search_result",2,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","NO_SOURCES");
             }catch(ParserSearch.Busy e){
                 lastSearch="Поиск занят другими запросами · повторите позже";
+                PhoneTrace.log("phone.search_result",3,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_BUSY");
             }catch(SocketTimeoutException e){
                 lastSearch="Источники не ответили вовремя";
+                PhoneTrace.log("phone.search_result",4,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_TIMEOUT");
             }catch(Exception e){
                 lastSearch="Ошибка запроса Prowlarr";
+                PhoneTrace.log("phone.search_result",5,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
             }
         }
