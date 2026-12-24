@@ -102,6 +102,7 @@ public class Hub extends Service {
         String title=ready?"NODE01 · ТВ "+tv[0]+"/"+tv[1]+" недавно ответили":"NODE01 · "+status;
         String detail="TorrServer: "+(torrReady()?"готов":"не готов")+" · Prowlarr: "+
             (!parserRequested?"выкл.":parserReady()?indexers().label():"не готов")+
+            "\nLampac: "+(onlineReady()?"API отвечает":!prefs(this).getBoolean("wantedOnline",false)?"выкл.":onlineProbeStatus())+
             (lastSearch.isEmpty()?"":"\nПоиск: "+lastSearch);
         String sig=title+"|"+detail;
         if(!sig.equals(notificationText)){

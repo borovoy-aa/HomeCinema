@@ -233,10 +233,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   dense: true,
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(
-                    row['ok'] == true
-                        ? Icons.check_circle_outline
-                        : Icons.info_outline,
-                    color: row['ok'] == true ? mint : Colors.amber,
+                    statusIcon(row['level']),
+                    color: statusColor(row['level']),
                   ),
                   title: Text(row['name'] as String),
                   subtitle: Text(row['detail'] as String),
@@ -954,6 +952,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         'Для установки включите сетевую отладку на ТВ. После привязки для синхронизации достаточно домашней сети и работающего сервера.',
       ),
   ];
+  IconData statusIcon(dynamic level) => level == 'ok'
+      ? Icons.check_circle_outline
+      : level == 'warn' ? Icons.error_outline : Icons.remove_circle_outline;
+  Color statusColor(dynamic level) => level == 'ok'
+      ? mint : level == 'warn' ? Colors.amber : dim;
+
+  Widget serviceStatus(Json row) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    dense: true,
+    leading: Icon(statusIcon(row['level']), color: statusColor(row['level'])),
+    title: Text(row['name'] as String),
+    subtitle: Text(row['detail'] as String),
+  );
+
   Widget resourceTile(
     String label,
     String value,
@@ -1123,9 +1135,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       section(Icons.hub_outlined, 'Сервер дома'),
       note(
         running
-            ? 'Телефон · ${state['ip']}\nПрофиль № ${config['rev']}'
+            ? 'Локальная сеть · ${state['ip']}\nПрофиль № ${config['rev']}'
             : state['status'] ?? 'Выключен',
       ),
+      if (running)
+        note('Доступность сервера не гарантирует поиск и воспроизведение.'),
+      if (state['active'] != true && !running)
+        note('Запустите сервер в мастере ниже. Настройки и привязки сохранены.'),
       if (state['wifiFrequency'] is int) ...[
         note(
           "Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм",
@@ -1138,8 +1154,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (state['freeMb'] != null)
         note('Свободное место · ${state['freeMb']} МБ'),
       if (state['active'] == true || running) ...[
-        note('TorrServer · ${state['torrStatus'] ?? "Запуск"}'),
-        note('Prowlarr · ${state['parserStatus'] ?? "Выключен"}'),
+        for (final row in serviceRows(state, config)) serviceStatus(row),
         if (state['parserReady'] == true) ...[
           note(state['indexerStatus'] ?? 'Проверяем источники'),
           if ((state['indexersEnabled'] as int? ?? -1) <= 0) ...[
@@ -1263,7 +1278,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 })
               : null,
           icon: const Icon(Icons.stop_circle_outlined),
-          label: const Text('Остановить онлайн'),
+          label: Text(state['onlineReady'] == true ? 'Остановить онлайн' : 'Отменить запуск онлайн'),
         )
       else if (state['active'] == true && state['ready'] == true)
         TextButton.icon(
@@ -1598,34 +1613,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         children: [
                           Icon(
                             Icons.circle,
-                            color: !running
-                                ? dim
-                                : state['torrReady'] != true ||
-                                      (config['managedParser'] == true &&
-                                          (state['indexersEnabled'] as int? ??
-                                                  -1) <=
-                                              0)
-                                ? Colors.amber
-                                : mint,
+                            color: running ? mint : state['active'] == true ? Colors.amber : dim,
                             size: 8,
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            running
-                                ? (state['torrReady'] != true
-                                      ? 'TorrServer не готов'
-                                      : config['managedParser'] == true &&
-                                            state['parserReady'] != true
-                                      ? 'Prowlarr не готов'
-                                      : config['managedParser'] == true &&
-                                            (state['indexersEnabled'] as int? ??
-                                                    -1) <=
-                                                0
-                                      ? 'Поиск не настроен'
-                                      : 'Сервисы запущены')
-                                : state['active'] == true
-                                ? 'Сервер: ожидание'
-                                : 'Сервер выключен',
+                            serverHeadline(state),
                             style: const TextStyle(color: dim, fontSize: 12),
                           ),
                         ],
@@ -1635,7 +1628,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 ),
               ),
               if (operation.isNotEmpty) ...[
-                const LinearProgressIndicator(),
+                if ((state['updateTotal'] as num? ?? 0) > 0 &&
+                    operation.startsWith('Проверяем обновление'))
+                  LinearProgressIndicator(
+                    value: ((state['updateBytes'] as num? ?? 0) /
+                      (state['updateTotal'] as num)).clamp(0.0, 1.0).toDouble(),
+                  )
+                else
+                  const SizedBox(height: 2, child: ColoredBox(color: mint)),
                 Padding(
                   padding: const EdgeInsets.all(10),
                   child: Row(
@@ -1684,9 +1684,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           const SizedBox(height: 18),
                           ...[televisions, server, storePage][page](),
                           const SizedBox(height: 16),
-                          const Center(
+                          Center(
                             child: Text(
-                              'NODE01   /   0.2.0   ·   preview',
+                              'NODE01   /   ${state['version'] ?? '0.2.0'}   ·   preview',
                               style: TextStyle(color: dim, fontSize: 12),
                             ),
                           ),

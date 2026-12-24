@@ -155,56 +155,69 @@ Future<String> fetchText(
   }
 }
 
-// A health snapshot is deliberately separate from an end-to-end playback test.
-List<Json> diagnosisRows(Map state, Json config, int linked, int recent) => [
-  {
-    'name': 'Связь с телефоном',
-    'ok': state['ready'] == true,
-    'detail': state['ready'] == true
-        ? 'HTTPS отвечает'
-        : 'Сервер не отвечает или сеть недоступна',
-  },
-  {
-    'name': 'TorrServer',
-    'ok': state['torrReady'] == true,
-    'detail': state['torrReady'] == true
-        ? 'API отвечает, воспроизведение отдельно'
-        : state['torrStatus'] ?? 'Остановлен',
-  },
-  {
-    'name': 'Prowlarr',
-    'ok': state['parserReady'] == true,
-    'detail': config['managedParser'] != true
-        ? 'Модуль выключен'
-        : state['parserStatus'] ?? 'Не запущен',
-  },
-  {
-    'name': 'Источники',
-    'ok': (state['indexersEnabled'] as int? ?? -1) > 0,
-    'detail': state['indexerStatus'] ?? 'Не проверены',
-  },
-  {
-    'name': 'Последний поиск',
-    'ok': RegExp(r'передано [1-9][0-9]*')
-        .hasMatch(state['searchStatus']?.toString() ?? ''),
-    'detail': state['searchStatus']?.toString().isNotEmpty == true
-        ? state['searchStatus']
-        : 'Не запускался',
-  },
-  {
-    'name': 'Телевизоры',
-    'ok': linked > 0 && recent == linked,
-    'detail': linked == 0
-        ? 'Нет привязанных телевизоров'
-        : 'Недавно ответили $recent из $linked',
-  },
-  {
-    'name': 'Онлайн-модуль',
-    'ok': false,
-    'detail':
-        state['onlineProbeStatus'] ?? 'Среда не проверена; Lampac ещё не готов',
-  },
-];
+// Statuses describe observed facts, not an end-to-end playback guarantee.
+String serverHeadline(Map state) {
+  if (state['ready'] == true) return 'Сервер доступен';
+  if (state['active'] == true) return 'Сервер: нет связи';
+  return 'Сервер выключен';
+}
+
+Json healthRow(String name, String level, String detail) => {
+  'name': name, 'level': level, 'ok': level == 'ok', 'detail': detail,
+};
+
+List<Json> serviceRows(Map state, Json config) {
+  final active = state['active'] == true || state['ready'] == true;
+  final parserWanted = config['managedParser'] == true;
+  final parserReady = state['parserReady'] == true && active && parserWanted;
+  final onlineWanted = state['wantedOnline'] == true ||
+      state['onlineProbeBusy'] == true || state['onlineReady'] == true;
+  final indexers = state['indexersEnabled'] as int? ?? -1;
+  return [
+    healthRow('TorrServer · воспроизведение',
+      !active ? 'off' : state['torrReady'] == true ? 'ok' : 'warn',
+      !active ? 'Остановлен вместе с сервером' :
+      state['torrReady'] == true ? 'API отвечает · видео отдельно не проверено' :
+      state['torrStatus'] ?? 'Запуск или ошибка · проверьте службу'),
+    healthRow('Prowlarr · поиск',
+      !parserWanted || !active ? 'off' : parserReady && indexers > 0 ? 'ok' : 'warn',
+      !parserWanted ? 'Выключен в настройках' :
+      !active ? 'Запустится вместе с сервером' :
+      !parserReady ? state['parserStatus'] ?? 'Не готов' :
+      indexers < 0 ? 'API отвечает · источники ещё не проверены' :
+      indexers == 0 ? 'API отвечает · нет включённых источников' :
+      'API отвечает · включено источников: $indexers'),
+    healthRow('Lampac · онлайн',
+      !active || !onlineWanted ? 'off' : state['onlineReady'] == true ? 'ok' : 'warn',
+      !active ? 'Остановлен вместе с сервером' :
+      !onlineWanted ? 'Выключен · можно запустить ниже' :
+      state['onlineReady'] == true ? 'API отвечает · видео отдельно не проверено' :
+      state['onlineProbeStatus'] ?? 'Не готов'),
+  ];
+}
+
+List<Json> diagnosisRows(Map state, Json config, int linked, int recent) {
+  final parserReady = state['ready'] == true && state['parserReady'] == true &&
+      config['managedParser'] == true;
+  final hasSearch = state['searchStatus']?.toString().isNotEmpty == true;
+  final searchOk = parserReady && hasSearch &&
+      RegExp(r'передано [1-9][0-9]*').hasMatch(state['searchStatus'].toString());
+  return [
+    healthRow('Связь с телефоном',
+      state['ready'] == true ? 'ok' : state['active'] == true ? 'warn' : 'off',
+      state['ready'] == true ? 'Локальный HTTPS отвечает' :
+      state['status'] ?? 'Сервер не запущен'),
+    ...serviceRows(state, config),
+    healthRow('Последний поиск',
+      !parserReady || !hasSearch ? 'off' : searchOk ? 'ok' : 'warn',
+      !parserReady ? 'Поиск сейчас недоступен' :
+      hasSearch ? state['searchStatus'].toString() : 'Не запускался'),
+    healthRow('Телевизоры', linked == 0 ? 'off' : recent == linked ? 'ok' : 'warn',
+      linked == 0 ? 'Нет сохранённых телевизоров' : 'Недавно ответили $recent из $linked'),
+    healthRow('Воспроизведение', 'off',
+      'Эта проверка не запускает видео. На ТВ откройте «NODE01 · Проверка видео».'),
+  ];
+}
 
 // Portable profiles carry only plugin references and state, never credentials,
 // private hostnames, source bodies, TV IDs, saved keys or previous versions.

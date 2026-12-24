@@ -141,6 +141,26 @@ void main() {
     );
     expect(tvConnection({'ready': true}, id), contains('Не привязан'));
   });
+  test('Status distinguishes disabled, API available, search and actual video', () {
+    final cfg = {...defaults(), 'managedParser': true};
+    final ready = {
+      'ready': true, 'active': true, 'torrReady': true, 'parserReady': true,
+      'indexersEnabled': 0, 'onlineReady': true, 'wantedOnline': true,
+    };
+    final rows = serviceRows(ready, cfg);
+    expect(serverHeadline(ready), 'Сервер доступен');
+    expect(rows.map((r) => r['level']), ['ok', 'warn', 'ok']);
+    expect(rows.last['detail'], contains('видео отдельно не проверено'));
+    expect(serviceRows({...ready, 'ready': false, 'active': false}, cfg)
+        .map((r) => r['level']), ['off', 'off', 'off']);
+    expect(serviceRows({...ready, 'onlineReady': false, 'wantedOnline': false}, defaults())
+        .map((r) => r['level']), ['ok', 'off', 'off']);
+    expect(serviceRows({...ready, 'onlineReady': false, 'onlineProbeStatus': 'Не хватает RAM'}, cfg)
+        .last['detail'], 'Не хватает RAM');
+    final diagnosis = diagnosisRows(ready, cfg, 0, 0);
+    expect(diagnosis.last['level'], 'off');
+    expect(diagnosis.last['detail'], contains('не запускает видео'));
+  });
   testWidgets('Install, server and catalog on a small screen', (tester) async {
     tester.view.physicalSize = Platform.environment.containsKey('HC_SHOTS')
         ? const Size(780, 1740)
@@ -267,9 +287,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(target.hitTestable(), findsOneWidget);
     await tester.tap(target);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Редакция № 1').hitTestable(), findsOneWidget);
     await tester.tap(find.textContaining('Редакция № 1'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Вернуть').hitTestable(), findsOneWidget);
     await tester.tap(find.text('Вернуть').last);
     await tester.pumpAndSettle();
     final result = jsonDecode(storage['config']!) as Map;
