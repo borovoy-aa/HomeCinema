@@ -12,11 +12,11 @@ public final class Journal {
     public static final int FILE_LIMIT=256*1024;
     private static final int QUEUE_LIMIT=256;
     private static final Set<String> CODES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "phone.start","phone.stop","phone.page","phone.action","phone.method","phone.ok","phone.error",
+        "phone.start","phone.test_mark","phone.stop","phone.page","phone.action","phone.method","phone.ok","phone.error",
         "phone.lifecycle","phone.service","phone.parser","phone.online","phone.torrent",
         "phone.network","phone.adb","phone.search","phone.online_request","phone.diag_media","phone.export","phone.crash","phone.metrics","phone.metrics_io","phone.metrics_backend","phone.metrics_memory","phone.torr_load","phone.parser_load","phone.online_load",
         "tv.start","tv.stop","tv.key","tv.click","tv.screen","tv.media","tv.playquality","tv.buffer","tv.quality_requested","tv.player_phase","tv.web_error",
-        "tv.request","tv.diag_media","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
+        "tv.request","tv.lan_test","tv.diag_media","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
     )));
     private final File dir, current, previous;
     private final ScheduledExecutorService writer=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"node01-journal");t.setDaemon(true);return t;});

@@ -7,6 +7,7 @@ import java.security.cert.X509Certificate;
 import javax.net.ssl.*;
 import java.util.concurrent.*;
 import dev.hck.diag.ReadBudget;
+import dev.hck.diag.LanProbe;
 
 final class Link {
     static final class NoSources extends IOException {}
@@ -19,7 +20,7 @@ final class Link {
     private static String request(JSONObject cfg,String path,int rev,String status,String body) throws Exception{
         return new String(requestBytes(cfg,path,rev,status,body,6291456),java.nio.charset.StandardCharsets.UTF_8);
     }
-    private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{
+    private static HttpsURLConnection connect(JSONObject cfg,String path,int rev,String status,int timeout)throws Exception{
         String host=cfg.getString("host"),pin=cfg.getString("pin");
         HttpsURLConnection con=(HttpsURLConnection)new URL("https://"+host+":18761"+path).openConnection(Proxy.NO_PROXY);
         con.setSSLSocketFactory(PinnedTls.factory(pin));
@@ -28,13 +29,17 @@ final class Link {
             catch(Exception e){return false;}
         });
         con.setInstanceFollowRedirects(false);con.setConnectTimeout(2300);
-        int timeout=(path.startsWith("/search")||path.startsWith("/online/"))?28000:6500;
-        long deadline=ReadBudget.deadline(timeout);
         con.setReadTimeout(timeout);
         con.setRequestProperty("Connection","close");
         con.setRequestProperty("X-Device",cfg.getString("id"));
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
+        return con;
+    }
+    private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{
+        int timeout=(path.startsWith("/search")||path.startsWith("/online/"))?28000:6500;
+        long deadline=ReadBudget.deadline(timeout);
+        HttpsURLConnection con=connect(cfg,path,rev,status,timeout);
         try{
             if(body!=null){
                 byte[] bytes=body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -57,6 +62,19 @@ final class Link {
                 throw new IOException("HTTP "+response);
             }
             return ReadBudget.read(con.getInputStream(),limit,deadline);
+        }finally{con.disconnect();}
+    }
+    LanProbe.Result lanTest()throws Exception{return lanTest(home());}
+    private static LanProbe.Result lanTest(JSONObject cfg)throws Exception{
+        long started=System.nanoTime();
+        HttpsURLConnection con=connect(cfg,"/diagnostic-lan",-1,"",4000);
+        try{
+            con.setRequestProperty("Accept-Encoding","identity");
+            int status=con.getResponseCode();
+            if(status==503)throw new Busy();
+            if(status!=200||con.getContentLengthLong()!=LanProbe.BYTES)throw new IOException("LAN test unavailable");
+            long bodyStarted=System.nanoTime();
+            return LanProbe.receive(con.getInputStream(),started,bodyStarted);
         }finally{con.disconnect();}
     }
     byte[] diagnostic(String name)throws Exception{return diagnostic(home(),name);}

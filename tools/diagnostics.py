@@ -52,8 +52,14 @@ def label(r, legends):
     if group and 0<a<=len(legends.get(group,[])):
         return legends[group][a-1]
     if r["code"] in ("phone.online_request","tv.request"):
-        routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown"]
+        routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown","LAN test"]
         return f'{routes[a-1]} {r["b"]}ms status={r["c"]}' if 0<a<=len(routes) else ""
+    if r["code"]=="tv.lan_test":
+        if a==8*1024*1024 and r["b"]>0:
+            return f'LAN {a*8/(r["b"]*1000):.1f} Mbps, body {r["b"]}ms, setup {r["c"]}ms'
+        return "invalid LAN test"
+    if r["code"]=="phone.test_mark":
+        return f'test {"start" if a==1 else "end" if a==2 else "unknown"}, service mask={r["b"]}, fresh TVs={r["c"]}'
     if r["code"] in ("phone.diag_media","tv.diag_media"):
         return f'local silent test {a}p {r["b"]}ms status={r["c"]}'
     if r["code"]=="tv.buffer":

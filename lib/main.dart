@@ -1118,6 +1118,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               state['peer.${tv['id']}'] != tv['host'] &&
               (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
             nodeNote("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
+          if (stateFresh && state['lan.mbps.${tv['id']}'] is num)
+            nodeNote('Последний тест сети: ${(state['lan.mbps.${tv['id']}'] as num).toStringAsFixed(1)} Мбит/с · отклик ${state['lan.setupMs.${tv['id']}']} мс'),
+          else
+            nodeNote('Тест скорости: в меню NODE01 на ТВ'),
           if (adbChecks[tv['id']] != null &&
               adbChecks[tv['id']] != 'ADB: установка и запуск выполнены')
             nodeNote('Последняя операция: ${adbChecks[tv['id']]}'),
@@ -1560,7 +1564,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.download_outlined),
         label: const Text('Выгрузить журнал телефона и ТВ'),
       ),
-      nodeNote('Проверка служб не запускает видео. Тест декодера доступен в меню NODE01 на ТВ.'),
+      nodeNote('Проверка служб не запускает видео. Тест декодера и скорости доступны в меню NODE01 на ТВ.'),
+      if (stateFresh) ...[
+        const Divider(),
+        nodeSection(Icons.science_outlined, 'Сессия испытаний'),
+        nodeNote((state['testStartedAt'] as num? ?? 0) > 0
+            ? 'Начало отмечено в журнале. После проверки нажмите «Завершить тест» и выгрузите журнал.'
+            : 'Отметьте начало и завершение проверки, чтобы отделить события теста в журнале. Дополнительных фоновых задач нет.'),
+        button((state['testStartedAt'] as num? ?? 0) > 0
+            ? 'Завершить тест' : 'Начать тест',
+          Icons.flag_outlined, () => run('Отмечаем тест…', () async {
+            await native.invokeMethod('testMark', {
+              'start': (state['testStartedAt'] as num? ?? 0) == 0,
+            });
+            await refresh();
+          })),
+      ],
     ], focus: true),
     if (stateFresh) ...[
       nodeCard([

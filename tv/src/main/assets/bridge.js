@@ -110,6 +110,12 @@
       Lampa.Menu.close();
       Lampa.Player.play({title:'NODE01 — тест без звука',url:q[360],quality:q,launch_player:'lampa',hls_type:'hlsjs'});
     });
+    if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.lanTest==='function'){
+      Lampa.Menu.addButton('<span>01</span>','NODE01 · Скорость сети',function(){
+        Lampa.Menu.close();
+        window.Node01Diagnostics.lanTest();
+      });
+    }
   }
   function wait(){
     if(window.Lampa && Lampa.Storage && Lampa.Listener && document.body){

@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
     with sync_playwright() as pw:
         with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox","--autoplay-policy=no-user-gesture-required"]) as browser:
             page=browser.new_page()
-            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};")
+            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.lanRequests=0;window.Node01Diagnostics={lanTest:function(){lanRequests++;}};")
             page.on("pageerror",lambda e:print("Page error",str(e)[:150]))
             page.on("console",lambda m:print("Player",m.text[:180]) if "hls error" in m.text.lower() else None)
             page.route("**/*",intercept)
@@ -71,6 +71,15 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             page.wait_for_function("window.appready && Lampa.Player.render()",timeout=30000)
             # Wait for the initial offline catalog activity to settle before opening Player.
             page.wait_for_timeout(7000)
+            assert page.evaluate("window.lanRequests") == 0
+            page.evaluate("""()=>{
+                const entry=Array.from(document.querySelectorAll('.menu__item')).find(el=>el.textContent.includes('NODE01 · Скорость сети'));
+                if(!entry)throw Error('LAN test menu missing');
+                $(entry).trigger('hover:enter');
+            }""")
+            assert page.evaluate("window.lanRequests") == 1
+            print("LAN speed menu invokes native bridge only on explicit action")
+
             if not page.evaluate("typeof Hls!=='undefined'"):
                 page.add_script_tag(url="http://localhost/vender/hls/hls.js")
             page.evaluate("""()=>{

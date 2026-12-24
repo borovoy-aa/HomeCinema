@@ -119,6 +119,7 @@ public class MainActivity extends FlutterActivity {
         s.put("updateBytes",updater.downloaded);s.put("updateTotal",updater.totalBytes);
         Hub.Snapshot hub=Hub.snapshot();
         s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
+        s.put("testStartedAt",p.getLong("testStartedAt",0));
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
@@ -133,6 +134,7 @@ public class MainActivity extends FlutterActivity {
             if(entry.getKey().startsWith("key.")&&entry.getValue() instanceof String){
                 String id=entry.getKey().substring(4),key=(String)entry.getValue();
                 s.put("linked."+id,true);
+                Map<String,Object> lan=Hub.lanResult(id,key);if(lan!=null)for(Map.Entry<String,Object> item:lan.entrySet())s.put("lan."+item.getKey()+"."+id,item.getValue());
                 long age=Hub.seenAge(id,key);
                 if(age>=0){s.put("seen."+id,age/1000);s.put("peer."+id,Hub.seenPeer(id,key));}
             }
@@ -214,6 +216,17 @@ public class MainActivity extends FlutterActivity {
                         ui.post(()->result.error("update",reason,null));
                     }
                 });return;
+            }
+            case "testMark":{
+                boolean start=Boolean.TRUE.equals(call.argument("start"));
+                long before=p.getLong("testStartedAt",0);
+                if(start==(before>0)){result.success(false);return;}
+                if(start)p.edit().putLong("testStartedAt",System.currentTimeMillis()).apply();
+                else p.edit().remove("testStartedAt").apply();
+                Hub.Snapshot mark=Hub.snapshot();
+                int mask=(mark.active?1:0)|(mark.ready?2:0)|(Hub.torrReady()?4:0)|(Hub.parserReady()?8:0)|(Hub.onlineReady()?16:0);
+                PhoneTrace.log("phone.test_mark",start?1:2,mask,Hub.tvCounts(p)[0]);
+                result.success(true);return;
             }
             case "state":result.success(state());return;
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;

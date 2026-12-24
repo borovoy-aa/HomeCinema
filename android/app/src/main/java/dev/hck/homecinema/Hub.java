@@ -114,6 +114,10 @@ public class Hub extends Service {
     }
     static long seenAge(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.age(id,key):-1;}
     static String seenPeer(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.peer(id,key):"";}
+    static Map<String,Object> lanResult(String id,String key){
+        Hub h=current;Presence p=h==null?null:h.session;
+        return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.lanResult(id,key):null;
+    }
     static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);}
     static int[] tvCounts(SharedPreferences prefs){
         int linked=0,fresh=0;
@@ -419,6 +423,7 @@ public class Hub extends Service {
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
         final Presence presence=new Presence();
+        private final dev.hck.diag.LanProbe.Gate lanProbe=new dev.hck.diag.LanProbe.Gate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile dev.hck.diag.DiagnosticMedia.Source diagnosticMedia;
         private final String managedBase, boundHost;
@@ -462,6 +467,14 @@ public class Hub extends Service {
                 String key=req.getHeaders().getOrDefault("x-access","");
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 if(key.length()!=64||!key.equals(p.getString("key."+id,"")))return deny();
+                if(req.getUri().equals("/diagnostic-lan")){
+                    if(!req.getParms().isEmpty())return deny();
+                    InputStream stream=lanProbe.open();
+                    if(stream==null)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","LAN_BUSY");
+                    Response result=newFixedLengthResponse(OK,"application/octet-stream",stream,dev.hck.diag.LanProbe.BYTES);
+                    result.addHeader("Cache-Control","no-store");
+                    return result;
+                }
                 if(req.getUri().startsWith("/diagnostic-media/")){
                     String name=req.getUri().substring("/diagnostic-media/".length());
                     if(diagnosticMedia==null||!dev.hck.diag.DiagnosticMedia.allowed(name)||!req.getParms().isEmpty())return deny();
@@ -487,6 +500,7 @@ public class Hub extends Service {
                     List<String> rows=new ArrayList<>();
                     for(int i=0;i<batch.length();i++)rows.add(batch.getString(i));
                     dev.hck.diag.Journal.appendRemote(PhoneTrace.files,PhoneTrace.slot(p,id),rows);
+                    for(String row:rows)presence.recordLan(id,key,row);
                     return json(new JSONObject().put("accepted",batch.length()).toString());
                 }
                 if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))

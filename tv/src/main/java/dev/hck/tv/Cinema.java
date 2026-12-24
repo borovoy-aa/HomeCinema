@@ -33,7 +33,7 @@ public class Cinema extends Activity {
     WebView web;
     FrameLayout root;
     volatile JSONObject active;
-    boolean visible,loading,reopenRequested;
+    boolean visible,loading,reopenRequested,lanTesting,lanPrompt;
     volatile String applied="";
     int checks=0;
     String notified="";
@@ -101,6 +101,43 @@ public class Cinema extends Activity {
     public final class ExitBridge {
         @JavascriptInterface public void exit(){ui.post(()->exitToHome());}
     }
+    // Explicit remote-control action. Reuse the existing link worker; never
+    // run in the background automatically or allocate the full test payload.
+    public final class DiagnosticsBridge {
+        @JavascriptInterface public void lanTest(){ui.post(()->runLanTest());}
+    }
+    private void runLanTest(){
+        if(!visible||isDestroyed()||isFinishing()||lanTesting||lanPrompt)return;
+        lanPrompt=true;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Проверка домашней сети")
+            .setMessage("Передадим 8 МиБ от телефона к ТВ. Интернет не нужен. Остановите видео перед проверкой.")
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Начать",(d,w)->performLanTest()).create();
+        dialog.setOnDismissListener(d->lanPrompt=false);dialog.show();
+    }
+    private void performLanTest(){
+        if(!visible||isDestroyed()||isFinishing()||lanTesting)return;
+        lanTesting=true;
+        Toast.makeText(this,"Проверяем скорость от телефона до ТВ (8 МиБ)…",Toast.LENGTH_SHORT).show();
+        try{worker.execute(()->{
+            long started=System.nanoTime();
+            String result;
+            try{
+                dev.hck.diag.LanProbe.Result sample=link.lanTest();
+                log("tv.lan_test",sample.bytes,sample.transferMs,sample.setupMs);
+                result=String.format(java.util.Locale.US,"Локальная сеть: %.1f Мбит/с · отклик %d мс",sample.mbps(),sample.setupMs);
+            }catch(Exception e){
+                int code=e instanceof Link.Busy?429:e instanceof java.net.SocketTimeoutException?504:503;
+                // No new event on failure, so legacy phone builds can still
+                // receive the other diagnostic events.
+                log("tv.request",11,(System.nanoTime()-started)/1000000,code);
+                result=code==429?"Тест уже выполняется. Повторите через 5 секунд.":"Не удалось измерить скорость. Проверьте связь и версию NODE01.";
+            }
+            syncTrace();
+            final String message=result;
+            ui.post(()->{lanTesting=false;if(visible&&!isDestroyed()&&!isFinishing())Toast.makeText(this,message,Toast.LENGTH_LONG).show();});
+        });}catch(RejectedExecutionException e){lanTesting=false;}
+    }
     void exitToHome(){
         log("tv.exit",1,0,0);syncTrace();
         if(!visible||isFinishing()||isDestroyed())return;
@@ -123,6 +160,7 @@ public class Cinema extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         web.addJavascriptInterface(new ExitBridge(),"HomeCinemaExit");
         web.addJavascriptInterface(new TraceBridge(),"Node01Trace");
+        web.addJavascriptInterface(new DiagnosticsBridge(),"Node01Diagnostics");
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onConsoleMessage(ConsoleMessage msg){
                 if(msg.messageLevel()==ConsoleMessage.MessageLevel.ERROR)log("tv.js_error",1,0,0);

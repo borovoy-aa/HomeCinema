@@ -453,6 +453,38 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Test session marks are explicit and do not change services', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    int started = 0;
+    final marks = <bool>[];
+    final storage = <String,String>{'config':jsonEncode(defaults())};
+    int serviceCalls=0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native,(call) async {
+      switch(call.method){
+        case 'load': return storage[call.arguments['key']] ?? '';
+        case 'state': return {'ready':true,'active':true,'testStartedAt':started};
+        case 'metrics': return {'ramFreeMb':1800,'ramTotalMb':4096};
+        case 'testMark':
+          final start=call.arguments['start'] as bool;
+          marks.add(start);started=start?1:0;return true;
+        case 'start': case 'stop': serviceCalls++;return true;
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    final begin=find.text('Начать тест');
+    await tester.scrollUntilVisible(begin,300,scrollable:find.byType(Scrollable).first);
+    await tester.tap(begin);await tester.pumpAndSettle();
+    expect(marks,[true]);
+    final end=find.text('Завершить тест');
+    await tester.ensureVisible(end);await tester.tap(end);await tester.pumpAndSettle();
+    expect(marks,[true,false]);expect(serviceCalls,0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('An in-flight metrics result is ignored after dashboard disposal', (tester) async {
     final pending = Completer<Map<String, Object>>();
     final storage = <String, String>{'config': jsonEncode(defaults())};

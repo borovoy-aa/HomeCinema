@@ -37,6 +37,12 @@ public class Protocol {
         try{return (byte[])method.invoke(null,cfg,name);}
         catch(InvocationTargetException e){throw (Exception)e.getCause();}
     }
+    static dev.hck.diag.LanProbe.Result lan(JSONObject cfg)throws Exception{
+        Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("lanTest",JSONObject.class);
+        method.setAccessible(true);
+        try{return (dev.hck.diag.LanProbe.Result)method.invoke(null,cfg);}
+        catch(InvocationTargetException e){throw (Exception)e.getCause();}
+    }
     static String post(JSONObject cfg,String body)throws Exception{
         Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("request",JSONObject.class,String.class,int.class,String.class,String.class);
         method.setAccessible(true);
@@ -183,11 +189,29 @@ public class Protocol {
             assert !results.contains(secret)&&new JSONArray(results).length()==3&&results.contains("magnet:")&&results.contains(hash);
             assert new JSONArray(results).getJSONObject(0).getInt("seeders")==9;
             assert Hub.lastSearch.contains("дублей 1");
+            denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-lan");
+            denied(cfg,"/diagnostic-lan?size=1");
+            dev.hck.diag.LanProbe.Result sample=lan(cfg);
+            assert sample.bytes==dev.hck.diag.LanProbe.BYTES&&sample.transferMs>0&&sample.setupMs>=0;
+            try{lan(cfg);throw new AssertionError("LAN cooldown missing");}
+            catch(IOException expected){assert expected.getClass().getSimpleName().equals("Busy");}
             PhoneTrace.files=Files.createTempDirectory("trace-protocol").toFile();
             long time=System.currentTimeMillis();
             String batch=new JSONArray().put(time+"\t"+(time*1000)+"\ttv.key\t22\t0\t0").toString();
             assert new JSONObject(post(cfg,batch)).getInt("accepted")==1;
             assert dev.hck.diag.Journal.remoteSnapshot(PhoneTrace.files).contains("tv.key");
+            String speed=new JSONArray().put(time+"\t"+(time*1000+1)+"\ttv.lan_test\t8388608\t200\t10").toString();
+            assert new JSONObject(post(cfg,speed)).getInt("accepted")==1;
+            assert Math.abs((double)api.presence.lanResult(id,key).get("mbps")-335.54432)<0.001;
+            assert api.presence.lanResult(id,"wrong")==null;
+            assert dev.hck.diag.Journal.remoteSnapshot(PhoneTrace.files).contains("tv.lan_test");
+            // Invalid / older measurements cannot replace the last valid result.
+            String invalid=new JSONArray().put(time+"\t"+(time*1000+2)+"\ttv.lan_test\t1\t0\t10").toString();
+            assert new JSONObject(post(cfg,invalid)).getInt("accepted")==1;
+            assert (int)api.presence.lanResult(id,key).get("transferMs")==200;
+            assert new JSONObject(post(cfg,speed)).getInt("accepted")==1;
+            assert (int)api.presence.lanResult(id,key).get("transferMs")==200;
+
             try{post(cfg,new JSONArray().put("password=private").toString());throw new AssertionError();}catch(IOException expected){}
             JSONObject bad=new JSONObject(cfg.toString()).put("key",Identity.token());
             try{post(bad,batch);throw new AssertionError();}catch(IOException expected){}
