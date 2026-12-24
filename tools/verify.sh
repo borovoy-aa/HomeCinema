@@ -14,6 +14,10 @@ echo "Signing certificate SHA-256 $phone_sig"
 unzip -p "$app" assets/tv.apk | cmp "$tv" -
 unzip -p "$app" lib/arm64-v8a/libapp.so | cmp build/pre/app.so -
 unzip -p "$app" lib/arm64-v8a/libtorrserver.so | cmp android/binaries/native/arm64-v8a/libtorrserver.so -
+unzip -p "$app" lib/arm64-v8a/libnode_metrics.so | cmp android/binaries/native/arm64-v8a/libnode_metrics.so -
+for f in LICENSE-MIT LICENSE-APACHE; do
+    unzip -p "$app" "assets/licenses/rust/$f" | cmp "android/binaries/assets/licenses/rust/$f" -
+done
 for bin in libproot.so libproot-loader.so libproot-loader32.so; do
     unzip -p "$app" "lib/arm64-v8a/$bin" | cmp "android/binaries/native/arm64-v8a/$bin" -
 done

@@ -52,7 +52,7 @@ public class Hub extends Service {
     private NanoHTTPD http;
     private static volatile Presence session;
     private String notificationText="";
-    private int traceState=-1,traceParser=-1,traceOnline=-1;
+    private int traceState=-1,traceParser=-1,traceOnline=-1,traceBackend=-1;
     private long lastTraceMetrics;
     private final DeviceMetrics traceMetrics=new DeviceMetrics();
     private static long traceNumber(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
@@ -69,6 +69,8 @@ public class Hub extends Service {
             lastTraceMetrics=now;
             try{
                 Map<String,Object> m=traceMetrics.sample(this);
+                int backend="rust".equals(m.get("metricsBackend"))?1:"java".equals(m.get("metricsBackend"))?0:-1;
+                if(backend!=traceBackend){traceBackend=backend;PhoneTrace.log("phone.metrics_backend",backend,0,0);}
                 PhoneTrace.log("phone.metrics",traceNumber(m,"ramFreeMb"),traceNumber(m,"appCpu"),traceNumber(m,"batteryTemp"));
                 PhoneTrace.log("phone.metrics_io",traceNumber(m,"diskFreeMb"),traceNumber(m,"rxMbps"),traceNumber(m,"txMbps"));
             }catch(Exception ignored){}

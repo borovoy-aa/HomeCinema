@@ -14,6 +14,7 @@ flutter --no-version-check pub get
 dart analyze lib test
 flutter --no-version-check test --no-pub -r expanded
 python3 tools/prepare.py
+bash tools/build-native-metrics.sh
 bash tools/build-online-probe.sh
 bash tools/lampac-compat.sh --package-only
 aarch64-linux-gnu-strip --strip-unneeded android/binaries/native/arm64-v8a/libflutter.so

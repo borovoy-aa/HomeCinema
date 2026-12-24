@@ -33,6 +33,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+      - name: Set up pinned Rust and Android NDK
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal --target aarch64-linux-android
+          if [ ! -x "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: bash tools/build.sh
       - run: bash tools/protocol-test.sh
       - run: bash test/online-probe.sh

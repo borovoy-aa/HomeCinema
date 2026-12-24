@@ -14,7 +14,7 @@ public final class Journal {
     private static final Set<String> CODES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "phone.start","phone.stop","phone.page","phone.action","phone.method","phone.ok","phone.error",
         "phone.lifecycle","phone.service","phone.parser","phone.online","phone.torrent",
-        "phone.network","phone.adb","phone.search","phone.online_request","phone.export","phone.crash","phone.metrics","phone.metrics_io",
+        "phone.network","phone.adb","phone.search","phone.online_request","phone.export","phone.crash","phone.metrics","phone.metrics_io","phone.metrics_backend",
         "tv.start","tv.stop","tv.key","tv.click","tv.screen","tv.media","tv.playquality","tv.web_error",
         "tv.request","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
     )));

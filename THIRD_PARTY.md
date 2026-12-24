@@ -20,3 +20,5 @@
 Полные исходники самого HomeCinema: https://github.com/borovoy-aa/HomeCinema. Рецепт и закреплённые версии всех скачиваемых компонентов находятся в tools/prepare.py и assets/runtime. Тексты лицензий HomeCinema и PRoot/talloc включены в мобильный APK.
 
 * [Lampac 1.93.2](https://github.com/lampac-nextgen/lampac/tree/98ea4bd3fab8f308feddd2769b732078d5978498) · AGPL-3.0. Минимальный пакет Core с Online и двумя модулями VK/Rutube собирается из фиксированного исходника; Music, Adult и остальные модули исключены. Исправление YamlDotNet 18.1.0 → 18.1.2, рецепт tools/lampac-compat.sh и tools/package-online.py, конфигурация и список файлов открыты в этой ветке. LICENSE, SOURCE.txt и dependency.patch включены в пакет. Перед публичным релизом предоставить полный соответствующий исходник и уведомления зависимостей.
+
+* [Rust 1.85.1 standard library](https://github.com/rust-lang/rust/tree/1.85.1), MIT/Apache-2.0, linked into the native metrics sampler; no external Rust crates, no extra runtime service. Android NDK r27c toolchain, original NODE01 Rust/C JNI shim in native/metrics. Preserve Rust toolchain and standard-library notices in the release source/licenses.

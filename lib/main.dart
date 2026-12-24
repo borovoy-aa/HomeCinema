@@ -969,7 +969,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return box([
       section(Icons.monitor_heart_outlined, 'Нагрузка устройства'),
       note(
-        'Реальные замеры при открытом экране. CPU показывает процессы NODE01, сеть — весь телефон.',
+        'CPU показывает процессы NODE01, сеть — весь телефон. Фоновые замеры реже и сохраняются в диагностике.',
       ),
       LayoutBuilder(
         builder: (context, layout) {
@@ -1035,6 +1035,24 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           'Android сообщает о повышенной тепловой нагрузке',
           style: TextStyle(color: Colors.amber),
         ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Нативный сборщик Rust'),
+        subtitle: Text(
+          metrics['metricsBackend'] == 'rust'
+              ? 'Активен · без отдельного процесса'
+              : metrics['metricsBackend'] == 'java'
+              ? 'Java · резервный сборщик'
+              : 'Ожидаем первый замер',
+        ),
+        value: state['nativeMetrics'] != false,
+        onChanged: operation.isEmpty
+            ? (v) => run('Сохраняем…', () async {
+                await native.invokeMethod('metricsMode', {'enabled': v});
+                await refresh();
+              })
+            : null,
+      ),
       TextButton.icon(
         onPressed: operation.isEmpty ? refresh : null,
         icon: const Icon(Icons.refresh),

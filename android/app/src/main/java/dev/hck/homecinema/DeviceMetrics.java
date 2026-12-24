@@ -40,7 +40,10 @@ final class DeviceMetrics {
         }catch(Exception ignored){}
         try{
             long hz=Os.sysconf(OsConstants._SC_CLK_TCK);
-            MetricsRate.Sample sample=rates.sample(SystemClock.elapsedRealtime(),cpuTicks(),
+            Map<String,Long> ticks=Hub.prefs(c).getBoolean("nativeMetrics",true)?NativeMetrics.collect(android.os.Process.myUid()):null;
+            data.put("metricsBackend",ticks==null?"java":"rust");
+            if(ticks==null)ticks=cpuTicks();
+            MetricsRate.Sample sample=rates.sample(SystemClock.elapsedRealtime(),ticks,
                 TrafficStats.getTotalRxBytes(),TrafficStats.getTotalTxBytes(),hz,Runtime.getRuntime().availableProcessors());
             if(sample.cpu!=null)data.put("appCpu",sample.cpu);
             if(sample.rxMbps!=null)data.put("rxMbps",sample.rxMbps);

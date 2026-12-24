@@ -1,0 +1,133 @@
+//! Small in-process metrics sampler. No worker, scheduler, network or allocator
+//! bridge; Android calls it on the existing metrics worker. Only same-UID
+//! processes are included. Empty means the OS did not expose counters.
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::Path;
+
+const MAX_PROCESSES: usize = 512;
+
+fn real_uid<R: BufRead>(mut reader: R) -> io::Result<Option<u32>> {
+    let mut line = Vec::with_capacity(128);
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        if let Some(uids) = line.strip_prefix(b"Uid:") {
+            return Ok(std::str::from_utf8(uids).ok().and_then(|s| s.split_ascii_whitespace().next()).and_then(|s| s.parse().ok()));
+        }
+    }
+}
+
+fn stat_counters(stat: &[u8]) -> Option<(i64, i64)> {
+    // comm may contain spaces and ')'; fields after the LAST ')' are stable.
+    let close=stat.iter().rposition(|b| *b==b')')?;
+    let fields=std::str::from_utf8(&stat[close+1..]).ok()?;
+    let (mut user, mut system, mut start) = (None, None, None);
+    for (idx, value) in fields.split_ascii_whitespace().enumerate() {
+        match idx {
+            11 => user = value.parse::<i64>().ok(),
+            12 => system = value.parse::<i64>().ok(),
+            19 => {
+                start = value.parse::<i64>().ok();
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (user, system, start) = (user?, system?, start?);
+    if user < 0 || system < 0 || start < 0 {
+        return None;
+    }
+    Some((start, user.checked_add(system)?))
+}
+
+fn collect_proc(root: &Path, uid: u32, out: &mut [i64]) -> io::Result<usize> {
+    let mut count = 0;
+    let mut stat = Vec::with_capacity(512);
+    for entry in fs::read_dir(root)?.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        if pid == 0 {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(status) = File::open(path.join("status")) else { continue };
+        if real_uid(BufReader::with_capacity(1024,status)).ok().flatten() != Some(uid) {
+            continue;
+        }
+        let Ok(mut file) = File::open(path.join("stat")) else { continue };
+        stat.clear();
+        // Linux proc stat is normally far shorter than this cap.
+        if (&mut file).take(4096).read_to_end(&mut stat).is_err() {
+            continue;
+        }
+        let Some((start, ticks)) = stat_counters(&stat) else { continue };
+        if count >= out.len()/3 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,"too many same-UID processes"));
+        }
+        out[count*3..count*3+3].copy_from_slice(&[i64::from(pid),start,ticks]);
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// C/JNI shim supplies a bounded, aligned buffer for up to 512 triples.
+/// Return number of valid triples, or -1 on infrastructure failure.
+///
+/// # Safety
+/// `out` must be writable and aligned for `capacity * 3` i64 values.
+#[no_mangle]
+pub unsafe extern "C" fn node01_collect_cpu(uid:u32,out:*mut i64,capacity:usize)->i32 {
+    if out.is_null() || capacity==0 || capacity>MAX_PROCESSES {
+        return -1;
+    }
+    let data=unsafe { std::slice::from_raw_parts_mut(out,capacity*3) };
+    match collect_proc(Path::new("/proc"),uid,data) {
+        Ok(n) => n as i32,
+        Err(_) => -1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    fn fixture_stat(user:i64,system:i64,start:i64)->String{
+        let mut fields=vec!["0".to_owned();20];
+        fields[0]="S".into();fields[11]=user.to_string();fields[12]=system.to_string();fields[19]=start.to_string();
+        format!("123 (name with ) spaces) {}",fields.join(" "))
+    }
+    #[test]
+    fn stat_and_uid(){
+        assert_eq!(stat_counters(fixture_stat(13,27,918).as_bytes()),Some((918,40)));
+        assert_eq!(stat_counters(b"bad"),None);
+        let mut invalid_name=fixture_stat(2,3,4).into_bytes();invalid_name[5]=255;
+        assert_eq!(stat_counters(&invalid_name),Some((4,5)));
+        assert_eq!(stat_counters(fixture_stat(i64::MAX,1,0).as_bytes()),None);
+        assert_eq!(stat_counters(fixture_stat(-1,20,1).as_bytes()),None);
+        assert_eq!(real_uid(Cursor::new(b"Name:\ttest\nUid:\t1002\t1003\t1004\t1005\n")).unwrap(),Some(1002));
+        assert_eq!(real_uid(Cursor::new(b"Name:\tmissing\n")).unwrap(),None);
+    }
+    #[test]
+    fn own_uid_and_capacity(){
+        let root=std::env::temp_dir().join(format!("node01-proc-{}",std::process::id()));
+        let _=fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("10")).unwrap();
+        fs::create_dir_all(root.join("11")).unwrap();
+        fs::create_dir_all(root.join("12")).unwrap();
+        fs::write(root.join("10/status"),"Uid:\t5\t5\n").unwrap();
+        fs::write(root.join("10/stat"),fixture_stat(2,3,100)).unwrap();
+        fs::write(root.join("11/status"),"Uid:\t6\t6\n").unwrap();
+        fs::write(root.join("11/stat"),fixture_stat(40,50,101)).unwrap();
+        fs::write(root.join("12/status"),"Uid:\t5\t5\n").unwrap();
+        fs::write(root.join("12/stat"),"bad").unwrap();
+        let mut data=[0i64;3];
+        assert_eq!(collect_proc(&root,5,&mut data).unwrap(),1);
+        assert_eq!(data,[10,100,5]);
+        assert_eq!(collect_proc(&root,9,&mut data).unwrap(),0);
+        assert!(collect_proc(&root,5,&mut []).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

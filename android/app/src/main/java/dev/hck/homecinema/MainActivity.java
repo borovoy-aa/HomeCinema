@@ -48,7 +48,7 @@ public class MainActivity extends FlutterActivity {
         s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
-        s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
+        s.put("freeMb",getFilesDir().getUsableSpace()/1048576);s.put("nativeMetrics",p.getBoolean("nativeMetrics",true));
         for(Map.Entry<String,?> entry:p.getAll().entrySet()){
             if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());
             if(entry.getKey().startsWith("key.")&&entry.getValue() instanceof String){
@@ -79,6 +79,9 @@ public class MainActivity extends FlutterActivity {
     private void handleInner(MethodCall call,MethodChannel.Result result){
         SharedPreferences p=Hub.prefs(this);
         switch(call.method){
+            case "metricsMode":{
+                boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("nativeMetrics",enabled).apply();PhoneTrace.log("phone.metrics_backend",enabled?1:0,0,1);result.success(true);return;
+            }
             case "traceAction":{
                 Number n=call.argument("action");if(n!=null&&n.intValue()>=0&&n.intValue()<64)PhoneTrace.log("phone.action",n.intValue(),0,0);
                 result.success(true);return;

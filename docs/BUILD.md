@@ -42,3 +42,6 @@ unset HC_PASSWORD
 ## Снимки интерфейса
 
 Задайте FLUTTER_ROOT и запустите `HC_SHOTS=1 flutter test --no-pub` после получения зависимостей Flutter. В build появятся три снимка. Тест использует Roboto из SDK и тестовый профиль без подключения к реальным устройствам.
+
+## Нативные метрики Rust
+Сборка Android использует Rust 1.85.1 (minimal, цель aarch64-linux-android) и NDK 27.2.12479018; `tools/build-native-metrics.sh` проверяет парсер, JNI на Linux, Java-резерв, собирает и проверяет ARM64 .so и упаковывает его в тот же APK. Rust не запускает новый процесс; переключатель на экране нагрузки позволяет отключить нативный сборщик для сравнения. Для локальной сборки заранее установить pinned toolchain и Android NDK, например `rustup toolchain install 1.85.1 --profile minimal --target aarch64-linux-android`.
