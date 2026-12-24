@@ -2,6 +2,7 @@ package dev.hck.homecinema;
 import android.content.*;
 import io.github.muntashirakon.adb.*;
 import java.util.concurrent.*;
+import java.util.*;
 import java.io.*;
 import java.net.*;
 import java.security.PrivateKey;
@@ -173,18 +174,71 @@ final class Installer extends AbsAdbConnectionManager {
         }
         TvClientVersion after=clientVersion();
         if(after.current!=after.target)throw new IOException("Версия клиента изменилась; повторите проверку");
-        stage.accept("Привязка профиля");
         Hub.Snapshot pairing=Hub.snapshot();
-        if(!pairing.ready||!initial.ip.equals(pairing.ip)||!initial.pin.equals(pairing.pin))throw new IOException("Сеть изменилась. Повторите привязку ТВ");
-        String ticket=Identity.token();
+        Map<String,Object> report=after.report(mode.equals("link")?"link_pending":mode.equals("install")?"installed":"updated");
+        report.putAll(Hub.routeHint(app,pairing.ip,host));
+        report.put("gatewayGeneration",pairing.gatewayGeneration);
+        long since=Presence.now();
+        report.put("linkSince",since);report.put("linkState","unknown");report.put("probeState","unknown");
+        String selected="";
+        try{selected=Hub.address(app);}catch(Exception ignored){}
+        if(!pairing.ready||!initial.ip.equals(pairing.ip)||!initial.pin.equals(pairing.pin)||
+            !pairing.ip.equals(selected)||initial.gatewayGeneration!=pairing.gatewayGeneration){
+            report.put("linkState","network_changed");report.put("probeState","network_changed");return report;
+        }
         SharedPreferences p=Hub.prefs(app);
+        // Current gateway and runtime ACK are needed, not a persisted success from a
+        // prior Wi-Fi. If the chosen TV already applied this profile, don't reopen it.
+        if("link".equals(mode)){
+            Map<String,Object> evidence=Hub.linkEvidence(app,id,0);
+            String knownKey=p.getString("key."+id,"");
+            if("confirmed".equals(evidence.get("linkState"))&&host.equals(Hub.seenPeer(id,knownKey))){
+                report.putAll(evidence);report.put("linkSince",0L);report.put("probeState","unknown");
+                report.put("result","linked");report.put("appOpened",false);return report;
+            }
+        }
+        stage.accept("Передаём параметры привязки");
+        String ticket=Identity.token();
         Enrollment.issue(p,id,ticket,System.currentTimeMillis());
         String out=shell("am broadcast --user current --include-stopped-packages -n dev.hck.tv/.Enroll -a dev.hck.tv.ENROLL --es host "+
             pairing.ip+" --es pin "+pairing.pin+" --es id "+id+" --es ticket "+ticket);
-        if(!out.contains("result=42"))throw new IOException("Привязка отклонена. Повторите подключение");
-        stage.accept("Запуск Lampa");
-        String start=shell("am start --user current -n dev.hck.tv/.Cinema");
-        if(start.contains("Error")||start.contains("Exception"))throw new IOException("Откройте NODE01 TV на ТВ");
-        return after.report(mode.equals("link")?"linked":mode.equals("install")?"installed":"updated");
+        int probe=dev.hck.diag.EnrollProbe.parse(out);
+        String probeState=dev.hck.diag.EnrollProbe.state(probe);
+        report.put("probeState",probeState);report.put("linkState",probeState);report.put("appOpened",false);
+        // The TV persisted parameters even if it could not reach the gateway.
+        // Opening its UI on a known broken route only creates a false local fallback.
+        boolean reverseVerified=probe==dev.hck.diag.EnrollProbe.PINNED||probe==dev.hck.diag.EnrollProbe.REFRESHED;
+        boolean launch=dev.hck.diag.EnrollProbe.launch(probe);
+        if(launch){
+            stage.accept("Открываем Lampa для подтверждения профиля");
+            String start=shell("am start --user current -n dev.hck.tv/.Cinema");
+            if(start.contains("Error")||start.contains("Exception")){
+                report.put("openFailed",true);return report;
+            }
+            report.put("appOpened",true);
+        }
+        stage.accept("Ожидаем подтверждение профиля");
+        // Single explicit bounded wait. Delayed TV ACK is shown by the already
+        // existing state refresh; no new background polling or permanent worker.
+        // A periodic poll might already have consumed the ticket while the
+        // reverse probe ran; let authenticated profile evidence supersede it.
+        long deadline=Presence.now()+(reverseVerified||launch?8000:1000);
+        do{
+            Hub.Snapshot live=Hub.snapshot();
+            if(!live.ready||!pairing.ip.equals(live.ip)||!pairing.pin.equals(live.pin)||pairing.gatewayGeneration!=live.gatewayGeneration){
+                report.put("linkState","network_changed");return report;
+            }
+            Map<String,Object> evidence=Hub.linkEvidence(app,id,since);
+            if(!evidence.isEmpty()){
+                report.putAll(evidence);
+                if("confirmed".equals(evidence.get("linkState"))){
+                    if("link".equals(mode))report.put("result","linked");
+                    return report;
+                }
+                if("profile_error".equals(evidence.get("linkState")))return report;
+            }
+            Thread.sleep(250);
+        }while(Presence.now()<deadline);
+        return report;
     }
 }

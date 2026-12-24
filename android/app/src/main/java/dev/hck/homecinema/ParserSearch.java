@@ -4,14 +4,24 @@ import org.json.*;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import java.util.concurrent.*;
 import dev.hck.diag.ReadBudget;
 
 final class ParserSearch {
-    private static final java.util.concurrent.Semaphore SEARCHES=new java.util.concurrent.Semaphore(2);
+    private static final Semaphore SEARCHES=new Semaphore(2);
+    // Prowlarr's interactive /search awaits every selected indexer. Split it
+    // into a fixed number of independent groups so slow sources don't discard
+    // completed responses. Never add, enable, retry or bypass an indexer.
+    private static final int MAX_GROUPS=4, QUERY_MS=17000, MAX_SOURCES=128, MAX_REPLY_BYTES=4*1024*1024;
+    private static final ThreadPoolExecutor WORKERS=new ThreadPoolExecutor(MAX_GROUPS*2,MAX_GROUPS*2,
+        15,TimeUnit.SECONDS,new SynchronousQueue<>(),r->{Thread t=new Thread(r,"hc-search-source");t.setDaemon(true);return t;});
+    static {WORKERS.allowCoreThreadTimeOut(true);}
 
     static final class Sources {
         final int total, enabled;
-        Sources(int t,int e){total=t;enabled=e;}
+        final List<Integer> ids;
+        Sources(int t,int e){this(t,e,Collections.emptyList());}
+        Sources(int t,int e,List<Integer> ids){total=t;enabled=e;this.ids=Collections.unmodifiableList(new ArrayList<>(ids));}
         String label(){
             if(total<0)return "Источники: не проверены";
             if(total==0)return "Нет индексаторов · добавьте источник";
@@ -26,47 +36,120 @@ final class ParserSearch {
             if(c.getResponseCode()!=200)throw new IOException();
             JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),2*1024*1024,deadline));
             int total=0,enabled=0;
+            List<Integer> ids=new ArrayList<>();
             for(int i=0;i<rows.length();i++){
                 JSONObject r=rows.optJSONObject(i);
                 if(r==null||!"torrent".equalsIgnoreCase(r.optString("protocol")))continue;
                 total++;
-                if(r.optBoolean("enable"))enabled++;
+                if(r.optBoolean("enable")){
+                    enabled++;
+                    int id=r.optInt("id",-1);
+                    if(id>0&&!ids.contains(id))ids.add(id);
+                }
             }
-            return new Sources(total,enabled);
+            return new Sources(total,enabled,ids);
         }finally{c.disconnect();}
     }
     static final class Result {
         final JSONArray rows;
         final String status;
-        Result(JSONArray r,String s){rows=r;status=s;}
+        final int groups,responded,timedOut;
+        Result(JSONArray r,String s,int g,int ok,int timedOut){rows=r;status=s;groups=g;responded=ok;this.timedOut=timedOut;}
+        boolean partial(){return responded<groups;}
     }
     static final class Busy extends IOException {}
     static final class NoSources extends IOException {
         final Sources sources;
         NoSources(Sources sources){this.sources=sources;}
     }
+    static final class ApiTimeout extends SocketTimeoutException {}
+    static final class ApiError extends IOException {}
+    static final class SourcesTimeout extends SocketTimeoutException {
+        final int groups,timedOut;
+        SourcesTimeout(int groups,int timedOut){this.groups=groups;this.timedOut=timedOut;}
+    }
+    static final class SearchError extends IOException {
+        final int groups;
+        SearchError(int groups){this.groups=groups;}
+    }
     static Result search(String base,String key,String query,String type,List<String> cats)throws Exception{
-        // Cover the indexer preflight with the same two slots as search. A burst
-        // of TV requests must not fan out to unbounded Prowlarr indexer checks.
+        return search(base,key,query,type,cats,QUERY_MS);
+    }
+    // A shorter budget is injected only by the synthetic loopback tests.
+    static Result search(String base,String key,String query,String type,List<String> cats,int queryMs)throws Exception{
         if(!SEARCHES.tryAcquire())throw new Busy();
         try{
-            Sources sources=sources(base,key);
+            Sources sources;
+            try{sources=sources(base,key);}
+            catch(SocketTimeoutException e){throw new ApiTimeout();}
+            catch(Exception e){throw new ApiError();}
             if(sources.enabled==0)throw new NoSources(sources);
-            return perform(base,key,query,type,cats);
+            if(sources.ids.size()!=sources.enabled||sources.enabled>MAX_SOURCES)throw new ApiError();
+            return perform(base,key,query,type,cats,sources.ids,queryMs);
         }finally{SEARCHES.release();}
     }
-    private static Result perform(String base,String key,String query,String type,List<String> cats)throws Exception{
+    static List<List<Integer>> groups(List<Integer> ids){
+        List<List<Integer>> groups=new ArrayList<>();
+        int n=Math.min(MAX_GROUPS,ids.size());
+        for(int i=0;i<n;i++)groups.add(new ArrayList<>());
+        for(int i=0;i<ids.size();i++)groups.get(i%n).add(ids.get(i));
+        return groups;
+    }
+    private static final class Batch {
+        final int index;
+        final JSONArray rows;
+        Batch(int index,JSONArray rows){this.index=index;this.rows=rows;}
+    }
+    private static JSONArray request(String url,String key,long deadline,int size)throws Exception{
+        int remaining=(int)TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
+        if(remaining<=0)throw new SocketTimeoutException();
+        HttpURLConnection c=open(url,key,remaining);
+        try{
+            if(c.getResponseCode()!=200)throw new IOException("Search API rejected request");
+            return new JSONArray(ReadBudget.text(c.getInputStream(),size,deadline));
+        }finally{c.disconnect();}
+    }
+    private static Result perform(String base,String key,String query,String type,List<String> cats,List<Integer> ids,int queryMs)throws Exception{
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
         for(String group:cats)for(String cat:group.split(","))if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
-        long requestDeadline=ReadBudget.deadline(18000);
-        HttpURLConnection c=open(url,key,18000);
-        JSONArray src;
+        List<List<Integer>> groups=groups(ids);
+        int n=groups.size(),completed=0,responded=0,timedOut=0;
+        long requestDeadline=ReadBudget.deadline(queryMs);
+        int size=MAX_REPLY_BYTES/n;
+        CompletionService<Batch> results=new ExecutorCompletionService<>(WORKERS);
+        List<Future<Batch>> futures=new ArrayList<>();
+        JSONArray[] batches=new JSONArray[n];
         try{
-            int code=c.getResponseCode();
-            if(code!=200)throw new IOException("HTTP "+code);
-            src=new JSONArray(ReadBudget.text(c.getInputStream(),4*1024*1024,requestDeadline));
-        }finally{c.disconnect();}
+            for(int i=0;i<n;i++){
+                StringBuilder address=new StringBuilder(url);
+                for(int id:groups.get(i))address.append("&indexerIds=").append(id);
+                final int index=i;final String endpoint=address.toString();
+                try{futures.add(results.submit(()->new Batch(index,request(endpoint,key,requestDeadline,size))));}
+                catch(RejectedExecutionException e){/* no queue: report a partial response, or Busy if none started */}
+            }
+            if(futures.isEmpty())throw new Busy();
+            while(completed<futures.size()){
+                long remaining=requestDeadline-System.nanoTime();
+                Future<Batch> future=remaining<=0?results.poll():results.poll(remaining,TimeUnit.NANOSECONDS);
+                if(future==null)break;
+                completed++;
+                try{Batch batch=future.get();batches[batch.index]=batch.rows;responded++;}
+                catch(ExecutionException e){if(e.getCause() instanceof SocketTimeoutException)timedOut++;}
+            }
+            // The common deadline is authoritative even if an HTTP peer never
+            // finishes headers. Lingering socket reads hold a bounded worker;
+            // cancellation does not start new work or automatically retry.
+            timedOut+=futures.size()-completed;
+        }finally{
+            for(Future<Batch> future:futures)if(!future.isDone())future.cancel(true);
+        }
+        if(responded==0){
+            if(timedOut>0)throw new SourcesTimeout(n,timedOut);
+            throw new SearchError(n);
+        }
+        JSONArray src=new JSONArray();
+        for(JSONArray batch:batches)if(batch!=null)for(int i=0;i<batch.length();i++)src.put(batch.get(i));
         SearchResults distinct=new SearchResults();
         int torrents=0,unresolved=0,attempts=0;
         long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(4);
@@ -90,9 +173,11 @@ final class ParserSearch {
             distinct.add(result);
         }
         JSONArray safe=distinct.rows();
-        String status=torrents==0?"Источники не вернули результатов":
+        String status=torrents==0?"Ответ API: результатов нет":
             "Найдено "+torrents+" · передано "+safe.length()+(distinct.duplicates()>0?" · дублей "+distinct.duplicates():"")+(unresolved>0?" · без доступной magnet-ссылки "+unresolved:"");
-        return new Result(safe,status);
+        if(n>1)status+=" · ответ API от "+responded+" из "+n+" групп";
+        if(responded<n)status+=" · тайм-ауты "+timedOut+" · ошибки/занято "+(n-responded-timedOut);
+        return new Result(safe,status,n,responded,timedOut);
     }
     private static HttpURLConnection open(String url,String key,int timeout)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection(Proxy.NO_PROXY);

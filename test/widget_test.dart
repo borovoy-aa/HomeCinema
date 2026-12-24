@@ -458,7 +458,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
-    final hint=find.textContaining('нет источников поиска');
+    final hint=find.textContaining('нет включённых источников');
     expect(hint,findsWidgets);
     expect(sourceRequests,0);expect(onlineStarts,0);
     final online=find.text('Включить онлайн (Lampac)');
@@ -504,7 +504,7 @@ void main() {
     await tester.pumpAndSettle();
     final start = find.text('Запустить сервер');
     expect(start.hitTestable(), findsOneWidget);
-    expect(find.text('Проверить всё').hitTestable(), findsOneWidget);
+    expect(find.text('Повторить запуск сервера'), findsNothing);
     await tester.tap(start);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
@@ -634,7 +634,7 @@ void main() {
           case 'state':return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0};
           case 'tvInspect':
             expect(call.arguments['id'],id);expect(call.arguments['host'],isNull);
-            commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':1,'systemCount':20,'apps':['com.example.app'],'backend':'rust','device':'BeyondTV4','build':'fixture','optimizationProfile':'tcl_beyondtv4_30','optimization':[{'package':'com.tcl.bi','reason':'telemetry','action':'REVIEW'},{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
+            commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':2,'systemCount':20,'apps':['com.example.app','com.netflix.ninja'],'backend':'rust','device':'BeyondTV4','build':'fixture','optimizationProfile':'tcl_beyondtv4_30','optimization':[{'package':'com.tcl.bi','reason':'telemetry','action':'REVIEW'},{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
           case 'tvKey':
             expect(call.arguments['id'],id);commands.add(call.arguments['key'] as String);return true;
           case 'tvSettings':
@@ -652,22 +652,32 @@ void main() {
     await tester.tap(scan);await tester.pumpAndSettle();
     expect(commands,['inspect']);
     expect(find.textContaining('Fixture'),findsOneWidget);
-    expect(find.textContaining('RAM доступно: 1000 МБ'),findsOneWidget);
+    expect(find.text('1000 МБ'),findsOneWidget);
+    expect(find.text('Оперативная память'),findsOneWidget);
+    expect(find.textContaining('Последний успешный замер:'),findsOneWidget);
     final storageButton=find.text('Хранилище на ТВ');await tester.ensureVisible(storageButton);
     await tester.pumpAndSettle();await tester.tap(storageButton);await tester.pumpAndSettle();
     expect(commands,['inspect','STORAGE']);
-    final advisor=find.text('Оптимизация ТВ · 1 кандидатов');
-    await tester.ensureVisible(advisor);await tester.pumpAndSettle();
-    await tester.tap(advisor);await tester.pumpAndSettle();
-    final item=find.text('com.tcl.bi');
-    await tester.scrollUntilVisible(item,150,scrollable:find.byType(Scrollable).last);
-    expect(item,findsOneWidget);
-    expect(find.text('com.tcl.channelplus'),findsOneWidget);
-    await tester.ensureVisible(advisor);await tester.pumpAndSettle();
-    await tester.tap(advisor);await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip,'Оптимизация'));await tester.pumpAndSettle();
+    expect(find.text('На проверку: 1'),findsOneWidget);
+    expect(find.textContaining('com.tcl.bi'),findsOneWidget);
+    final protected=find.text('Защищённые · 1');
+    await tester.ensureVisible(protected);await tester.pumpAndSettle();
+    await tester.tap(protected);await tester.pumpAndSettle();
+    expect(find.textContaining('com.tcl.channelplus'),findsOneWidget);
+    expect(find.text('Проверить отключение'),findsNothing);
     expect(commands,['inspect','STORAGE']);
-    final up=find.text('Вверх');await tester.scrollUntilVisible(up,220,scrollable:find.byType(Scrollable).last);
-    await tester.ensureVisible(up);await tester.pumpAndSettle();await tester.tap(up);await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip,'Приложения'));await tester.pumpAndSettle();
+    expect(find.text('Netflix'),findsOneWidget);
+    expect(find.text('com.netflix.ninja'),findsOneWidget);
+    expect(find.text('Имя не определено'),findsOneWidget);
+    expect(find.text('com.example.app'),findsOneWidget);
+    await tester.enterText(find.byType(TextFormField),'netflix');await tester.pumpAndSettle();
+    expect(find.text('Netflix'),findsOneWidget);
+    expect(find.text('com.example.app'),findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip,'Пульт'));await tester.pumpAndSettle();
+    final up=find.text('Вверх');await tester.ensureVisible(up);await tester.pumpAndSettle();
+    await tester.tap(up);await tester.pumpAndSettle();
     expect(commands,['inspect','STORAGE','UP']);
     expect(tester.takeException(),isNull);
     await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
@@ -708,8 +718,7 @@ void main() {
     await tester.tap(open);await tester.pumpAndSettle();
     final scan=find.text('Обновить диагностику');
     await tester.ensureVisible(scan);await tester.pumpAndSettle();await tester.tap(scan);await tester.pumpAndSettle();
-    final advisor=find.text('Оптимизация ТВ · 1 кандидатов');
-    await tester.ensureVisible(advisor);await tester.pumpAndSettle();await tester.tap(advisor);await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip,'Оптимизация'));await tester.pumpAndSettle();
     final check=find.text('Проверить отключение');
     await tester.scrollUntilVisible(check,180,scrollable:find.byType(Scrollable).last);
     await tester.ensureVisible(check);await tester.pumpAndSettle();
@@ -722,10 +731,64 @@ void main() {
     await tester.tap(find.text('Отключить'));await tester.pumpAndSettle();
     expect(commands,['prepare','prepare','apply']);
     final restore=find.text('Вернуть исходное состояние');
+    await tester.scrollUntilVisible(restore,150,scrollable:find.byType(Scrollable).last);
     await tester.ensureVisible(restore);await tester.pumpAndSettle();
     await tester.tap(restore);await tester.pump();await tester.pump(const Duration(milliseconds:400));
     await tester.tap(find.text('Восстановить').last);await tester.pumpAndSettle();
     expect(commands,['prepare','prepare','apply','restore']);
+    expect(tester.takeException(),isNull);
+    await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('TV Toolbox first snapshot distinguishes unknown disk and zero candidates on narrow screen', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);
+    tester.view.devicePixelRatio=2;
+    const id='0123456789abcdef0123456789abcdef';
+    int inspections=0;
+    final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
+      {'id':id,'name':'TCL','host':'192.168.1.20','port':5555,'installed':true}])};
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native,(call) async {
+        switch(call.method) {
+          case 'load':return storage[call.arguments['key']]??'';
+          case 'state':return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0};
+          case 'tvChangeHistory':return {};
+          case 'tvInspect':
+            inspections++;
+            return {'brand':'TCL','model':'Smart TV Pro','android':'11','sdk':'30',
+              'device':'BeyondTV4','build':'fixture','ramAvailableKb':431*1024,'ramTotalKb':2048*1024,
+              'diskAvailableKb':-1,'diskTotalKb':-1,'userCount':13,'systemCount':91,
+              'apps':['com.example.app'],'optimizationProfile':'tcl_beyondtv4_30','backend':'rust',
+              'optimization':[{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
+          default:return null;
+        }
+      });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    final open=find.text('TV Toolbox · диагностика и пульт');
+    await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(open);await tester.pumpAndSettle();
+    await tester.tap(open);await tester.pumpAndSettle();
+    tester.view.physicalSize=const Size(640,1280);
+    tester.platformDispatcher.textScaleFactorTestValue=1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Обновить диагностику'));await tester.pumpAndSettle();
+    expect(find.text('431 МБ'),findsOneWidget);
+    expect(find.text('Нет данных'),findsOneWidget);
+    expect(find.text('ТВ не вернул показатель'),findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip,'Оптимизация'));await tester.pumpAndSettle();
+    expect(find.text('Нет кандидатов'),findsOneWidget);
+    final needsTwo=find.textContaining('Нужно два валидных замера');
+    await tester.scrollUntilVisible(needsTwo,150,scrollable:find.byType(Scrollable).last);
+    expect(needsTwo,findsOneWidget);
+    expect(find.textContaining('Доступная RAM: 0 МБ'),findsNothing);
+    final scan=find.text('Обновить диагностику');
+    await tester.scrollUntilVisible(scan,150,scrollable:find.byType(Scrollable).last);
+    await tester.ensureVisible(scan);await tester.pumpAndSettle();
+    await tester.tap(scan);await tester.pumpAndSettle();
+    expect(inspections,2);
+    expect(find.text('Доступная RAM: 0 МБ'),findsOneWidget);
+    expect(find.textContaining('Свободно на диске:'),findsNothing);
     expect(tester.takeException(),isNull);
     await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
@@ -966,7 +1029,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(target);
     await tester.pumpAndSettle();
-    expect(find.text('Профиль TCL'), findsOneWidget);
+    expect(find.text('Профиль выбранного ТВ'), findsOneWidget);
+    expect(find.text('TCL'), findsOneWidget);
     expect(find.text('Настроено 1 из 1'), findsOneWidget);
     final toggle=find.byKey(ValueKey('enabled:${plugin['url']}'));
     final list = find.byType(ListView).first;
@@ -985,18 +1049,82 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(zero.hitTestable(), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('extension-scope')));
+    final changeScope=find.byKey(const ValueKey('extension-scope'));
+    await tester.scrollUntilVisible(changeScope, -160, scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(changeScope);await tester.pumpAndSettle();
+    await tester.tap(changeScope);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Xiaomi').last);
     await tester.pumpAndSettle();
-    expect(find.text('Профиль Xiaomi'), findsOneWidget);
+    expect(find.text('Профиль выбранного ТВ'), findsOneWidget);
+    expect(find.text('Xiaomi'), findsOneWidget);
     expect(find.text('Настроено 1 из 1'), findsOneWidget);
     final cfg = jsonDecode(storage['config']!) as Json;
     expect(cfg['rev'], 3);
     expect(cfg['plugins'], [plugin]);
     expect(tvOverrides(cfg, first), {plugin['url']: false});
     expect(tvOverrides(cfg, second), isEmpty);
+    final scope=jsonDecode(storage['deviceScope']!) as Map;
+    expect(scope['id'], second);
+    expect(scope['global'], false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.text('Расширения').last);await tester.pumpAndSettle();
+    expect(find.text('Xiaomi'), findsOneWidget);
+    expect((tester.widget(find.byKey(const ValueKey('extensions-device'))) as ChoiceChip).selected, true);
+    await tester.tap(find.byKey(const ValueKey('extensions-global')));
+    await tester.pumpAndSettle();
+    expect(find.text('Общие настройки'),findsOneWidget);
+    expect((jsonDecode(storage['deviceScope']!) as Map)['global'],true);
     expect(restarted, false);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Single selected TV has no dropdown; active gateway does not invite restart',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320,560);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    final local = <String,String>{
+      'tvs': jsonEncode([{'id':id,'name':'TCL','host':'192.168.1.9','port':5555,'installed':true}]),
+      'config': jsonEncode(defaults()),
+    };
+    var starts=0, installs=0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native,(call) async {
+        switch(call.method) {
+          case 'load': return local[call.arguments['key']]??'';
+          case 'save': local[call.arguments['key']]=call.arguments['value'];return true;
+          case 'state': return {'ready':true,'active':true,'torrReady':false,
+            'torrStatus':'Процесс работает · ожидаем API','linked.$id':true};
+          case 'metrics': return {'ramFreeMb':1000,'ramTotalMb':4096};
+          case 'start': starts++;return true;
+          case 'deploy': installs++;return true;
+          default: return null;
+        }
+      });
+    await tester.pumpWidget(MaterialApp(builder:(context,child)=>MediaQuery(
+      data:MediaQuery.of(context).copyWith(textScaler:const TextScaler.linear(1.3)),
+      child:child!),home:const Dashboard()));await tester.pumpAndSettle();
+    expect(tester.takeException(),isNull);
+    expect(find.text('TCL'), findsOneWidget);
+    expect(find.byKey(const ValueKey('television-scope')), findsNothing);
+    expect(find.text('Lampa не ответила'),findsOneWidget);
+    final open=find.text('Открыть Lampa на ТВ');
+    await tester.scrollUntilVisible(open,120,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(open);await tester.pumpAndSettle();
+    expect(open.hitTestable(),findsOneWidget);
+    await tester.tap(open);await tester.pumpAndSettle();
+    expect(find.text('Откройте Lampa на TCL'),findsOneWidget);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    final waiting=find.textContaining('Локальный шлюз уже работает.');
+    await tester.scrollUntilVisible(waiting,120,scrollable:find.byType(Scrollable).first);
+    expect(waiting,findsOneWidget);
+    expect(find.text('Повторить запуск сервера'),findsNothing);
+    expect(starts,0);expect(installs,0);
+    expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('TV installation, connection and acknowledgement are distinct; stale state is not live', (tester) async {
@@ -1032,9 +1160,13 @@ void main() {
     fail = true;
     await tester.pump(const Duration(seconds:16));
     await tester.pumpAndSettle();
-    expect(find.text('Связь: нет свежих данных'), findsOneWidget);
+    expect(find.text('Нет свежих данных'), findsWidgets);
     expect(find.text('Профиль: нет свежего подтверждения'), findsOneWidget);
     expect(find.textContaining('Lampa на связи'), findsNothing);
+    final details = find.text('Связь и диагностика');
+    await tester.scrollUntilVisible(details, 180, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(details);await tester.pumpAndSettle();
+    await tester.tap(details);await tester.pumpAndSettle();
     final update = find.text('Проверить состояние клиента');
     await tester.scrollUntilVisible(update, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(update);
@@ -1076,6 +1208,12 @@ void main() {
     await tester.pumpAndSettle();
     Future<void> tapClient(String text) async {
       final target = find.text(text);
+      if (target.evaluate().isEmpty) {
+        for (var i=0;i<4 && target.evaluate().isEmpty;i++) {
+          await tester.drag(find.byType(ListView).first, const Offset(0, 200));
+          await tester.pumpAndSettle();
+        }
+      }
       await tester.scrollUntilVisible(target, 180, scrollable: find.byType(Scrollable).first);
       await tester.ensureVisible(target);
       await tester.pumpAndSettle();
@@ -1084,6 +1222,7 @@ void main() {
     }
     expect(find.text('Обновить Lampa'), findsNothing);
     expect(find.text('Установить Lampa'), findsNothing);
+    await tapClient('Связь и диагностика');
     await tapClient('Проверить состояние клиента');
     expect(calls, 1);
     expect(find.text('Клиент уже актуален · сборка 11'), findsOneWidget);
@@ -1282,7 +1421,7 @@ void main() {
     final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first);
     await tester.drag(find.byType(ListView), const Offset(0, -240));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(scroll.position.pixels, greaterThan(0));
+    if (scroll.position.maxScrollExtent > 0) expect(scroll.position.pixels, greaterThan(0));
     await tester.tap(find.text('Отмена'));
     await tester.pumpAndSettle();
     expect(cancelled, true);

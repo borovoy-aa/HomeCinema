@@ -55,14 +55,16 @@ public class Hub extends Service {
     static final class Snapshot {
         final String status, ip, pin, torrStatus;
         final boolean active, ready;
+        final long gatewayGeneration;
         Snapshot(Hub hub){
             if(hub==null||hub.destroyed){
                 ManagedRuntime old=retiring;
                 status=pendingRetirements.get()>0||old!=null&&(old.busy()||old.onlineProbeBusy())?"Останавливается":"Выключен";
-                ip="";pin="";torrStatus=status;active=false;ready=false;
+                ip="";pin="";torrStatus=status;active=false;ready=false;gatewayGeneration=0;
             }else{
                 status=hub.status;ip=hub.ip;pin=hub.pin;torrStatus=hub.torrStatus;
                 active=hub.active;ready=active&&hub.ready;
+                Presence session=hub.session;gatewayGeneration=session==null?0:session.generation;
             }
         }
     }
@@ -131,6 +133,18 @@ public class Hub extends Service {
         }
     }
     static long seenAge(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.age(id,key):-1;}
+    static Map<String,Object> linkEvidence(Context c,String id,long since){
+        Hub h=current;Presence session=h==null?null:h.session;
+        if(h==null||!h.active||h.destroyed||!h.ready||session==null)return Collections.emptyMap();
+        SharedPreferences p=prefs(c);
+        try{
+            int rev=new JSONObject(p.getString("config","{}")).optInt("rev",0);
+            String key=p.getString("key."+id,"");
+            if(!key.matches("[0-9a-f]{64}"))return Collections.emptyMap();
+            Map<String,Object> evidence=session.linkEvidence(id,key,rev,since);
+            return h==current&&h.ready&&h.session==session?evidence:Collections.emptyMap();
+        }catch(Exception ignored){return Collections.emptyMap();}
+    }
     static String seenPeer(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.peer(id,key):"";}
     static Map<String,Object> lanResult(String id,String key){
         Hub h=current;Presence p=h==null?null:h.session;
@@ -322,6 +336,9 @@ public class Hub extends Service {
     }
 
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("hc",MODE_PRIVATE);}
+    private static boolean physicalLan(android.net.NetworkCapabilities cap){
+        return cap!=null&&!cap.hasTransport(4)&&(cap.hasTransport(1)||cap.hasTransport(3));
+    }
     static String networkIdentity(Context c,String ip){
         if(ip.isEmpty())return "";
         android.net.ConnectivityManager cm=c.getSystemService(android.net.ConnectivityManager.class);
@@ -329,7 +346,7 @@ public class Hub extends Service {
         for(android.net.Network n:cm.getAllNetworks()){
             android.net.NetworkCapabilities cap=cm.getNetworkCapabilities(n);
             android.net.LinkProperties lp=cm.getLinkProperties(n);
-            if(cap==null||lp==null||(!cap.hasTransport(1)&&!cap.hasTransport(3)))continue;
+            if(lp==null||!physicalLan(cap))continue;
             for(android.net.LinkAddress a:lp.getLinkAddresses())
                 if(ip.equals(a.getAddress().getHostAddress()))ids.add(n.toString());
         }
@@ -341,16 +358,55 @@ public class Hub extends Service {
         for(android.net.Network network:cm.getAllNetworks()){
             android.net.NetworkCapabilities cap=cm.getNetworkCapabilities(network);
             android.net.LinkProperties lp=cm.getLinkProperties(network);
-            if(cap==null||lp==null||(!cap.hasTransport(1)&&!cap.hasTransport(3)))continue;
+            if(lp==null||!physicalLan(cap))continue;
             for(android.net.LinkAddress addr:lp.getLinkAddresses()){
                 InetAddress a=addr.getAddress();
                 if(a instanceof Inet4Address && a.isSiteLocalAddress())addresses.add(a.getHostAddress());
             }
         }
         String preferred=snapshot().ip;
+        // Prefer the user's active physical LAN when available. Do not bind a
+        // gateway to VPN/mobile interfaces or switch to a per-TV address silently.
+        android.net.Network active=cm.getActiveNetwork();
+        android.net.NetworkCapabilities caps=active==null?null:cm.getNetworkCapabilities(active);
+        android.net.LinkProperties activeLink=active==null?null:cm.getLinkProperties(active);
+        if(activeLink!=null&&physicalLan(caps)){
+            SortedSet<String> activeAddresses=new TreeSet<>();
+            for(android.net.LinkAddress a:activeLink.getLinkAddresses())
+                if(addresses.contains(a.getAddress().getHostAddress()))activeAddresses.add(a.getAddress().getHostAddress());
+            if(activeAddresses.contains(preferred))return preferred;
+            if(!activeAddresses.isEmpty())return activeAddresses.first();
+        }
         if(addresses.contains(preferred))return preferred;
         if(!addresses.isEmpty())return addresses.first();
         throw new IOException("Wi-Fi");
+    }
+    static Map<String,Object> routeHint(Context c,String gateway,String tv){
+        Map<String,Object> result=new HashMap<>();
+        result.put("gatewayIp",gateway);result.put("tvIp",tv);
+        int prefix=-1;
+        try{
+            android.net.ConnectivityManager cm=c.getSystemService(android.net.ConnectivityManager.class);
+            for(android.net.Network n:cm.getAllNetworks()){
+                android.net.NetworkCapabilities cap=cm.getNetworkCapabilities(n);
+                android.net.LinkProperties lp=cm.getLinkProperties(n);
+                if(lp==null||!physicalLan(cap))continue;
+                for(android.net.LinkAddress a:lp.getLinkAddresses())
+                    if(gateway.equals(a.getAddress().getHostAddress()))prefix=a.getPrefixLength();
+            }
+        }catch(Exception ignored){}
+        // A connected datagram socket asks the kernel for its local source
+        // address; we never send a datagram or change network binding.
+        String route="";
+        try(DatagramSocket socket=new DatagramSocket()){
+            if(!tv.matches("[0-9]{1,3}([.][0-9]{1,3}){3}"))throw new IOException();
+            InetAddress peer=InetAddress.getByName(tv);
+            if(!peer.isSiteLocalAddress())throw new IOException();
+            socket.connect(peer,9);route=socket.getLocalAddress().getHostAddress();
+        }catch(Exception ignored){}
+        result.put("routeHint",RouteAssessment.hint(gateway,prefix,tv,route));
+        if(prefix>=0)result.put("gatewayPrefix",prefix);
+        return result;
     }
     static String read(InputStream is,int max) throws IOException{
         try(InputStream s=is;ByteArrayOutputStream o=new ByteArrayOutputStream()){
@@ -631,6 +687,10 @@ public class Hub extends Service {
                 String id=req.getHeaders().getOrDefault("x-device","");
                 if(!id.matches("[0-9a-f]{32}"))return deny();
                 String key=req.getHeaders().getOrDefault("x-access","");
+                if(req.getUri().equals("/enroll-probe")){
+                    if(!req.getParms().isEmpty()||!Enrollment.ticketValid(p,id,key,System.currentTimeMillis()))return deny();
+                    return json("{}");
+                }
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
                 if(authority==0)return deny();
@@ -694,11 +754,14 @@ public class Hub extends Service {
                 if(req.getUri().equals("/ack")){
                     int n=Integer.parseInt(req.getHeaders().get("x-rev"));
                     String result=req.getHeaders().get("x-result");
-                    if(n==rev && Arrays.asList("ok","pending","error").contains(result))
+                    if(n==rev && Arrays.asList("ok","pending","error").contains(result)){
+                        presence.ack(id,key,n,result);
                         p.edit().putString("ack."+id,n+":"+result).apply();
+                    }
                     return json("{}");
                 }
                 if(!req.getUri().equals("/profile"))return deny();
+                presence.profile(id,key,req.getRemoteIpAddress());
                 boolean torr=torrAvailable.getAsBoolean();
                 String last=req.getHeaders().getOrDefault("x-result","");
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");
@@ -715,6 +778,7 @@ public class Hub extends Service {
             if(!profile.optBoolean("managedParser")||q==null||q.length()>256||q.isEmpty())return deny();
             long started=System.nanoTime();
             if(key.isEmpty()||!parserAvailable.getAsBoolean()){
+                lastSearch="Локальный Prowlarr не готов";
                 PhoneTrace.log("phone.search_result",1,-1,0);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
             }
@@ -722,8 +786,11 @@ public class Hub extends Service {
                 ParserSearch.Result result=ParserSearch.search(base,key,q,req.getParms().get("type"),
                     req.getParameters().getOrDefault("categories",Collections.emptyList()));
                 lastSearch=result.status;
-                PhoneTrace.log("phone.search_result",0,result.rows.length(),(System.nanoTime()-started)/1000000);
-                return json(result.rows.toString());
+                PhoneTrace.log("phone.search_result",result.partial()?6:0,result.rows.length(),(System.nanoTime()-started)/1000000);
+                PhoneTrace.log("phone.search_groups",result.groups,result.responded,result.timedOut);
+                Response response=json(result.rows.toString());
+                if(result.partial())response.addHeader("X-Node01-Search-Partial",result.responded+"/"+result.groups);
+                return response;
             }catch(ParserSearch.NoSources e){
                 lastSearch=e.sources.label();
                 PhoneTrace.log("phone.search_result",2,-1,(System.nanoTime()-started)/1000000);
@@ -732,14 +799,24 @@ public class Hub extends Service {
                 lastSearch="Поиск занят другими запросами · повторите позже";
                 PhoneTrace.log("phone.search_result",3,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_BUSY");
-            }catch(SocketTimeoutException e){
-                lastSearch="Источники не ответили вовремя";
+            }catch(ParserSearch.ApiTimeout e){
+                lastSearch="Локальный API Prowlarr не ответил на проверку источников";
+                PhoneTrace.log("phone.search_result",7,-1,(System.nanoTime()-started)/1000000);
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_TIMEOUT");
+            }catch(ParserSearch.ApiError e){
+                lastSearch="Локальный API Prowlarr не вернул корректный список источников";
+                PhoneTrace.log("phone.search_result",8,-1,(System.nanoTime()-started)/1000000);
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_ERROR");
+            }catch(ParserSearch.SourcesTimeout e){
+                lastSearch="Поисковый API не вернул ни одной группы результатов вовремя";
                 PhoneTrace.log("phone.search_result",4,-1,(System.nanoTime()-started)/1000000);
+                PhoneTrace.log("phone.search_groups",e.groups,0,e.timedOut);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_TIMEOUT");
             }catch(Exception e){
-                lastSearch="Ошибка запроса Prowlarr";
+                if(e instanceof ParserSearch.SearchError)PhoneTrace.log("phone.search_groups",((ParserSearch.SearchError)e).groups,0,0);
+                lastSearch="Ошибка поискового API Prowlarr";
                 PhoneTrace.log("phone.search_result",5,-1,(System.nanoTime()-started)/1000000);
-                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_ERROR");
             }
         }
     }

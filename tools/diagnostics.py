@@ -52,8 +52,10 @@ def label(r, legends):
     if group and 0<a<=len(legends.get(group,[])):
         return legends[group][a-1]
     if r["code"]=="phone.search_result":
-        outcomes=["success","parser unavailable","no enabled sources","busy","timeout","parser error"]
+        outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error"]
         return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
+    if r["code"]=="phone.search_groups":
+        return f'API groups {r["b"]}/{a}; timed out={r["c"]}; failed/busy={a-r["b"]-r["c"]}'
     if r["code"] in ("phone.online_request","tv.request"):
         routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown","LAN test"]
         return f'{routes[a-1]} {r["b"]}ms status={r["c"]}' if 0<a<=len(routes) else ""
@@ -80,6 +82,10 @@ def label(r, legends):
         return f'requested {a}p' if a else 'requested unknown'
     if r["code"]=="tv.player_phase":
         return {1:"create",2:"start",3:"ready",4:"destroy",5:"external player (quality unknown)"}.get(a,"")
+    if r["code"] in ("tv.hls_error","tv.hls_stage"):
+        flags=r["c"]
+        stage=({1:"manifest load",2:"manifest timeout",3:"manifest parse/codec",4:"playlist load",5:"playlist timeout",6:"fragment load",7:"fragment timeout",8:"key/protection",9:"buffer",10:"media decode",11:"other"} if r["code"]=="tv.hls_error" else {1:"manifest loaded",2:"playlist loaded",3:"fragment loaded"}).get(a,"unknown")
+        return f'HLS {stage}; HTTP {r["b"] or "unreported"}; fatal={bool(flags&1)}, cross-origin={bool(flags&2)}, parser={bool(flags&4)}'
     if r["code"]=="tv.playquality":
         return f'{a}x{r["b"]}'
     if r["code"]=="tv.media":

@@ -29,6 +29,9 @@ final class PulseReport {
     private static String time(long ms){return ms>=1000?String.format(Locale.ROOT,"%.1f с",ms/1000.0):ms+" мс";}
     private static String route(long a){return a>0&&a<ROUTES.length?ROUTES[(int)a]:"Неизвестный маршрут";}
     private static String http(long c){
+        if(c==206)return "частичный ответ";
+        if(c==408)return "ТВ не получил ответ NODE01 (408)";
+        if(c==502)return "ошибка поискового API (502)";
         if(c==429)return "занято (429)";
         if(c==504)return "тайм-аут (504)";
         if(c==503)return "сервис недоступен (503)";
@@ -55,10 +58,10 @@ final class PulseReport {
             case 3:title="Локальная скорость";detail=String.format(Locale.ROOT,"%.1f Мбит/с · setup %s · тест 8 МиБ",(a*8.0)/(b*1000.0),time(c));break;
             case 4:title="Запрос ТВ · "+route(a);detail=http(c)+" · "+time(b);break;
             case 5:
-                String[] labels={"Поиск завершён","Парсер не готов","Нет доступных индексеров","Поиск занят","Источники не ответили","Ошибка запроса Prowlarr"};
+                String[] labels={"Поиск завершён","Парсер не готов","Нет доступных индексеров","Поиск занят","Поисковый API: тайм-аут всех групп","Ошибка поискового API Prowlarr","Частичный поиск","Локальный API: тайм-аут списка источников","Локальный API: ошибка списка источников"};
                 if(a<0||a>=labels.length)return null;
                 title=a==0&&b==0?"Поиск пустой":labels[(int)a];
-                detail=(a==0?"Найдено "+b+" результатов · ":"")+time(c);break;
+                detail=(a==0||a==6?"Получено "+b+" результатов · ":"")+time(c);break;
             case 6:title="Онлайн · "+route(a);detail=http(c)+" · "+time(b);break;
             case 7:title=a==1?"Запуск видео":a==2?"Буферизация":"Перемотка";
                 detail=c==2?"Завершено за "+time(b):c==1?"Началось":"Прервано через "+time(b);
@@ -73,6 +76,7 @@ final class PulseReport {
             case 13:title=a==1?"Начало теста":"Конец теста";detail="Ручная отметка · свежих ТВ: "+c;break;
             case 14:title="Синтетический видеотест";detail=a+"p · "+http(c)+" · "+time(b);break;
             case 15:title="Пропуски журнала";detail="Потеряно событий: "+a;break;
+            case 16:title="Ответы поискового API";detail="Групп "+b+"/"+a+" · тайм-ауты "+c+" · ошибки/занято "+(a-b-c);break;
             default:return null;
         }
         Map<String,Object> e=new LinkedHashMap<>();e.put("at",at);e.put("slot",slot);e.put("category",CATS[(int)cat]);e.put("level",level);e.put("title",title);e.put("detail",detail);return e;

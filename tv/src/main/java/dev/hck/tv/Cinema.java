@@ -67,9 +67,15 @@ public class Cinema extends Activity {
         root.addView(welcome);setContentView(root);
         ui.postDelayed(()->{if(active==null&&!isDestroyed())open(link.current());},6500);
     }
-    @Override protected void onResume(){super.onResume();visible=true;refresh(true);}
+    private static volatile java.lang.ref.WeakReference<Cinema> resumed=new java.lang.ref.WeakReference<>(null);
+    static boolean refreshIfVisible(){
+        Cinema c=resumed.get();if(c==null)return false;
+        c.ui.post(()->{if(c.visible&&!c.isDestroyed()&&!c.isFinishing())c.refresh(true);});
+        return true;
+    }
+    @Override protected void onResume(){super.onResume();visible=true;resumed=new java.lang.ref.WeakReference<>(this);refresh(true);}
     @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);refresh(true);}
-    @Override protected void onPause(){visible=false;log("tv.screen",0,0,0);syncTrace();ui.removeCallbacks(tick);super.onPause();}
+    @Override protected void onPause(){if(resumed.get()==this)resumed.clear();visible=false;log("tv.screen",0,0,0);syncTrace();ui.removeCallbacks(tick);super.onPause();}
     final Runnable tick=()->refresh(false);
     void refresh(boolean allowOpen){
         if(isDestroyed()||isFinishing())return;
@@ -132,24 +138,48 @@ public class Cinema extends Activity {
     // run in the background automatically or allocate the full test payload.
     public final class DiagnosticsBridge {
         @JavascriptInterface public void lanTest(){ui.post(()->runLanTest());}
-        @JavascriptInterface public void profileStatus(){ui.post(()->showProfileStatus());}
+        @JavascriptInterface public void profileStatus(String status){
+            if(status!=null&&status.length()<=1024)ui.post(()->showProfileStatus(status));
+        }
     }
-    private void showProfileStatus(){
-        if(!visible||isDestroyed()||isFinishing()||profileDialog||searchDialog||lanPrompt||web==null||!(ORIGIN+"/index.html").equals(web.getUrl()))return;
-        JSONObject c=active;
-        String profile=c==null||!c.has("rev")?"Не получен":"№ "+c.optInt("rev")+" · "+(applied.equals("ok")?"скрипты загружены":applied.equals("error")?"ошибка применения":"применяется");
-        JSONArray rows=c==null?null:c.optJSONArray("plugins");int count=rows==null?0:rows.length();
-        String parser=c!=null&&!c.optString("parser").isEmpty()?"Настроен локальный шлюз NODE01. Источники выбираются на телефоне.":"Не включён в профиле телефона.";
-        String online=c!=null&&c.optBoolean("online")?"Модуль доступен в профиле; видео отдельно не проверено.":"Не включён или ещё не готов на телефоне.";
+    private static String addonState(int code){
+        switch(code){
+            case 1:return "Скрипт загружен";
+            case 2:return "Ошибка загрузки";
+            case 3:return "Не ответил вовремя";
+            default:return "Ожидает загрузки";
+        }
+    }
+    private void showProfileStatus(String raw){
+        if(!visible||isDestroyed()||isFinishing()||web==null||!LocalResourcePolicy.localIndex(web.getUrl()))return;
+        if(profileDialog)return;
+        if(searchDialog||lanPrompt){Toast.makeText(this,"Закройте текущее окно и откройте расширения",Toast.LENGTH_SHORT).show();return;}
         profileDialog=true;
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Настройка")
-            .setMessage("Профиль: "+profile+"\n\nРасширения NODE01: "+count+" выбрано. Управляйте ими на телефоне в разделе «Расширения», а не в штатном магазине Lampa.\n\nПоиск: "+parser+"\n\nОнлайн: "+online+"\n\nПосле изменения профиля вернитесь в Lampa.")
-            .setPositiveButton("Закрыть",null)
+        JSONArray states;
+        try{states=new JSONArray(raw==null?"[]":raw);}catch(Exception e){states=new JSONArray();}
+        JSONObject c=active;
+        JSONArray rows=c==null?null:c.optJSONArray("plugins");
+        int count=rows==null?0:rows.length();
+        String profile=c==null||!c.has("rev")?"Настройки не получены":"Профиль № "+c.optInt("rev")+" · "+(linkState==1?"телефон на связи":"нет связи с телефоном");
+        StringBuilder summary=new StringBuilder(profile).append("\n");
+        summary.append(count).append(" расширений NODE01. Загруженные скрипты не дублируются в магазине Lampa.\n");
+        for(int i=0;i<Math.min(count,100);i++){
+            JSONObject row=rows.optJSONObject(i);
+            String name=row==null?"":row.optString("name");
+            if(name.isEmpty())name="Расширение "+(i+1);
+            name=name.replaceAll("[\\p{Cntrl}]"," ").trim();
+            if(name.length()>80)name=name.substring(0,80);
+            summary.append("\n").append(name).append(" · ").append(addonState(states.optInt(i,0)));
+        }
+        if(c!=null&&c.optBoolean("online"))summary.append("\nОнлайн · ").append(addonState(states.optInt(count,0)));
+        summary.append("\n\nУправление наборами — в NODE01 на телефоне. Загрузка скрипта ещё не означает, что его сервис доступен.");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Расширения")
+            .setMessage(summary.toString()).setPositiveButton("Закрыть",null)
             .setNeutralButton("Проверить связь",(d,w)->refresh(true)).create();
         dialog.setOnDismissListener(d->profileDialog=false);dialog.show();
     }
     private void runLanTest(){
-        if(!visible||isDestroyed()||isFinishing()||lanTesting||lanPrompt)return;
+        if(!visible||isDestroyed()||isFinishing()||lanTesting||lanPrompt||web==null||!LocalResourcePolicy.localIndex(web.getUrl()))return;
         lanPrompt=true;
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Локальная сеть")
             .setMessage("Телефон → ТВ: 8 МиБ по домашней сети, без интернета. Остановите видео перед проверкой. Это не встроенный тест скорости интернета Lampa.")
@@ -167,7 +197,7 @@ public class Cinema extends Activity {
             try{
                 dev.hck.diag.LanProbe.Result sample=link.lanTest();
                 log("tv.lan_test",sample.bytes,sample.transferMs,sample.setupMs);
-                result=String.format(java.util.Locale.US,"Телефон → ТВ: %.1f Мбит/с\nПередано: 8 МиБ за %d мс\nДо начала передачи (соединение/TLS): %d мс\n\nКороткий локальный замер, не скорость интернета и не гарантия 4K. При низком результате сравните 5 ГГц и Ethernet.",sample.mbps(),sample.transferMs,sample.setupMs);
+                result=String.format(java.util.Locale.US,"Средняя скорость: %.1f Мбит/с\nСамый медленный участок (2 МиБ): %.1f Мбит/с\nПередано: 8 МиБ за %d мс\nПодключение: %d мс\n\nЭто скорость от телефона до ТВ. Для 4K важна устойчивая скорость выше битрейта видео; тест не измеряет интернет. Сравните 5 ГГц или Ethernet.",sample.mbps(),sample.minimumWindowMbps(),sample.transferMs,sample.setupMs);
             }catch(Exception e){
                 int code=e instanceof Link.Busy?429:e instanceof java.net.SocketTimeoutException?504:503;
                 // No new event on failure, so legacy phone builds can still
@@ -237,13 +267,22 @@ public class Cinema extends Activity {
                         String origin=request.getRequestHeaders().get("Origin");
                         if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
                         long started=System.nanoTime();
-                        try{String body=link.search(u.getEncodedQuery());log("tv.request",1,(System.nanoTime()-started)/1000000,200);return text("application/json",body);}
+                        try{
+                            Link.SearchReply result=link.search(u.getEncodedQuery());
+                            log("tv.request",1,(System.nanoTime()-started)/1000000,result.partial()?206:200);
+                            if(result.partial())searchNotice("Поиск частичный: ответ API от "+result.answered+" из "+result.total+" групп. Остальные не ответили или вернули ошибку.");
+                            return text("application/json",result.body);
+                        }
                         catch(Exception ex){
-                            log("tv.request",1,(System.nanoTime()-started)/1000000,ex instanceof Link.Busy?429:ex instanceof java.net.SocketTimeoutException?504:503);
+                            log("tv.request",1,(System.nanoTime()-started)/1000000,ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503);
                             final String reason=ex instanceof Link.NoSources
                                 ?"Нет включённых источников. На телефоне: NODE01 → Сервер → Выбрать источники поиска."
                                 :ex instanceof Link.Busy?"Поиск занят. Повторите чуть позже."
-                                :ex instanceof java.net.SocketTimeoutException?"Источники не ответили вовремя. Повторите поиск."
+                                :ex instanceof Link.SearchUpstreamTimeout?"NODE01 получил тайм-аут поиска от Prowlarr. Ни одна группа результатов не получена вовремя."
+                                :ex instanceof Link.SearchApiTimeout?"Телефон не получил ответ локального Prowlarr при проверке источников."
+                                :ex instanceof Link.SearchApiError?"Локальный Prowlarr не вернул корректный список источников. Проверьте его на телефоне."
+                                :ex instanceof Link.SearchError?"Поисковый API Prowlarr вернул ошибку. Проверьте журнал NODE01."
+                                :ex instanceof java.net.SocketTimeoutException?"ТВ не дождался ответа NODE01. Проверьте связь с телефоном."
                                 :"Локальный шлюз NODE01 не получил ответ. Проверьте «Сервер → Подготовка кинотеатра» на телефоне.";
                             searchNotice(reason);
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
@@ -317,8 +356,10 @@ public class Cinema extends Activity {
             if(type==1&&(a>13||b>1||c!=0)||type==2&&(a>6||b!=0||c!=0)||
                type==3&&(a<1||a>12||c>4)||type==4&&(a>16384||b>16384||c!=0)||
                type==5&&(a>2||b!=0||c!=0)||type==6&&(a<1||a>3||c<1||c>3)||
-               type==7&&(a>4320||b!=0||c!=0)||type==8&&(a<1||a>5||b!=0||c!=0))return;
-            String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":type==6?"tv.buffer":type==7?"tv.quality_requested":type==8?"tv.player_phase":null;
+               type==7&&(a>4320||b!=0||c!=0)||type==8&&(a<1||a>5||b!=0||c!=0)||
+               type==9&&(a<1||a>11||b!=0&&(b<100||b>599)||c>7)||
+               type==10&&(a<1||a>3||b!=0&&(b<100||b>599)||c>6||(c&1)!=0))return;
+            String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":type==6?"tv.buffer":type==7?"tv.quality_requested":type==8?"tv.player_phase":type==9?"tv.hls_error":type==10?"tv.hls_stage":null;
             if(type==8){
                 if(a==4)playbackBusy=false;
                 else playbackBusy=true;

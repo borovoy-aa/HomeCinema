@@ -33,6 +33,10 @@ final class Enrollment {
         if(!edit.putString("ticket."+ticket,id).putLong("expires."+ticket,now+TICKET_MS)
             .remove("ack."+id).commit())throw new IOException("Не удалось сохранить билет привязки");
     }
+    static synchronized boolean ticketValid(SharedPreferences p,String id,String ticket,long now){
+        return idOk(id)&&token(ticket)&&id.equals(p.getString("ticket."+ticket,""))&&
+            p.getLong("expires."+ticket,0)>=now;
+    }
     static synchronized String redeem(SharedPreferences p,String id,String ticket,long now){
         if(!idOk(id)||!token(ticket)||!id.equals(p.getString("ticket."+ticket,""))||
             p.getLong("expires."+ticket,0)<now)return null;

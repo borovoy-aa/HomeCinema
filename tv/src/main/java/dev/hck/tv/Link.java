@@ -12,6 +12,15 @@ import dev.hck.diag.LanProbe;
 final class Link {
     static final class NoSources extends IOException {}
     static final class Busy extends IOException {}
+    static final class SearchUpstreamTimeout extends SocketTimeoutException {}
+    static final class SearchApiTimeout extends SocketTimeoutException {}
+    static final class SearchApiError extends IOException {}
+    static final class SearchError extends IOException {}
+    static final class SearchReply {
+        final String body;final int answered,total;
+        SearchReply(String body,int[] counts){this.body=body;answered=counts[0];total=counts[1];}
+        boolean partial(){return answered>0&&answered<total;}
+    }
     static final class Forbidden extends IOException {}
     static final class RepairRequired extends IOException {}
     static final Object ENROLL_LOCK=new Object();
@@ -40,6 +49,9 @@ final class Link {
         return con;
     }
     private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{
+        return requestBytes(cfg,path,rev,status,body,limit,null);
+    }
+    private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit,int[] counts)throws Exception{
         int timeout=(path.startsWith("/search")||path.startsWith("/online/"))?28000:6500;
         long deadline=ReadBudget.deadline(timeout);
         HttpsURLConnection con=connect(cfg,path,rev,status,timeout);
@@ -58,15 +70,51 @@ final class Link {
                         String code=ReadBudget.text(error,64,deadline);
                         if("NO_SOURCES".equals(code))throw new NoSources();
                         if("SEARCH_BUSY".equals(code)||"ONLINE_BUSY".equals(code))throw new Busy();
-                        if("SEARCH_TIMEOUT".equals(code)||"ONLINE_TIMEOUT".equals(code)||"Search timeout".equals(code))
-                            throw new SocketTimeoutException("Upstream timeout");
+                        if("SEARCH_TIMEOUT".equals(code)||"Search timeout".equals(code))throw new SearchUpstreamTimeout();
+                        if("SEARCH_API_TIMEOUT".equals(code))throw new SearchApiTimeout();
+                        if("SEARCH_API_ERROR".equals(code))throw new SearchApiError();
+                        if("SEARCH_ERROR".equals(code))throw new SearchError();
+                        if("ONLINE_TIMEOUT".equals(code))throw new SocketTimeoutException("Upstream timeout");
                     }
                 }
                 if(response==403)throw new Forbidden();
                 throw new IOException("HTTP "+response);
             }
+            if(counts!=null){
+                String partial=con.getHeaderField("X-Node01-Search-Partial");
+                if(partial!=null&&partial.matches("[1-4]/[2-4]")){
+                    int answered=partial.charAt(0)-'0',total=partial.charAt(2)-'0';
+                    if(answered<total){counts[0]=answered;counts[1]=total;}
+                }
+            }
             return ReadBudget.read(con.getInputStream(),limit,deadline);
         }finally{con.disconnect();}
+    }
+    static int enrollmentProbe(JSONObject cfg){
+        // TCP is measured independently so a refused/isolated reverse path is not
+        // confused with an invalid TLS certificate or an expired ticket.
+        try(Socket socket=new Socket()){
+            socket.connect(new InetSocketAddress(cfg.getString("host"),18761),1400);
+        }catch(Exception unavailable){return dev.hck.diag.EnrollProbe.TCP_FAILED;}
+        HttpsURLConnection con=null;
+        try{
+            con=connect(cfg,"/enroll-probe",-1,"",1800);
+            con.setConnectTimeout(1600);
+            con.connect();
+        }catch(Exception unavailable){
+            if(con!=null)con.disconnect();
+            return dev.hck.diag.EnrollProbe.TLS_FAILED;
+        }
+        try{
+            int status=con.getResponseCode();
+            if(status==403)return dev.hck.diag.EnrollProbe.TICKET_FAILED;
+            if(status!=200)return dev.hck.diag.EnrollProbe.UNKNOWN;
+            String body=ReadBudget.text(con.getInputStream(),64,ReadBudget.deadline(1000));
+            if(!"{}".equals(body))return dev.hck.diag.EnrollProbe.UNKNOWN;
+            return dev.hck.diag.EnrollProbe.PINNED;
+        }catch(javax.net.ssl.SSLException tls){return dev.hck.diag.EnrollProbe.TLS_FAILED;}
+        catch(Exception unavailable){return dev.hck.diag.EnrollProbe.UNKNOWN;}
+        finally{con.disconnect();}
     }
     LanProbe.Result lanTest()throws Exception{return lanTest(home());}
     private static LanProbe.Result lanTest(JSONObject cfg)throws Exception{
@@ -90,7 +138,12 @@ final class Link {
     JSONObject current(){
         try{return new JSONObject(p.getString("profile","{}"));}catch(Exception e){return new JSONObject();}
     }
-    String search(String query)throws Exception{return get(home(),"/search?"+query,-1,"");}
+    SearchReply search(String query)throws Exception{return search(home(),query);}
+    private static SearchReply search(JSONObject cfg,String query)throws Exception{
+        int[] counts=new int[2];
+        String body=new String(requestBytes(cfg,"/search?"+query,-1,"",null,6291456,counts),java.nio.charset.StandardCharsets.UTF_8);
+        return new SearchReply(body,counts);
+    }
     JSONObject online(String path,String query)throws Exception{return new JSONObject(get(home(),"/online"+path+(query==null?"":"?"+query),-1,""));}
     void syncLogs(dev.hck.diag.Journal journal){
         if(!p.contains("home"))return;

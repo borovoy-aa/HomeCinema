@@ -17,8 +17,10 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
         "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
         "tv.request" if !phone&&(1..=11).contains(&a)&&valid_ms(b)&&(c==0||c==1||(100..=599).contains(&c))=>
             (4,if a==1{2}else if a==11{1}else{3},http_level(c)),
-        "phone.search_result" if phone&&(0..=5).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
-            (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3{1}else{2}),
+        "phone.search_result" if phone&&(0..=8).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
+            (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3||a==6{1}else{2}),
+        "phone.search_groups" if phone&&(1..=4).contains(&a)&&(0..=a).contains(&b)&&(0..=a-b).contains(&c)=>
+            (16,2,if a==b{0}else{1}),
         "phone.online_request" if phone&&(2..=10).contains(&a)&&valid_ms(b)&&(100..=599).contains(&c)=>(6,3,http_level(c)),
         "tv.buffer" if !phone&&(1..=3).contains(&a)&&valid_ms(b)&&(1..=3).contains(&c)=>
             (7,4,if c==2&&((a==1&&b>=5000)||(a==2&&b>=2000)||(a==3&&b>=3000)){1}else{0}),

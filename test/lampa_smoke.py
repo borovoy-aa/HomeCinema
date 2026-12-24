@@ -21,6 +21,8 @@ def intercept(route):
         return route.fulfill(body='window.managedOnlineLoaded=true;',content_type='application/javascript')
     if path=='addon/0':
         return route.fulfill(body='window.snapshotLoaded=true;',content_type='application/javascript')
+    if path=='addon/1':
+        return route.fulfill(status=404,body='')
     try:
         data=asset(path)
         route.fulfill(body=data,content_type=mimetypes.guess_type(path)[0] or 'application/octet-stream')
@@ -38,8 +40,31 @@ with sync_playwright() as pw:
         print(actual)
         assert actual==[profile['torr'],True,'prowlarr','http://localhost','']
         assert str(p.evaluate("Lampa.Storage.field('parse_timeout')")) == '30'
+        assert p.evaluate("window.hcAddonStatus()") == [1]
+        profile.update(rev=5,plugins=[{},{}])
+        p.reload()
+        p.wait_for_function('window.hcResult==="error" && window.snapshotLoaded',timeout=20000)
+        assert p.evaluate("window.hcAddonStatus()") == [1,2]
+        print("Actual add-on loading status distinguishes a loaded script and HTTP failure")
+        # Execute the exact runtime fadeTo function with genuine zero-size canvases.
+        code=asset('app.min.js').decode()
+        start=code.index('  function fadeTo(new_bg) {')
+        end=code.index('  /**',start)
+        fade=code[start:end]
+        assert p.evaluate('''source=>{
+            const a=document.createElement('canvas'),b=document.createElement('canvas'),dst=document.createElement('canvas');
+            a.width=0;a.height=0;b.width=8;b.height=8;dst.width=8;dst.height=8;
+            const ctx=b.getContext('2d');ctx.fillStyle='#ff0000';ctx.fillRect(0,0,8,8);
+            const background={fade:{ctx:dst.getContext('2d')},two:{canvas:[a]}};
+            const apply=new Function('background','view','requestAnimationFrame',source+'; return fadeTo;');
+            apply(background,'one',callback=>callback())({canvas:[b]});
+            const pixel=dst.getContext('2d').getImageData(0,0,1,1).data;
+            b.width=0;apply(background,'one',callback=>callback())({canvas:[b]});
+            return pixel[0]===255 && pixel[3]===255;
+        }''',fade)
+        print("Zero-size background canvas skips invalid frame; valid new background renders")
         p.evaluate("localStorage.setItem('hc_test_personal','kept')")
-        profile.update(rev=5,plugins=[],parser='',torr='',online=True)
+        profile.update(rev=6,plugins=[],parser='',torr='',online=True)
         p.reload()
         p.wait_for_function('window.hcResult==="ok" && window.Lampa',timeout=20000)
         assert p.evaluate("window.managedOnlineLoaded && !window.snapshotLoaded && !Lampa.Storage.field('parser_use') && !Lampa.Storage.field('torrserver_url') && localStorage.getItem('hc_test_personal')==='kept'")

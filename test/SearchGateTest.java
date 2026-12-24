@@ -28,7 +28,7 @@ public final class SearchGateTest {
             indexers.incrementAndGet();entered.countDown();
             try{if(!release.await(4,TimeUnit.SECONDS))throw new IOException("fixture timeout");}
             catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
-            json(x,enabled.get()?"[{\"protocol\":\"torrent\",\"enable\":true}]":"[]");
+            json(x,enabled.get()?"[{\"id\":1,\"protocol\":\"torrent\",\"enable\":true}]":"[]");
         });
         server.createContext("/api/v1/search",x->{searches.incrementAndGet();json(x,"[]");});
         server.start();String base="http://127.0.0.1:"+server.getAddress().getPort();

@@ -10,6 +10,76 @@
   function trace(type,a,b,c){
     try{if(window.Node01Trace)window.Node01Trace.event(type,a||0,b||0,c||0);}catch(e){}
   }
+  // Only enums/status/flags reach the native journal. No source URL, token or headers.
+  function hlsFailure(data){
+    var detail=String(data.details||'');
+    if(detail==='manifestLoadError')return 1;
+    if(detail==='manifestLoadTimeOut')return 2;
+    if(detail==='manifestParsingError'||detail==='manifestIncompatibleCodecsError')return 3;
+    if(/^(level|audioTrack|subtitleTrack)LoadError$/.test(detail))return 4;
+    if(/^(level|audioTrack|subtitleTrack)LoadTimeOut$/.test(detail))return 5;
+    if(detail==='fragLoadError')return 6;
+    if(detail==='fragLoadTimeOut')return 7;
+    if(/^(key|keySystem)/.test(detail))return 8;
+    if(/^buffer/.test(detail))return 9;
+    if(data.type==='mediaError'||/^frag(Parsing|Decrypt)/.test(detail))return 10;
+    return 11;
+  }
+  function hlsStatus(data){
+    var options=[data.response&&data.response.code,data.networkDetails&&data.networkDetails.status];
+    for(var i=0;i<options.length;i++){
+      var status=Number(options[i]);
+      if(Number.isInteger(status)&&status>=100&&status<=599)return status;
+    }
+    return 0;
+  }
+  function hlsCrossOrigin(data,src){
+    var url=(data.response&&data.response.url)||(data.context&&data.context.url)||(data.frag&&data.frag.url)||data.url||src;
+    try{return new URL(url,location.href).origin!==location.origin?2:0;}catch(e){return 0;}
+  }
+  window.hcMediaFormat=function(src){
+    var path;
+    try{path=decodeURIComponent(new URL(src,location.href).pathname);}catch(e){return '';}
+    if(/\.m3u8$/i.test(path))return 'hls';
+    if(/\.mpd$/i.test(path))return 'dash';
+    if(/\.(mp4|m4v|mkv|webm|avi|mov|flv|wmv|ts|mpeg|mpg)$/i.test(path))return 'direct';
+    return '';
+  };
+  window.hcHlsErrorMessage=function(data){
+    var stage=hlsFailure(data),status=hlsStatus(data);
+    if(status===401||status===403)return 'HLS: источник отказал в доступе (HTTP '+status+').';
+    if(status===404||status===410)return 'HLS: ресурс недоступен (HTTP '+status+').';
+    if(stage===2||stage===5||stage===7)return 'HLS: источник не ответил вовремя.';
+    if(stage===3)return 'HLS: источник вернул некорректный или неподдерживаемый манифест.';
+    if(stage===8)return 'HLS: ошибка доступа к ключу или защищённому потоку.';
+    if(stage===9)return 'HLS: ошибка буферизации.';
+    if(stage===10)return 'HLS: ошибка обработки видео.';
+    if(stage===1||stage===4||stage===6){
+      var label=stage===1?'манифест':stage===4?'плейлист':'сегмент';
+      return status?'HLS: не загружен '+label+' (HTTP '+status+').':'HLS: не загружен '+label+'; браузер не сообщил HTTP-статус. Возможна ошибка сети, CORS или TLS.';
+    }
+    return 'HLS: ошибка воспроизведения.';
+  };
+  window.hcHlsObserve=function(hls,src,parser){
+    var events=window.Hls&&Hls.Events;
+    if(!events||!hls||typeof hls.on!=='function')return;
+    var errors=Object.create(null),success=Object.create(null),count=0;
+    hls.on(events.ERROR,function(_,data){
+      if(!data)return;
+      var stage=hlsFailure(data),status=hlsStatus(data),flags=(data.fatal?1:0)|hlsCrossOrigin(data,src)|(parser?4:0);
+      var key=stage+':'+status+':'+flags, now=Date.now();
+      if(count>=12||(errors[key]!==undefined&&now-errors[key]<2000))return;
+      count++;errors[key]=now;trace(9,stage,status,flags);
+    });
+    [[events.MANIFEST_LOADED,1],[events.LEVEL_LOADED,2],[events.FRAG_LOADED,3]].forEach(function(item){
+      if(!item[0])return;
+      hls.on(item[0],function(_,data){
+        if(success[item[1]])return;
+        success[item[1]]=true;data=data||{};
+        trace(10,item[1],hlsStatus(data),hlsCrossOrigin(data,src)|(parser?4:0));
+      });
+    });
+  };
   var actions=['main','movie','tv','search','favorite','history','settings','play','online','torrent','book','like','back'];
   document.addEventListener('click',function(e){
     var el=e.target&&e.target.closest?e.target.closest('[data-action],button,.selector'):null;
@@ -90,15 +160,40 @@
   }
   var attempts=0, scripts=(c.plugins||[]).slice();
   if(c.online)scripts.push({managedOnline:true});
+  // Status is a numeric local snapshot, not credentials, URL, or proof that
+  // every feature works. 0 waiting, 1 script loaded, 2 error reported, 3 timeout.
+  var addonStatus=scripts.map(function(){return 0;}), addonUrls=new Map(), addonDeadline=0;
+  window.hcAddonStatus=function(){return addonStatus.slice();};
+  window.addEventListener('error',function(e){
+    if(!addonUrls.has(e.filename))return;
+    var i=addonUrls.get(e.filename);
+    if(addonStatus[i]!==2){addonStatus[i]=2;errors++;}
+    if(window.hcResult==='ok')window.hcResult='error';
+  });
   function next(i){
     if(i===scripts.length){window.hcResult=errors?'error':'ok';return;}
-    var node=document.createElement('script');
-    function recordError(e){if(e.filename===node.src)errors++;}
-    window.addEventListener('error',recordError);
-    function done(){window.removeEventListener('error',recordError);next(i+1);}
-    node.onload=done;
-    node.onerror=function(){errors++;done();};
+    if(!addonDeadline) addonDeadline=Date.now()+24000;
+    if(Date.now()>=addonDeadline){
+      while(i<scripts.length){addonStatus[i++]=3;errors++;}
+      window.hcResult='error';return;
+    }
+    var node=document.createElement('script'), finished=false, timer;
+    function done(status){
+      if(finished)return;
+      finished=true;clearTimeout(timer);
+      if(addonStatus[i]!==2){
+        addonStatus[i]=status;
+        if(status!==1)errors++;
+      }
+      node.onload=null;node.onerror=null;
+      if(status===3){addonUrls.delete(node.src);node.remove();}
+      next(i+1);
+    }
+    node.onload=function(){done(1);};
+    node.onerror=function(){done(2);};
     node.src=scripts[i].managedOnline?'/hc-online/online.js':'/addon/'+i+'?v='+c.rev;
+    addonUrls.set(node.src,i);
+    timer=setTimeout(function(){done(3);},Math.max(1,Math.min(4000,addonDeadline-Date.now())));
     document.body.appendChild(node);
   }
   var diagnosticAdded=false;
@@ -111,9 +206,9 @@
       Lampa.Player.play({title:'NODE01 — тест без звука',url:q[360],quality:q,launch_player:'lampa',hls_type:'hlsjs'});
     });
     if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.profileStatus==='function'){
-      Lampa.Menu.addButton('<span>01</span>','NODE01 · Настройка',function(){
+      Lampa.Menu.addButton('<span>01</span>','NODE01 · Расширения и связь',function(){
         Lampa.Menu.close();
-        window.Node01Diagnostics.profileStatus();
+        window.Node01Diagnostics.profileStatus(JSON.stringify(addonStatus));
       });
     }
     if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.lanTest==='function'){

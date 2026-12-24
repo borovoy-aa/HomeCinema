@@ -49,6 +49,7 @@ public class MainActivity extends FlutterActivity {
     private volatile AdbJob adbJob;
     private volatile String lastAdbStage="Не запускалась";
     private volatile String lastAdbResult="—";
+    private final Map<String,Map<String,Object>> lastLink=new ConcurrentHashMap<>();
     private static final int BACKUP_EXPORT=4201,BACKUP_IMPORT=4202;
     private BackupJob backupJob;
     private static final class BackupJob {
@@ -134,12 +135,33 @@ public class MainActivity extends FlutterActivity {
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
+        // Overlay each explicit attempt with current gateway-only profile evidence.
+        // A prior ACK and a stored key are not a confirmed live session.
+        for(Map.Entry<String,Map<String,Object>> e:lastLink.entrySet()){
+            Map<String,Object> info=new HashMap<>(e.getValue());
+            Object since=info.remove("linkSince");
+            info.remove("profileAck");info.remove("profileAge");
+            String gateway=String.valueOf(info.get("gatewayIp"));
+            Object generation=info.get("gatewayGeneration");
+            if(!hub.ready||!hub.ip.equals(gateway)||!(generation instanceof Number)||
+                ((Number)generation).longValue()!=hub.gatewayGeneration)info.put("linkState","network_changed");
+            else{
+                info.put("linkState",info.getOrDefault("probeState","unknown"));
+                info.putAll(Hub.linkEvidence(this,e.getKey(),since instanceof Number?((Number)since).longValue():0L));
+            }
+            s.put("link."+e.getKey(),info);
+        }
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);s.put("nativeMetrics",p.getBoolean("nativeMetrics",true));s.put("nativeTorrent",p.getBoolean("nativeTorrent",true));
         for(Map.Entry<String,?> entry:p.getAll().entrySet()){
             if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());
             if(entry.getKey().startsWith("key.")&&entry.getValue() instanceof String){
                 String id=entry.getKey().substring(4),key=(String)entry.getValue();
                 s.put("linked."+id,true);
+                if(!s.containsKey("link."+id)){
+                    Map<String,Object> info=new HashMap<>();
+                    info.put("gatewayIp",hub.ip);info.put("linkState","unknown");
+                    info.putAll(Hub.linkEvidence(this,id,0));s.put("link."+id,info);
+                }
                 Map<String,Object> lan=Hub.lanResult(id,key);if(lan!=null)for(Map.Entry<String,Object> item:lan.entrySet())s.put("lan."+item.getKey()+"."+id,item.getValue());
                 long age=Hub.seenAge(id,key);
                 if(age>=0){s.put("seen."+id,age/1000);s.put("peer."+id,Hub.seenPeer(id,key));}
@@ -372,7 +394,7 @@ public class MainActivity extends FlutterActivity {
                 }catch(Exception ex){result.error("adb","Журнал не прочитан; отвязка заблокирована",null);return;}
                 if(adbJob!=null){result.error("busy","Дождитесь завершения ADB",null);return;}
                 if(!Enrollment.forget(p,id)){result.error("adb","Не удалось отозвать привязку",null);return;}
-                Hub.forgetSeen(id);result.success(true);return;
+                lastLink.remove(id);Hub.forgetSeen(id);result.success(true);return;
             }
             case "local":
                 try{result.success(Hub.address(this));}catch(Exception e){result.success("");}return;
@@ -416,11 +438,15 @@ public class MainActivity extends FlutterActivity {
                     String message;
                     try{
                         String key=p.getString("managedParserKey","");
-                        message=ParserSearch.search(ManagedRuntime.BASE,key,q,"search",Collections.emptyList()).status;
+                        ParserSearch.Result found=ParserSearch.search(ManagedRuntime.BASE,key,q,"search",Collections.emptyList());
+                        message=found.status;
+                        PhoneTrace.log("phone.search_groups",found.groups,found.responded,found.timedOut);
                     }catch(ParserSearch.NoSources e){message=e.sources.label();}
                     catch(ParserSearch.Busy e){message="Поиск занят другими запросами · повторите позже";}
-                    catch(SocketTimeoutException e){message="Источники не ответили вовремя";}
-                    catch(Exception e){message="Ошибка запроса Prowlarr";}
+                    catch(ParserSearch.ApiTimeout e){message="Локальный API Prowlarr не ответил на проверку источников";}
+                    catch(ParserSearch.ApiError e){message="Локальный API Prowlarr не вернул корректный список источников";}
+                    catch(ParserSearch.SourcesTimeout e){message="Поисковый API не вернул групп результатов вовремя";}
+                    catch(Exception e){message="Ошибка поискового API Prowlarr";}
                     Hub.lastSearch=message;String done=message;ui.post(()->result.success(done));
                 });
                 return;
@@ -581,6 +607,17 @@ public class MainActivity extends FlutterActivity {
             if(toolbox)PhoneTrace.log("phone.tv_toolbox",change?(call.method.equals(TvChange.PREPARE)?30:call.method.equals(TvChange.APPLY)?31:32):toolboxSetting!=null?20+toolboxSetting.ordinal():toolboxKey==null?0:toolboxKey.ordinal()+1,resultError==null?1:0,0);
             ui.post(()->{
                 adbJob=null;lastAdbResult=resultError==null?"Успешно":resultError;
+                if(resultError==null&&call.method.equals("deploy")&&responsePayload instanceof Map){
+                    Map<?,?> report=(Map<?,?>)responsePayload;
+                    String id=call.argument("id");
+                    if(id!=null&&report.get("linkState") instanceof String){
+                        Map<String,Object> info=new HashMap<>();
+                        for(Map.Entry<?,?> en:report.entrySet())if(en.getKey() instanceof String)info.put((String)en.getKey(),en.getValue());
+                        lastLink.put(id,info);
+                        lastAdbResult="confirmed".equals(report.get("linkState"))?
+                            "Профиль ТВ подтверждён":"ADB завершён · профиль ТВ не подтверждён";
+                    }
+                }
                 Hub.event("ADB: "+lastAdbResult);
                 if(resultError==null)result.success(responsePayload);else result.error("adb",resultError,null);
             });

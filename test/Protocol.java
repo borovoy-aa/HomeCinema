@@ -89,7 +89,7 @@ public class Protocol {
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
                 x.sendResponseHeaders(401,-1);x.close();return;
             }
-            byte[] data=(hasSources.get()?"[{\"protocol\":\"torrent\",\"enable\":true},{\"protocol\":\"torrent\",\"enable\":false},{\"protocol\":\"usenet\",\"enable\":true}]":"[]").getBytes("UTF-8");
+            byte[] data=(hasSources.get()?"[{\"id\":1,\"protocol\":\"torrent\",\"enable\":true},{\"id\":2,\"protocol\":\"torrent\",\"enable\":false},{\"id\":3,\"protocol\":\"usenet\",\"enable\":true}]":"[]").getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
         String base="http://127.0.0.1:"+parser.getAddress().getPort();
@@ -144,6 +144,10 @@ public class Protocol {
             assert magnet.equals("magnet:?xt=urn:btih:"+hash+"&tr=udp%3A%2F%2Fexample.org"):magnet;
             assert TorrentMagnet.from("d4:infod4:name4:test7:privatei1eee".getBytes("UTF-8")).isEmpty();
             api.start(5000,true);
+            assert request(cfg,"/enroll-probe",-1).equals("{}");
+            assert !values.containsKey("pendingKey."+id);
+            denied(new JSONObject(cfg.toString()).put("ticket",Identity.token()),"/enroll-probe");
+            denied(new JSONObject(cfg.toString()).put("pin",Identity.token()),"/enroll-probe");
             denied(cfg,"/profile");
             assert api.presence.age(id,"invalid")==-1;
             // Existing TV credential remains active while enrollment response is in-flight.
@@ -167,6 +171,7 @@ public class Protocol {
             // The name is only a discovery hint: subsequent HTTPS still pins the certificate.
 
             denied(cfg,"/enroll");
+            denied(cfg,"/enroll-probe");
             JSONObject expiredTicket=new JSONObject(cfg.toString());
             cfg.remove("ticket");cfg.put("key",key);
             assert api.presence.age(id,key)==-1;
@@ -175,6 +180,8 @@ public class Protocol {
             denied(oldCfg,"/profile");denied(expiredTicket,"/enroll");
             assert !values.containsKey("pendingKey."+id);
             assert api.presence.age(id,key)>=0&&api.presence.age(id,key)<10000;
+            assert "profile_pending".equals(api.presence.linkEvidence(id,key,12,0).get("linkState"));
+            assert api.presence.linkEvidence(id,key,12,Presence.now()+10000).isEmpty();
             assert api.presence.peer(id,key).equals("127.0.0.1");
             assert api.presence.age(id,"other-key")==-1;
             assert new Presence().age(id,key)==-1;
@@ -218,6 +225,7 @@ public class Protocol {
             System.out.println("Diagnostic media: exact bytes for 21 fixed assets, TLS/auth, traversal and size checks");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
+            assert "confirmed".equals(api.presence.linkEvidence(id,key,12,0).get("linkState"));
             // Two authenticated TVs: only the selected TV receives its exception.
             String secondId=Identity.token().substring(0,32),secondKey=Identity.token();
             values.put("key."+secondId,secondKey);

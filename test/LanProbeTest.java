@@ -30,7 +30,24 @@ public final class LanProbeTest {
             LanProbe.Result result=LanProbe.receive(source,started,body,nanos::get);
             assert result.bytes==LanProbe.BYTES&&result.transferMs==200&&result.setupMs==10;
             assert Math.abs(result.mbps()-335.54432)<0.001;
+            assert result.minimumWindowMbps()>0 && result.minimumWindowMbps()<=result.mbps();
         }
+        long measured=nanos.get();
+        InputStream varying=new InputStream(){
+            int remaining=LanProbe.BYTES,copied=0,quarter=0;
+            final int[] times={100,100,200,400};
+            public int read(){throw new AssertionError("buffered reads only");}
+            @Override public int read(byte[] data,int off,int len){
+                if(remaining==0)return -1;
+                int n=Math.min(len,remaining);remaining-=n;copied+=n;
+                if(copied==LanProbe.BYTES/4){nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(times[quarter++]));copied=0;}
+                return n;
+            }
+        };
+        LanProbe.Result variable=LanProbe.receive(varying,measured,measured,nanos::get);
+        assert variable.transferMs==800;
+        assert Math.abs(variable.mbps()-83.88608)<0.01;
+        assert Math.abs(variable.minimumWindowMbps()-41.94304)<0.01;
         long start=nanos.get();
         try{LanProbe.receive(new ByteArrayInputStream(new byte[1]),start,start,nanos::get);throw new AssertionError("partial accepted");}
         catch(EOFException expected){}

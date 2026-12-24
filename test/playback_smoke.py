@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             print("LAN speed menu invokes native bridge only on explicit action")
             assert page.evaluate("window.profileRequests") == 0
             page.evaluate("""()=>{
-                const entry=Array.from(document.querySelectorAll('.menu__item')).find(el=>el.textContent.includes('NODE01 · Настройка'));
+                const entry=Array.from(document.querySelectorAll('.menu__item')).find(el=>el.textContent.includes('NODE01 · Расширения и связь'));
                 if(!entry)throw Error('Profile status menu missing');
                 $(entry).trigger('hover:enter');
             }""")

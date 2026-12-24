@@ -62,6 +62,7 @@ jobs:
           python3 test/lampa_smoke.py
           command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           python3 test/playback_smoke.py
+          python3 test/hls_transport_smoke.py
       - uses: actions/upload-artifact@v4
         with:
           name: HomeCinema-test-arm64

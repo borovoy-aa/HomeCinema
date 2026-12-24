@@ -1,6 +1,7 @@
 """Materialize pinned redistribution dependencies. No secrets or user data."""
 import os, shutil, subprocess, hashlib, zipfile, sys
 from pathlib import Path
+from patch_hls import patch_hls
 b = Path('android/binaries')
 n = b/'native/arm64-v8a'
 n.mkdir(parents=True,exist_ok=True)
@@ -35,7 +36,23 @@ js=js.replace(marker, marker+"\n    if (typeof window.hcNativeExit === 'function
 marker="            if (a.out) {\n              out();"
 assert js.count(marker)==1
 js=js.replace(marker, "            if (a.out) {\n              if (typeof window.hcNativeExit === 'function') { window.hcNativeExit(); return; }\n              out();")
-f.write_text(js)
+# TV WebView may report a zero-size background canvas during initial layout
+# or a resize. Skip only that frame; do not swallow unrelated canvas errors.
+marker="      var elapsed = Date.now() - start;"
+assert js.count(marker)==1
+js=js.replace(marker, marker+"""
+      if (!new_image || !new_image.width || !new_image.height || !fade.canvas.width || !fade.canvas.height) return;
+      if (!old_image || !old_image.width || !old_image.height) {
+        fade.globalAlpha = 1;
+        fade.drawImage(new_image, 0, 0);
+        return;
+      }
+""")
+marker="        this._generateNoise();"
+assert js.count(marker)==1
+js=js.replace(marker, """        if (!this.canvas.width || !this.canvas.height || !this.noiseCanvas || !this.noiseCanvas.width || !this.noiseCanvas.height) return;
+"""+marker)
+f.write_text(patch_hls(js))
 if '--lampa-only' in sys.argv:
     raise SystemExit(0)
 get('https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-android-arm64','168045641261c30cef6ce035ad0d14cda74b143f242f844a0733b04680401522',n/'libtorrserver.so')

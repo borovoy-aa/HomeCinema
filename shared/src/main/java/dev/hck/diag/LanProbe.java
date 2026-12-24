@@ -50,8 +50,10 @@ public final class LanProbe {
     }
     public static final class Result {
         public final int bytes,transferMs,setupMs;
-        Result(int bytes,int transferMs,int setupMs){this.bytes=bytes;this.transferMs=transferMs;this.setupMs=setupMs;}
+        private final double minimumWindowMbps;
+        Result(int bytes,int transferMs,int setupMs,double minimumWindowMbps){this.bytes=bytes;this.transferMs=transferMs;this.setupMs=setupMs;this.minimumWindowMbps=minimumWindowMbps;}
         public double mbps(){return bytes*8.0/(transferMs*1000.0);}
+        public double minimumWindowMbps(){return Math.min(mbps(),minimumWindowMbps);}
     }
     public static Result receive(InputStream input,long started,long bodyStarted)throws IOException{
         return receive(input,started,bodyStarted,System::nanoTime);
@@ -59,18 +61,26 @@ public final class LanProbe {
     static Result receive(InputStream input,long started,long bodyStarted,LongSupplier now)throws IOException{
         long deadline=started+TimeUnit.MILLISECONDS.toNanos(TIMEOUT_MS);
         int total=0;byte[] buffer=new byte[32768];
+        final int window=BYTES/4;
+        int next=window;long windowStart=bodyStarted;double minimum=Double.POSITIVE_INFINITY;
         try(InputStream in=input){
             for(;;){
                 if(Thread.currentThread().isInterrupted()||deadline-now.getAsLong()<=0)throw new SocketTimeoutException("LAN test deadline");
-                int n=in.read(buffer);
+                int n=in.read(buffer,0,total==BYTES?buffer.length:Math.min(buffer.length,next-total));
                 if(Thread.currentThread().isInterrupted()||deadline-now.getAsLong()<=0)throw new SocketTimeoutException("LAN test deadline");
                 if(n==-1)break;
                 if(n>BYTES-total)throw new IOException("Unexpected LAN response size");
                 total+=n;
+                if(total==next){
+                    long at=now.getAsLong();
+                    double ms=Math.max(1,(at-windowStart)/1_000_000.0);
+                    minimum=Math.min(minimum,window*8.0/(ms*1000.0));
+                    next+=window;windowStart=at;
+                }
             }
             if(total!=BYTES)throw new EOFException("Incomplete LAN test");
             long ended=now.getAsLong();
-            return new Result(total,(int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(ended-bodyStarted)),(int)Math.max(0,TimeUnit.NANOSECONDS.toMillis(bodyStarted-started)));
+            return new Result(total,(int)Math.max(1,TimeUnit.NANOSECONDS.toMillis(ended-bodyStarted)),(int)Math.max(0,TimeUnit.NANOSECONDS.toMillis(bodyStarted-started)),minimum);
         }
     }
 }
