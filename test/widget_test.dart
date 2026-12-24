@@ -151,6 +151,19 @@ void main() {
     expect(tvOverrides(reverted, id), {a['url']: true});
     expect(restorePluginCode(reverted, a['url'] as String, 'previous code'), isNull);
   });
+  test('Encrypted backup restores only allowed profile fields and validates scripts', () {
+    final p = {...builtin(catalog.first), 'enabled': false};
+    final encoded = jsonEncode({
+      'format': 'node01-encrypted-profile-1', 'managedParser': true,
+      'plugins': [p], 'apiKey': 'secret', 'tvOverrides': {'private': true},
+    });
+    final patch = parseEncryptedProfile(encoded);
+    expect(patch, {'managedParser': true, 'plugins': [p]});
+    expect(() => parseEncryptedProfile(jsonEncode({
+      'format': 'node01-encrypted-profile-1', 'managedParser': false,
+      'plugins': [{...p, 'url': 'file:///private.js'}],
+    })), throwsFormatException);
+  });
   test('Only the applied revision counts', () {
     expect(amended(defaults(), {'rev': 0})['rev'], 2);
     expect(syncStatus('2:ok', 3), contains('Нет'));
@@ -526,6 +539,50 @@ void main() {
     final cfg = jsonDecode(storage['config']!);
     expect(cfg['rev'], 3);
     expect(cfg['plugins'], [{...a, 'source': 'older code'}, b]);
+    expect(restarted, false);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Encrypted restore checks the file and waits for confirmation', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    final a = builtin(catalog.first), b = {...builtin(catalog[1]), 'enabled': true};
+    final current = amended(defaults(), {'plugins': [a]});
+    final storage = <String, String>{'config': jsonEncode(current)};
+    bool restarted = false, readBackup = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load': return storage[call.arguments['key']] ?? '';
+            case 'save': storage[call.arguments['key']] = call.arguments['value']; return true;
+            case 'state': return {'ready': false, 'active': false};
+            case 'profileBackupImport':
+              readBackup = true;
+              return jsonEncode({'format': 'node01-encrypted-profile-1', 'managedParser': false, 'plugins': [b]});
+            case 'start': restarted = true; return true;
+            default: return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    final target = find.text('Восстановить из файла');
+    await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'test-password-42');
+    await tester.tap(find.text('Выбрать файл'));
+    await tester.pumpAndSettle();
+    expect(readBackup, true);
+    expect(jsonDecode(storage['config']!)['plugins'], [a]);
+    expect(find.text('Восстановить свою резервную копию?'), findsOneWidget);
+    await tester.tap(find.text('Восстановить').last);
+    await tester.pumpAndSettle();
+    final cfg = jsonDecode(storage['config']!);
+    expect(cfg['rev'], 3);
+    expect(cfg['plugins'], [b]);
     expect(restarted, false);
     await tester.pumpWidget(const SizedBox.shrink());
   });

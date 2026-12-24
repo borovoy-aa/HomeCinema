@@ -503,6 +503,92 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
       ) ??
       false;
+  Future<String?> backupPassword(bool exporting) async {
+    String pass = '', repeated = '', error = '';
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: Text(exporting ? 'Пароль резервной копии' : 'Открыть резервную копию'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                note(exporting
+                    ? 'Используйте длинный пароль из нескольких случайных слов (от 12 символов). Без него восстановление невозможно. NODE01 не сохраняет пароль.'
+                    : 'Введите пароль от своей копии. После проверки можно будет подтвердить восстановление.'),
+                TextField(
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  onChanged: (v) => pass = v,
+                  decoration: const InputDecoration(labelText: 'Пароль копии'),
+                ),
+                if (exporting) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onChanged: (v) => repeated = v,
+                    decoration: const InputDecoration(labelText: 'Повторите пароль'),
+                  ),
+                ],
+                if (error.isNotEmpty) Text(error, style: const TextStyle(color: Colors.amber)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(
+              onPressed: () {
+                if (pass.length < 12 || pass.length > 256) {
+                  update(() => error = 'Нужно от 12 до 256 символов.');
+                } else if (exporting && pass != repeated) {
+                  update(() => error = 'Пароли не совпадают.');
+                } else {
+                  Navigator.pop(ctx, pass);
+                }
+              },
+              child: Text(exporting ? 'Выбрать место' : 'Выбрать файл'),
+            ),
+          ],
+        ),
+      ),
+    );
+    pass = ''; repeated = '';
+    return result;
+  }
+
+  Future<void> exportEncrypted() async {
+    final password = await backupPassword(true);
+    if (password == null || !mounted) return;
+    final saved = await native.invokeMethod<bool>('profileBackupExport', {'password': password});
+    if (saved == true) message('Зашифрованная копия сохранена. Храните пароль отдельно.');
+  }
+
+  Future<void> importEncrypted() async {
+    final password = await backupPassword(false);
+    if (password == null || !mounted) return;
+    final raw = await native.invokeMethod<String>('profileBackupImport', {'password': password});
+    if (raw == null || !mounted) return;
+    final patch = parseEncryptedProfile(raw);
+    // Validate whole next profile (including existing TV exceptions) before prompting.
+    amended(config, patch);
+    final parserChanged = patch['managedParser'] != config['managedParser'];
+    if (parserChanged && !stateFresh) {
+      throw const FormatException('Обновите состояние сервера перед восстановлением настроек поиска.');
+    }
+    if (!await confirm(
+      'Восстановить свою резервную копию?',
+      'Расширений: ${(patch['plugins'] as List).length}. Текущий профиль сохранится в истории. Ключи, привязки и исключения для сохранившихся расширений не изменятся. ${parserChanged ? "Настройки поиска изменятся." : ""} Используйте только свою копию: в ней есть исполняемый код расширений.',
+      'Восстановить',
+    )) return;
+    await publish(patch, startServer: serverActive && parserChanged);
+    fields();
+    render();
+  }
+
   Future<void> restore() async {
     final raw = await native.invokeMethod<String>('profileHistory') ?? '[]';
     final rows = (jsonDecode(raw) as List).cast<Map>();
@@ -1506,6 +1592,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         label: const Text('Выгрузить журнал телефона и ТВ'),
       ),
       note('Журнал ограничен по размеру. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
+    ]),
+    box([
+      section(Icons.lock_outline, 'Резервная копия'),
+      note('Сохраните зашифрованный файл с набором и кодом расширений и настройкой поиска. Ключи, привязки ТВ, журналы и данные серверных модулей в него не входят.'),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => run('Сохраняем резервную копию…', exportEncrypted) : null,
+        icon: const Icon(Icons.save_alt),
+        label: const Text('Сохранить зашифрованную копию'),
+      ),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => run('Восстанавливаем…', importEncrypted) : null,
+        icon: const Icon(Icons.restore),
+        label: const Text('Восстановить из файла'),
+      ),
     ]),
     box([
       section(Icons.history, 'История и откат'),

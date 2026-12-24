@@ -145,6 +145,34 @@ bool conflictingOnline(Iterable<String> urls) =>
     urls.any((u) => u.toLowerCase().endsWith('/online.js')) &&
     urls.any((u) => u.toLowerCase().endsWith('/mi8-live.js'));
 
+// Decrypted backups carry only settings and code, never pairing keys or IDs.
+Json parseEncryptedProfile(String input) {
+  if (utf8.encode(input).length > 3000000) {
+    throw const FormatException('Копия слишком большая');
+  }
+  final raw = jsonDecode(input);
+  if (raw is! Map || raw['format'] != 'node01-encrypted-profile-1' ||
+      raw['managedParser'] is! bool || raw['plugins'] is! List ||
+      (raw['plugins'] as List).length > 512) {
+    throw const FormatException('Неизвестный формат резервной копии');
+  }
+  final urls = <String>{}, rows = <Json>[];
+  for (final p in raw['plugins']) {
+    if (p is! Map || p['url'] is! String || p['name'] is! String ||
+        p['source'] is! String || p['enabled'] is! bool ||
+        (p['source'] as String).trim().isEmpty || !urls.add(p['url'] as String)) {
+      throw const FormatException('Повреждённая запись расширения');
+    }
+    final url = p['url'] as String;
+    if (!catalog.any((a) => builtin(a)['url'] == url) &&
+        checkedUrl(url, plugin: true) != url) {
+      throw const FormatException('Неподдерживаемая ссылка расширения');
+    }
+    rows.add({'name': p['name'], 'url': url, 'source': p['source'], 'enabled': p['enabled']});
+  }
+  return {'managedParser': raw['managedParser'], 'plugins': rows};
+}
+
 // A per-extension rollback preserves all metadata, enable flags and overrides.
 List? restorePluginCode(Json profile, String url, String source) {
   if (source.trim().isEmpty) throw const FormatException('Копия расширения пуста');

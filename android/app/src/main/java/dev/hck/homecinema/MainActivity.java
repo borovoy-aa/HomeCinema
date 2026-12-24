@@ -22,6 +22,57 @@ public class MainActivity extends FlutterActivity {
     private volatile AdbJob adbJob;
     private volatile String lastAdbStage="Не запускалась";
     private volatile String lastAdbResult="—";
+    private static final int BACKUP_EXPORT=4201,BACKUP_IMPORT=4202;
+    private BackupJob backupJob;
+    private static final class BackupJob {
+        final int request;final char[] password;final MethodChannel.Result result;
+        BackupJob(int request,char[] password,MethodChannel.Result result){this.request=request;this.password=password;this.result=result;}
+        void clear(){Arrays.fill(password,'\0');}
+    }
+    @SuppressWarnings("deprecation") private void chooseBackup(int request,String pass,MethodChannel.Result result){
+        if(backupJob!=null){result.error("backup","Другая операция с копией уже выполняется",null);return;}
+        if(pass==null||pass.length()<12||pass.length()>256){result.error("backup","Пароль должен содержать от 12 до 256 символов",null);return;}
+        BackupJob job=new BackupJob(request,pass.toCharArray(),result);
+        try{
+            Intent picker=new Intent(request==BACKUP_EXPORT?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
+            picker.addCategory(Intent.CATEGORY_OPENABLE);
+            picker.setType(request==BACKUP_EXPORT?"application/octet-stream":"*/*");
+            if(request==BACKUP_EXPORT)picker.putExtra(Intent.EXTRA_TITLE,"NODE01-profile.node01");
+            backupJob=job;startActivityForResult(picker,request);
+        }catch(Exception e){backupJob=null;job.clear();result.error("backup","Не удалось открыть выбор файла",null);}
+    }
+    @Override @SuppressWarnings("deprecation") protected void onActivityResult(int request,int outcome,Intent data){
+        super.onActivityResult(request,outcome,data);
+        BackupJob job=backupJob;
+        if(job==null||job.request!=request)return;
+        backupJob=null;
+        if(outcome!=RESULT_OK||data==null||data.getData()==null){job.clear();job.result.success(null);return;}
+        android.net.Uri uri=data.getData();
+        if(!"content".equals(uri.getScheme())){job.clear();job.result.error("backup","Неподдерживаемый файл",null);return;}
+        try{
+            worker.execute(()->{
+                try{
+                    if(request==BACKUP_EXPORT){
+                        byte[] encrypted=ProfileBackup.seal(Hub.prefs(this).getString("config",""),job.password);
+                        try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                            if(out==null)throw new IOException("destination");
+                            out.write(encrypted);out.flush();
+                        }
+                        ui.post(()->job.result.success(true));
+                    }else{
+                        String decoded;
+                        try(InputStream in=getContentResolver().openInputStream(uri)){
+                            decoded=ProfileBackup.open(ProfileBackup.readBounded(in),job.password);
+                        }
+                        final String payload=decoded;
+                        ui.post(()->job.result.success(payload));
+                    }
+                }catch(Exception e){
+                    ui.post(()->job.result.error("backup",request==BACKUP_EXPORT?"Не удалось сохранить зашифрованную копию. Проверьте место и выбранный файл.":"Неверный пароль, повреждённая или несовместимая копия. Текущие настройки сохранены.",null));
+                }finally{job.clear();}
+            });
+        }catch(RejectedExecutionException closed){job.clear();job.result.error("backup","Экран закрыт. Повторите операцию.",null);}
+    }
     private static final class AdbJob {
         volatile Thread thread;
         volatile Installer installer;
@@ -182,6 +233,8 @@ public class MainActivity extends FlutterActivity {
                     try{history().record(p.getString("config",""),System.currentTimeMillis());ui.post(()->result.success(true));}
                     catch(Exception e){ui.post(()->result.error("profile","Не удалось сохранить контрольную точку",null));}
                 });return;
+            case "profileBackupExport":chooseBackup(BACKUP_EXPORT,call.argument("password"),result);return;
+            case "profileBackupImport":chooseBackup(BACKUP_IMPORT,call.argument("password"),result);return;
             case "profilePluginHistory":{
                 String url=call.argument("url");
                 worker.execute(()->{
@@ -408,5 +461,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }
