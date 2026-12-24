@@ -38,4 +38,4 @@
 
 Срез 2: [689e6c2](https://github.com/borovoy-aa/HomeCinema/commit/689e6c2e9ae8743087d3635c40fc0fc9e13cf190), [CI](https://github.com/borovoy-aa/HomeCinema/actions/runs/51622332449): сборка Android, Flutter и визуальные fixtures успешны; полный протокол выявил регрессию нового лимита LAN. 21 последовательный запрос медиа со старым TV-клиентом занимал слоты idle keep-alive. Исправлено в срезе 4: сервер закрывает соединение после полного ответа, клиент также явно просит close. Тест последовательных 20 соединений локально пройден. Лимит не повышен, не отключён.
 
-Срез 3: [e09622b](https://github.com/borovoy-aa/HomeCinema/commit/e09622ba308b21f65e0243edbc38f0c1d7728531), [CI](https://github.com/borovoy-aa/HomeCinema/actions/runs/51623219769) запущен.
+Срез 3: [e09622b](https://github.com/borovoy-aa/HomeCinema/commit/e09622ba308b21f65e0243edbc38f0c1d7728531), [CI](https://github.com/borovoy-aa/HomeCinema/actions/runs/51623219769) обнаружил остаточное статическое обращение к IP при переводе gateway в экземплярное владение. Исправлено: используется снимок текущего экземпляра. Повторная полная сборка обязательна.

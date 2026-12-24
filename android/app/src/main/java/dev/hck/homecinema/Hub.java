@@ -187,7 +187,8 @@ public class Hub extends Service {
                 if(a instanceof Inet4Address && a.isSiteLocalAddress())addresses.add(a.getHostAddress());
             }
         }
-        if(addresses.contains(ip))return ip;
+        String preferred=snapshot().ip;
+        if(addresses.contains(preferred))return preferred;
         if(!addresses.isEmpty())return addresses.first();
         throw new IOException("Wi-Fi");
     }
