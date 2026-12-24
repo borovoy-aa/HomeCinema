@@ -2611,6 +2611,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ),
             ],
             TextButton.icon(
+              key: ValueKey('restore:${p['url']}'),
               onPressed: operation.isEmpty ? () => run('Восстанавливаем…', () => restorePlugin(p)) : null,
               icon: const Icon(Icons.history),
               label: const Text('Предыдущая версия'),
@@ -2626,6 +2627,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             Icons.style_outlined,
             addon['name']!,
             Switch(
+              key: ValueKey('catalog:${addon['name']}'),
               value: false,
               onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
                 if (v && !plugins.any((p) => p['url'] == builtin(addon)['url'])) {

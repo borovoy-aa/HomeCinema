@@ -357,10 +357,11 @@ void main() {
         });
       }
     }
-    await tester.scrollUntilVisible(find.byType(Switch).first, 200, scrollable: find.byType(Scrollable).first);
-    await tester.ensureVisible(find.byType(Switch).first);
+    final catalogSwitch = find.byKey(const ValueKey('catalog:Крупные подписи'));
+    await tester.scrollUntilVisible(catalogSwitch, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(catalogSwitch);
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(Switch).first);
+    await tester.tap(catalogSwitch);
     await tester.pumpAndSettle();
     expect(storage['config'], contains('Крупные подписи'));
     await tester.pumpWidget(const SizedBox.shrink());
@@ -401,6 +402,10 @@ void main() {
         final bytes=await img.toByteData(format:ui.ImageByteFormat.png);
         File('build/graphs.png').writeAsBytesSync(bytes!.buffer.asUint8List()); img.dispose();
       });
+      await tester.tap(find.text('Обзор').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Нагрузка').first);
+      await tester.pumpAndSettle();
       final oled=find.text('OLED-монитор');
       await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
       await tester.ensureVisible(oled);
@@ -1045,7 +1050,7 @@ void main() {
     expect(find.text('Установить Lampa'), findsNothing);
     await tapClient('Проверить состояние клиента');
     expect(calls, 1);
-    expect(find.textContaining('Клиент уже актуален'), findsOneWidget);
+    expect(find.text('Клиент уже актуален · сборка 11'), findsOneWidget);
     expect(find.text('Обновить Lampa'), findsNothing);
     expect(find.text('Установить Lampa'), findsNothing);
     expect(deploys, 0);
@@ -1059,7 +1064,7 @@ void main() {
     expect(find.text('Установить Lampa'), findsOneWidget);
     await tapClient('Установить Lampa');
     expect(deploys, 1);
-    expect(find.textContaining('Клиент уже актуален'), findsOneWidget);
+    expect(find.text('Клиент уже актуален · сборка 11'), findsOneWidget);
     expect(find.text('Установить Lampa'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1088,7 +1093,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Расширения').last);
     await tester.pumpAndSettle();
-    final target = find.text('Предыдущая версия').first;
+    final target = find.byKey(const ValueKey('restore:built:Крупные подписи'));
     await tester.scrollUntilVisible(target, 300, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(target);
     await tester.pumpAndSettle();
