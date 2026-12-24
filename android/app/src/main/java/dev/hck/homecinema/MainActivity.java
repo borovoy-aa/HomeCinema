@@ -329,10 +329,10 @@ public class MainActivity extends FlutterActivity {
                     String message;
                     try{
                         String key=p.getString("managedParserKey","");
-                        ParserSearch.Sources src=ParserSearch.sources(ManagedRuntime.BASE,key);
-                        if(src.enabled==0)message=src.label();
-                        else message=ParserSearch.search(ManagedRuntime.BASE,key,q,"search",Collections.emptyList()).status;
-                    }catch(SocketTimeoutException e){message="Источники не ответили вовремя";}
+                        message=ParserSearch.search(ManagedRuntime.BASE,key,q,"search",Collections.emptyList()).status;
+                    }catch(ParserSearch.NoSources e){message=e.sources.label();}
+                    catch(ParserSearch.Busy e){message="Поиск занят другими запросами · повторите позже";}
+                    catch(SocketTimeoutException e){message="Источники не ответили вовремя";}
                     catch(Exception e){message="Ошибка запроса Prowlarr";}
                     Hub.lastSearch=message;String done=message;ui.post(()->result.success(done));
                 });

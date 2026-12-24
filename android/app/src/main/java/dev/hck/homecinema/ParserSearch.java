@@ -4,6 +4,7 @@ import org.json.*;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import dev.hck.diag.ReadBudget;
 
 final class ParserSearch {
     private static final java.util.concurrent.Semaphore SEARCHES=new java.util.concurrent.Semaphore(2);
@@ -19,10 +20,11 @@ final class ParserSearch {
         }
     }
     static Sources sources(String base,String key)throws Exception{
+        long deadline=ReadBudget.deadline(2500);
         HttpURLConnection c=open(base+"/api/v1/indexer",key,2500);
         try{
             if(c.getResponseCode()!=200)throw new IOException();
-            JSONArray rows=new JSONArray(Hub.read(c.getInputStream(),2*1024*1024));
+            JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),2*1024*1024,deadline));
             int total=0,enabled=0;
             for(int i=0;i<rows.length();i++){
                 JSONObject r=rows.optJSONObject(i);
@@ -38,21 +40,32 @@ final class ParserSearch {
         final String status;
         Result(JSONArray r,String s){rows=r;status=s;}
     }
+    static final class Busy extends IOException {}
+    static final class NoSources extends IOException {
+        final Sources sources;
+        NoSources(Sources sources){this.sources=sources;}
+    }
     static Result search(String base,String key,String query,String type,List<String> cats)throws Exception{
-        if(!SEARCHES.tryAcquire())throw new IOException("Busy");
-        try{return perform(base,key,query,type,cats);}
-        finally{SEARCHES.release();}
+        // Cover the indexer preflight with the same two slots as search. A burst
+        // of TV requests must not fan out to unbounded Prowlarr indexer checks.
+        if(!SEARCHES.tryAcquire())throw new Busy();
+        try{
+            Sources sources=sources(base,key);
+            if(sources.enabled==0)throw new NoSources(sources);
+            return perform(base,key,query,type,cats);
+        }finally{SEARCHES.release();}
     }
     private static Result perform(String base,String key,String query,String type,List<String> cats)throws Exception{
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
         for(String group:cats)for(String cat:group.split(","))if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
+        long requestDeadline=ReadBudget.deadline(18000);
         HttpURLConnection c=open(url,key,18000);
         JSONArray src;
         try{
             int code=c.getResponseCode();
             if(code!=200)throw new IOException("HTTP "+code);
-            src=new JSONArray(Hub.read(c.getInputStream(),4*1024*1024));
+            src=new JSONArray(ReadBudget.text(c.getInputStream(),4*1024*1024,requestDeadline));
         }finally{c.disconnect();}
         SearchResults distinct=new SearchResults();
         int torrents=0,unresolved=0,attempts=0;
@@ -96,20 +109,14 @@ final class ParserSearch {
                 u.getPort()!=origin.getPort()||!u.getPath().matches("/[0-9]+/download"))return "";
             int ms=(int)Math.min(1200,java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime()));
             if(ms<=0)return "";
+            long requestDeadline=ReadBudget.deadline(ms);
             c=open(link,key,ms);
             int code=c.getResponseCode();
             if(code>=300&&code<400){
                 String to=c.getHeaderField("Location");return to!=null&&to.startsWith("magnet:?")?to:"";
             }
             if(code!=200)return "";
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-                byte[] buf=new byte[8192];int n;
-                while((n=in.read(buf))!=-1){
-                    if(out.size()+n>1024*1024||System.nanoTime()>deadline)return "";
-                    out.write(buf,0,n);
-                }
-                return TorrentMagnet.from(out.toByteArray());
-            }
+            return TorrentMagnet.from(ReadBudget.read(c.getInputStream(),1024*1024,requestDeadline));
         }catch(Exception e){return "";}finally{if(c!=null)c.disconnect();}
     }
 }

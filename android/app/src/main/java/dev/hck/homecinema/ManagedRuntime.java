@@ -4,6 +4,7 @@ package dev.hck.homecinema;
 // PRoot launch, rootfs staging and Prowlarr layout adapted from HomeDroid v2.0.0
 // Alpine.kt and assets/media-stack.sh (ba756391b9d5cbc088d4f21810c7d7e621843dfe).
 import android.app.ActivityManager;
+import dev.hck.diag.ReadBudget;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.*;
@@ -125,7 +126,7 @@ final class ManagedRuntime {
                     try{
                         c=(HttpURLConnection)new URL("http://127.0.0.1:19797/health").openConnection(java.net.Proxy.NO_PROXY);
                         c.setConnectTimeout(1000);c.setReadTimeout(1000);c.setInstanceFollowRedirects(false);
-                        if(c.getResponseCode()==200&&("homecinema-online-probe:"+nonce).equals(Hub.read(c.getInputStream(),128))){
+                        if(c.getResponseCode()==200&&("homecinema-online-probe:"+nonce).equals(ReadBudget.text(c.getInputStream(),128,ReadBudget.deadline(1000)))){
                             probeOk=true;Hub.event("Проверка ASP.NET 10 прошла");break;
                         }
                     }catch(IOException ignored){}finally{if(c!=null)c.disconnect();}
@@ -143,7 +144,7 @@ final class ManagedRuntime {
         try{
             c.setConnectTimeout(2000);c.setReadTimeout(3000);c.setInstanceFollowRedirects(false);
             if(c.getResponseCode()!=200)throw new IOException("HTTP");
-            return Hub.read(c.getInputStream(),max);
+            return ReadBudget.text(c.getInputStream(),max,ReadBudget.deadline(3000));
         }finally{c.disconnect();}
     }
     private void runOnlineCore()throws Exception{
@@ -208,7 +209,7 @@ final class ManagedRuntime {
             if(s.startsWith(prefix))return prefix;
         return "Неизвестная ошибка среды";
     }
-    boolean ready(){return ready&&process!=null&&process.alive();}
+    boolean ready(){OwnedProcess p=process;return ready&&p!=null&&p.alive();}
     String key(){return prefs.getString("managedParserKey","");}
     String loginPassword(){return prefs.getBoolean("managedParserLoginReady",false)?prefs.getString("managedParserPassword",""):"";}
     boolean busy(){Thread t=thread;return t!=null&&t.isAlive();}
@@ -353,7 +354,7 @@ final class ManagedRuntime {
         try{
             HttpURLConnection con=(HttpURLConnection)new URL(BASE+"/api/v1/system/status").openConnection(java.net.Proxy.NO_PROXY);
             con.setConnectTimeout(1500);con.setReadTimeout(2000);con.setInstanceFollowRedirects(false);con.setRequestProperty("X-Api-Key",key());
-            try{return con.getResponseCode()==200&&"Prowlarr".equalsIgnoreCase(new JSONObject(Hub.read(con.getInputStream(),65536)).optString("appName"));}
+            try{return con.getResponseCode()==200&&"Prowlarr".equalsIgnoreCase(new JSONObject(ReadBudget.text(con.getInputStream(),65536,ReadBudget.deadline(2000))).optString("appName"));}
             finally{con.disconnect();}
         }catch(Exception e){return false;}
     }
@@ -365,7 +366,7 @@ final class ManagedRuntime {
             if(body!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
                 try(OutputStream o=c.getOutputStream()){o.write(body.toString().getBytes(StandardCharsets.UTF_8));}}
             if(c.getResponseCode()<200||c.getResponseCode()>=300)throw new IOException("Host config");
-            return new JSONObject(Hub.read(c.getInputStream(),262144));
+            return new JSONObject(ReadBudget.text(c.getInputStream(),262144,ReadBudget.deadline(5000)));
         }finally{c.disconnect();}
     }
     private void initialLogin(){

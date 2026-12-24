@@ -338,7 +338,7 @@ public class Hub extends Service {
             c.setRequestProperty("Authorization","Basic "+java.util.Base64.getEncoder().encodeToString(login.getBytes(StandardCharsets.UTF_8)));
             try{
                 if(c.getResponseCode()!=200)return false;
-                String body=read(c.getInputStream(),4096);
+                String body=dev.hck.diag.ReadBudget.text(c.getInputStream(),4096,dev.hck.diag.ReadBudget.deadline(1200));
                 return body.contains("MatriX")||body.contains("TorrServer");
             }finally{c.disconnect();}
         }catch(Exception e){return false;}
@@ -425,6 +425,8 @@ public class Hub extends Service {
                     if(!online)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");
                     long ts=System.nanoTime();String route=req.getUri().substring(7);int kind=dev.hck.diag.Journal.onlineRoute(route);
                     try{Response result=json(OnlineRelay.fetch("http://127.0.0.1:19118",route,req.getQueryParameterString()).toString());PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,200);return result;}
+                    catch(SocketTimeoutException timeout){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,504);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","ONLINE_TIMEOUT");}
+                    catch(OnlineRelay.Busy busy){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,429);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","ONLINE_BUSY");}
                     catch(Exception unavailable){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
                 }
                 profile.put("online",online);
@@ -459,18 +461,19 @@ public class Hub extends Service {
             if(!profile.optBoolean("managedParser")||q==null||q.length()>256||q.isEmpty())return deny();
             if(key.isEmpty()||!parserAvailable.getAsBoolean())return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
             try{
-                ParserSearch.Sources sources=ParserSearch.sources(base,key);
-                if(sources.enabled==0){
-                    lastSearch=sources.label();
-                    return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","NO_SOURCES");
-                }
                 ParserSearch.Result result=ParserSearch.search(base,key,q,req.getParms().get("type"),
                     req.getParameters().getOrDefault("categories",Collections.emptyList()));
                 lastSearch=result.status;
                 return json(result.rows.toString());
+            }catch(ParserSearch.NoSources e){
+                lastSearch=e.sources.label();
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","NO_SOURCES");
+            }catch(ParserSearch.Busy e){
+                lastSearch="Поиск занят другими запросами · повторите позже";
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_BUSY");
             }catch(SocketTimeoutException e){
                 lastSearch="Источники не ответили вовремя";
-                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Search timeout");
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_TIMEOUT");
             }catch(Exception e){
                 lastSearch="Ошибка запроса Prowlarr";
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");

@@ -20,6 +20,12 @@ public class Cinema extends Activity {
         try{logWorker.execute(()->{try{link.syncLogs(journal);}finally{syncing.set(false);}});}catch(RejectedExecutionException e){syncing.set(false);}
     }
     final Handler ui=new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.atomic.AtomicLong lastOnlineNotice=new java.util.concurrent.atomic.AtomicLong(-8000);
+    private void onlineNotice(String message){
+        long now=SystemClock.elapsedRealtime(),old=lastOnlineNotice.get();
+        if(now-old<8000||!lastOnlineNotice.compareAndSet(old,now))return;
+        ui.post(()->{if(!isFinishing()&&!isDestroyed())Toast.makeText(this,message,Toast.LENGTH_LONG).show();});
+    }
     Link link;
     dev.hck.diag.Journal journal;
     private volatile int linkState=-1;
@@ -36,10 +42,10 @@ public class Cinema extends Activity {
         super.onCreate(b);
         link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());dev.hck.diag.Journal.installCrashHandler("tv.crash");log("tv.start",Build.VERSION.SDK_INT,0,0);
         root=new FrameLayout(this);
-        root.setBackgroundColor(0xff0b1720);
+        root.setBackgroundColor(0xff0a0d17);
         TextView welcome=new TextView(this);
         welcome.setText("NODE01   /   Lampa");welcome.setTextSize(27);
-        welcome.setGravity(Gravity.CENTER);welcome.setTextColor(0xff62e6bb);
+        welcome.setGravity(Gravity.CENTER);welcome.setTextColor(0xffa4b0ff);
         root.addView(welcome);setContentView(root);
         ui.postDelayed(()->{if(active==null&&!isDestroyed())open(link.current());},6500);
     }
@@ -145,11 +151,14 @@ public class Cinema extends Activity {
                         if(!"GET".equals(request.getMethod())||u.getEncodedQuery()==null||u.getEncodedQuery().length()>4096)return text("application/json","[]");
                         String origin=request.getRequestHeaders().get("Origin");
                         if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
-                        try{long started=System.nanoTime();String body=link.search(u.getEncodedQuery());log("tv.request",1,(System.nanoTime()-started)/1000000,200);return text("application/json",body);}
+                        long started=System.nanoTime();
+                        try{String body=link.search(u.getEncodedQuery());log("tv.request",1,(System.nanoTime()-started)/1000000,200);return text("application/json",body);}
                         catch(Exception ex){
-                            log("tv.request",1,0,ex instanceof Link.NoSources?503:1);
+                            log("tv.request",1,(System.nanoTime()-started)/1000000,ex instanceof Link.Busy?429:ex instanceof java.net.SocketTimeoutException?504:503);
                             final String reason=ex instanceof Link.NoSources
                                 ?"Поиск не настроен: добавьте источник Prowlarr на телефоне."
+                                :ex instanceof Link.Busy?"Поиск занят. Повторите чуть позже."
+                                :ex instanceof java.net.SocketTimeoutException?"Источники не ответили вовремя. Повторите поиск."
                                 :"Поиск недоступен. Проверьте Prowlarr в NODE01.";
                             ui.post(()->{if(!isFinishing()&&!isDestroyed())
                                 Toast.makeText(Cinema.this,reason,Toast.LENGTH_LONG).show();});
@@ -173,10 +182,19 @@ public class Cinema extends Activity {
                     if(path.startsWith("/hc-online/")){
                         String origin=request.getRequestHeaders().get("Origin");
                         if(!config.optBoolean("online")||!"GET".equals(request.getMethod())||origin!=null&&!ORIGIN.equals(origin))throw new IOException();
-                        long started=System.nanoTime();JSONObject result=link.online(path.substring(10),u.getEncodedQuery());log("tv.request",dev.hck.diag.Journal.onlineRoute(path.substring(10)),(System.nanoTime()-started)/1000000,200);
-                        String mime=result.getString("mime");
-                        if(!java.util.Arrays.asList("application/javascript","text/javascript","application/json","text/html","text/plain").contains(mime))throw new IOException();
-                        return text(mime,result.getString("body"));
+                        long started=System.nanoTime();int route=dev.hck.diag.Journal.onlineRoute(path.substring(10));
+                        try{
+                            JSONObject result=link.online(path.substring(10),u.getEncodedQuery());
+                            String mime=result.getString("mime");
+                            if(!java.util.Arrays.asList("application/javascript","text/javascript","application/json","text/html","text/plain").contains(mime))throw new IOException();
+                            log("tv.request",route,(System.nanoTime()-started)/1000000,200);
+                            return text(mime,result.getString("body"));
+                        }catch(Exception ex){
+                            int code=ex instanceof Link.Busy?429:ex instanceof java.net.SocketTimeoutException?504:503;
+                            log("tv.request",route,(System.nanoTime()-started)/1000000,code);
+                            onlineNotice(code==429?"Онлайн занят. Повторите чуть позже.":code==504?"Онлайн-источник не ответил вовремя.":"Онлайн недоступен. Проверьте Lampac в NODE01.");
+                            return new WebResourceResponse("text/plain","utf-8",503,"Online unavailable",null,new ByteArrayInputStream(new byte[0]));
+                        }
                     }
                     if(path.startsWith("/addon/")){
                         int i=Integer.parseInt(path.substring(7));

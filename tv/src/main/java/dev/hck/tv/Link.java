@@ -9,9 +9,11 @@ import java.security.cert.CertificateException;
 import javax.net.ssl.*;
 import java.util.concurrent.*;
 import java.util.Locale;
+import dev.hck.diag.ReadBudget;
 
 final class Link {
     static final class NoSources extends IOException {}
+    static final class Busy extends IOException {}
     final SharedPreferences p;
     private final Context ctx;
     Link(Context c){ctx=c.getApplicationContext();p=c.getSharedPreferences("hc",0);}
@@ -46,7 +48,9 @@ final class Link {
             catch(Exception e){return false;}
         });
         con.setInstanceFollowRedirects(false);con.setConnectTimeout(2300);
-        con.setReadTimeout((path.startsWith("/search")||path.startsWith("/online/"))?28000:6500);
+        int timeout=(path.startsWith("/search")||path.startsWith("/online/"))?28000:6500;
+        long deadline=ReadBudget.deadline(timeout);
+        con.setReadTimeout(timeout);
         con.setRequestProperty("X-Device",cfg.getString("id"));
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
@@ -59,16 +63,19 @@ final class Link {
             }
             int response=con.getResponseCode();
             if(response!=200){
-                if(path.startsWith("/search")&&response==503){
-                    try(InputStream error=con.getErrorStream()){
-                        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-                        if(error!=null)for(int n;(n=error.read())!=-1&&bytes.size()<64;)bytes.write(n);
-                        if("NO_SOURCES".equals(bytes.toString("UTF-8")))throw new NoSources();
+                if((path.startsWith("/search")||path.startsWith("/online/"))&&response==503){
+                    InputStream error=con.getErrorStream();
+                    if(error!=null){
+                        String code=ReadBudget.text(error,64,deadline);
+                        if("NO_SOURCES".equals(code))throw new NoSources();
+                        if("SEARCH_BUSY".equals(code)||"ONLINE_BUSY".equals(code))throw new Busy();
+                        if("SEARCH_TIMEOUT".equals(code)||"ONLINE_TIMEOUT".equals(code)||"Search timeout".equals(code))
+                            throw new SocketTimeoutException("Upstream timeout");
                     }
                 }
                 throw new IOException("HTTP "+response);
             }
-            return dev.hck.diag.DiagnosticMedia.read(con.getInputStream(),limit);
+            return ReadBudget.read(con.getInputStream(),limit,deadline);
         }finally{con.disconnect();}
     }
     byte[] diagnostic(String name)throws Exception{return diagnostic(home(),name);}
