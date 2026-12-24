@@ -18,4 +18,7 @@ for bin in libproot.so libproot-loader.so libproot-loader32.so; do
     unzip -p "$app" "lib/arm64-v8a/$bin" | cmp "android/binaries/native/arm64-v8a/$bin" -
 done
 unzip -p "$app" assets/alpine-rootfs.bin | cmp android/binaries/assets/alpine-rootfs.bin -
+for file in HomeCinema.OnlineProbe.dll HomeCinema.OnlineProbe.runtimeconfig.json HomeCinema.OnlineProbe.deps.json; do
+    unzip -p "$app" "assets/runtime/online-probe/$file" | cmp "android/binaries/assets/runtime/online-probe/$file" -
+done
 sha256sum "$app" "$tv"

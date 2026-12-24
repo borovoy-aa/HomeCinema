@@ -59,3 +59,6 @@ tv/generated/
 .env
 local.properties
 *.png
+
+/tools/online-probe/bin/
+/tools/online-probe/obj/

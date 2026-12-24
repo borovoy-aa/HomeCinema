@@ -42,6 +42,7 @@ public class MainActivity extends FlutterActivity {
         s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
         s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());
         ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("searchStatus",Hub.lastSearch);
+        s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);
@@ -97,7 +98,7 @@ public class MainActivity extends FlutterActivity {
                     "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
                     "\nЛокальная сеть: "+network+"\nСлужба: "+Hub.active+" / HTTPS: "+Hub.ready+
                     "\nTorrServer: "+Hub.torrReady()+" / Prowlarr: "+Hub.parserDiagnostic()+" / "+Hub.indexers().label()+" / Поиск: "+Hub.lastSearch+
-                    "\nАвтозапуск: "+p.getBoolean("autoBoot",false)+"\nЗапрошенная работа: "+p.getBoolean("wanted",false)+
+                    "\nОнлайн: "+Hub.onlineProbeStatus()+"\nАвтозапуск: "+p.getBoolean("autoBoot",false)+"\nЗапрошенная работа: "+p.getBoolean("wanted",false)+
                     "\nADB: "+lastAdbStage+" / "+lastAdbResult+
                     "\nСобытия (последние 30):\n"+Hub.events();
                 result.success(report);return;
@@ -131,6 +132,39 @@ public class MainActivity extends FlutterActivity {
                 });
                 return;
             }
+            case "stopOnlineProbe":worker.execute(()->{Hub.stopOnlineProbe();ui.post(()->result.success(true));});return;
+            case "shareProfile":{
+                String profile=call.argument("profile");
+                if(profile==null||profile.length()>65536){result.error("profile","Профиль слишком большой",null);return;}
+                try{
+                    Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,profile);
+                    startActivity(Intent.createChooser(share,"Поделиться профилем HomeCinema"));result.success(true);
+                }catch(Exception e){result.error("share","Не удалось открыть меню отправки",null);}
+                return;
+            }
+            case "startOnlineProbe":
+                if(!Hub.startOnlineProbe()){result.error("probe","Сначала дождитесь готовности Prowlarr или завершения текущей пробы",null);return;}
+                result.success(true);return;
+            case "sourceCatalog":
+                if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
+                worker.execute(()->{
+                    try{
+                        String data=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey","")).catalog().toString();
+                        ui.post(()->result.success(data));
+                    }catch(Exception e){ui.post(()->result.error("sources","Не удалось загрузить каталог. Попробуйте полный интерфейс Prowlarr.",null));}
+                });
+                return;
+            case "addSource":
+                if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
+                String source=call.argument("id");
+                worker.execute(()->{
+                    try{
+                        new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey","")).add(source);
+                        Hub.refreshIndexers();
+                        ui.post(()->result.success(true));
+                    }catch(Exception e){ui.post(()->result.error("source","Источник не прошёл проверку или требует настройки. Откройте полный интерфейс Prowlarr.",null));}
+                });
+                return;
             case "checkSources":
                 if(!Hub.parserReady()){result.success(false);return;}
                 worker.execute(()->{

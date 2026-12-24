@@ -157,6 +157,103 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> chooseSource() async {
+    String? raw;
+    try {
+      raw = await native.invokeMethod<String>('sourceCatalog');
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      if (await confirm(
+        'Каталог недоступен',
+        e.message ?? 'Откройте полный интерфейс.',
+        'Открыть',
+      )) {
+        await openSources();
+      }
+      return;
+    }
+    final rows = (jsonDecode(raw ?? '[]') as List).cast<Map>();
+    if (!mounted) return;
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _SourcePicker(rows: rows),
+    );
+    if (selected == null) return;
+    if (selected == '__advanced__') {
+      await openSources();
+      return;
+    }
+    try {
+      await native.invokeMethod('addSource', {'id': selected});
+      await refresh();
+      message('Источник проверен и добавлен. Можно проверить поиск.');
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      final advanced = await confirm(
+        'Источник не подключён',
+        e.message ?? 'Нужна дополнительная настройка.',
+        'Открыть настройки',
+      );
+      if (advanced) await openSources();
+    }
+  }
+
+  Future<void> runDoctor() async {
+    await native.invokeMethod('checkSources');
+    await refresh();
+    if (state['parserReady'] == true &&
+        (state['indexersEnabled'] as int? ?? -1) > 0) {
+      await native.invokeMethod<String>('testSearch', {
+        'query': 'Big Buck Bunny',
+      });
+      await refresh();
+    }
+    if (!mounted) return;
+    final checks = diagnosisRows(state, config, tvs.length, recentTvs);
+    final report = await native.invokeMethod<String>('diagnostics') ?? '';
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Проверка HomeCinema'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final row in checks)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    row['ok'] == true
+                        ? Icons.check_circle_outline
+                        : Icons.info_outline,
+                    color: row['ok'] == true ? mint : Colors.amber,
+                  ),
+                  title: Text(row['name'] as String),
+                  subtitle: Text(row['detail'] as String),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: report));
+              if (ctx.mounted) Navigator.pop(ctx);
+              message('Отчёт скопирован без адресов и ключей.');
+            },
+            child: const Text('Копировать отчёт'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> openSources() async {
     final pass = await native.invokeMethod<String>('parserLogin') ?? '';
     if (pass.isNotEmpty && mounted) {
@@ -531,7 +628,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         return;
       }
       if (!await confirm('Обновить расширение?', url, 'Обновить')) return;
-      data[replace] = p;
+      data[replace] = {...p, 'enabled': plugins[replace]['enabled'] != false};
     }
     await publish({'plugins': data});
   }
@@ -810,7 +907,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             button(
               'Настроить источники',
               Icons.settings_outlined,
-              () => run('Открываем источники…', openSources),
+              () => run('Загружаем каталог…', chooseSource),
             ),
           ],
           TextButton.icon(
@@ -903,12 +1000,41 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         note(
           'Понадобится интернет и свободное место от 768 МБ. Установка может занять несколько минут. Поиск работает после настройки индексаторов.',
         ),
-      const ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.schedule_outlined),
-        title: Text('Lampac'),
-        subtitle: Text('Не установлен · онлайн-модуль требует Lampac'),
+      const Divider(),
+      section(Icons.movie_filter_outlined, 'Онлайн · эксперимент'),
+      note(
+        'Lampac требует ASP.NET 10. Проверяем совместимость отдельно от поиска и стриминга.',
       ),
+      note(state['onlineProbeStatus'] ?? 'Среда ещё не проверена'),
+      if (state['onlineProbeBusy'] == true)
+        TextButton.icon(
+          onPressed: operation.isEmpty
+              ? () => run('Останавливаем проверку…', () async {
+                  await native.invokeMethod('stopOnlineProbe');
+                })
+              : null,
+          icon: const Icon(Icons.stop_circle_outlined),
+          label: const Text('Остановить эксперимент'),
+        )
+      else if (state['parserReady'] == true)
+        TextButton.icon(
+          onPressed: operation.isEmpty
+              ? () => run('Готовим проверку…', () async {
+                  if (!await confirm(
+                    'Проверить онлайн-среду?',
+                    'Будет загружен ASP.NET 10 в существующую Alpine. Проверка может занять несколько минут; личные данные и рабочие модули не удаляются.',
+                    'Проверить',
+                  ))
+                    return;
+                  await native.invokeMethod('startOnlineProbe');
+                  message(
+                    'Проверка запущена в фоне. Результат появится в этом разделе.',
+                  );
+                })
+              : null,
+          icon: const Icon(Icons.science_outlined),
+          label: const Text('Проверить совместимость онлайн'),
+        ),
       button(
         state['active'] == true
             ? 'Применить / повторить запуск'
@@ -921,15 +1047,25 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           }, startServer: true);
         }),
       ),
-      if (state['parserReady'] == true &&
-          (state['indexersEnabled'] as int? ?? -1) > 0)
+      if (state['parserReady'] == true)
         TextButton.icon(
           onPressed: operation.isEmpty
               ? () => run('Открываем источники…', openSources)
               : null,
           icon: const Icon(Icons.settings_outlined),
-          label: const Text('Настроить индексаторы Prowlarr'),
+          label: const Text('Полные настройки Prowlarr'),
         ),
+    ]),
+    box([
+      section(Icons.fact_check_outlined, 'Проверка всей системы'),
+      note(
+        'Проверяет службы, пробный поиск свободного материала и последнее подтверждение телевизоров. Ничего не переустанавливает.',
+      ),
+      button(
+        'Проверить всё',
+        Icons.fact_check_outlined,
+        () => run('Проверяем систему…', runDoctor),
+      ),
     ]),
     box([
       section(Icons.restart_alt, 'Восстановление'),
@@ -971,6 +1107,93 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       'Изменения профиля применяются при следующем открытии Lampa. Пользовательские настройки ТВ сохраняются.',
     ),
   ];
+  Future<void> togglePlugin(Map plugin, bool enabled) async {
+    final url = plugin['url'] as String;
+    bool onlineVariant(String u) =>
+        u.endsWith('/online.js') || u.endsWith('/mi8-live.js');
+    final next = [
+      for (final p in plugins)
+        if (p['url'] == url)
+          {...p, 'enabled': enabled}
+        else if (enabled && onlineVariant(url) && onlineVariant(p['url']))
+          {...p, 'enabled': false}
+        else
+          p,
+    ];
+    await publish({'plugins': next});
+  }
+
+  Future<void> exportPortable() async {
+    final portable = portableProfile(config);
+    await native.invokeMethod('shareProfile', {
+      'profile': jsonEncode(portable),
+    });
+  }
+
+  Future<void> importPortable() async {
+    final controller = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Импорт профиля'),
+        content: TextField(
+          controller: controller,
+          maxLines: 6,
+          decoration: const InputDecoration(
+            hintText: 'Вставьте текст профиля HomeCinema',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('Проверить'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || value.isEmpty) return;
+    final imported = parsePortableProfile(value);
+    if (!await confirm(
+      'Применить переносимый профиль?',
+      'Будут загружены ${(imported['plugins'] as List).length} расширений из проверенных вами ссылок. Локальные расширения, телевизоры и ключи останутся.',
+      'Применить',
+    ))
+      return;
+    final next = <Json>[
+      for (final p in plugins)
+        if (!portableUrl(p['url'])) Map<String, dynamic>.from(p),
+    ];
+    for (final p in imported['plugins']) {
+      final matches = catalog.where((a) => builtin(a)['url'] == p['url']);
+      final built = matches.isEmpty ? null : matches.first;
+      if (built != null) {
+        next.add({...builtin(built), 'enabled': p['enabled']});
+      } else {
+        final url = p['url'] as String,
+            js = await fetchText(p['url'] as String);
+        if (js.trim().isEmpty || js.trimLeft().startsWith('<'))
+          throw const FormatException('По адресу нет JavaScript');
+        next.add({
+          'name': Uri.parse(url).pathSegments.last,
+          'url': url,
+          'source': js,
+          'enabled': p['enabled'],
+        });
+      }
+    }
+    await publish({
+      'plugins': next,
+      'managedParser': imported['managedParser'],
+    }, startServer: running);
+    fields();
+    render();
+  }
+
   List<Widget> storePage() => [
     box([
       section(Icons.extension_outlined, 'Расширения дома'),
@@ -981,6 +1204,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         'Добавить по ссылке',
         Icons.add_link,
         () => run('Загружаем расширение…', addUrl),
+      ),
+      TextButton.icon(
+        onPressed: operation.isEmpty
+            ? () => run('Экспорт…', exportPortable)
+            : null,
+        icon: const Icon(Icons.ios_share),
+        label: const Text('Поделиться профилем'),
+      ),
+      TextButton.icon(
+        onPressed: operation.isEmpty
+            ? () => run('Импорт…', importPortable)
+            : null,
+        icon: const Icon(Icons.download_outlined),
+        label: const Text('Импортировать профиль'),
       ),
     ], focus: true),
     if (plugins.isNotEmpty) ...[
@@ -999,6 +1236,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 }
               }),
             ),
+          ),
+          SwitchListTile(
+            title: const Text('Включено на ТВ'),
+            contentPadding: EdgeInsets.zero,
+            value: p['enabled'] != false,
+            onChanged: operation.isEmpty
+                ? (v) => run('Применяем профиль…', () => togglePlugin(p, v))
+                : null,
           ),
           if (!p['url'].startsWith('built:')) ...[
             note(p['url']),
@@ -1019,12 +1264,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           Icons.style_outlined,
           addon['name']!,
           Switch(
-            value: plugins.any((p) => p['url'] == builtin(addon)['url']),
+            value: plugins.any(
+              (p) => p['url'] == builtin(addon)['url'] && p['enabled'] != false,
+            ),
             onChanged: (v) => run('Сохраняем…', () async {
-              final next = List.of(plugins)
-                ..removeWhere((p) => p['url'] == builtin(addon)['url']);
-              if (v) next.add(builtin(addon));
-              await publish({'plugins': next});
+              final matches = plugins.where(
+                (p) => p['url'] == builtin(addon)['url'],
+              );
+              if (matches.isNotEmpty) {
+                await togglePlugin(matches.first, v);
+              } else if (v) {
+                await publish({
+                  'plugins': [...plugins, builtin(addon)],
+                });
+              }
             }),
           ),
         ),
@@ -1153,7 +1406,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           const SizedBox(height: 16),
                           const Center(
                             child: Text(
-                              'HomeCinema   /   0.1.6   ·   alpha',
+                              'HomeCinema   /   0.2.0   ·   alpha 1',
                               style: TextStyle(color: dim, fontSize: 12),
                             ),
                           ),
@@ -1178,4 +1431,86 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ],
     ),
   );
+}
+
+class _SourcePicker extends StatefulWidget {
+  final List<Map> rows;
+  const _SourcePicker({required this.rows});
+  @override
+  State<_SourcePicker> createState() => _SourcePickerState();
+}
+
+class _SourcePickerState extends State<_SourcePicker> {
+  String filter = '';
+  @override
+  Widget build(BuildContext context) {
+    final filtered = widget.rows
+        .where(
+          (r) => (r['name'] as String).toLowerCase().contains(
+            filter.toLowerCase(),
+          ),
+        )
+        .toList();
+    return AlertDialog(
+      title: const Text('Источники Prowlarr'),
+      content: SizedBox(
+        width: 400,
+        height: 380,
+        child: Column(
+          children: [
+            const Text(
+              'Выберите источник, к которому у вас есть доступ. HomeCinema проверит его перед сохранением.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              onChanged: (value) => setState(() => filter = value),
+              decoration: const InputDecoration(
+                hintText: 'Найти по названию',
+                prefixIcon: Icon(Icons.search),
+              ),
+            ),
+            Expanded(
+              child: filtered.isEmpty
+                  ? const Center(child: Text('Нет подходящих источников'))
+                  : ListView.builder(
+                      itemCount: filtered.length,
+                      itemBuilder: (ctx, index) {
+                        final row = filtered[index];
+                        final added = row['installed'] == true;
+                        return ListTile(
+                          title: Text(row['name'] as String),
+                          subtitle: Text(
+                            added
+                                ? (row['enabled'] == true
+                                      ? 'Включён'
+                                      : 'Добавлен, выключен')
+                                : 'Проверить и добавить',
+                          ),
+                          trailing: Icon(
+                            added ? Icons.check : Icons.add_circle_outline,
+                          ),
+                          enabled: !added,
+                          onTap: added
+                              ? null
+                              : () =>
+                                    Navigator.pop(context, row['id'] as String),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, '__advanced__'),
+          child: const Text('Полные настройки'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Закрыть'),
+        ),
+      ],
+    );
+  }
 }

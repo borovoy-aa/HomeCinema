@@ -43,6 +43,10 @@ public class Hub extends Service {
     static ParserSearch.Sources indexers(){return runtime==null?new ParserSearch.Sources(-1,-1):runtime.indexers();}
     static void refreshIndexers(){ManagedRuntime r=runtime;if(r!=null)r.refreshIndexers();}
     static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
+    static void stopOnlineProbe(){ManagedRuntime r=runtime;if(r!=null)r.stopOnlineProbe();}
+    static boolean startOnlineProbe(){ManagedRuntime r=runtime;return r!=null&&r.startOnlineProbe();}
+    static String onlineProbeStatus(){ManagedRuntime r=runtime;return r==null?"Не проверено":r.onlineProbeStatus();}
+    static boolean onlineProbeBusy(){ManagedRuntime r=runtime;return r!=null&&r.onlineProbeBusy();}
     static boolean torrReady(){return running()&&torrHealthy;}
     private NanoHTTPD http;
     private static volatile Presence session;
@@ -326,6 +330,15 @@ public class Hub extends Service {
                 JSONObject profile=new JSONObject(p.getString("config","{}"));
                 String apiKey=p.getString("managedParserKey","");
                 profile.remove("apiKey");
+                // Older TV clients receive only enabled scripts too; retain disabled
+                // entries and their local source exclusively on the phone.
+                JSONArray enabledPlugins=new JSONArray(),allPlugins=profile.optJSONArray("plugins");
+                if(allPlugins!=null)for(int i=0;i<allPlugins.length();i++){
+                    JSONObject plugin=allPlugins.optJSONObject(i);
+                    if(plugin!=null&&plugin.optBoolean("enabled",true))
+                        enabledPlugins.put(new JSONObject().put("name",plugin.optString("name")).put("source",plugin.optString("source")).put("url",plugin.optString("url")));
+                }
+                profile.put("plugins",enabledPlugins);
                 profile.put("parser",profile.optBoolean("managedParser")?managedBase:"");
                 profile.put("embedded",true);profile.remove("torr");
                 int rev=profile.optInt("rev",0);

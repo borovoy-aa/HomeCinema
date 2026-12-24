@@ -1,10 +1,11 @@
 # Сборка и обновления
 
-Проверенная конфигурация проекта использует Linux x86_64, JDK 17, Flutter 3.50.4 stable, Gradle 8.11.1 в PATH, Android SDK Platform 35, Build Tools 35.0.0, Python 3, curl, unzip, binutils-aarch64-linux-gnu. Выставьте ANDROID_HOME и JAVA_HOME. Сборка требует доступа к публичным репозиториям Flutter, Google, GitHub, JitPack и Maven Central.
+Проверенная конфигурация проекта использует Linux x86_64, JDK 17, Flutter 3.50.4 stable, Gradle 8.11.1 в PATH, Android SDK Platform 35, Build Tools 35.0.0, Python 3, curl, unzip, binutils-aarch64-linux-gnu и .NET SDK 10 (для минимального теста онлайн-среды). Выставьте ANDROID_HOME и JAVA_HOME. Сборка требует доступа к публичным репозиториям Flutter, Google, GitHub, JitPack и Maven Central.
 
 ```bash
 bash tools/build.sh
 bash tools/runtime-test.sh
+bash test/online-probe.sh
 bash tools/protocol-test.sh
 python3 -m pip install playwright
 python3 -m playwright install chromium

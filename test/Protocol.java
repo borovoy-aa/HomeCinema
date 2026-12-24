@@ -78,7 +78,7 @@ public class Protocol {
         });
         String id=Identity.token().substring(0,32),ticket=Identity.token();
         values.put("managedParserKey",secret);
-        values.put("config",new JSONObject().put("managedParser",true).put("plugins",new JSONArray()).put("rev",12)
+        values.put("config",new JSONObject().put("managedParser",true).put("plugins",new JSONArray().put(new JSONObject().put("name","Enabled").put("source","test-enabled")).put(new JSONObject().put("name","Disabled").put("source","must-not-send").put("enabled",false))).put("rev",12)
             .put("parser","http://invalid.example").put("apiKey","legacy-secret").toString());
         values.put("ticket."+ticket,id);values.put("expires."+ticket,System.currentTimeMillis()+60000L);
         JSONObject cfg=new JSONObject().put("host","127.0.0.1").put("id",id).put("ticket",ticket).put("pin",identity.pin());
@@ -114,6 +114,7 @@ public class Protocol {
             assert api.presence.age(id,"other-key")==-1;
             assert new Presence().age(id,key)==-1;
             assert !profile.contains(secret)&&!profile.contains("legacy-secret")&&!profile.contains("invalid.example")&&new JSONObject(profile).getInt("rev")==12;
+            assert !profile.contains("must-not-send") && new JSONObject(profile).getJSONArray("plugins").length()==1;
             assert request(cfg,"/profile",12).equals("{}");
             assert new JSONObject(request(cfg,"/profile",-1)).getString("torr").equals("http://127.0.0.1:18090");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);

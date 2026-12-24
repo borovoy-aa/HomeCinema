@@ -46,6 +46,78 @@ final class ManagedRuntime {
         if(ready())checkIndexers();
         return indexers();
     }
+    private volatile String onlineProbeStatus="Не проверено";
+    private volatile Thread onlineProbeThread;
+    private volatile OwnedProcess onlineProbeProcess;
+    String onlineProbeStatus(){return onlineProbeStatus;}
+    boolean onlineProbeBusy(){Thread t=onlineProbeThread;return t!=null&&t.isAlive();}
+    synchronized boolean startOnlineProbe(){
+        if(stopping||!ready()||onlineProbeBusy())return false;
+        onlineProbeStatus="Проверяем ресурсы";
+        onlineProbeThread=new Thread(this::runOnlineProbe,"hc-online-probe");
+        onlineProbeThread.setDaemon(true);onlineProbeThread.start();return true;
+    }
+    void stopOnlineProbe(){
+        Thread t=onlineProbeThread;if(t!=null)t.interrupt();
+        OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();
+    }
+    private OwnedProcess spawnOnlineProbe(String... argv)throws Exception{
+        cancelled();
+        OwnedProcess p=new OwnedProcess(command(argv),environment(),home,new File("/dev/null"));
+        onlineProbeProcess=p;
+        if(stopping||Thread.currentThread().isInterrupted()){p.stop();throw new InterruptedException();}
+        return p;
+    }
+    private void runOnlineProbe(){
+        try{
+            ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
+            ctx.getSystemService(ActivityManager.class).getMemoryInfo(mem);
+            if(mem.availMem<384L*1024*1024){onlineProbeStatus="Нужно не менее 384 МБ свободной RAM";return;}
+            if(home.getUsableSpace()<384L*1024*1024){onlineProbeStatus="Нужно не менее 384 МБ свободного места";return;}
+            if(!new File(root,".hc-alpine-3.25.0").isFile()){onlineProbeStatus="Alpine не готова";return;}
+            File dir=new File(root,"opt/homecinema-online-probe");
+            if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
+            for(String file:new String[]{"HomeCinema.OnlineProbe.dll","HomeCinema.OnlineProbe.runtimeconfig.json","HomeCinema.OnlineProbe.deps.json"}){
+                try(InputStream in=ctx.getAssets().open("runtime/online-probe/"+file);
+                    OutputStream out=new FileOutputStream(new File(dir,file))){
+                    byte[] b=new byte[4096];int n;while((n=in.read(b))>0){cancelled();out.write(b,0,n);}
+                }
+            }
+            onlineProbeStatus="Устанавливаем ASP.NET 10 из подписанного Alpine репозитория";
+            OwnedProcess install=spawnOnlineProbe("/bin/sh","-c",
+                "apk info -e aspnetcore10-runtime >/dev/null 2>&1 || apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.25/community add --no-cache aspnetcore10-runtime");
+            try{
+                if(!install.process.waitFor(600,TimeUnit.SECONDS)){
+                    onlineProbeStatus="ASP.NET 10: время установки истекло";return;
+                }
+                if(install.process.exitValue()!=0){onlineProbeStatus="ASP.NET 10 не установлен: сеть или пакет недоступны";return;}
+            }finally{install.stop();onlineProbeProcess=null;}
+            cancelled();
+            try(ServerSocket socket=new ServerSocket(19797,1,InetAddress.getByName("127.0.0.1"))){}
+            catch(IOException conflict){onlineProbeStatus="Порт локальной пробы занят";return;}
+            String nonce=Identity.token().substring(0,32);
+            onlineProbeStatus="Запускаем тестовый ASP.NET HTTP-сервис";
+            OwnedProcess running=spawnOnlineProbe("/usr/bin/dotnet","/opt/homecinema-online-probe/HomeCinema.OnlineProbe.dll",nonce);
+            try{
+                for(int i=0;i<45&&running.alive();i++){
+                    cancelled();
+                    HttpURLConnection c=null;
+                    try{
+                        c=(HttpURLConnection)new URL("http://127.0.0.1:19797/health").openConnection(java.net.Proxy.NO_PROXY);
+                        c.setConnectTimeout(1000);c.setReadTimeout(1000);c.setInstanceFollowRedirects(false);
+                        if(c.getResponseCode()==200&&("homecinema-online-probe:"+nonce).equals(Hub.read(c.getInputStream(),128))){
+                            onlineProbeStatus="ASP.NET 10 HTTP отвечает · Lampac ещё не проверен";
+                            Hub.event("Проверка ASP.NET 10 прошла");return;
+                        }
+                    }catch(IOException ignored){}finally{if(c!=null)c.disconnect();}
+                    Thread.sleep(1000);
+                }
+                onlineProbeStatus="ASP.NET 10: HTTP-проба не прошла";
+            }finally{running.stop();onlineProbeProcess=null;}
+        }catch(InterruptedException stopped){onlineProbeStatus="Проверка остановлена";}
+        catch(Exception e){onlineProbeStatus="Не удалось выполнить проверку ASP.NET 10";}
+        finally{OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
+    }
     private boolean plainPtrace;
     ManagedRuntime(Context c){
         ctx=c.getApplicationContext();prefs=Hub.prefs(c);
@@ -69,7 +141,7 @@ final class ManagedRuntime {
         thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();return true;
     }
     void stop(){
-        stopping=true;ready=false;
+        stopping=true;ready=false;stopOnlineProbe();
         Thread t=thread;
         if(t!=null)t.interrupt();
         OwnedProcess p=process;if(p!=null)p.stop();

@@ -73,6 +73,51 @@ void main() {
       expect(ownedProfile(migrated), migrated);
     },
   );
+  test('Portable profile excludes private addresses, credentials, inline scripts and IDs', () {
+    final cfg = {
+      ...defaults(),
+      'managedParser': true,
+      'apiKey': 'secret',
+      'tvs': ['private-id'],
+      'plugins': [
+        {...builtin(catalog.first), 'enabled': false},
+        {'url': 'http://192.168.0.1/plugin.js', 'source': 'private-script'},
+        {
+          'url': 'https://public.example/plugin.js',
+          'source': 'source-not-exported',
+        },
+      ],
+    };
+    final exported = portableProfile(cfg);
+    final encoded = jsonEncode(exported);
+    expect(encoded, isNot(contains('secret')));
+    expect(encoded, isNot(contains('192.168')));
+    expect(encoded, isNot(contains('source-not-exported')));
+    expect(encoded, isNot(contains('private-id')));
+    expect((parsePortableProfile(encoded)['plugins'] as List).length, 2);
+    expect(
+      (parsePortableProfile(encoded)['plugins'] as List).first['enabled'],
+      false,
+    );
+  });
+  test('Online variants can be installed together but only one enabled', () {
+    final next = amended(defaults(), {
+      'plugins': [
+        {'url': 'https://example.com/online.js', 'enabled': true},
+        {'url': 'https://example.com/mi8-live.js', 'enabled': false},
+      ],
+    });
+    expect(next['plugins'].length, 2);
+    expect(
+      () => amended(next, {
+        'plugins': [
+          {'url': 'https://example.com/online.js', 'enabled': true},
+          {'url': 'https://example.com/mi8-live.js', 'enabled': true},
+        ],
+      }),
+      throwsFormatException,
+    );
+  });
   test('Only the applied revision counts', () {
     expect(amended(defaults(), {'rev': 0})['rev'], 2);
     expect(syncStatus('2:ok', 3), contains('Нет'));

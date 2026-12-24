@@ -30,8 +30,12 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - run: command -v aarch64-linux-gnu-strip || (sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu)
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
       - run: bash tools/build.sh
       - run: bash tools/protocol-test.sh
+      - run: bash test/online-probe.sh
       - run: bash tools/runtime-test.sh
       - run: |
           python3 -m venv "$RUNNER_TEMP/venv"

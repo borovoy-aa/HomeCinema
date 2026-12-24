@@ -113,12 +113,13 @@ Json builtin(Map<String, String> p) => {
 };
 Json amended(Json current, Json changes) {
   final next = {...current, ...changes, 'rev': current['rev'] + 1};
-  final urls = <String>{};
+  final urls = <String>{}, activeUrls = <String>{};
   for (final p in next['plugins']) {
     if (!urls.add(p['url'])) throw const FormatException('Уже добавлено');
+    if (p['enabled'] != false) activeUrls.add(p['url']);
   }
-  if (urls.any((e) => e.endsWith('/online.js')) &&
-      urls.any((e) => e.endsWith('/mi8-live.js'))) {
+  if (activeUrls.any((e) => e.endsWith('/online.js')) &&
+      activeUrls.any((e) => e.endsWith('/mi8-live.js'))) {
     throw const FormatException('Оставьте один вариант онлайн-модуля');
   }
   if (utf8.encode(jsonEncode(next)).length > 3000000) {
@@ -152,4 +153,108 @@ Future<String> fetchText(
   } finally {
     http.close(force: true);
   }
+}
+
+// A health snapshot is deliberately separate from an end-to-end playback test.
+List<Json> diagnosisRows(Map state, Json config, int linked, int recent) => [
+  {
+    'name': 'Связь с телефоном',
+    'ok': state['ready'] == true,
+    'detail': state['ready'] == true
+        ? 'HTTPS отвечает'
+        : 'Сервер не отвечает или сеть недоступна',
+  },
+  {
+    'name': 'TorrServer',
+    'ok': state['torrReady'] == true,
+    'detail': state['torrReady'] == true
+        ? 'API отвечает, воспроизведение отдельно'
+        : state['torrStatus'] ?? 'Остановлен',
+  },
+  {
+    'name': 'Prowlarr',
+    'ok': state['parserReady'] == true,
+    'detail': config['managedParser'] != true
+        ? 'Модуль выключен'
+        : state['parserStatus'] ?? 'Не запущен',
+  },
+  {
+    'name': 'Источники',
+    'ok': (state['indexersEnabled'] as int? ?? -1) > 0,
+    'detail': state['indexerStatus'] ?? 'Не проверены',
+  },
+  {
+    'name': 'Последний поиск',
+    'ok': RegExp(r'передано [1-9][0-9]*')
+        .hasMatch(state['searchStatus']?.toString() ?? ''),
+    'detail': state['searchStatus']?.toString().isNotEmpty == true
+        ? state['searchStatus']
+        : 'Не запускался',
+  },
+  {
+    'name': 'Телевизоры',
+    'ok': linked > 0 && recent == linked,
+    'detail': linked == 0
+        ? 'Нет привязанных телевизоров'
+        : 'Недавно ответили $recent из $linked',
+  },
+  {
+    'name': 'Онлайн-модуль',
+    'ok': false,
+    'detail':
+        state['onlineProbeStatus'] ?? 'Среда не проверена; Lampac ещё не готов',
+  },
+];
+
+// Portable profiles carry only plugin references and state, never credentials,
+// private hostnames, source bodies, TV IDs, saved keys or previous versions.
+bool portableUrl(String url) {
+  if (catalog.any((p) => builtin(p)['url'] == url)) return true;
+  try {
+    final checked = Uri.parse(checkedUrl(url, plugin: true));
+    if (checked.scheme != 'https' ||
+        checked.host == 'localhost' ||
+        !checked.host.contains('.') ||
+        InternetAddress.tryParse(checked.host) != null ||
+        checked.host.endsWith('.local') ||
+        checked.host.endsWith('.lan'))
+      return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Json portableProfile(Json profile) => {
+  'format': 'homecinema-profile-1',
+  'managedParser': profile['managedParser'] == true,
+  'plugins': [
+    for (final p in profile['plugins'])
+      if (p['url'] is String && portableUrl(p['url']))
+        {'url': p['url'], 'enabled': p['enabled'] != false},
+  ],
+};
+Json parsePortableProfile(String input) {
+  if (utf8.encode(input).length > 65536)
+    throw const FormatException('Профиль слишком большой');
+  final raw = jsonDecode(input);
+  if (raw is! Map ||
+      raw['format'] != 'homecinema-profile-1' ||
+      raw['plugins'] is! List)
+    throw const FormatException('Это не профиль HomeCinema');
+  final rows = raw['plugins'] as List;
+  if (rows.length > 50) throw const FormatException('Слишком много расширений');
+  final seen = <String>{};
+  final plugins = <Json>[];
+  for (final p in rows) {
+    if (p is! Map ||
+        p['url'] is! String ||
+        !portableUrl(p['url']) ||
+        !seen.add(p['url']))
+      throw const FormatException(
+        'Неподдерживаемый или повторяющийся адрес расширения',
+      );
+    plugins.add({'url': p['url'], 'enabled': p['enabled'] != false});
+  }
+  return {'managedParser': raw['managedParser'] == true, 'plugins': plugins};
 }
