@@ -13,36 +13,26 @@ from playwright.sync_api import sync_playwright
 
 source_mode=os.environ.get("HC_LAMPA_SOURCE")=="1"
 apk=None if source_mode else zipfile.ZipFile("tv/build/outputs/apk/release/tv-release.apk")
-profile=dict(rev=99, parser="", torr="", plugins=[], online=False)
+profile=dict(rev=99, parser="", torr="", plugins=[], online=False, diagnosticMedia=True)
 
 def asset(path):
     if source_mode:
         return (Path("tv/src/main/assets/bridge.js") if path=="bridge.js" else Path("tv/generated/assets/lampa")/path).read_bytes()
     return apk.read(("assets/" if path=="bridge.js" else "assets/lampa/")+path)
 
-def generate_fixture(folder):
-    # Intentionally silent visual color bars, 6 s, 10 fps. Enough to prove
-    # actual dimensions and progress, not representative of 4K movie bitrate.
-    for height in (360,1080,2160):
-        width=height*16//9
-        subprocess.run([
-            "ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y",
-            "-f","lavfi","-i",f"smptebars=size={width}x{height}:rate=10",
-            "-t","6","-an","-c:v","libx264","-pix_fmt","yuv420p","-preset","ultrafast",
-            "-crf","30","-threads","2","-g","10","-keyint_min","10","-sc_threshold","0",
-            "-f","hls","-hls_time","1","-hls_playlist_type","vod",
-            "-hls_segment_filename",str(folder/f"{height}_%d.ts"),str(folder/f"{height}.m3u8")
-        ],check=True)
-        info=json.loads(subprocess.check_output([
-            "ffprobe","-v","error","-show_streams","-of","json",str(folder/f"{height}_0.ts")
-        ]))
-        streams=info["streams"]
-        assert len(streams)==1 and streams[0]["codec_type"]=="video"
-        assert (streams[0]["width"],streams[0]["height"])==(width,height)
-
 with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
     fixture=Path(tmp)
-    generate_fixture(fixture)
+    if source_mode:
+        import sys
+        sys.path.insert(0, "tools")
+        from diagnostic_media import generate_fixture
+        generate_fixture(fixture)
+    else:
+        with zipfile.ZipFile("android/app/build/outputs/apk/release/app-release.apk") as phone:
+            for name in phone.namelist():
+                if name.startswith("assets/diagnostic-media/") and not name.endswith("/"):
+                    (fixture/Path(name).name).write_bytes(phone.read(name))
+        assert len(list(fixture.iterdir()))==21
     requests=Counter()
     def intercept(route):
         parsed=urlparse(route.request.url)
@@ -52,8 +42,8 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
         path=parsed.path.lstrip("/")
         if path=="profile.js":
             return route.fulfill(body="window.hcProfile="+json.dumps(profile)+";",content_type="application/javascript")
-        if path.startswith("fixture/"):
-            name=path.removeprefix("fixture/")
+        if path.startswith("hc-diag/"):
+            name=path.removeprefix("hc-diag/")
             if "/" in name or name.startswith("."):
                 return route.fulfill(status=404,body="")
             file=fixture/name
@@ -91,8 +81,9 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
                 if(render&&render[0]&&!document.contains(render[0]))document.body.appendChild(render[0]);
                 Lampa.Storage.set('video_quality_default','360');
                 Lampa.Storage.set('player_hls_method','hlsjs');
-                const qualities={360:'http://localhost/fixture/360.m3u8',1080:'http://localhost/fixture/1080.m3u8',2160:'http://localhost/fixture/2160.m3u8'};
-                Lampa.Player.play({title:'NODE01 silent fixture',url:qualities[1080],quality:qualities,launch_player:'lampa',hls_type:'hlsjs'});
+                const entry=Array.from(document.querySelectorAll('.menu__item')).find(el=>el.textContent.includes('NODE01 · Проверка видео'));
+                if(!entry)throw Error('Diagnostic menu missing');
+                $(entry).trigger('hover:enter');
             }""")
             def check_video(h,timeout=30000):
                 try:
@@ -106,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             assert requests["360_0.ts"]>=2
             print("HLS segment 503 retried and playback resumed")
             for height in (1080,2160):
-                page.evaluate("""h=>Lampa.PlayerPanel.listener.send('quality',{name:String(h)+'p',url:'http://localhost/fixture/'+h+'.m3u8'})""",height)
+                page.evaluate("""h=>Lampa.PlayerPanel.listener.send('quality',{name:String(h)+'p',url:'http://localhost/hc-diag/'+h+'.m3u8'})""",height)
                 check_video(height)
             assert page.evaluate("traceEvents.some(v=>v[0]===3&&v[1]===4)")
             assert page.evaluate("traceEvents.some(v=>v[0]===6&&v[1]===1&&v[2]>0&&v[3]===2)")
@@ -116,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
                 window.qualityNotices=[];
                 const original=Lampa.Noty.show;
                 Lampa.Noty.show=function(message){qualityNotices.push(String(message));return original.apply(this,arguments);};
-                Lampa.PlayerPanel.listener.send('quality',{name:'2160p',url:'http://localhost/fixture/1080.m3u8'});
+                Lampa.PlayerPanel.listener.send('quality',{name:'2160p',url:'http://localhost/hc-diag/1080.m3u8'});
             }""")
             check_video(1080)
             page.wait_for_function("qualityNotices.some(s=>s.includes('1920×1080')&&s.includes('2160p'))",timeout=8000)

@@ -31,6 +31,12 @@ public class Protocol {
         try{return (String)get.invoke(null,cfg,path,rev,"ok");}
         catch(InvocationTargetException e){throw (Exception)e.getCause();}
     }
+    static byte[] diagnostic(JSONObject cfg,String name)throws Exception{
+        Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("diagnostic",JSONObject.class,String.class);
+        method.setAccessible(true);
+        try{return (byte[])method.invoke(null,cfg,name);}
+        catch(InvocationTargetException e){throw (Exception)e.getCause();}
+    }
     static String post(JSONObject cfg,String body)throws Exception{
         Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("request",JSONObject.class,String.class,int.class,String.class,String.class);
         method.setAccessible(true);
@@ -129,6 +135,22 @@ public class Protocol {
             JSONObject onlyOnline=new JSONObject(request(cfg,"/profile",12));
             assert onlyOnline.getBoolean("online")&&onlyOnline.getString("torr").isEmpty()&&onlyOnline.getString("pass").isEmpty();
             torrReady.set(true);onlineReady.set(false);
+            File media=new File("android/binaries/assets/diagnostic-media");
+            api.diagnosticMedia=name->new FileInputStream(new File(media,name));
+            assert new JSONObject(request(cfg,"/profile",12)).getBoolean("diagnosticMedia");
+            for(String fileName:java.util.Objects.requireNonNull(media.list())){
+                assert dev.hck.diag.DiagnosticMedia.allowed(fileName);
+                assert java.util.Arrays.equals(diagnostic(cfg,fileName),Files.readAllBytes(new File(media,fileName).toPath()));
+            }
+            denied(cfg,"/diagnostic-media/../../tv.apk");
+            denied(cfg,"/diagnostic-media/360_6.ts");
+            denied(cfg,"/diagnostic-media/360.m3u8?external=url");
+            denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-media/360.m3u8");
+            denied(new JSONObject(cfg.toString()).put("pin",Identity.token()),"/diagnostic-media/360.m3u8");
+            api.diagnosticMedia=name->new ByteArrayInputStream(new byte[262145]);
+            denied(cfg,"/diagnostic-media/360.m3u8");
+            api.diagnosticMedia=null;
+            System.out.println("Diagnostic media: exact bytes for 21 fixed assets, TLS/auth, traversal and size checks");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
             hasSources.set(false);

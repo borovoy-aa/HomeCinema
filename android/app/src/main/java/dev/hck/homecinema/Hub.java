@@ -217,6 +217,7 @@ public class Hub extends Service {
         }
         // Each listener serves only its bound address, even while the LAN changes.
         API candidate=new API(local,prefs(this));
+        candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
             candidate.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
             candidate.start(3000,true);
@@ -330,6 +331,7 @@ public class Hub extends Service {
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
         final Presence presence=new Presence();
+        volatile dev.hck.diag.DiagnosticMedia.Source diagnosticMedia;
         private final String managedBase, boundHost;
         private final java.util.function.BooleanSupplier parserAvailable;
         private final java.util.function.BooleanSupplier torrAvailable;
@@ -363,6 +365,21 @@ public class Hub extends Service {
                 String key=req.getHeaders().getOrDefault("x-access","");
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 if(key.length()!=64||!key.equals(p.getString("key."+id,"")))return deny();
+                if(req.getUri().startsWith("/diagnostic-media/")){
+                    String name=req.getUri().substring("/diagnostic-media/".length());
+                    if(diagnosticMedia==null||!dev.hck.diag.DiagnosticMedia.allowed(name)||req.getQueryParameterString()!=null)return deny();
+                    long start=System.nanoTime();
+                    try{
+                        byte[] data=dev.hck.diag.DiagnosticMedia.read(diagnosticMedia.open(name),dev.hck.diag.DiagnosticMedia.MAX_BYTES);
+                        Response r=newFixedLengthResponse(OK,dev.hck.diag.DiagnosticMedia.mime(name),new ByteArrayInputStream(data),data.length);
+                        r.addHeader("Cache-Control","no-store");
+                        PhoneTrace.log("phone.diag_media",dev.hck.diag.DiagnosticMedia.kind(name),(System.nanoTime()-start)/1000000,200);
+                        return r;
+                    }catch(IOException bad){
+                        PhoneTrace.log("phone.diag_media",dev.hck.diag.DiagnosticMedia.kind(name),0,503);
+                        return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Diagnostic unavailable");
+                    }
+                }
                 if(telemetry){
                     if(PhoneTrace.files==null)return deny();
                     int size=Integer.parseInt(req.getHeaders().getOrDefault("content-length","0"));
@@ -386,6 +403,7 @@ public class Hub extends Service {
                     catch(Exception unavailable){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
                 }
                 profile.put("online",online);
+                profile.put("diagnosticMedia",diagnosticMedia!=null);
                 String apiKey=p.getString("managedParserKey","");
                 profile.remove("apiKey");
                 // Older TV clients receive only enabled scripts too; retain disabled
@@ -413,7 +431,7 @@ public class Hub extends Service {
                 String last=req.getHeaders().getOrDefault("x-result","");
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");
                 boolean hadTorr=!last.endsWith(".no-torr"); // old client assumes its last TorrServer was available
-                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr)return json("{}");
+                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag."))return json("{}");
                 profile.put("torr",torr?"http://"+boundHost+":18090":"").put("pass",torr?p.getString("tsPass",""):"");
                 return json(profile.toString());
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}

@@ -28,4 +28,7 @@ done
 for file in lampac-core.zip lampac-core.sha256; do
     unzip -p "$app" "assets/runtime/$file" | cmp "android/binaries/assets/runtime/$file" -
 done
+for file in android/binaries/assets/diagnostic-media/*; do
+    unzip -p "$app" "assets/diagnostic-media/$(basename "$file")" | cmp "$file" -
+done
 sha256sum "$app" "$tv"

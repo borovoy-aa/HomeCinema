@@ -101,9 +101,21 @@
     node.src=scripts[i].managedOnline?'/hc-online/online.js':'/addon/'+i+'?v='+c.rev;
     document.body.appendChild(node);
   }
+  var diagnosticAdded=false;
+  function addDiagnosticMenu(){
+    if(diagnosticAdded||!c.diagnosticMedia||!Lampa.Menu||!Lampa.Menu.addButton)return;
+    diagnosticAdded=true;
+    Lampa.Menu.addButton('<span>01</span>','NODE01 · Проверка видео',function(){
+      var q={360:location.origin+'/hc-diag/360.m3u8',1080:location.origin+'/hc-diag/1080.m3u8',2160:location.origin+'/hc-diag/2160.m3u8'};
+      Lampa.Menu.close();
+      Lampa.Player.play({title:'NODE01 — тест без звука',url:q[360],quality:q,launch_player:'lampa',hls_type:'hlsjs'});
+    });
+  }
   function wait(){
     if(window.Lampa && Lampa.Storage && Lampa.Listener && document.body){
       try{
+        if(window.appready)addDiagnosticMenu();
+        else Lampa.Listener.follow('app',function(e){if(e.type==='ready')addDiagnosticMenu();});
         if(Lampa.Listener&&Lampa.Listener.follow)Lampa.Listener.follow('activity',function(e){
           var types=['start','stop','archive','destroy','refresh','toggle'];
           trace(2,types.indexOf(e.type)+1);

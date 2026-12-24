@@ -54,6 +54,8 @@ def label(r, legends):
     if r["code"] in ("phone.online_request","tv.request"):
         routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown"]
         return f'{routes[a-1]} {r["b"]}ms status={r["c"]}' if 0<a<=len(routes) else ""
+    if r["code"] in ("phone.diag_media","tv.diag_media"):
+        return f'local silent test {a}p {r["b"]}ms status={r["c"]}'
     if r["code"]=="tv.buffer":
         reason={1:"startup",2:"waiting",3:"seek"}.get(a,"unknown")
         phase={1:"begin",2:"playing",3:"cancelled"}.get(r["c"],"unknown")
@@ -80,7 +82,7 @@ def main():
     args=p.parse_args()
     rows,bad,legends=parse(args.export)
     print("Sources:",dict(Counter(r["source"] for r in rows)),f"| ignored malformed rows: {bad}")
-    errors=[r for r in rows if r["code"].endswith(("error","crash")) or r["code"] in ("tv.request","phone.online_request") and r["c"]!=200 or r["code"]=="phone.search" and r["a"]!=200 or r["code"]=="tv.media" and r["a"] in (6,7,11)]
+    errors=[r for r in rows if r["code"].endswith(("error","crash")) or r["code"] in ("tv.request","phone.online_request","phone.diag_media","tv.diag_media") and r["c"]!=200 or r["code"]=="phone.search" and r["a"]!=200 or r["code"]=="tv.media" and r["a"] in (6,7,11)]
     print("Error and buffering markers:",dict(Counter(r["code"] for r in errors)))
     if not any(r["source"].startswith("tv-") for r in rows):
         print("No TV events received: establish pairing/sync before interpreting TV behavior.")

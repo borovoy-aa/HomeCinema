@@ -31,7 +31,7 @@ public class Cinema extends Activity {
     volatile String applied="";
     int checks=0;
     String notified="";
-    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online");}
+    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online")+"|"+c.optBoolean("diagnosticMedia");}
     public void onCreate(Bundle b){
         super.onCreate(b);
         link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());dev.hck.diag.Journal.installCrashHandler("tv.crash");log("tv.start",Build.VERSION.SDK_INT,0,0);
@@ -151,6 +151,20 @@ public class Cinema extends Activity {
                             ui.post(()->{if(!isFinishing()&&!isDestroyed())
                                 Toast.makeText(Cinema.this,reason,Toast.LENGTH_LONG).show();});
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
+                        }
+                    }
+                    if(path.startsWith("/hc-diag/")){
+                        String name=path.substring("/hc-diag/".length()),origin=request.getRequestHeaders().get("Origin");
+                        if(!config.optBoolean("diagnosticMedia")||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!dev.hck.diag.DiagnosticMedia.allowed(name)||origin!=null&&!ORIGIN.equals(origin))throw new IOException();
+                        long started=System.nanoTime();
+                        try{
+                            byte[] data=link.diagnostic(name);
+                            log("tv.diag_media",dev.hck.diag.DiagnosticMedia.kind(name),(System.nanoTime()-started)/1000000,200);
+                            WebResourceResponse r=new WebResourceResponse(dev.hck.diag.DiagnosticMedia.mime(name),null,new ByteArrayInputStream(data));
+                            r.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control","no-store"));return r;
+                        }catch(Exception offline){
+                            log("tv.diag_media",dev.hck.diag.DiagnosticMedia.kind(name),0,503);
+                            return new WebResourceResponse("text/plain","utf-8",503,"Diagnostic unavailable",null,new ByteArrayInputStream(new byte[0]));
                         }
                     }
                     if(path.startsWith("/hc-online/")){

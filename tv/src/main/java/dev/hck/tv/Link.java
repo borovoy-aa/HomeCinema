@@ -22,6 +22,9 @@ final class Link {
     }
     private static String get(JSONObject cfg,String path,int rev,String status) throws Exception{return request(cfg,path,rev,status,null);}
     private static String request(JSONObject cfg,String path,int rev,String status,String body) throws Exception{
+        return new String(requestBytes(cfg,path,rev,status,body,6291456),java.nio.charset.StandardCharsets.UTF_8);
+    }
+    private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{
         String host=cfg.getString("host"),pin=cfg.getString("pin");
         X509TrustManager trust=new X509TrustManager(){
             public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
@@ -65,12 +68,13 @@ final class Link {
                 }
                 throw new IOException("HTTP "+response);
             }
-            try(InputStream in=con.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-                byte[] buf=new byte[16384];int n;
-                while((n=in.read(buf))!=-1){if(out.size()+n>6291456)throw new IOException();out.write(buf,0,n);}
-                return out.toString("UTF-8");
-            }
+            return dev.hck.diag.DiagnosticMedia.read(con.getInputStream(),limit);
         }finally{con.disconnect();}
+    }
+    byte[] diagnostic(String name)throws Exception{return diagnostic(home(),name);}
+    private static byte[] diagnostic(JSONObject cfg,String name)throws Exception{
+        if(!dev.hck.diag.DiagnosticMedia.allowed(name))throw new IOException();
+        return requestBytes(cfg,"/diagnostic-media/"+name,-1,"",null,dev.hck.diag.DiagnosticMedia.MAX_BYTES);
     }
     JSONObject home()throws Exception{return new JSONObject(p.getString("home","{}"));}
     JSONObject current(){
@@ -113,7 +117,7 @@ final class Link {
         }
         if(!p.contains("home"))return current();
         JSONObject cfg=home(), candidate;
-        try{candidate=new JSONObject(get(cfg,"/profile",enrolled?-1:current().optInt("rev",-1),(current().optBoolean("online")?"online":"offline")+(current().optString("torr").isEmpty()?".no-torr":".torr")));}
+        try{candidate=new JSONObject(get(cfg,"/profile",enrolled?-1:(current().has("diagnosticMedia")?current().optInt("rev",-1):-1),(current().optBoolean("online")?"online":"offline")+(current().optBoolean("diagnosticMedia")?".diag":"")+(current().optString("torr").isEmpty()?".no-torr":".torr")));}
         catch(Exception original){
             // Discover a replacement address only after the old one fails.
             // Every request still pins the previously paired certificate before sending credentials.
@@ -130,6 +134,7 @@ final class Link {
             throw original;
         }
         if(candidate.has("rev") && candidate.has("plugins")){
+            if(!candidate.has("diagnosticMedia"))candidate.put("diagnosticMedia",false);
             p.edit().putString("last",current().toString()).putString("profile",candidate.toString()).remove("forceProfile").commit();
         }
         return current();
