@@ -263,6 +263,9 @@ void main() {
     await tester.pumpAndSettle();
     final target = find.text('История настроек / откат расширений');
     await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    expect(target.hitTestable(), findsOneWidget);
     await tester.tap(target);
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('Редакция № 1'));
