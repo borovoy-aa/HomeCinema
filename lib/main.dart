@@ -1158,6 +1158,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         diskFree = n('diskFreeMb'),
         diskTotal = n('diskTotalMb');
     final cpu = n('appCpu'),
+        appRss = n('appRssMb'),
+        processCount = n('appProcessCount'),
         rx = n('rxMbps'),
         tx = n('txMbps'),
         battery = n('batteryPercent'),
@@ -1200,7 +1202,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               SizedBox(
                 width: width,
                 child: resourceTile(
-                  'RAM',
+                  'RAM телефона',
                   '${gb(ramFree)} ГБ',
                   'Свободно из ${gb(ramTotal)}',
                   Icons.storage,
@@ -1230,6 +1232,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           );
         },
       ),
+      const SizedBox(height: 10),
+      resourceTile(
+        'RAM процессов NODE01',
+        appRss == null ? '—' : '${appRss.toInt()} МБ',
+        processCount == null || processCount <= 0
+            ? 'Нет доступных счётчиков'
+            : 'Видимых процессов: ${processCount.toInt()} · сумма RSS',
+        Icons.memory,
+      ),
+      note('RSS — память видимых процессов этого приложения. Общие страницы могут учитываться несколько раз. Это не уникальное потребление RAM.'),
+      if (metrics['lowMemory'] == true)
+        const Text('Android сообщает о нехватке памяти', style: TextStyle(color: Colors.amber)),
       const SizedBox(height: 8),
       note(
         'Батарея: ${battery == null ? '—' : '${battery.toInt()}%'} · ${number(temp)} °C${metrics['charging'] == true ? ' · заряжается' : ''}',

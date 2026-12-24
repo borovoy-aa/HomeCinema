@@ -75,6 +75,7 @@ public class Hub extends Service {
                 if(backend!=traceBackend){traceBackend=backend;PhoneTrace.log("phone.metrics_backend",backend,0,0);}
                 PhoneTrace.log("phone.metrics",traceNumber(m,"ramFreeMb"),traceNumber(m,"appCpu"),traceNumber(m,"batteryTemp"));
                 PhoneTrace.log("phone.metrics_io",traceNumber(m,"diskFreeMb"),traceNumber(m,"rxMbps"),traceNumber(m,"txMbps"));
+                PhoneTrace.log("phone.metrics_memory",traceNumber(m,"appRssMb"),traceNumber(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);
             }catch(Exception ignored){}
         }
     }

@@ -21,17 +21,18 @@ fn real_uid<R: BufRead>(mut reader: R) -> io::Result<Option<u32>> {
     }
 }
 
-fn stat_counters(stat: &[u8]) -> Option<(i64, i64)> {
+fn stat_counters(stat: &[u8]) -> Option<(i64, i64, i64)> {
     // comm may contain spaces and ')'; fields after the LAST ')' are stable.
     let close=stat.iter().rposition(|b| *b==b')')?;
     let fields=std::str::from_utf8(&stat[close+1..]).ok()?;
-    let (mut user, mut system, mut start) = (None, None, None);
+    let (mut user, mut system, mut start, mut rss) = (None, None, None, None);
     for (idx, value) in fields.split_ascii_whitespace().enumerate() {
         match idx {
             11 => user = value.parse::<i64>().ok(),
             12 => system = value.parse::<i64>().ok(),
-            19 => {
-                start = value.parse::<i64>().ok();
+            19 => start = value.parse::<i64>().ok(),
+            21 => { // /proc/[pid]/stat field 24: resident pages, not bytes or PSS.
+                rss = value.parse::<i64>().ok().filter(|v| *v >= 0);
                 break;
             }
             _ => {}
@@ -41,7 +42,7 @@ fn stat_counters(stat: &[u8]) -> Option<(i64, i64)> {
     if user < 0 || system < 0 || start < 0 {
         return None;
     }
-    Some((start, user.checked_add(system)?))
+    Some((start, user.checked_add(system)?, rss.unwrap_or(-1)))
 }
 
 fn collect_proc(root: &Path, uid: u32, out: &mut [i64]) -> io::Result<usize> {
@@ -64,27 +65,27 @@ fn collect_proc(root: &Path, uid: u32, out: &mut [i64]) -> io::Result<usize> {
         if (&mut file).take(4096).read_to_end(&mut stat).is_err() {
             continue;
         }
-        let Some((start, ticks)) = stat_counters(&stat) else { continue };
-        if count >= out.len()/3 {
+        let Some((start, ticks, rss)) = stat_counters(&stat) else { continue };
+        if count >= out.len()/4 {
             return Err(io::Error::new(io::ErrorKind::InvalidData,"too many same-UID processes"));
         }
-        out[count*3..count*3+3].copy_from_slice(&[i64::from(pid),start,ticks]);
+        out[count*4..count*4+4].copy_from_slice(&[i64::from(pid),start,ticks,rss]);
         count += 1;
     }
     Ok(count)
 }
 
-/// C/JNI shim supplies a bounded, aligned buffer for up to 512 triples.
-/// Return number of valid triples, or -1 on infrastructure failure.
+/// C/JNI shim supplies a bounded, aligned buffer for up to 512 rows of four counters.
+/// Return number of valid rows, or -1 on infrastructure failure.
 ///
 /// # Safety
-/// `out` must be writable and aligned for `capacity * 3` i64 values.
+/// `out` must be writable and aligned for `capacity * 4` i64 values.
 #[no_mangle]
 pub unsafe extern "C" fn node01_collect_cpu(uid:u32,out:*mut i64,capacity:usize)->i32 {
     if out.is_null() || capacity==0 || capacity>MAX_PROCESSES {
         return -1;
     }
-    let data=unsafe { std::slice::from_raw_parts_mut(out,capacity*3) };
+    let data=unsafe { std::slice::from_raw_parts_mut(out,capacity*4) };
     match collect_proc(Path::new("/proc"),uid,data) {
         Ok(n) => n as i32,
         Err(_) => -1,
@@ -95,19 +96,20 @@ pub unsafe extern "C" fn node01_collect_cpu(uid:u32,out:*mut i64,capacity:usize)
 mod tests {
     use super::*;
     use std::io::Cursor;
-    fn fixture_stat(user:i64,system:i64,start:i64)->String{
-        let mut fields=vec!["0".to_owned();20];
-        fields[0]="S".into();fields[11]=user.to_string();fields[12]=system.to_string();fields[19]=start.to_string();
+    fn fixture_stat(user:i64,system:i64,start:i64,rss:i64)->String{
+        let mut fields=vec!["0".to_owned();22];
+        fields[0]="S".into();fields[11]=user.to_string();fields[12]=system.to_string();fields[19]=start.to_string();fields[21]=rss.to_string();
         format!("123 (name with ) spaces) {}",fields.join(" "))
     }
     #[test]
     fn stat_and_uid(){
-        assert_eq!(stat_counters(fixture_stat(13,27,918).as_bytes()),Some((918,40)));
+        assert_eq!(stat_counters(fixture_stat(13,27,918,1000).as_bytes()),Some((918,40,1000)));
         assert_eq!(stat_counters(b"bad"),None);
-        let mut invalid_name=fixture_stat(2,3,4).into_bytes();invalid_name[5]=255;
-        assert_eq!(stat_counters(&invalid_name),Some((4,5)));
-        assert_eq!(stat_counters(fixture_stat(i64::MAX,1,0).as_bytes()),None);
-        assert_eq!(stat_counters(fixture_stat(-1,20,1).as_bytes()),None);
+        let mut invalid_name=fixture_stat(2,3,4,25).into_bytes();invalid_name[5]=255;
+        assert_eq!(stat_counters(&invalid_name),Some((4,5,25)));
+        assert_eq!(stat_counters(fixture_stat(i64::MAX,1,0,3).as_bytes()),None);
+        assert_eq!(stat_counters(fixture_stat(-1,20,1,3).as_bytes()),None);
+        assert_eq!(stat_counters(fixture_stat(1,2,3,-9).as_bytes()),Some((3,3,-1)));
         assert_eq!(real_uid(Cursor::new(b"Name:\ttest\nUid:\t1002\t1003\t1004\t1005\n")).unwrap(),Some(1002));
         assert_eq!(real_uid(Cursor::new(b"Name:\tmissing\n")).unwrap(),None);
     }
@@ -119,14 +121,14 @@ mod tests {
         fs::create_dir_all(root.join("11")).unwrap();
         fs::create_dir_all(root.join("12")).unwrap();
         fs::write(root.join("10/status"),"Uid:\t5\t5\n").unwrap();
-        fs::write(root.join("10/stat"),fixture_stat(2,3,100)).unwrap();
+        fs::write(root.join("10/stat"),fixture_stat(2,3,100,500)).unwrap();
         fs::write(root.join("11/status"),"Uid:\t6\t6\n").unwrap();
-        fs::write(root.join("11/stat"),fixture_stat(40,50,101)).unwrap();
+        fs::write(root.join("11/stat"),fixture_stat(40,50,101,1000)).unwrap();
         fs::write(root.join("12/status"),"Uid:\t5\t5\n").unwrap();
         fs::write(root.join("12/stat"),"bad").unwrap();
-        let mut data=[0i64;3];
+        let mut data=[0i64;4];
         assert_eq!(collect_proc(&root,5,&mut data).unwrap(),1);
-        assert_eq!(data,[10,100,5]);
+        assert_eq!(data,[10,100,5,500]);
         assert_eq!(collect_proc(&root,9,&mut data).unwrap(),0);
         assert!(collect_proc(&root,5,&mut []).is_err());
         fs::remove_dir_all(root).unwrap();

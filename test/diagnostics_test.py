@@ -8,4 +8,6 @@ with tempfile.TemporaryDirectory() as d:
     rows,bad,legend=parse(p)
     assert len(rows)==2 and bad==1
     assert label(rows[0],legend)=="start" and label(rows[1],legend)=="1920x1080"
+assert "RSS unavailable" in label({"code":"phone.metrics_memory","a":-1,"b":0,"c":-1},{})
+assert "450 MiB RSS" in label({"code":"phone.metrics_memory","a":450,"b":4,"c":0},{})
 print("Diagnostic timeline parser: phone/TV timestamps, labels, invalid lines")

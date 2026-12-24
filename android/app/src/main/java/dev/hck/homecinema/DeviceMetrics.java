@@ -7,12 +7,11 @@ import android.os.*;
 import android.system.Os;
 import android.system.OsConstants;
 import java.io.*;
-import java.nio.file.Files;
 import java.util.*;
 
 // Measurement approach follows HomeDroid v2.0.0 Metrics.kt / Device.kt.
 // Read only own UID process counters; Android often hides system-wide stats.
-// No continuous history, no background polling, no identifiers or network addresses.
+// Existing foreground/background sampling only; no identifiers or network addresses in output.
 final class DeviceMetrics {
     private final MetricsRate rates=new MetricsRate();
     Map<String,Object> sample(Context c){
@@ -40,33 +39,21 @@ final class DeviceMetrics {
         }catch(Exception ignored){}
         try{
             long hz=Os.sysconf(OsConstants._SC_CLK_TCK);
-            Map<String,Long> ticks=Hub.prefs(c).getBoolean("nativeMetrics",true)?NativeMetrics.collect(android.os.Process.myUid()):null;
-            data.put("metricsBackend",ticks==null?"java":"rust");
-            if(ticks==null)ticks=cpuTicks();
-            MetricsRate.Sample sample=rates.sample(SystemClock.elapsedRealtime(),ticks,
+            int uid=android.os.Process.myUid();
+            ProcSample proc=Hub.prefs(c).getBoolean("nativeMetrics",true)?NativeMetrics.collect(uid):null;
+            data.put("metricsBackend",proc==null?"java":"rust");
+            if(proc==null)proc=ProcSample.javaSample(new File("/proc"),uid);
+            data.put("appProcessCount",proc.count());
+            try{
+                Long bytes=proc.rssBytes(Os.sysconf(OsConstants._SC_PAGESIZE));
+                if(bytes!=null)data.put("appRssMb",bytes/1048576L);
+            }catch(Exception ignored){}
+            MetricsRate.Sample sample=rates.sample(SystemClock.elapsedRealtime(),proc.ticks,
                 TrafficStats.getTotalRxBytes(),TrafficStats.getTotalTxBytes(),hz,Runtime.getRuntime().availableProcessors());
             if(sample.cpu!=null)data.put("appCpu",sample.cpu);
             if(sample.rxMbps!=null)data.put("rxMbps",sample.rxMbps);
             if(sample.txMbps!=null)data.put("txMbps",sample.txMbps);
         }catch(Exception ignored){}
         return data;
-    }
-    private static Map<String,Long> cpuTicks(){
-        Map<String,Long> counts=new HashMap<>();
-        File[] dirs=new File("/proc").listFiles();if(dirs==null)return counts;
-        String uid=Integer.toString(android.os.Process.myUid());
-        for(File p:dirs){
-            String pid=p.getName();if(!pid.matches("[0-9]+"))continue;
-            try{
-                String status=new String(Files.readAllBytes(new File(p,"status").toPath()),java.nio.charset.StandardCharsets.UTF_8);
-                String own=null;
-                for(String line:status.split("\\R"))if(line.startsWith("Uid:")){own=line.substring(4).trim().split("\\s+")[0];break;}
-                if(!uid.equals(own))continue;
-                String stat=new String(Files.readAllBytes(new File(p,"stat").toPath()),java.nio.charset.StandardCharsets.UTF_8);
-                String[] f=stat.substring(stat.lastIndexOf(')')+1).trim().split("\\s+");
-                if(f.length>19)counts.put(pid+":"+f[19],Long.parseLong(f[11])+Long.parseLong(f[12]));
-            }catch(Exception ignored){}
-        }
-        return counts;
     }
 }

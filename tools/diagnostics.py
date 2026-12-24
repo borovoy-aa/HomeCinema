@@ -70,6 +70,11 @@ def label(r, legends):
         seq="loadstart loadedmetadata play playing pause waiting stalled seeking seeked ended error resize".split()
         if 0<a<=len(seq):
             return f'{seq[a-1]} at {r["b"]}s, error={r["c"]}'
+    if r["code"]=="phone.metrics_memory":
+        rss = f"{a} MiB RSS (shared pages counted repeatedly)" if a >= 0 else "RSS unavailable"
+        count = str(r["b"]) if r["b"] >= 0 else "unknown"
+        low = {0:"no",1:"yes"}.get(r["c"],"unknown")
+        return f"{rss}, {count} visible same-UID processes, Android low memory={low}"
     if r["code"]=="phone.network":
         names=["active","HTTPS","TorrServer","Prowlarr","Lampac"]
         return ", ".join(f"{name}={'yes' if a&(1<<i) else 'no'}" for i,name in enumerate(names))

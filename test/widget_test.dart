@@ -335,6 +335,36 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Resource panel distinguishes device RAM and visible process RSS', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load': return '';
+            case 'save': return true;
+            case 'state': return {'ready': false, 'active': false};
+            case 'metrics': return {'ramFreeMb': 1900, 'ramTotalMb': 4096,
+              'appRssMb': 384, 'appProcessCount': 3, 'lowMemory': true};
+            default: return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    final rss = find.text('RAM процессов NODE01');
+    await tester.scrollUntilVisible(rss, 320, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(rss);
+    await tester.pumpAndSettle();
+    expect(rss.hitTestable(), findsOneWidget);
+    expect(find.text('384 МБ'), findsOneWidget);
+    expect(find.text('Видимых процессов: 3 · сумма RSS'), findsOneWidget);
+    expect(find.textContaining('Общие страницы могут учитываться'), findsOneWidget);
+    expect(find.text('Android сообщает о нехватке памяти'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('Narrow screen with larger text keeps launch action visible', (tester) async {
     tester.view.physicalSize = const Size(640, 1440);
     tester.view.devicePixelRatio = 2;
