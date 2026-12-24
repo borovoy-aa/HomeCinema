@@ -153,6 +153,23 @@ public class Protocol {
             System.out.println("Diagnostic media: exact bytes for 21 fixed assets, TLS/auth, traversal and size checks");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);
             request(cfg,"/ack",12);assert "12:ok".equals(values.get("ack."+id));
+            // Two authenticated TVs: only the selected TV receives its exception.
+            String secondId=Identity.token().substring(0,32),secondKey=Identity.token();
+            values.put("key."+secondId,secondKey);
+            JSONObject second=new JSONObject(cfg.toString()).put("id",secondId).put("key",secondKey);
+            String u="https://example.test/one.js",v="https://example.test/two.js";
+            String oldProfile=(String)values.get("config");
+            values.put("config",new JSONObject(oldProfile).put("rev",13).put("plugins",new JSONArray()
+                .put(new JSONObject().put("url",u).put("source","first"))
+                .put(new JSONObject().put("url",v).put("source","second").put("enabled",false)))
+                .put("tvOverrides",new JSONObject().put(id,new JSONObject().put(u,false).put(v,true))).toString());
+            JSONObject selected=new JSONObject(request(cfg,"/profile",12)),inherited=new JSONObject(request(second,"/profile",12));
+            assert selected.getJSONArray("plugins").getJSONObject(0).getString("url").equals(v);
+            assert inherited.getJSONArray("plugins").getJSONObject(0).getString("url").equals(u);
+            assert !selected.has("tvOverrides")&&!inherited.has("tvOverrides")&&!selected.toString().contains(secondId)&&!inherited.toString().contains(id);
+            request(cfg,"/ack",13);request(second,"/ack",13);
+            assert "13:ok".equals(values.get("ack."+id))&&"13:ok".equals(values.get("ack."+secondId));
+            values.put("config",oldProfile);
             hasSources.set(false);
             try{request(cfg,"/search?query=example&categories=2000",-1);throw new AssertionError("Expected no sources");}
             catch(IOException expected){assert expected.getClass().getSimpleName().equals("NoSources"):expected;}

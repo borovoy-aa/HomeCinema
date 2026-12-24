@@ -490,7 +490,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final previous = ownedProfile(jsonDecode(data));
     if (!await confirm(
       'Вернуть расширения из № ${snapshot['rev']}?',
-      'Текущий набор автоматически сохранится в истории. Серверы, ключи и сопряжения с ТВ не изменятся. Изменения применятся при следующем открытии Lampa.',
+      'Текущий набор автоматически сохранится в истории. Серверы, ключи и сопряжения с ТВ не изменятся. Исключения для сохранившихся расширений останутся. Изменения применятся при следующем открытии Lampa.',
       'Вернуть',
     )) return;
     await publish({'plugins': previous['plugins']}, startServer: false);
@@ -813,6 +813,58 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ?action,
     ],
   );
+  Future<void> editTvExtensions(Json tv) async {
+    final id = tv['id'] as String;
+    final draft = tvOverrides(config, id);
+    final result = await showDialog<Json>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: Text('Расширения · ${tv['name']}'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  note('Общие настройки действуют по умолчанию. Здесь можно сделать исключение только для этого ТВ.'),
+                  if (plugins.isEmpty) note('Сначала добавьте расширения в общий каталог.'),
+                  for (final p in plugins) ...[
+                    const Divider(),
+                    Text(p['name']?.toString() ?? p['url'].toString()),
+                    DropdownButton<String>(
+                      isExpanded: true,
+                      value: draft[p['url']] == true ? 'on' : draft[p['url']] == false ? 'off' : 'inherit',
+                      items: [
+                        DropdownMenuItem(value: 'inherit', child: Text('Общий профиль: ${p['enabled'] != false ? "вкл." : "выкл."}', overflow: TextOverflow.ellipsis)),
+                        const DropdownMenuItem(value: 'on', child: Text('Всегда включено', overflow: TextOverflow.ellipsis)),
+                        const DropdownMenuItem(value: 'off', child: Text('Всегда выключено', overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: (value) => update(() {
+                        if (value == 'inherit') { draft.remove(p['url']); }
+                        else { draft[p['url']] = value == 'on'; }
+                      }),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, draft), child: const Text('Сохранить')),
+          ],
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    final all = cleanTvOverrides(config['tvOverrides'], plugins);
+    if (mapEquals(tvOverrides(config, id), result)) return;
+    if (result.isEmpty) { all.remove(id); } else { all[id] = result; }
+    await publish({'tvOverrides': all});
+  }
+
   List<Widget> televisions() => [
     box([
       section(
@@ -887,11 +939,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   'Клиент останется на ТВ, но доступ к серверу будет отозван. Для восстановления потребуется повторная привязка.',
                   'Отвязать',
                 )) {
-                  await native.invokeMethod('forget', {'id': tv['id']});
-                  adbChecks.remove(tv['id']);
-                  tvs.remove(tv);
-                  await save('tvs', tvs);
-                  render();
+                  await run('Сохраняем…', () async {
+                    final all = cleanTvOverrides(config['tvOverrides'], plugins);
+                    if (all.remove(tv['id']) != null) {
+                      await publish({'tvOverrides': all});
+                    }
+                    await native.invokeMethod('forget', {'id': tv['id']});
+                    adbChecks.remove(tv['id']);
+                    tvs.remove(tv);
+                    await save('tvs', tvs);
+                    render();
+                  });
                 }
               },
               itemBuilder: (_) => const [
@@ -913,6 +971,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           if (adbChecks[tv['id']] != null &&
               adbChecks[tv['id']] != 'ADB: установка и запуск выполнены')
             note('Последняя операция: ${adbChecks[tv['id']]}'),
+          note(tvOverrides(config, tv['id']).isEmpty
+              ? 'Расширения: общий профиль'
+              : 'Расширения: индивидуальных настроек ${tvOverrides(config, tv['id']).length}'),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => run('Применяем профиль…', () => editTvExtensions(tv))
+                : null,
+            icon: const Icon(Icons.tune),
+            label: const Text('Расширения для этого ТВ'),
+          ),
           TextButton.icon(
             onPressed: operation.isEmpty
                 ? () => run('Проверяем порт ТВ…', () async {

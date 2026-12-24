@@ -85,6 +85,8 @@ Json ownedProfile(Json profile) {
     'rev': (profile['rev'] as int? ?? 1) + (legacy ? 1 : 0),
     'managedParser': profile['managedParser'] == true,
     'plugins': profile['plugins'] is List ? profile['plugins'] : [],
+    if (cleanTvOverrides(profile['tvOverrides'], profile['plugins']).isNotEmpty)
+      'tvOverrides': cleanTvOverrides(profile['tvOverrides'], profile['plugins']),
   };
 }
 
@@ -111,6 +113,38 @@ Json builtin(Map<String, String> p) => {
   'source':
       "(()=>{const s=document.createElement('style');s.textContent=${jsonEncode(p['css'])};document.head.appendChild(s)})();",
 };
+// Overrides are local, only for existing extensions and known 32-hex device IDs.
+Json cleanTvOverrides(dynamic raw, dynamic plugins) {
+  final result = <String, dynamic>{};
+  if (raw is! Map || plugins is! List) return result;
+  final urls = {for (final p in plugins)
+    if (p is Map && p['url'] is String) p['url'] as String};
+  for (final entry in raw.entries) {
+    if (entry.key is! String || !RegExp(r'^[0-9a-f]{32}$').hasMatch(entry.key) ||
+        entry.value is! Map) continue;
+    final row = <String, bool>{};
+    for (final item in (entry.value as Map).entries) {
+      if (item.key is String && urls.contains(item.key) && item.value is bool) {
+        row[item.key as String] = item.value as bool;
+      }
+    }
+    if (row.isNotEmpty) result[entry.key as String] = row;
+  }
+  return result;
+}
+
+Json tvOverrides(Json profile, String id) =>
+    Map<String, dynamic>.from(cleanTvOverrides(profile['tvOverrides'], profile['plugins'])[id] ?? {});
+
+bool pluginEnabledFor(Map plugin, Map overrides) {
+  final override = overrides[plugin['url']];
+  return override is bool ? override : plugin['enabled'] != false;
+}
+
+bool conflictingOnline(Iterable<String> urls) =>
+    urls.any((u) => u.toLowerCase().endsWith('/online.js')) &&
+    urls.any((u) => u.toLowerCase().endsWith('/mi8-live.js'));
+
 Json amended(Json current, Json changes) {
   final next = {...current, ...changes, 'rev': current['rev'] + 1};
   final urls = <String>{}, activeUrls = <String>{};
@@ -118,9 +152,19 @@ Json amended(Json current, Json changes) {
     if (!urls.add(p['url'])) throw const FormatException('Уже добавлено');
     if (p['enabled'] != false) activeUrls.add(p['url']);
   }
-  if (activeUrls.any((e) => e.endsWith('/online.js')) &&
-      activeUrls.any((e) => e.endsWith('/mi8-live.js'))) {
+  if (conflictingOnline(activeUrls)) {
     throw const FormatException('Оставьте один вариант онлайн-модуля');
+  }
+  final overrides = cleanTvOverrides(next['tvOverrides'], next['plugins']);
+  next.remove('tvOverrides');
+  if (overrides.isNotEmpty) next['tvOverrides'] = overrides;
+  for (final row in overrides.values) {
+    final active = <String>[
+      for (final p in next['plugins']) if (pluginEnabledFor(p, row as Map)) p['url'] as String,
+    ];
+    if (conflictingOnline(active)) {
+      throw const FormatException('На одном из ТВ включены два варианта онлайн-модуля. Измените индивидуальные настройки ТВ.');
+    }
   }
   if (utf8.encode(jsonEncode(next)).length > 3000000) {
     throw const FormatException('Общий лимит расширений 3 МБ');

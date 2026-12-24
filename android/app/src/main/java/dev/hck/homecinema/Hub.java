@@ -407,15 +407,6 @@ public class Hub extends Service {
                 profile.put("diagnosticMedia",diagnosticMedia!=null);
                 String apiKey=p.getString("managedParserKey","");
                 profile.remove("apiKey");
-                // Older TV clients receive only enabled scripts too; retain disabled
-                // entries and their local source exclusively on the phone.
-                JSONArray enabledPlugins=new JSONArray(),allPlugins=profile.optJSONArray("plugins");
-                if(allPlugins!=null)for(int i=0;i<allPlugins.length();i++){
-                    JSONObject plugin=allPlugins.optJSONObject(i);
-                    if(plugin!=null&&plugin.optBoolean("enabled",true)&&!(online&&plugin.optString("url").matches("(?i).*/online\\.js(?:[?#].*)?")))
-                        enabledPlugins.put(new JSONObject().put("name",plugin.optString("name")).put("source",plugin.optString("source")).put("url",plugin.optString("url")));
-                }
-                profile.put("plugins",enabledPlugins);
                 profile.put("parser",profile.optBoolean("managedParser")?managedBase:"");
                 profile.put("embedded",true);profile.remove("torr");
                 int rev=profile.optInt("rev",0);
@@ -433,6 +424,8 @@ public class Hub extends Service {
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");
                 boolean hadTorr=!last.endsWith(".no-torr"); // old client assumes its last TorrServer was available
                 if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag."))return json("{}");
+                // Filter only when sending a changed profile, never during ACK or search.
+                ProfileProjection.apply(profile,id,online);
                 profile.put("torr",torr?"http://"+boundHost+":18090":"").put("pass",torr?p.getString("tsPass",""):"");
                 return json(profile.toString());
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}

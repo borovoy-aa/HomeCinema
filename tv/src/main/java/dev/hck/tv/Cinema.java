@@ -52,17 +52,19 @@ public class Cinema extends Activity {
         if(loading){reopenRequested|=allowOpen;return;}
         loading=true;
         worker.execute(()->{
-            boolean failed=false;
+            boolean failed=false,unchanged=false;
             try{
                 JSONObject current=link.poll();
                 if(linkState!=1){linkState=1;log("tv.link",1,0,0);}
                 syncTrace();
                 JSONObject a=active;
                 String outcome=applied;
-                if(a!=null&&profileVersion(a).equals(profileVersion(current))&&!outcome.isEmpty())
+                boolean sameRevision=a!=null&&profileVersion(a).equals(profileVersion(current));
+                unchanged=a!=null&&!sameRevision&&ProfileContent.same(a,current);
+                if((sameRevision||unchanged)&&!outcome.isEmpty())
                     link.ack(current.optInt("rev",-1),outcome);
             }catch(Exception e){failed=true;if(linkState!=0){linkState=0;log("tv.link",0,0,0);}}
-            boolean error=failed;
+            boolean error=failed,noContentChange=unchanged;
             JSONObject c=link.current();
             ui.post(()->{
                 loading=false;if(isDestroyed()||isFinishing())return;
@@ -70,7 +72,8 @@ public class Cinema extends Activity {
                 int n=c.optInt("rev",-1);
                 if(active==null)open(c);
                 else if(!profileVersion(c).equals(profileVersion(active))){
-                    if(applyNow&&visible)open(c);
+                    if(noContentChange){active=c;notified="";} // A different TV changed; keep this WebView and its playback.
+                    else if(applyNow&&visible)open(c);
                     else if(!notified.equals(profileVersion(c))){
                         notified=profileVersion(c);worker.execute(()->link.ack(n,"pending"));
                         Toast.makeText(this,"Новые настройки при следующем открытии Lampa",Toast.LENGTH_SHORT).show();
@@ -196,8 +199,10 @@ public class Cinema extends Activity {
             if(isDestroyed()||isFinishing()||view!=web)return;
             if("\"loading\"".equals(r)&&checks++<40){ui.postDelayed(()->check(view,n),1000);return;}
             boolean ok="\"ok\"".equals(r);
-            applied=ok?"ok":"error";log("tv.profile",n,ok?1:0,1);
-            worker.execute(()->link.ack(n,ok?"ok":"error"));
+            applied=ok?"ok":"error";
+            int currentRevision=active==null?n:active.optInt("rev",n);
+            log("tv.profile",currentRevision,ok?1:0,1);
+            worker.execute(()->link.ack(currentRevision,ok?"ok":"error"));
             if(!ok)Toast.makeText(this,"Проверьте расширения в NODE01",Toast.LENGTH_LONG).show();
         });
     }

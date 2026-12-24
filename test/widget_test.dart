@@ -118,6 +118,26 @@ void main() {
       throwsFormatException,
     );
   });
+  test('TV exceptions inherit, remain local, and are pruned when plugins are removed', () {
+    const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const other = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    final plugin = builtin(catalog.first);
+    final url = plugin['url'] as String;
+    final cfg = amended(defaults(), {'plugins': [plugin], 'tvOverrides': {
+      id: {url: false, 'missing': true}, 'invalid': {url: true}
+    }});
+    expect(tvOverrides(cfg, id), {url: false});
+    expect(tvOverrides(cfg, other), isEmpty);
+    expect(pluginEnabledFor(plugin, tvOverrides(cfg, id)), false);
+    expect(pluginEnabledFor(plugin, tvOverrides(cfg, other)), true);
+    expect(ownedProfile(cfg), cfg);
+    expect(portableProfile(cfg).containsKey('tvOverrides'), false);
+    expect(amended(cfg, {'plugins': []}).containsKey('tvOverrides'), false);
+    expect(() => amended(defaults(), {
+      'plugins': [{'url': '/online.js'}, {'url': '/mi8-live.js', 'enabled': false}],
+      'tvOverrides': {id: {'/mi8-live.js': true}},
+    }), throwsFormatException);
+  });
   test('Only the applied revision counts', () {
     expect(amended(defaults(), {'rev': 0})['rev'], 2);
     expect(syncStatus('2:ok', 3), contains('Нет'));
@@ -300,6 +320,53 @@ void main() {
     expect(result['rev'], 6);
     expect(result['managedParser'], true);
     expect(result['plugins'], previous['plugins']);
+    expect(restarted, false);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Edit one TV extension without restarting or changing global flags', (tester) async {
+    tester.view.physicalSize = const Size(720, 1560);
+    tester.view.devicePixelRatio = 2;
+    const first = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const second = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    final plugin = builtin(catalog.first);
+    final storage = <String, String>{
+      'config': jsonEncode(amended(defaults(), {'plugins': [plugin]})),
+      'tvs': jsonEncode([
+        {'name': 'TCL', 'host': '192.168.0.7', 'port': 5555, 'id': first},
+        {'name': 'Xiaomi', 'host': '192.168.0.8', 'port': 5555, 'id': second},
+      ]),
+    };
+    bool restarted = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          switch (call.method) {
+            case 'load': return storage[call.arguments['key']] ?? '';
+            case 'save': storage[call.arguments['key']] = call.arguments['value']; return true;
+            case 'state': return {'ready': true, 'active': true};
+            case 'start': restarted = true; return true;
+            default: return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    final target = find.text('Расширения для этого ТВ').first;
+    await tester.scrollUntilVisible(target, 350, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(find.text('Расширения · TCL'), findsOneWidget);
+    await tester.tap(find.byType(DropdownButton<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Всегда выключено').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сохранить').last);
+    await tester.pumpAndSettle();
+    final cfg = jsonDecode(storage['config']!) as Json;
+    expect(cfg['rev'], 3);
+    expect(cfg['plugins'], [plugin]);
+    expect(tvOverrides(cfg, first), {plugin['url']: false});
+    expect(tvOverrides(cfg, second), isEmpty);
     expect(restarted, false);
     await tester.pumpWidget(const SizedBox.shrink());
   });
