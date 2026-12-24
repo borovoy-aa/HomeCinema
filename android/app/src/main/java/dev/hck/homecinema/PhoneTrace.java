@@ -13,6 +13,18 @@ final class PhoneTrace {
     static void init(Context c){files=c.getFilesDir();journal=Journal.open(files);Journal.installCrashHandler("phone.crash");}
     static int method(String name){for(int i=0;i<METHODS.length;i++)if(METHODS[i].equals(name))return i+1;return 0;}
     static void log(String code,long a,long b,long c){Journal j=journal;if(j!=null)j.log(code,a,b,c);}
+    static void moduleMetrics(Map<String,Object> measurement){
+        Object raw=measurement.get("moduleMetrics");
+        Map<?,?> modules=raw instanceof Map?(Map<?,?>)raw:Collections.emptyMap();
+        for(String name:ModuleMetrics.NAMES){
+            Object value=modules.get(name);
+            Map<?,?> row=value instanceof Map?(Map<?,?>)value:Collections.emptyMap();
+            log("phone."+name+"_load",numeric(row,"rssMb"),numeric(row,"cpu"),numeric(row,"count"));
+        }
+    }
+    private static long numeric(Map<?,?> row,String key){
+        Object v=row.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;
+    }
     static int category(String value,String... names){
         for(int i=0;i<names.length;i++)if(value.startsWith(names[i]))return i+1;
         return 0;
@@ -43,7 +55,7 @@ final class PhoneTrace {
             "ADB: "+String.join(", ",ADB_STAGES)+"\nParser: "+String.join(", ",PARSER_STATES)+"\nOnline: "+String.join(", ",ONLINE_STATES)+"\n"+
             "Actions: discover, prepare, check port, catalog, check sources, search, stop services, stop online, start online, start server, open sources, doctor, save, restore, add extension, export, import, profile, journal.\n"+
             "TV click: main,movie,tv,search,favorite,history,settings,play,online,torrent,book,like,back; media: loadstart,loadedmetadata,play,playing,pause,waiting,stalled,seeking,seeked,ended,error,resize.\n"+
-            "TV quality: actual width height; quality_requested: selected height (not actual); buffer: reason 1=startup 2=waiting 3=seek, duration_ms, phase 1=begin 2=playing 3=cancel; player_phase: 1=create 2=start 3=ready 4=destroy 5=external; media: event elapsed_sec error_code; request: route 1=search 2=online.js 3=events 4=lifeevents 5=externalids 6=withsearch 7=VK 8=Rutube 9=Rutube play 10=unknown, duration_ms, status; metrics: RAM free MB, app CPU%, battery °C; metrics_io: disk free MB, rx Mbps, tx Mbps; metrics_backend: 1=Rust 0=Java -1=unknown; network bitmask 1=active 2=HTTPS 4=Torr 8=parser 16=online.\n"+
+            "TV quality: actual width height; quality_requested: selected height (not actual); buffer: reason 1=startup 2=waiting 3=seek, duration_ms, phase 1=begin 2=playing 3=cancel; player_phase: 1=create 2=start 3=ready 4=destroy 5=external; media: event elapsed_sec error_code; request: route 1=search 2=online.js 3=events 4=lifeevents 5=externalids 6=withsearch 7=VK 8=Rutube 9=Rutube play 10=unknown, duration_ms, status; metrics: RAM free MB, app CPU%, battery °C; metrics_io: disk free MB, rx Mbps, tx Mbps; metrics_backend: 1=Rust 0=Java -1=unknown; metrics_memory: RSS MiB, visible process count, low memory 1/0/-1; torr_load/parser_load/online_load: grouped RSS MiB, CPU% of all cores, observed process count (-1 unavailable); network bitmask 1=active 2=HTTPS 4=Torr 8=parser 16=online.\n"+
             "Crash: 1=OOM 2=state 3=security 4=null 5=IO 6=other; own frame hash and source line, never exception message.\n"+
             "Numeric enum index starts at 1; 0 means unknown. No raw queries, titles, URLs, credentials or device IDs.\n";
         File dir=new File(c.getCacheDir(),"diagnostics");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();

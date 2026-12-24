@@ -10,4 +10,6 @@ with tempfile.TemporaryDirectory() as d:
     assert label(rows[0],legend)=="start" and label(rows[1],legend)=="1920x1080"
 assert "RSS unavailable" in label({"code":"phone.metrics_memory","a":-1,"b":0,"c":-1},{})
 assert "450 MiB RSS" in label({"code":"phone.metrics_memory","a":450,"b":4,"c":0},{})
+assert "Lampac: 400 MiB RSS, 7% CPU, 3 observed" in label({"code":"phone.online_load","a":400,"b":7,"c":3},{})
+assert "CPU unavailable" in label({"code":"phone.torr_load","a":-1,"b":-1,"c":-1},{})
 print("Diagnostic timeline parser: phone/TV timestamps, labels, invalid lines")

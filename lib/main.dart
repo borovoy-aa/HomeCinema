@@ -1237,6 +1237,23 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ),
   );
 
+  Widget moduleLoad(String title, String key) {
+    final raw = metrics['moduleMetrics'];
+    final row = raw is Map ? raw[key] : null;
+    final rss = row is Map && row['rssMb'] is num ? row['rssMb'] as num : null;
+    final cpu = row is Map && row['cpu'] is num ? row['cpu'] as num : null;
+    final count = row is Map && row['count'] is num ? row['count'] as num : null;
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(Icons.memory, size: 19, color: count == null ? dim : mint),
+      title: Text(title),
+      subtitle: Text(count == null
+          ? 'Нет измерения группы'
+          : 'CPU: ${cpu == null ? "—" : "${cpu.toStringAsFixed(1)}%"} · RAM: ${rss == null ? "—" : "${rss.toInt()} МБ"} · процессов: ${count.toInt()}'),
+    );
+  }
+
   Widget resourcePanel() {
     num? n(String key) => metrics[key] is num ? metrics[key] as num : null;
     final ramFree = n('ramFreeMb'),
@@ -1328,6 +1345,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         Icons.memory,
       ),
       note('RSS — память видимых процессов этого приложения. Общие страницы могут учитываться несколько раз. Это не уникальное потребление RAM.'),
+      const Divider(),
+      section(Icons.dns_outlined, 'Нагрузка модулей'),
+      moduleLoad('TorrServer', 'torr'),
+      moduleLoad('Prowlarr', 'parser'),
+      moduleLoad('Lampac', 'online'),
+      note('Учтены только подтверждённые группы процессов. CPU — доля всех ядер, RAM — сумма RSS. «—» означает отсутствие данных или изменение состава процессов между замерами. Часть процессов может не входить в группу.'),
       if (metrics['lowMemory'] == true)
         const Text('Android сообщает о нехватке памяти', style: TextStyle(color: Colors.amber)),
       const SizedBox(height: 8),

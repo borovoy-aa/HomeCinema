@@ -8,15 +8,15 @@ JNIEXPORT jlongArray JNICALL Java_dev_hck_homecinema_NativeMetrics_collectNative
 (JNIEnv *env, jclass cls, jint uid) {
     (void)cls;
     if (uid < 0) return NULL;
-    int64_t rows[512*4]={0};
+    int64_t rows[512*5]={0};
     int32_t count=node01_collect_cpu((uint32_t)uid,rows,512);
     if (count<0 || count>512) return NULL;
-    jlongArray array=(*env)->NewLongArray(env,(jsize)(count*4));
+    jlongArray array=(*env)->NewLongArray(env,(jsize)(count*5));
     if (array==NULL) return NULL;
     if(count>0) {
-        jlong copy[512*4];
-        for(int32_t i=0;i<count*4;i++) copy[i]=(jlong)rows[i];
-        (*env)->SetLongArrayRegion(env,array,0,(jsize)(count*4),copy);
+        jlong copy[512*5];
+        for(int32_t i=0;i<count*5;i++) copy[i]=(jlong)rows[i];
+        (*env)->SetLongArrayRegion(env,array,0,(jsize)(count*5),copy);
     }
     return array;
 }

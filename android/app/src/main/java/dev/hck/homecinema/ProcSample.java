@@ -8,11 +8,17 @@ import java.util.*;
 // for visible same-UID processes; shared pages can be counted more than once.
 final class ProcSample {
     final Map<String,Long> ticks=new HashMap<>();
+    private static final class Row {
+        final String key;final long tick,rss;final int group;
+        Row(String key,long tick,long rss,int group){this.key=key;this.tick=tick;this.rss=rss;this.group=group;}
+    }
+    private final List<Row> rows=new ArrayList<>();
     private long pages;
     private int rssCount;
     private boolean overflow;
-    private void add(String key,long tick,long rss){
+    private void add(String key,long tick,long rss,int group){
         if(ticks.put(key,tick)!=null){overflow=true;return;}
+        rows.add(new Row(key,tick,rss,group));
         if(rss>=0){
             try{pages=Math.addExact(pages,rss);rssCount++;}
             catch(ArithmeticException bad){overflow=true;}
@@ -24,12 +30,18 @@ final class ProcSample {
         catch(ArithmeticException bad){return null;}
     }
     int count(){return ticks.size();}
-    static ProcSample decode(long[] rows){
-        if(rows==null||rows.length%4!=0||rows.length>2048)return null;
+    // Only already-verified module groups supplied by the process manager are split.
+    ProcSample group(int group){
         ProcSample result=new ProcSample();
-        for(int i=0;i<rows.length;i+=4){
-            if(rows[i]<=0||rows[i+1]<0||rows[i+2]<0||rows[i+3]<-1)return null;
-            result.add(rows[i]+":"+rows[i+1],rows[i+2],rows[i+3]);
+        if(group>0)for(Row row:rows)if(row.group==group)result.add(row.key,row.tick,row.rss,row.group);
+        return result;
+    }
+    static ProcSample decode(long[] rows){
+        if(rows==null||rows.length%5!=0||rows.length>2560)return null;
+        ProcSample result=new ProcSample();
+        for(int i=0;i<rows.length;i+=5){
+            if(rows[i]<=0||rows[i+1]<0||rows[i+2]<0||rows[i+3]<-1||rows[i+4]<0||rows[i+4]>Integer.MAX_VALUE)return null;
+            result.add(rows[i]+":"+rows[i+1],rows[i+2],rows[i+3],(int)rows[i+4]);
         }
         return result.overflow?null:result;
     }
@@ -52,7 +64,9 @@ final class ProcSample {
                 if(user<0||system<0||start<0)continue;
                 long rss=-1;
                 if(f.length>21)try{rss=Math.max(-1,Long.parseLong(f[21]));}catch(NumberFormatException ignored){}
-                result.add(pid+":"+start,Math.addExact(user,system),rss);
+                int group=0;
+                try{group=Math.max(0,Integer.parseInt(f[2]));}catch(NumberFormatException ignored){}
+                result.add(pid+":"+start,Math.addExact(user,system),rss,group);
             }catch(Exception ignored){}
         }
         return result;

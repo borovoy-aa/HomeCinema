@@ -10,6 +10,11 @@ final class MetricsRate {
     }
     private long time=-1,rx=-1,tx=-1;
     private Map<String,Long> ticks=Collections.emptyMap();
+    // Group CPU is omitted when group membership changes between samples.
+    synchronized Sample stableGroupSample(long now,Map<String,Long> current,long hz,int cores){
+        if(!ticks.keySet().equals(current.keySet()))time=-1;
+        return sample(now,current,-1,-1,hz,cores);
+    }
     synchronized Sample sample(long now,Map<String,Long> current,long recv,long sent,long hz,int cores){
         long dt=now-time;Double c=null,r=null,t=null;
         if(time>=0&&dt>=1000&&dt<=60000){

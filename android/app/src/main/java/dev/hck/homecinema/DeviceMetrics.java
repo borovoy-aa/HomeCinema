@@ -14,6 +14,15 @@ import java.util.*;
 // Existing foreground/background sampling only; no identifiers or network addresses in output.
 final class DeviceMetrics {
     private final MetricsRate rates=new MetricsRate();
+    private final ModuleMetrics modules=new ModuleMetrics();
+    private static int[] liveGroups(OwnedProcess[] processes){
+        int[] groups=new int[processes.length];
+        for(int i=0;i<processes.length;i++){
+            OwnedProcess p=processes[i];
+            if(p!=null&&p.group>0&&p.alive())groups[i]=p.group;
+        }
+        return groups;
+    }
     Map<String,Object> sample(Context c){
         Map<String,Object> data=new HashMap<>();
         try{
@@ -40,16 +49,24 @@ final class DeviceMetrics {
         try{
             long hz=Os.sysconf(OsConstants._SC_CLK_TCK);
             int uid=android.os.Process.myUid();
+            OwnedProcess[] before=Hub.moduleProcesses();
+            int[] groups=liveGroups(before);
             ProcSample proc=Hub.prefs(c).getBoolean("nativeMetrics",true)?NativeMetrics.collect(uid):null;
             data.put("metricsBackend",proc==null?"java":"rust");
             if(proc==null)proc=ProcSample.javaSample(new File("/proc"),uid);
+            OwnedProcess[] after=Hub.moduleProcesses();
+            for(int i=0;i<groups.length;i++)if(before[i]!=after[i]||after[i]==null||!after[i].alive())groups[i]=0;
             data.put("appProcessCount",proc.count());
+            long pageSize=-1;
             try{
-                Long bytes=proc.rssBytes(Os.sysconf(OsConstants._SC_PAGESIZE));
+                pageSize=Os.sysconf(OsConstants._SC_PAGESIZE);
+                Long bytes=proc.rssBytes(pageSize);
                 if(bytes!=null)data.put("appRssMb",bytes/1048576L);
             }catch(Exception ignored){}
-            MetricsRate.Sample sample=rates.sample(SystemClock.elapsedRealtime(),proc.ticks,
-                TrafficStats.getTotalRxBytes(),TrafficStats.getTotalTxBytes(),hz,Runtime.getRuntime().availableProcessors());
+            long now=SystemClock.elapsedRealtime();int cores=Runtime.getRuntime().availableProcessors();
+            data.put("moduleMetrics",modules.sample(proc,groups,now,hz,cores,pageSize));
+            MetricsRate.Sample sample=rates.sample(now,proc.ticks,
+                TrafficStats.getTotalRxBytes(),TrafficStats.getTotalTxBytes(),hz,cores);
             if(sample.cpu!=null)data.put("appCpu",sample.cpu);
             if(sample.rxMbps!=null)data.put("rxMbps",sample.rxMbps);
             if(sample.txMbps!=null)data.put("txMbps",sample.txMbps);

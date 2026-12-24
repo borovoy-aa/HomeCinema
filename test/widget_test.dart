@@ -358,7 +358,7 @@ void main() {
             case 'save': return true;
             case 'state': return {'ready': false, 'active': false};
             case 'metrics': return {'ramFreeMb': 1900, 'ramTotalMb': 4096,
-              'appRssMb': 384, 'appProcessCount': 3, 'lowMemory': true};
+              'appRssMb': 384, 'appProcessCount': 3, 'lowMemory': true, 'moduleMetrics': {'torr': {'count': 2, 'rssMb': 128, 'cpu': 5.5}}};
             default: return null;
           }
         });
@@ -374,6 +374,8 @@ void main() {
     expect(find.text('384 МБ'), findsOneWidget);
     expect(find.text('Видимых процессов: 3 · сумма RSS'), findsOneWidget);
     expect(find.textContaining('Общие страницы могут учитываться'), findsOneWidget);
+    expect(find.text('CPU: 5.5% · RAM: 128 МБ · процессов: 2'), findsOneWidget);
+    expect(find.text('Нет измерения группы'), findsNWidgets(2));
     expect(find.text('Android сообщает о нехватке памяти'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

@@ -51,6 +51,10 @@ public class Hub extends Service {
     static boolean onlineReady(){ManagedRuntime r=runtime;return r!=null&&r.onlineReady();}
     static boolean onlineProbeBusy(){ManagedRuntime r=runtime;return r!=null&&r.onlineProbeBusy();}
     static boolean torrReady(){return running()&&torrHealthy;}
+    static OwnedProcess[] moduleProcesses(){
+        ManagedRuntime r=runtime;
+        return new OwnedProcess[]{torrent,r==null?null:r.parserProcess(),r==null?null:r.onlineProcess()};
+    }
     private NanoHTTPD http;
     private static volatile Presence session;
     private String notificationText="";
@@ -76,6 +80,7 @@ public class Hub extends Service {
                 PhoneTrace.log("phone.metrics",traceNumber(m,"ramFreeMb"),traceNumber(m,"appCpu"),traceNumber(m,"batteryTemp"));
                 PhoneTrace.log("phone.metrics_io",traceNumber(m,"diskFreeMb"),traceNumber(m,"rxMbps"),traceNumber(m,"txMbps"));
                 PhoneTrace.log("phone.metrics_memory",traceNumber(m,"appRssMb"),traceNumber(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);
+                PhoneTrace.moduleMetrics(m);
             }catch(Exception ignored){}
         }
     }

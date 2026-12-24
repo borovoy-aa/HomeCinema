@@ -212,6 +212,8 @@ final class ManagedRuntime {
     String key(){return prefs.getString("managedParserKey","");}
     String loginPassword(){return prefs.getBoolean("managedParserLoginReady",false)?prefs.getString("managedParserPassword",""):"";}
     boolean busy(){Thread t=thread;return t!=null&&t.isAlive();}
+    OwnedProcess parserProcess(){return process;}
+    OwnedProcess onlineProcess(){return onlineProbeProcess;}
     synchronized boolean start(){
         if(stopping)return false;
         if(busy())return !parserStopping;

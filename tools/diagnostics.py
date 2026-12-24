@@ -70,6 +70,12 @@ def label(r, legends):
         seq="loadstart loadedmetadata play playing pause waiting stalled seeking seeked ended error resize".split()
         if 0<a<=len(seq):
             return f'{seq[a-1]} at {r["b"]}s, error={r["c"]}'
+    if r["code"] in ("phone.torr_load","phone.parser_load","phone.online_load"):
+        name={"phone.torr_load":"TorrServer","phone.parser_load":"Prowlarr","phone.online_load":"Lampac"}[r["code"]]
+        rss=f"{a} MiB RSS" if a>=0 else "RSS unavailable"
+        cpu=f"{r['b']}% CPU" if r["b"]>=0 else "CPU unavailable"
+        count=str(r["c"]) if r["c"]>=0 else "unknown"
+        return f"{name}: {rss}, {cpu}, {count} observed group processes"
     if r["code"]=="phone.metrics_memory":
         rss = f"{a} MiB RSS (shared pages counted repeatedly)" if a >= 0 else "RSS unavailable"
         count = str(r["b"]) if r["b"] >= 0 else "unknown"

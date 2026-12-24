@@ -15,7 +15,9 @@ cc -shared -fPIC -O2 -Wl,--gc-sections -Wl,--exclude-libs,ALL \
   -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" native/metrics/jni.c \
   "$CARGO_TARGET_DIR/release/libnode01_metrics.a" -lpthread -ldl -lm -lrt -lutil -o "$host/libnode_metrics.so"
 javac -d "$host" android/app/src/main/java/dev/hck/homecinema/NativeMetrics.java android/app/src/main/java/dev/hck/homecinema/ProcSample.java test/NativeMetricsTest.java \
+  android/app/src/main/java/dev/hck/homecinema/MetricsRate.java android/app/src/main/java/dev/hck/homecinema/ModuleMetrics.java test/ModuleMetricsTest.java \
   android/app/src/main/java/dev/hck/homecinema/NativeTorrent.java android/app/src/main/java/dev/hck/homecinema/TorrentMagnet.java test/NativeTorrentTest.java
+java -ea -cp "$host" dev.hck.homecinema.ModuleMetricsTest
 java -ea -Djava.library.path="$host/empty" -cp "$host" dev.hck.homecinema.NativeMetricsTest "$(id -u)"
 java -ea -Djava.library.path="$host" -cp "$host" dev.hck.homecinema.NativeMetricsTest "$(id -u)" native
 java -ea -Djava.library.path="$host/empty" -cp "$host" dev.hck.homecinema.NativeTorrentTest
