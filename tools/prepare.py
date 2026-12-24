@@ -2,16 +2,10 @@
 import os, shutil, subprocess, hashlib, zipfile, sys
 from pathlib import Path
 from patch_hls import patch_hls
+from fetch_pinned import download_pinned as get
 b = Path('android/binaries')
 n = b/'native/arm64-v8a'
 n.mkdir(parents=True,exist_ok=True)
-def get(url, digest, path):
-    f = Path(path)
-    if not f.exists():
-        subprocess.run(['curl','-fLsS','--retry','3',url,'-o',str(f)+'.part'],check=True)
-        Path(str(f)+'.part').rename(f)
-    if hashlib.sha256(f.read_bytes()).hexdigest()!=digest:
-        raise SystemExit('Checksum mismatch '+str(f))
 get('https://codeload.github.com/yumata/lampa/zip/4dca56bd4b7eed52069a43e8421ddd56a7a607bc','3dc6035925421aacca676f628f649c12f1d62d8a3508d08fc59bc5397abae671',b/'lampa.zip')
 dest=Path('tv/generated/assets/lampa')
 shutil.rmtree(dest,ignore_errors=True)

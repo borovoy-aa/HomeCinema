@@ -41,6 +41,7 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: python3 test/fetch_pinned_test.py
       - run: bash tools/build.sh
       - name: Capture UI review fixtures
         run: |

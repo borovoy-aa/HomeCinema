@@ -4,10 +4,7 @@ cd "$(dirname "$0")/.."
 d=build/java-test
 mkdir -p "$d"
 jar() {
-    if ! test -f "$d/$1.jar"; then
-        curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/$2" -o "$d/$1.jar"
-    fi
-    echo "$3  $d/$1.jar" | sha256sum --check
+    python3 tools/fetch_pinned.py "https://repo.maven.apache.org/maven2/$2" "$3" "$d/$1.jar"
 }
 jar json org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796
 jar nano org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c9acb36df0c47d7bf15b7ff48c90610f3eb4e5df0e58
