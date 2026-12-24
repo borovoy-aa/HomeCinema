@@ -369,7 +369,7 @@ public class Hub extends Service {
             this(host,p,managedBase,parserAvailable,torrAvailable,()->false);
         }
         API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable,java.util.function.BooleanSupplier onlineAvailable){
-            super(host,PORT);this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;this.onlineAvailable=onlineAvailable;
+            super(host,PORT);setAsyncRunner(new BoundedHttpRunner(16));this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;this.onlineAvailable=onlineAvailable;
         }
         Response json(String s){Response r=newFixedLengthResponse(OK,"application/json; charset=utf-8",s);r.addHeader("Cache-Control","no-store");return r;}
         Response deny(){return newFixedLengthResponse(FORBIDDEN,"text/plain","Forbidden");}

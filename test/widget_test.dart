@@ -453,6 +453,31 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('An in-flight metrics result is ignored after dashboard disposal', (tester) async {
+    final pending = Completer<Map<String, Object>>();
+    final storage = <String, String>{'config': jsonEncode(defaults())};
+    bool requested = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+      switch (call.method) {
+        case 'load': return storage[call.arguments['key']] ?? '';
+        case 'state': return {'ready': false, 'active': false, 'version': 'test'};
+        case 'metrics':
+          requested = true;
+          return pending.future;
+        default: return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);
+    await tester.pumpAndSettle();
+    expect(requested, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    pending.complete({'sampleMs': 15000, 'appCpu': 8});
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('Resource panel distinguishes device RAM and visible process RSS', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;

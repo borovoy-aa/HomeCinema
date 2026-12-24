@@ -8,6 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'domain.dart';
 import 'telemetry_view.dart';
 import 'palette.dart';
+import 'ui/components.dart';
+import 'ui/node_mark.dart';
+import 'ui/source_picker.dart';
 
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
@@ -216,7 +219,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!mounted) return;
     final selected = await showDialog<String>(
       context: context,
-      builder: (ctx) => _SourcePicker(rows: rows),
+      builder: (ctx) => SourcePicker(rows: rows),
     );
     if (selected == null) return;
     if (selected == '__advanced__') {
@@ -329,15 +332,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     refreshing = true;
     try {
       final raw = await native.invokeMethod('state');
+      if (!mounted) return;
       if (raw is! Map || raw['ready'] is! bool) {
         throw const FormatException('Состояние недоступно');
       }
       final next = Map.of(raw);
       final recovered = !stateFresh;
-      stateFresh = true;
+      bool changed = recovered;
       if (foreground && page == 1) {
         try {
           final rawMetrics = await native.invokeMethod('metrics');
+          if (!mounted) return;
           if (rawMetrics is! Map || rawMetrics.isEmpty) {
             throw const FormatException('Показатели недоступны');
           }
@@ -347,11 +352,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           if (!metricsFresh || !mapEquals(metrics, sample) || appended) {
             metrics = sample;
             metricsFresh = true;
-            monitorRevision.value++;
-            render();
+            changed = true;
           }
         } catch (_) {
-          if (metricsFresh) { metricsFresh = false; monitorRevision.value++; render(); }
+          if (!mounted) return;
+          if (metricsFresh) {
+            metricsFresh = false;
+            changed = true;
+          }
         }
       }
       // Coarse buckets retain evidence of response age without a live clock.
@@ -367,13 +375,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               : 0;
         }
       }
+      stateFresh = true;
       if (recovered || !mapEquals(state, next)) {
         state = next;
+        changed = true;
+      }
+      if (changed) {
         monitorRevision.value++;
         render();
       }
     } catch (_) {
       // Retain last values, but never label a stale snapshot as current.
+      if (!mounted) return;
       if (stateFresh || metricsFresh) {
         stateFresh = false;
         metricsFresh = false;
@@ -549,7 +562,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                note(exporting
+                nodeNote(exporting
                     ? 'Используйте длинный пароль из нескольких случайных слов (от 12 символов). Без него восстановление невозможно. NODE01 не сохраняет пароль.'
                     : 'Введите пароль от своей копии. После проверки можно будет подтвердить восстановление.'),
                 TextField(
@@ -734,8 +747,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              title('Подключение ТВ'),
-              note(
+              nodeTitle('Подключение ТВ'),
+              nodeNote(
                 'На ТВ включите отладку по сети. Для обычной отладки оставьте 5555. Для режима с кодом укажите порт подключения с главного экрана отладки.',
               ),
               field(name, 'Название'),
@@ -775,7 +788,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   ),
                 ],
               ),
-              if (hint.isNotEmpty) note(hint),
+              if (hint.isNotEmpty) nodeNote(hint),
               button('Сохранить', Icons.done, () {
                 final v = values();
                 if (!privateV4(v['host']) ||
@@ -853,7 +866,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              note(
+              nodeNote(
                 'Укажите адрес доверенного расширения .js. Скрипт будет работать внутри Lampa на всех привязанных ТВ и получит доступ к данным веб-клиента.',
               ),
               field(input, 'Адрес .js'),
@@ -927,86 +940,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ),
     ),
   );
-  Widget button(String text, IconData icon, VoidCallback press) => Padding(
-    padding: const EdgeInsets.only(top: 12),
-    child: FilledButton.icon(
-      onPressed: operation.isEmpty ? press : null,
-      icon: Icon(icon, size: 20),
-      label: Text(text, textAlign: TextAlign.center),
-    ),
-  );
-  Widget title(String s) => Text(
-    s,
-    style: const TextStyle(
-      fontSize: 19,
-      letterSpacing: -.35,
-      fontWeight: FontWeight.w700,
-    ),
-  );
-  Widget note(String s) => Padding(
-    padding: const EdgeInsets.only(top: 7, bottom: 3),
-    child: Text(
-      s,
-      style: const TextStyle(fontSize: 14, color: dim, height: 1.4),
-    ),
-  );
-  Widget box(List<Widget> children, {bool focus = false}) => Container(
-    margin: const EdgeInsets.only(bottom: 14),
-    padding: const EdgeInsets.all(18),
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(22),
-      color: null,
-      border: Border.all(
-        color: focus ? focusEdge : edge,
-      ),
-      gradient: focus
-          ? const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [glow, focusMid, surface],
-            )
-          : const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [cardHighlight, surface],
-            ),
-    ),
-    child: Material(
-      type: MaterialType.transparency,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
-      ),
-    ),
-  );
-  Widget label(String t) => Padding(
-    padding: const EdgeInsets.only(top: 4, bottom: 12, left: 2),
-    child: Text(
-      t.toUpperCase(),
-      style: const TextStyle(
-        fontSize: 11.5,
-        fontWeight: FontWeight.w700,
-        color: dim,
-        letterSpacing: 1.35,
-      ),
-    ),
-  );
-  Widget section(IconData icon, String name, [Widget? action]) => Row(
-    children: [
-      Container(
-        width: 38, height: 38,
-        decoration: BoxDecoration(
-          color: accent.withValues(alpha: .09),
-          borderRadius: BorderRadius.circular(13),
-          border: Border.all(color: accent.withValues(alpha: .16)),
-        ),
-        child: Icon(icon, color: accent, size: 20),
-      ),
-      const SizedBox(width: 12),
-      Expanded(child: title(name)),
-      ?action,
-    ],
-  );
+  Widget button(String text, IconData icon, VoidCallback press) =>
+      nodeButton(text, icon, operation.isEmpty ? press : null);
+
   Future<void> editTvExtensions(Json tv) async {
     final id = tv['id'] as String;
     final draft = tvOverrides(config, id);
@@ -1022,8 +958,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  note('Общие настройки действуют по умолчанию. Здесь можно сделать исключение только для этого ТВ.'),
-                  if (plugins.isEmpty) note('Сначала добавьте расширения в общий каталог.'),
+                  nodeNote('Общие настройки действуют по умолчанию. Здесь можно сделать исключение только для этого ТВ.'),
+                  if (plugins.isEmpty) nodeNote('Сначала добавьте расширения в общий каталог.'),
                   for (final p in plugins) ...[
                     const Divider(),
                     Text(p['name']?.toString() ?? p['url'].toString()),
@@ -1060,12 +996,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> televisions() => [
-    box([
-      section(
+    nodeCard([
+      nodeSection(
         Icons.connected_tv_rounded,
         tvs.isEmpty ? 'Первое подключение' : 'Домашняя сеть',
       ),
-      note(
+      nodeNote(
         tvs.isEmpty
             ? 'Подключите телефон и Android TV к одной сети. NODE01 установит Lampa и передаст профиль с этого телефона.'
             : !stateFresh
@@ -1130,10 +1066,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ),
     ], focus: true),
     if (tvs.isNotEmpty) ...[
-      label('Мои телевизоры'),
+      nodeLabel('Мои телевизоры'),
       for (final tv in tvs)
-        box([
-          section(
+        nodeCard([
+          nodeSection(
             Icons.tv,
             tv['name'],
             PopupMenuButton<String>(
@@ -1167,13 +1103,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ],
             ),
           ),
-          note(tv['installed'] == true
+          nodeNote(tv['installed'] == true
               ? 'Клиент: ранее установлен через NODE01'
               : 'Клиент: установка ещё не подтверждена'),
-          note(stateFresh
+          nodeNote(stateFresh
               ? tvConnection(state, tv['id'])
               : 'Связь: нет свежих данных'),
-          note(!stateFresh
+          nodeNote(!stateFresh
               ? 'Профиль: нет свежего подтверждения'
               : state['linked.${tv['id']}'] == true
                   ? syncStatus(state['ack.${tv['id']}'], config['rev'])
@@ -1181,11 +1117,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           if (stateFresh && state['peer.${tv['id']}'] is String &&
               state['peer.${tv['id']}'] != tv['host'] &&
               (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
-            note("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
+            nodeNote("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
           if (adbChecks[tv['id']] != null &&
               adbChecks[tv['id']] != 'ADB: установка и запуск выполнены')
-            note('Последняя операция: ${adbChecks[tv['id']]}'),
-          note(tvOverrides(config, tv['id']).isEmpty
+            nodeNote('Последняя операция: ${adbChecks[tv['id']]}'),
+          nodeNote(tvOverrides(config, tv['id']).isEmpty
               ? 'Расширения: общий профиль'
               : 'Расширения: индивидуальных настроек ${tvOverrides(config, tv['id']).length}'),
           TextButton.icon(
@@ -1230,7 +1166,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         label: const Text('Состояние сервисов'),
       ),
     if (tvs.isEmpty)
-      note(
+      nodeNote(
         'Для установки включите сетевую отладку на ТВ. После привязки для синхронизации достаточно домашней сети и работающего сервера.',
       ),
   ];
@@ -1442,12 +1378,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final diskUsed = diskTotal != null && diskFree != null && diskTotal > 0
         ? (diskTotal - diskFree) / diskTotal
         : null;
-    return box([
-      section(Icons.monitor_heart_outlined, 'Нагрузка устройства'),
-      if (!metricsFresh) note(metrics.isEmpty
+    return nodeCard([
+      nodeSection(Icons.monitor_heart_outlined, 'Нагрузка устройства'),
+      if (!metricsFresh) nodeNote(metrics.isEmpty
           ? 'Показатели ещё не получены.'
           : 'Последний замер · обновление недоступно.'),
-      note(
+      nodeNote(
         'CPU показывает процессы NODE01, сеть — весь телефон. Фоновые замеры реже и сохраняются в диагностике.',
       ),
       LayoutBuilder(
@@ -1503,8 +1439,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         },
       ),
       const SizedBox(height: 12),
-      section(Icons.show_chart, 'Динамика нагрузки'),
-      note('До 6 минут открытого экрана · только фактические замеры. Пропуски не соединяются.'),
+      nodeSection(Icons.show_chart, 'Динамика нагрузки'),
+      nodeNote('До 6 минут открытого экрана · только фактические замеры. Пропуски не соединяются.'),
       ...loadCharts(),
       const SizedBox(height: 10),
       resourceTile(
@@ -1515,17 +1451,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             : 'Видимых процессов: ${processCount.toInt()} · сумма RSS',
         Icons.memory,
       ),
-      note('RSS — память видимых процессов этого приложения. Общие страницы могут учитываться несколько раз. Это не уникальное потребление RAM.'),
+      nodeNote('RSS — память видимых процессов этого приложения. Общие страницы могут учитываться несколько раз. Это не уникальное потребление RAM.'),
       const Divider(),
-      section(Icons.dns_outlined, 'Нагрузка модулей'),
+      nodeSection(Icons.dns_outlined, 'Нагрузка модулей'),
       moduleLoad('TorrServer', 'torr'),
       moduleLoad('Prowlarr', 'parser'),
       moduleLoad('Lampac', 'online'),
-      note('Учтены только подтверждённые группы процессов. CPU — доля всех ядер, RAM — сумма RSS. «—» означает отсутствие данных или изменение состава процессов между замерами. Часть процессов может не входить в группу.'),
+      nodeNote('Учтены только подтверждённые группы процессов. CPU — доля всех ядер, RAM — сумма RSS. «—» означает отсутствие данных или изменение состава процессов между замерами. Часть процессов может не входить в группу.'),
       if (metrics['lowMemory'] == true)
         const Text('Android сообщает о нехватке памяти', style: TextStyle(color: Colors.amber)),
       const SizedBox(height: 8),
-      note(
+      nodeNote(
         'Батарея: ${battery == null ? '—' : '${battery.toInt()}%'} · ${number(temp)} °C${metrics['charging'] == true ? ' · заряжается' : ''}',
       ),
       if (temp != null && temp >= 45)
@@ -1576,15 +1512,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> server() => [
-    box([
-      section(Icons.hub_outlined, headline),
-      note(!stateFresh
+    nodeCard([
+      nodeSection(Icons.hub_outlined, headline),
+      nodeNote(!stateFresh
           ? 'Последнее состояние может быть устаревшим. Обновите данные.'
           : running
               ? 'Локальная сеть · ${state['ip'] ?? '—'}'
               : state['status'] ?? 'Служба остановлена'),
       if (running && stateFresh)
-        note('Ответили ТВ: $recentTvs из ${tvs.length} · профиль № ${config['rev']}'),
+        nodeNote('Ответили ТВ: $recentTvs из ${tvs.length} · профиль № ${config['rev']}'),
       if (running && metricsFresh)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -1624,11 +1560,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.download_outlined),
         label: const Text('Выгрузить журнал телефона и ТВ'),
       ),
-      note('Проверка служб не запускает видео. Тест декодера доступен в меню NODE01 на ТВ.'),
+      nodeNote('Проверка служб не запускает видео. Тест декодера доступен в меню NODE01 на ТВ.'),
     ], focus: true),
     if (stateFresh) ...[
-      box([
-        section(Icons.dns_outlined, 'Сервисы'),
+      nodeCard([
+        nodeSection(Icons.dns_outlined, 'Сервисы'),
         for (final row in serviceRows(state, config)) serviceStatus(row),
         if (state['onlineProbeBusy'] == true || state['onlineReady'] == true)
           TextButton.icon(
@@ -1654,8 +1590,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             label: const Text('Отключить онлайн'),
           ),
       ]),
-      box([
-        section(Icons.search, 'Настройка поиска'),
+      nodeCard([
+        nodeSection(Icons.search, 'Настройка поиска'),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: managedParser,
@@ -1666,7 +1602,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               : managedParser ? 'Включён в профиле' : 'Выключен в профиле'),
         ),
         if (managedParser)
-          note('При первой установке нужны интернет и 768 МБ свободного места. Затем добавьте хотя бы один источник.'),
+          nodeNote('При первой установке нужны интернет и 768 МБ свободного места. Затем добавьте хотя бы один источник.'),
         if (parserChanged || (serverActive && config['managedParser'] == true && state['parserReady'] != true && state['parserBusy'] != true))
           button(
             parserChanged
@@ -1676,7 +1612,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             () => run('Запускаем сервер…', applyServerSettings),
           ),
         if (state['parserReady'] == true && config['managedParser'] == true) ...[
-          note(state['indexerStatus'] ?? 'Источники ещё не проверены'),
+          nodeNote(state['indexerStatus'] ?? 'Источники ещё не проверены'),
           button(
             'Настроить источники',
             Icons.settings_outlined,
@@ -1690,7 +1626,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             label: const Text('Проверить источники'),
           ),
           if (state['searchStatus'] is String && state['searchStatus'] != '')
-            note('Последний поиск: ${state['searchStatus']}'),
+            nodeNote('Последний поиск: ${state['searchStatus']}'),
           TextButton.icon(
             onPressed:
                 operation.isEmpty &&
@@ -1744,19 +1680,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ]),
     ],
     resourcePanel(),
-    box([
-      section(Icons.network_check, 'Локальная сеть'),
-      if (!stateFresh) note('Последние полученные данные.'),
+    nodeCard([
+      nodeSection(Icons.network_check, 'Локальная сеть'),
+      if (!stateFresh) nodeNote('Последние полученные данные.'),
       if (state['wifiFrequency'] is int) ...[
-        note("Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм"),
+        nodeNote("Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм"),
         if (state['wifiLink'] is int && state['wifiLink'] > 0)
-          note("Скорость соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)"),
-      ] else note('Параметры Wi-Fi недоступны.'),
-      if (state['freeMb'] != null) note('Свободное место · ${state['freeMb']} МБ'),
-      note('TorrServer встроен · порт 18090. Если старый сервер мешает работе NODE01, остановите его вручную.'),
+          nodeNote("Скорость соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)"),
+      ] else nodeNote('Параметры Wi-Fi недоступны.'),
+      if (state['freeMb'] != null) nodeNote('Свободное место · ${state['freeMb']} МБ'),
+      nodeNote('TorrServer встроен · порт 18090. Если старый сервер мешает работе NODE01, остановите его вручную.'),
     ]),
-    box([
-      section(Icons.palette_outlined, 'Оформление и экран'),
+    nodeCard([
+      nodeSection(Icons.palette_outlined, 'Оформление и экран'),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Уменьшить движение'),
@@ -1777,21 +1713,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           setState(() => lockMetrics = v);
         }) : null,
       ),
-      note('OLED-монитор открывается из панели нагрузки. Он не подменяет системный Always-on Display.'),
+      nodeNote('OLED-монитор открывается из панели нагрузки. Он не подменяет системный Always-on Display.'),
     ]),
-    box([
-      section(Icons.system_update_alt, 'Обновление NODE01'),
-      note('Версия: ${state['version'] ?? '—'}. Проверяем GitHub только по запросу. После обновления телефона обновите клиент ТВ через NODE01.'),
+    nodeCard([
+      nodeSection(Icons.system_update_alt, 'Обновление NODE01'),
+      nodeNote('Версия: ${state['version'] ?? '—'}. Проверяем GitHub только по запросу. После обновления телефона обновите клиент ТВ через NODE01.'),
       if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
-        note('Скачано ${((state['updateBytes'] as num? ?? 0) / 1048576).floor()} из ${((state['updateTotal'] as num) / 1048576).ceil()} МБ'),
+        nodeNote('Скачано ${((state['updateBytes'] as num? ?? 0) / 1048576).floor()} из ${((state['updateTotal'] as num) / 1048576).ceil()} МБ'),
       button(
         'Проверить обновление',
         Icons.system_update_alt,
         () => run('Проверяем обновление…', updateApp),
       ),
     ]),
-    box([
-      section(Icons.restart_alt, 'Восстановление'),
+    nodeCard([
+      nodeSection(Icons.restart_alt, 'Восстановление'),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Автозапуск после перезагрузки'),
@@ -1804,7 +1740,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           await refresh();
         }) : null,
       ),
-      note(
+      nodeNote(
         'Служба ожидает Wi-Fi и ограничивает повторные запуски при ошибке. ТВ ищет знакомый сервер в локальной сети.',
       ),
       TextButton.icon(
@@ -1820,11 +1756,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.copy_outlined),
         label: const Text('Скопировать диагностику'),
       ),
-      note('Журнал выгружается вверху вкладки. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
+      nodeNote('Журнал выгружается вверху вкладки. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
     ]),
-    box([
-      section(Icons.lock_outline, 'Резервная копия'),
-      note('Сохраните зашифрованный файл с набором и кодом расширений и настройкой поиска. Ключи, привязки ТВ, журналы и данные серверных модулей в него не входят.'),
+    nodeCard([
+      nodeSection(Icons.lock_outline, 'Резервная копия'),
+      nodeNote('Сохраните зашифрованный файл с набором и кодом расширений и настройкой поиска. Ключи, привязки ТВ, журналы и данные серверных модулей в него не входят.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Сохраняем резервную копию…', exportEncrypted) : null,
         icon: const Icon(Icons.save_alt),
@@ -1836,9 +1772,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         label: const Text('Восстановить из файла'),
       ),
     ]),
-    box([
-      section(Icons.history, 'История и откат'),
-      note('До 6 локальных редакций, общий лимит 6 МиБ. Копии не отправляются в сеть. Откат не останавливает серверы и не меняет привязки телевизоров.'),
+    nodeCard([
+      nodeSection(Icons.history, 'История и откат'),
+      nodeNote('До 6 локальных редакций, общий лимит 6 МиБ. Копии не отправляются в сеть. Откат не останавливает серверы и не меняет привязки телевизоров.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Сохраняем точку восстановления…', () async {
           await native.invokeMethod('profileCheckpoint');
@@ -1853,7 +1789,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         label: const Text('История настроек / откат расширений'),
       ),
     ]),
-    note(
+    nodeNote(
       'Изменения профиля применяются при следующем открытии Lampa. Пользовательские настройки ТВ сохраняются.',
     ),
   ];
@@ -1962,7 +1898,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           child: ListView(
             shrinkWrap: true,
             children: [
-              note('Локальные копии. Изменится только код этого расширения, не его включение или настройки ТВ.'),
+              nodeNote('Локальные копии. Изменится только код этого расширения, не его включение или настройки ТВ.'),
               for (final row in rows)
                 ListTile(
                   title: Text('Редакция № ${row['rev']}'),
@@ -1992,9 +1928,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final available = availableBuiltins(plugins);
     final enabled = plugins.where((p) => p['enabled'] != false).length;
     return [
-      box([
-        section(Icons.extension_outlined, 'Расширения дома'),
-        note(
+      nodeCard([
+        nodeSection(Icons.extension_outlined, 'Расширения дома'),
+        nodeNote(
           'Общий набор для всех ТВ. Исключения настраиваются в карточке телевизора. Локальные копии позволяют вернуть предыдущий код без интернета.',
         ),
         button(
@@ -2018,10 +1954,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
       ], focus: true),
       if (plugins.isNotEmpty) ...[
-        label('Добавлены · ${plugins.length} · вкл. $enabled'),
+        nodeLabel('Добавлены · ${plugins.length} · вкл. $enabled'),
         for (final p in plugins)
-          box([
-            section(
+          nodeCard([
+            nodeSection(
               Icons.check_circle_outline,
               p['name'],
               IconButton(
@@ -2042,11 +1978,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   ? (v) => run('Применяем профиль…', () => togglePlugin(p, v))
                   : null,
             ),
-            note(p['url'].startsWith('built:')
+            nodeNote(p['url'].startsWith('built:')
                 ? 'Встроенное расширение · NODE01'
                 : 'Из вашей ссылки · код хранится на телефоне'),
             if (!p['url'].startsWith('built:')) ...[
-              note(p['url']),
+              nodeNote(p['url']),
               TextButton(
                 onPressed: () => run(
                   'Проверяем обновления…',
@@ -2062,12 +1998,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ),
           ]),
       ],
-      label('Встроенный каталог'),
+      nodeLabel('Встроенный каталог'),
       if (available.isEmpty)
-        note('Все встроенные расширения уже добавлены. Управляйте ими выше.'),
+        nodeNote('Все встроенные расширения уже добавлены. Управляйте ими выше.'),
       for (final addon in available)
-        box([
-          section(
+        nodeCard([
+          nodeSection(
             Icons.style_outlined,
             addon['name']!,
             Switch(
@@ -2079,7 +2015,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               }) : null,
             ),
           ),
-          note('${addon['desc']} · включите, чтобы добавить'),
+          nodeNote('${addon['desc']} · включите, чтобы добавить'),
         ]),
     ];
   }
@@ -2098,7 +2034,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     const SizedBox(
                       width: 32,
                       height: 32,
-                      child: CustomPaint(painter: _NodeMark()),
+                      child: CustomPaint(painter: NodeMark()),
                     ),
                     const SizedBox(width: 8),
                     const Expanded(
@@ -2246,122 +2182,4 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ),
     ),
   );
-}
-
-class _NodeMark extends CustomPainter {
-  const _NodeMark();
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 108, size.height / 108);
-    final paint = Paint()..color = cyan;
-    final zero = Path()..fillType = PathFillType.evenOdd;
-    zero.addRRect(
-      RRect.fromRectAndRadius(
-        const Rect.fromLTRB(20, 27, 62, 81),
-        const Radius.circular(13),
-      ),
-    );
-    zero.moveTo(34, 42);
-    zero.lineTo(50, 54);
-    zero.lineTo(34, 66);
-    zero.close();
-    canvas.drawPath(zero, paint);
-    final one = Path()
-      ..moveTo(70, 39)
-      ..lineTo(83, 27)
-      ..lineTo(91, 27)
-      ..lineTo(91, 81)
-      ..lineTo(77, 81)
-      ..lineTo(77, 45)
-      ..lineTo(70, 51)
-      ..close();
-    canvas.drawPath(one, paint..color = accent);
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _NodeMark oldDelegate) => false;
-}
-
-class _SourcePicker extends StatefulWidget {
-  final List<Map> rows;
-  const _SourcePicker({required this.rows});
-  @override
-  State<_SourcePicker> createState() => _SourcePickerState();
-}
-
-class _SourcePickerState extends State<_SourcePicker> {
-  String filter = '';
-  @override
-  Widget build(BuildContext context) {
-    final filtered = widget.rows
-        .where(
-          (r) => (r['name'] as String).toLowerCase().contains(
-            filter.toLowerCase(),
-          ),
-        )
-        .toList();
-    return AlertDialog(
-      title: const Text('Источники Prowlarr'),
-      content: SizedBox(
-        width: 400,
-        height: 380,
-        child: Column(
-          children: [
-            const Text(
-              'Выберите источник, к которому у вас есть доступ. NODE01 проверит его перед сохранением.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              onChanged: (value) => setState(() => filter = value),
-              decoration: const InputDecoration(
-                hintText: 'Найти по названию',
-                prefixIcon: Icon(Icons.search),
-              ),
-            ),
-            Expanded(
-              child: filtered.isEmpty
-                  ? const Center(child: Text('Нет подходящих источников'))
-                  : ListView.builder(
-                      itemCount: filtered.length,
-                      itemBuilder: (ctx, index) {
-                        final row = filtered[index];
-                        final added = row['installed'] == true;
-                        return ListTile(
-                          title: Text(row['name'] as String),
-                          subtitle: Text(
-                            added
-                                ? (row['enabled'] == true
-                                      ? 'Включён'
-                                      : 'Добавлен, выключен')
-                                : 'Проверить и добавить',
-                          ),
-                          trailing: Icon(
-                            added ? Icons.check : Icons.add_circle_outline,
-                          ),
-                          enabled: !added,
-                          onTap: added
-                              ? null
-                              : () =>
-                                    Navigator.pop(context, row['id'] as String),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, '__advanced__'),
-          child: const Text('Полные настройки'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Закрыть'),
-        ),
-      ],
-    );
-  }
 }

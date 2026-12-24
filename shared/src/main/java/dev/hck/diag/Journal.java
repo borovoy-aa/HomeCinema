@@ -21,6 +21,8 @@ public final class Journal {
     private final File dir, current, previous;
     private final ScheduledExecutorService writer=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"node01-journal");t.setDaemon(true);return t;});
     private final ArrayDeque<String> queue=new ArrayDeque<>();
+    // Disk I/O must never hold the producer lock used by UI/service callbacks.
+    private final Object diskLock=new Object();
     private long last, dropped;
     private boolean scheduled;
     private static Journal instance;
@@ -67,36 +69,62 @@ public final class Journal {
         queue.addLast(now+"\t"+seq+"\t"+name+"\t"+a+"\t"+b+"\t"+c);
         schedule();
     }
+    // Called while holding the producer lock. Manual exports do not enqueue
+    // another timer; at most one pending timed flush is needed.
     private synchronized void schedule(){
-        if(!scheduled){scheduled=true;writer.schedule(()->{try{flush();}catch(IOException ignored){}},2,TimeUnit.SECONDS);}
+        if(scheduled)return;
+        scheduled=true;
+        writer.schedule(()->{
+            synchronized(this){scheduled=false;}
+            try{flush();}catch(IOException ignored){}
+        },2,TimeUnit.SECONDS);
     }
-    public synchronized void flush()throws IOException{
-        scheduled=false;
-        if(queue.isEmpty())return;
-        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("journal directory");
-        if(dropped>0){
-            long now=System.currentTimeMillis();long seq=Math.max(last+1,now*1000);last=seq;
-            queue.addLast(now+"\t"+seq+"\tjournal.drop\t"+dropped+"\t0\t0");dropped=0;
-        }
-        String data=String.join("\n",queue)+"\n";byte[] bytes=data.getBytes(StandardCharsets.UTF_8);
-        if(current.length()+bytes.length>FILE_LIMIT){
-            Files.deleteIfExists(previous.toPath());
-            if(current.isFile())Files.move(current.toPath(),previous.toPath());
-        }
-        try(OutputStream out=new FileOutputStream(current,true)){out.write(bytes);}
-        queue.clear();
+    public void flush()throws IOException{
+        synchronized(diskLock){flushLocked();}
     }
-    public synchronized List<String> after(long seq,int count)throws IOException{
-        flush();List<String> rows=new ArrayList<>();
-        for(File f:new File[]{previous,current}){
-            if(!f.isFile())continue;
-            try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(f),StandardCharsets.UTF_8))){
-                for(String row;(row=reader.readLine())!=null;){
-                    if(!valid(row))continue;
-                    if(sequence(row)>seq){rows.add(row);if(rows.size()>=count)return rows;}
+    private void flushLocked()throws IOException{
+        final byte[] bytes;
+        final long lost;
+        final int size;
+        synchronized(this){
+            if(queue.isEmpty()&&dropped==0)return;
+            size=queue.size();lost=dropped;dropped=0;
+            if(lost>0){
+                long now=System.currentTimeMillis();long seq=Math.max(last+1,now*1000);last=seq;
+                queue.addLast(now+"\t"+seq+"\tjournal.drop\t"+lost+"\t0\t0");
+            }
+            bytes=(String.join("\n",queue)+"\n").getBytes(StandardCharsets.UTF_8);
+            queue.clear();
+        }
+        try{
+            if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("journal directory");
+            if(current.length()+bytes.length>FILE_LIMIT){
+                Files.deleteIfExists(previous.toPath());
+                if(current.isFile())Files.move(current.toPath(),previous.toPath());
+            }
+            try(OutputStream out=new FileOutputStream(current,true)){out.write(bytes);}
+        }catch(IOException failure){
+            // The write may be partial. Count possible lost rows, rather than
+            // replaying an ambiguous batch or growing the bounded queue.
+            synchronized(this){dropped+=lost+size;}
+            throw failure;
+        }
+    }
+    public List<String> after(long seq,int count)throws IOException{
+        if(count<=0)return Collections.emptyList();
+        synchronized(diskLock){
+            flushLocked();List<String> rows=new ArrayList<>();
+            for(File f:new File[]{previous,current}){
+                if(!f.isFile()||f.length()>FILE_LIMIT)continue;
+                try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(f),StandardCharsets.UTF_8))){
+                    for(String row;(row=reader.readLine())!=null;){
+                        if(!valid(row))continue;
+                        if(sequence(row)>seq){rows.add(row);if(rows.size()>=count)return rows;}
+                    }
                 }
             }
-        }return rows;
+            return rows;
+        }
     }
     public static long sequence(String row){try{return Long.parseLong(row.split("\t",3)[1]);}catch(Exception e){return -1;}}
     public static boolean valid(String row){
@@ -108,7 +136,7 @@ public final class Journal {
             return time>0&&time<4000000000000L&&seq>0;
         }catch(NumberFormatException e){return false;}
     }
-    public synchronized String snapshot()throws IOException{return String.join("\n",after(0,20000));}
+    public String snapshot()throws IOException{return String.join("\n",after(0,20000));}
     // TV rows are accepted only after authentication and schema validation.
     // Store in a separate ring with anonymized slot number, no device address.
     public static synchronized void appendRemote(File files,int slot,List<String> rows)throws IOException{
