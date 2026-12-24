@@ -17,7 +17,11 @@ void main() {
     }))));
     await tester.pumpAndSettle();
     expect(reads,1);expect(find.text('Буферизация'),findsOneWidget);
-    await tester.tap(find.text('Поиск'));await tester.pumpAndSettle();
+    // The filter strip scrolls horizontally on narrow phones.
+    await tester.ensureVisible(find.text('Поиск'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Поиск'));
+    await tester.pumpAndSettle();
     expect(find.text('Ошибка запроса Prowlarr'),findsOneWidget);expect(find.text('Буферизация'),findsNothing);
     await tester.pump(const Duration(seconds:60));expect(reads,1);
     await tester.tap(find.byTooltip('Обновить Pulse'));await tester.pumpAndSettle();expect(reads,2);
