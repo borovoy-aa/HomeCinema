@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
+import 'starter_pack.dart';
 import 'telemetry_view.dart';
 import 'palette.dart';
 import 'ui/components.dart';
@@ -772,6 +773,83 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
+  Future<({bool local, bool community})?> chooseInstallPack(Json tv, String mode) async {
+    bool local = true, community = true;
+    final verb = mode == 'update' ? 'Обновить' : mode == 'profile' ? 'Применить' : 'Установить';
+    return showDialog<({bool local, bool community})>(
+      context: context,
+      builder: (ctx)=>StatefulBuilder(builder: (context, update)=>AlertDialog(
+        title: Text('$verb · ${tv['name']}'),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children:[
+          nodeNote(mode == 'profile' ? 'Только профиль этого ТВ, без переустановки Lampa.' : 'Данные и уже подключённые расширения сохраняются.'),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: local,
+            onChanged: (v)=>update(()=>local=v==true),
+            title: const Text('Стартовый набор NODE01'),
+            subtitle: const Text('Умный поиск, метки качества, сиды и время окончания.'),
+          ),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: local && community,
+            onChanged: local ? (v)=>update(()=>community=v==true) : null,
+            title: const Text('Плагины прежней сборки'),
+            subtitle: const Text('Full Hero, Стильный интерфейс, Status Serials, Collections. Код загружается из закреплённых версий GitHub и проверяется. Требуется интернет.'),
+          ),
+          nodeNote('Без галочки ваш профиль не меняется. Дополнительные плагины можно добавить позже в каталоге.'),
+        ])),
+        actions: [
+          TextButton(onPressed: ()=>Navigator.pop(ctx),child: const Text('Отмена')),
+          FilledButton(onPressed: ()=>Navigator.pop(ctx,(local:local,community:local&&community)),child: Text(verb)),
+        ],
+      )),
+    );
+  }
+
+  Future<String> applyStarter(Json tv, bool community) async {
+    final selected = localStarter();
+    final failed = <String>[];
+    if (community) {
+      // Tiny, independent on-demand downloads; no third-party code is bundled or
+      // executed on the phone, and no automatic upgrade of a user's own scripts.
+      final additions = await Future.wait(communityStarter.map<Future<({Json? plugin, String? failed})>>((addon) async {
+        final existing = plugins.whereType<Map>().where((p)=>sameStarterAddon(p['url'].toString(),addon));
+        if (existing.isNotEmpty) return (plugin:Json.from(existing.first), failed: null);
+        try {
+          final code=await fetchText(addon.url,limit:300000);
+          final hash=await native.invokeMethod<String>('starterDigest',{'text':code});
+          if (hash!=addon.sha256 || code.trimLeft().startsWith('<')) throw const FormatException('Не совпала контрольная сумма');
+          return (plugin:<String,dynamic>{'name':addon.name,'url':addon.url,'source':prepareCommunity(code,addon)},failed:null);
+        } catch (_) {
+          return (plugin:null,failed:addon.name);
+        }
+      }));
+      for(final row in additions) {
+        if(row.plugin!=null)selected.add(row.plugin!);
+        if(row.failed!=null)failed.add(row.failed!);
+      }
+    }
+    final patch=starterPatch(config,tv['id'] as String,selected);
+    if(patch!=null)await publish(patch);
+    return failed.isEmpty ? 'Стартовый набор: ${selected.length} расширений настроено'
+        : 'Стартовый набор: ${selected.length} настроено; не загружены: ${failed.join(', ')}. Повторите на карточке ТВ.';
+  }
+
+  Future<void> installWithChoice(Json tv, String mode) async {
+    final choice=await chooseInstallPack(tv,mode);
+    if(choice==null||!mounted)return;
+    await run('Подготовка…', () async {
+      String? packStatus;
+      if(choice.local) {
+        operation='Готовим стартовый набор…';
+        render();
+        packStatus=await applyStarter(tv,choice.community);
+      }
+      if(mode!='profile')await deploy(tv,mode);
+      if(packStatus!=null)message(packStatus);
+    });
+  }
+
   Future<void> deploy(Json tv, String mode) async {
     await refresh();
     if (!stateFresh) {
@@ -1511,14 +1589,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ),
             if (tvClientChecks[tv['id']]?['status'] == 'absent')
               button('Установить Lampa', Icons.install_desktop,
-                  () => run('Подготовка…', () => deploy(tv, 'install'))),
+                  () => installWithChoice(tv, 'install')),
             if (tvClientChecks[tv['id']]?['status'] == 'outdated')
-              button('Обновить Lampa', Icons.install_desktop, () async {
-                if (await confirm('Обновить клиент на ${tv['name']}?',
-                    'Встроенный ТВ-клиент будет обновлён и открыт заново. Данные сохранятся.', 'Обновить')) {
-                  await run('Подготовка…', () => deploy(tv, 'update'));
-                }
-              }),
+              button('Обновить Lampa', Icons.install_desktop,
+                  () => installWithChoice(tv, 'update')),
+            if (tvClientChecks[tv['id']]?['status'] == 'current')
+              TextButton.icon(
+                onPressed: operation.isEmpty ? () => installWithChoice(tv, 'profile') : null,
+                icon: const Icon(Icons.auto_awesome_outlined),
+                label: const Text('Настроить стартовый набор'),
+              ),
             if (tvClientChecks[tv['id']]?['status'] == 'current' &&
                 (!stateFresh || state['linked.${tv['id']}'] != true ||
                   (state['seen.${tv['id']}'] as int? ?? 999) > 150))

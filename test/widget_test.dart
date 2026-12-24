@@ -14,6 +14,17 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 void main() {
+  test('Starter additions affect only the chosen TV and are idempotent', () {
+    const tv='0123456789abcdef0123456789abcdef', other='fedcba9876543210fedcba9876543210';
+    final old=builtin(catalog.first);
+    final base=amended(defaults(),{'plugins':[old]});
+    final next=amended(base,starterPatch(base,tv,localStarter())!);
+    expect((next['plugins'] as List).first,old);
+    expect(localStarter().every((p)=>tvOverrides(next,tv)[p['url']]==true),isTrue);
+    expect(tvOverrides(next,other),isEmpty);
+    expect((next['plugins'] as List).skip(1).every((p)=>p['enabled']==false),isTrue);
+    expect(starterPatch(next,tv,localStarter()),isNull);
+  });
   test('NODE01 identity uses distinct health and interaction colors with clear contrast', () {
     double contrast(Color light, Color dark) =>
         (light.computeLuminance()+0.05)/(dark.computeLuminance()+0.05);
@@ -203,8 +214,8 @@ void main() {
   test('Catalog does not duplicate installed built-ins including disabled ones', () {
     final disabled = {...builtin(catalog.first), 'enabled': false};
     final installed = builtin(catalog[1]);
-    expect(availableBuiltins([disabled, installed]), [catalog[2]]);
-    expect(availableBuiltins([disabled, installed, builtin(catalog[2])]), isEmpty);
+    expect(availableBuiltins([disabled, installed]), catalog.skip(2).toList());
+    expect(availableBuiltins(catalog.map(builtin).toList()), isEmpty);
     expect(availableBuiltins([]), catalog);
   });
   test('Saved ACK never means current network connection', () {
@@ -1063,7 +1074,22 @@ void main() {
     expect(find.text('Обновить Lampa'), findsNothing);
     expect(find.text('Установить Lampa'), findsOneWidget);
     await tapClient('Установить Lampa');
+    expect(find.text('Стартовый набор NODE01'), findsOneWidget);
+    await tester.tap(find.text('Отмена').last);
+    await tester.pumpAndSettle();
+    expect(deploys, 0);
+    await tapClient('Установить Lampa');
+    final oldPlugins = find.text('Плагины прежней сборки');
+    await tester.ensureVisible(oldPlugins);
+    await tester.tap(oldPlugins);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Установить').last);
+    await tester.pumpAndSettle();
     expect(deploys, 1);
+    final profile=Json.from(jsonDecode(storage['config']!));
+    final overrides=tvOverrides(profile,id);
+    expect(localStarter().every((p)=>overrides[p['url']]==true), isTrue);
+    expect((profile['plugins'] as List).every((p)=>p['enabled']==false),isTrue);
     expect(find.text('Клиент уже актуален · сборка 11'), findsOneWidget);
     expect(find.text('Установить Lampa'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -1210,6 +1236,12 @@ void main() {
     await tester.scrollUntilVisible(install,180,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(install);await tester.pumpAndSettle();
     await tester.tap(install);
+    await tester.pumpAndSettle();
+    final starter=find.text('Стартовый набор NODE01');
+    await tester.ensureVisible(starter);
+    await tester.tap(starter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Установить').last);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(find.textContaining('Передача APK'), findsOneWidget);

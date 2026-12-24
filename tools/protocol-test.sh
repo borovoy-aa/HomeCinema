@@ -29,3 +29,4 @@ java -ea -cp "$cp" dev.hck.homecinema.PanelSessionsTest
 java -ea -cp "$cp" dev.hck.homecinema.PanelCertificatesTest
 java -ea -cp "$cp" dev.hck.homecinema.PanelHttpTest
 java -ea -cp "$cp" dev.hck.homecinema.PanelHistoryTest
+node test/starter_pack_test.js

@@ -285,6 +285,20 @@ public class MainActivity extends FlutterActivity {
             });return;
             case "state":result.success(state());return;
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
+            case "starterDigest":{
+                String value=call.argument("text");
+                if(value==null||value.length()>300000){result.error("starter","Некорректный код",null);return;}
+                worker.execute(()->{
+                    try{
+                        byte[] data=value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        if(data.length>300000)throw new IOException("size");
+                        byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(data);
+                        StringBuilder hex=new StringBuilder(64);
+                        for(byte b:hash)hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+                        ui.post(()->result.success(hex.toString()));
+                    }catch(Exception e){ui.post(()->result.error("starter","Не удалось проверить код расширения",null));}
+                });return;
+            }
             case "load":result.success(p.getString(call.argument("key"),""));return;
             case "save":{
                 String key=call.argument("key"),value=call.argument("value");

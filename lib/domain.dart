@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'starter_pack.dart';
+
 typedef Json = Map<String, dynamic>;
 
 bool privateV4(String value) {
@@ -106,13 +108,50 @@ const catalog = [
     'desc': 'Убрать анимации на слабых ТВ',
     'css': '*{transition-duration:0s!important;animation-duration:0.01s!important}',
   },
+  {
+    'name': 'Умный поиск',
+    'desc': 'Русское и оригинальное название, точные дубли и фильтр сидов',
+    'js': smartSearchScript,
+  },
+  {
+    'name': 'Киноинформация',
+    'desc': 'Метки качества, сиды, время окончания и акцент фокуса',
+    'js': cinemaInfoScript,
+  },
 ];
 Json builtin(Map<String, String> p) => {
   'name': p['name'],
   'url': 'built:${p['name']}',
   'source':
-      "(()=>{const s=document.createElement('style');s.textContent=${jsonEncode(p['css'])};document.head.appendChild(s)})();",
+      p['js'] ?? "(()=>{const s=document.createElement('style');s.textContent=${jsonEncode(p['css'])};document.head.appendChild(s)})();",
 };
+// The starter action enables modules only on the chosen TV. New entries
+// inherit disabled globally, so other televisions never change.
+List<Json> localStarter() => catalog.where((p)=>['Умный поиск','Киноинформация'].contains(p['name'])).map(builtin).toList();
+
+Json? starterPatch(Json profile, String tvId, List<Json> selected) {
+  if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(tvId)) throw const FormatException('Неизвестный телевизор');
+  final rows = List.of(profile['plugins'] as List);
+  final all = cleanTvOverrides(profile['tvOverrides'], rows);
+  final override = tvOverrides(profile, tvId);
+  bool changed = false;
+  for (final p in selected) {
+    final url = p['url'] as String;
+    final index = rows.indexWhere((x)=>x['url']==url);
+    if (index < 0) {
+      rows.add({...p,'enabled':false});
+      override[url]=true;
+      changed=true;
+    } else if (!pluginEnabledFor(rows[index] as Map,override)) {
+      override[url]=true;
+      changed=true;
+    }
+  }
+  if (!changed) return null;
+  all[tvId]=override;
+  return {'plugins':rows,'tvOverrides':all};
+}
+
 // Already added built-ins are controlled only in the installed list,
 // including disabled variants. Do not offer a second switch for them.
 List<Map<String, String>> availableBuiltins(List plugins) {
