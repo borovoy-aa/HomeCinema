@@ -136,7 +136,7 @@ public class Protocol {
             assert onlyOnline.getBoolean("online")&&onlyOnline.getString("torr").isEmpty()&&onlyOnline.getString("pass").isEmpty();
             torrReady.set(true);onlineReady.set(false);
             File media=new File("android/binaries/assets/diagnostic-media");
-            api.diagnosticMedia=name->new FileInputStream(new File(media,name));
+            api.diagnosticMedia=assetName->new FileInputStream(new File(media,assetName));
             assert new JSONObject(request(cfg,"/profile",12)).getBoolean("diagnosticMedia");
             for(String fileName:java.util.Objects.requireNonNull(media.list())){
                 assert dev.hck.diag.DiagnosticMedia.allowed(fileName);
@@ -147,7 +147,7 @@ public class Protocol {
             denied(cfg,"/diagnostic-media/360.m3u8?external=url");
             denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-media/360.m3u8");
             denied(new JSONObject(cfg.toString()).put("pin",Identity.token()),"/diagnostic-media/360.m3u8");
-            api.diagnosticMedia=name->new ByteArrayInputStream(new byte[262145]);
+            api.diagnosticMedia=assetName->new ByteArrayInputStream(new byte[262145]);
             denied(cfg,"/diagnostic-media/360.m3u8");
             api.diagnosticMedia=null;
             System.out.println("Diagnostic media: exact bytes for 21 fixed assets, TLS/auth, traversal and size checks");

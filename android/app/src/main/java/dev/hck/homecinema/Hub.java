@@ -367,7 +367,7 @@ public class Hub extends Service {
                 if(key.length()!=64||!key.equals(p.getString("key."+id,"")))return deny();
                 if(req.getUri().startsWith("/diagnostic-media/")){
                     String name=req.getUri().substring("/diagnostic-media/".length());
-                    if(diagnosticMedia==null||!dev.hck.diag.DiagnosticMedia.allowed(name)||req.getQueryParameterString()!=null)return deny();
+                    if(diagnosticMedia==null||!dev.hck.diag.DiagnosticMedia.allowed(name)||!req.getParms().isEmpty())return deny();
                     long start=System.nanoTime();
                     try{
                         byte[] data=dev.hck.diag.DiagnosticMedia.read(diagnosticMedia.open(name),dev.hck.diag.DiagnosticMedia.MAX_BYTES);

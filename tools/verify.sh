@@ -11,6 +11,10 @@ phone_sig="$(signature "$app")"
 tv_sig="$(signature "$tv")"
 test -n "$phone_sig" && test "$phone_sig" = "$tv_sig" || exit 1
 echo "Signing certificate SHA-256 $phone_sig"
+if [[ -n "${HC_KEYSTORE:-}" ]]; then
+    owner=283e593b81c7411c881c38ef08f328adb341f2d603dc5e9bf56d9863aa731537
+    [[ "$phone_sig" == "$owner" ]] || { echo "Owner signing certificate mismatch"; exit 1; }
+fi
 unzip -p "$app" assets/tv.apk | cmp "$tv" -
 unzip -p "$app" lib/arm64-v8a/libapp.so | cmp build/pre/app.so -
 unzip -p "$app" lib/arm64-v8a/libtorrserver.so | cmp android/binaries/native/arm64-v8a/libtorrserver.so -

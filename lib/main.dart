@@ -353,7 +353,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       'Останавливаем онлайн', 'Запускаем онлайн', 'Запускаем сервер',
       'Открываем источники', 'Проверяем систему', 'Сохраняем',
       'Восстанавливаем', 'Загружаем расширение', 'Экспорт', 'Импорт',
-      'Применяем профиль', 'Готовим журнал',
+      'Применяем профиль', 'Готовим журнал', 'Проверяем обновление',
     ];
     final action = actions.indexWhere((prefix) => text.startsWith(prefix)) + 1;
     native.invokeMethod('traceAction', {'action': action}).catchError((_) => null);
@@ -374,6 +374,32 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       scheduleRefresh();
       await refresh();
       render();
+    }
+  }
+
+  Future<void> updateApp() async {
+    final release = await native.invokeMapMethod<String, dynamic>('checkUpdate');
+    if (!mounted || release == null) return;
+    if (release['available'] != true) {
+      message('Нет более новых подходящих выпусков в GitHub.');
+      return;
+    }
+    final mb = ((release['size'] as num) / 1048576).ceil();
+    if (!await confirm(
+      'Доступна версия ${release['tag']}',
+      'Размер загрузки: $mb МБ. Установка через Android сохранит данные, но временно остановит сервер. Лучше завершить просмотр на ТВ.',
+      'Скачать и обновить',
+    )) return;
+    if (!mounted) return;
+    operation = 'Скачиваем и проверяем APK…';
+    render();
+    final outcome = await native.invokeMethod<String>('installUpdate', {
+      'code': release['code'],
+    });
+    if (outcome == 'permission') {
+      message('Разрешите установку из NODE01, вернитесь и повторите проверку.');
+    } else if (outcome == 'installer') {
+      message('Подтвердите обновление в Android.');
     }
   }
 
@@ -1257,6 +1283,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         'Проверить всё',
         Icons.fact_check_outlined,
         () => run('Проверяем систему…', runDoctor),
+      ),
+    ]),
+    box([
+      section(Icons.system_update_alt, 'Обновление NODE01'),
+      note('Версия: ${state['version'] ?? '—'}. Проверяем GitHub только по запросу. После обновления телефона обновите клиент ТВ через NODE01.'),
+      if ((state['updateTotal'] as num? ?? 0) > 0)
+        note('Скачано ${((state['updateBytes'] as num? ?? 0) / 1048576).floor()} из ${((state['updateTotal'] as num) / 1048576).ceil()} МБ'),
+      button(
+        'Проверить обновление',
+        Icons.system_update_alt,
+        () => run('Проверяем обновление…', updateApp),
       ),
     ]),
     box([

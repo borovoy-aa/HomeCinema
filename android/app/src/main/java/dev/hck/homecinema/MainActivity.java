@@ -14,6 +14,7 @@ import java.io.*;
 public class MainActivity extends FlutterActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
+    private final AppUpdater updater=new AppUpdater(this);
     private final DeviceMetrics deviceMetrics=new DeviceMetrics();
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService timers=Executors.newScheduledThreadPool(1);
@@ -39,6 +40,8 @@ public class MainActivity extends FlutterActivity {
     Map<String,Object> state(){
         SharedPreferences p=Hub.prefs(this);
         Map<String,Object> s=new HashMap<>();
+        try{s.put("version",getPackageManager().getPackageInfo(getPackageName(),0).versionName);}catch(Exception ignored){}
+        s.put("updateBytes",updater.downloaded);s.put("updateTotal",updater.totalBytes);
         s.put("status",Hub.status);s.put("ready",Hub.ready);s.put("ip",Hub.ip);
         s.put("active",Hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
@@ -104,6 +107,34 @@ public class MainActivity extends FlutterActivity {
                         });
                     }catch(Exception e){ui.post(()->result.error("journal","Не удалось подготовить журнал",null));}
                 });return;
+            case "checkUpdate":
+                worker.execute(()->{
+                    try{Map<String,Object> release=updater.check();ui.post(()->result.success(release));}
+                    catch(Exception e){ui.post(()->result.error("update","Не удалось проверить релизы GitHub. Проверьте интернет.",null));}
+                });return;
+            case "installUpdate":{
+                Number requested=call.argument("code");
+                if(requested==null){result.error("update","Сначала проверьте обновления",null);return;}
+                if(!updater.permission()){
+                    try{startActivity(updater.permissionIntent());result.success("permission");}
+                    catch(Exception e){result.error("update","Разрешение на установку приложений недоступно",null);}
+                    return;
+                }
+                worker.execute(()->{
+                    try{
+                        File file=updater.download(requested.longValue());
+                        ui.post(()->{
+                            try{
+                                if(isFinishing()||isDestroyed())throw new IOException();
+                                startActivity(updater.installIntent(file));result.success("installer");
+                            }catch(Exception e){result.error("update","Не удалось открыть установщик Android",null);}
+                        });
+                    }catch(Exception e){
+                        String reason=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().matches("[А-Яа-яЁё0-9 APK., -]+")?e.getMessage():"Не удалось скачать или проверить APK. Старое приложение не изменено.";
+                        ui.post(()->result.error("update",reason,null));
+                    }
+                });return;
+            }
             case "state":result.success(state());return;
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));ui.post(()->result.success(m));});return;
             case "load":result.success(p.getString(call.argument("key"),""));return;
