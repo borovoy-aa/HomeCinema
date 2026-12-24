@@ -1,0 +1,96 @@
+package dev.hck.homecinema;
+
+import java.io.*;
+import java.net.*;
+import java.security.*;
+import java.security.cert.X509Certificate;
+import java.math.BigInteger;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.*;
+import javax.security.auth.x500.X500Principal;
+import org.bouncycastle.x509.X509V3CertificateGenerator;
+import org.bouncycastle.asn1.x509.*;
+import org.json.JSONObject;
+
+/** Real HTTPS on loopback with an explicit fixture trust store; no disabled verification. */
+public final class PanelHttpTest {
+    static final class Answer {
+        final int status;final String body,cookie,csp;
+        Answer(int status,String body,String cookie,String csp){this.status=status;this.body=body;this.cookie=cookie;this.csp=csp;}
+    }
+    static Answer call(SSLSocketFactory client,String origin,String path,String method,String body,String cookie,String csrf,String requestOrigin)throws Exception{
+        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+path).openConnection(Proxy.NO_PROXY);
+        c.setSSLSocketFactory(client);c.setConnectTimeout(2000);c.setReadTimeout(2000);c.setRequestMethod(method);
+        c.setInstanceFollowRedirects(false);c.setRequestProperty("Connection","close");
+        if(cookie!=null)c.setRequestProperty("Cookie",cookie);
+        if(csrf!=null)c.setRequestProperty("X-Node01-CSRF",csrf);
+        if(requestOrigin!=null)c.setRequestProperty("Origin",requestOrigin);
+        try{
+            if(body!=null){byte[] data=body.getBytes(java.nio.charset.StandardCharsets.UTF_8);c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");c.setFixedLengthStreamingMode(data.length);try(OutputStream out=c.getOutputStream()){out.write(data);}}
+            int status=c.getResponseCode();InputStream stream=status>=400?c.getErrorStream():c.getInputStream();
+            String text=stream==null?"":new String(stream.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            if(stream!=null)stream.close();
+            return new Answer(status,text,c.getHeaderField("Set-Cookie"),c.getHeaderField("Content-Security-Policy"));
+        }finally{c.disconnect();}
+    }
+    static String cookie(Answer answer){
+        assert answer.status==200&&answer.cookie.contains("Secure")&&answer.cookie.contains("HttpOnly")&&answer.cookie.contains("SameSite=Strict");
+        return answer.cookie.split(";",2)[0];
+    }
+    public static void main(String[] args)throws Exception{
+        System.setProperty("sun.net.http.allowRestrictedHeaders","true");
+        KeyPairGenerator gen=KeyPairGenerator.getInstance("RSA");gen.initialize(2048);KeyPair keys=gen.generateKeyPair();
+        X509V3CertificateGenerator certGen=new X509V3CertificateGenerator();X500Principal name=new X500Principal("CN=Panel test fixture");
+        certGen.setSerialNumber(BigInteger.ONE);certGen.setIssuerDN(name);certGen.setSubjectDN(name);
+        certGen.setNotBefore(new Date(System.currentTimeMillis()-60000));certGen.setNotAfter(new Date(System.currentTimeMillis()+3600000));
+        certGen.setPublicKey(keys.getPublic());certGen.setSignatureAlgorithm("SHA256withRSA");
+        certGen.addExtension(Extension.subjectAlternativeName,false,new GeneralNames(new GeneralName(GeneralName.iPAddress,"127.0.0.1")));
+        X509Certificate cert=certGen.generate(keys.getPrivate());
+        KeyStore serverKeys=KeyStore.getInstance("PKCS12");serverKeys.load(null,null);
+        char[] password="synthetic-test".toCharArray();serverKeys.setKeyEntry("fixture",keys.getPrivate(),password,new java.security.cert.Certificate[]{cert});
+        KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());km.init(serverKeys,password);
+        SSLContext serverTls=SSLContext.getInstance("TLS");serverTls.init(km.getKeyManagers(),null,null);
+        KeyStore trust=KeyStore.getInstance("PKCS12");trust.load(null,null);trust.setCertificateEntry("fixture",cert);
+        TrustManagerFactory tm=TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());tm.init(trust);
+        SSLContext clientTls=SSLContext.getInstance("TLS");clientTls.init(null,tm.getTrustManagers(),null);
+        PanelSessions sessions=new PanelSessions(new PanelSessions.Store(){String value="";public String load(){return value;}public boolean save(String s){value=s;return true;}});
+        AtomicInteger commands=new AtomicInteger();java.util.concurrent.atomic.AtomicBoolean enabled=new java.util.concurrent.atomic.AtomicBoolean(true);
+        PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
+            public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5)));}
+            public boolean command(PanelHttp.Command cmd){commands.incrementAndGet();return cmd==PanelHttp.Command.START_ONLINE;}
+            public boolean available(){return enabled.get();}
+        },n->new ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        http.makeSecure(serverTls.getServerSocketFactory(),new String[]{"TLSv1.2"});http.start(3000,true);
+        SSLSocketFactory client=clientTls.getSocketFactory();String origin=http.origin(),p="/panel/api/";
+        try{
+            Answer page=call(client,origin,"/panel/","GET",null,null,null,null);
+            assert page.status==200&&page.csp.contains("frame-ancestors 'none'");
+            assert call(client,origin,p+"status","GET",null,null,null,null).status==401;
+            String code=sessions.issue(false).code,body=new JSONObject().put("code",code).toString();
+            assert call(client,origin,p+"pair","POST",body,null,null,"https://outside.example").status==403;
+            String reader=cookie(call(client,origin,p+"pair","POST",body,null,null,origin));
+            assert call(client,origin,p+"pair","POST",body,null,null,origin).status==401;
+            JSONObject readerStatus=new JSONObject(call(client,origin,p+"status","GET",null,reader,null,null).body);
+            assert !readerStatus.getBoolean("admin")&&readerStatus.getLong("rssMb")==300&&readerStatus.getJSONArray("tvs").getJSONObject(0).getString("name").equals("TCL");
+            String csrf=readerStatus.getString("csrf");
+            String command=new JSONObject().put("command","START_ONLINE").toString();
+            assert call(client,origin,p+"command","POST",command,reader,csrf,origin).status==403;
+            code=sessions.issue(true).code;
+            String admin=cookie(call(client,origin,p+"pair","POST",new JSONObject().put("code",code).toString(),null,null,origin));
+            JSONObject adminStatus=new JSONObject(call(client,origin,p+"status","GET",null,admin,null,null).body);
+            assert adminStatus.getBoolean("admin");
+            String access=adminStatus.getString("csrf");
+            assert call(client,origin,p+"command","POST",command,admin,null,origin).status==403;
+            assert call(client,origin,p+"command","POST",command,admin,access,"https://outside.example").status==403;
+            assert call(client,origin,p+"command","POST","{\"command\":\"SHELL\"}",admin,access,origin).status==400;
+            assert commands.get()==0;
+            assert call(client,origin,p+"command","POST",command,admin,access,origin).status==200&&commands.get()==1;
+            assert call(client,origin,p+"logout","POST","{}",admin,access,origin).status==200;
+            assert call(client,origin,p+"status","GET",null,admin,null,null).status==401;
+            enabled.set(false);
+            assert call(client,origin,p+"status","GET",null,reader,null,null).status==403;
+            System.out.println("Panel real HTTPS: trusted fixture, unauthorized denial, role/CSRF/origin, command allowlist, logout and disabled listener");
+        }finally{http.stop();}
+    }
+}

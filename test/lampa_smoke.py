@@ -77,3 +77,8 @@ with sync_playwright() as pw:
         }""")
         assert p.evaluate("window.exitRequests") == 1
         print("Lampa exit reached the native exit bridge exactly once")
+
+# Run the independent bundled phone-panel browser smoke in the same CI stage.
+# All HTTP traffic is intercepted by the fixture in panel_smoke.py.
+import runpy
+runpy.run_path("test/panel_smoke.py",run_name="__main__")

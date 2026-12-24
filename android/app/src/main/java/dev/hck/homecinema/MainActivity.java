@@ -120,6 +120,7 @@ public class MainActivity extends FlutterActivity {
         Hub.Snapshot hub=Hub.snapshot();
         s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
         s.put("testStartedAt",p.getLong("testStartedAt",0));
+        s.putAll(Hub.panelInfo(this));
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
@@ -217,6 +218,45 @@ public class MainActivity extends FlutterActivity {
                     }
                 });return;
             }
+            case "panelToggle":{
+                boolean enable=Boolean.TRUE.equals(call.argument("enabled"));
+                worker.execute(()->{
+                    boolean success=Hub.panelToggle(this,enable);
+                    ui.post(()->{if(success)result.success(true);else result.error("panel","Не удалось применить настройки панели. Проверьте сервер и хранилище.",null);});
+                });return;
+            }
+            case "panelRetry":
+                result.success(Hub.panelRetry());return;
+            case "panelPair":{
+                boolean admin=Boolean.TRUE.equals(call.argument("admin"));
+                worker.execute(()->{
+                    PanelSessions.Pairing pair=Hub.panelPair(admin);
+                    if(pair==null){ui.post(()->result.error("panel","Сначала дождитесь готовности HTTPS панели.",null));return;}
+                    Map<String,Object> info=new HashMap<>(Hub.panelInfo(this));info.put("code",pair.code);info.put("admin",pair.admin);
+                    ui.post(()->result.success(info));
+                });return;
+            }
+            case "panelRevoke":
+                worker.execute(()->{boolean ok=Hub.panelRevoke(this);ui.post(()->{if(ok)result.success(true);else result.error("panel","Не удалось сохранить отзыв доступа",null);});});return;
+            case "panelCertificate":
+                worker.execute(()->{
+                    try{
+                        File root=Hub.panelCertificate();
+                        if(root==null||root.length()>8192)throw new IOException();
+                        File dir=new File(getCacheDir(),"panel-cert");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
+                        File target=new File(dir,"NODE01-panel.cer");
+                        java.nio.file.Files.copy(root.toPath(),target.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        ui.post(()->{
+                            try{
+                                if(isFinishing()||isDestroyed())throw new IOException();
+                                android.net.Uri uri=androidx.core.content.FileProvider.getUriForFile(this,getPackageName()+".diagnostics",target);
+                                Intent share=new Intent(Intent.ACTION_SEND);share.setType("application/pkix-cert");share.putExtra(Intent.EXTRA_STREAM,uri);
+                                share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);share.setClipData(ClipData.newRawUri("NODE01 public CA",uri));
+                                startActivity(Intent.createChooser(share,"Публичный сертификат NODE01"));result.success(true);
+                            }catch(Exception e){result.error("panel","Не удалось открыть меню передачи сертификата.",null);}
+                        });
+                    }catch(Exception e){ui.post(()->result.error("panel","Сертификат не готов. Включите панель.",null));}
+                });return;
             case "testMark":{
                 boolean start=Boolean.TRUE.equals(call.argument("start"));
                 long before=p.getLong("testStartedAt",0);

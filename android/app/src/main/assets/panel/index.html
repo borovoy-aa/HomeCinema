@@ -1,0 +1,24 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>NODE01 · Panel</title><link rel="stylesheet" href="/panel/style.css"><script defer src="/panel/app.js"></script></head>
+<body><main>
+<header><span class="logo" aria-hidden="true">01</span><div><h1>NODE<span>01</span></h1><p>Домашняя станция · Panel</p></div><span id="connection" class="tag">Подключение</span></header>
+<section id="pair" class="card" hidden>
+  <h2>Подключить браузер</h2><p>Откройте NODE01 на телефоне и создайте одноразовый код в разделе «Веб-панель». Код действует 2 минуты.</p>
+  <form id="pairform"><label for="code">Код из приложения</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="one-time-code" required placeholder="00000000"><button type="submit">Подключиться</button></form>
+</section>
+<section id="dashboard" hidden>
+  <div class="card hero"><div><p class="eyebrow">СОСТОЯНИЕ СТАНЦИИ</p><h2 id="headline">—</h2><p id="health">—</p></div><div class="badge" id="role">—</div></div>
+  <div class="grid" id="services">
+    <article class="card service"><h3>HTTPS</h3><div id="gateway" class="value">—</div><p>Связь с телевизорами</p></article>
+    <article class="card service"><h3>TorrServer</h3><div id="torrent" class="value">—</div><p>Воспроизведение</p><button class="secondary admin" data-command="RETRY_TORRENT" hidden>Повторить запуск</button></article>
+    <article class="card service"><h3>Prowlarr</h3><div id="parser" class="value">—</div><p>Поиск</p><button class="secondary admin" data-command="RETRY_PARSER" hidden>Повторить запуск</button></article>
+    <article class="card service"><h3>Lampac</h3><div id="online" class="value">—</div><p>Онлайн-модуль</p><button class="secondary admin" id="start-online" data-command="START_ONLINE" hidden>Запустить онлайн</button><button class="secondary admin" id="stop-online" data-command="STOP_ONLINE" hidden>Остановить онлайн</button></article>
+  </div>
+  <section class="card"><h2>Телевизоры</h2><div id="tv-list"></div></section>
+  <section class="card"><h2>Ресурсы телефона</h2><p id="sample">Нет свежего измерения</p><div class="grid metrics">
+    <div><small>CPU NODE01</small><strong id="cpu">—</strong></div><div><small>RAM телефона</small><strong id="ram">—</strong></div><div><small>RSS NODE01</small><strong id="rss">—</strong></div><div><small>Свободный диск</small><strong id="disk">—</strong></div><div><small>Температура батареи</small><strong id="temp">—</strong></div><div><small>Заряд</small><strong id="battery">—</strong></div>
+  </div></section>
+  <div class="card foot"><button class="secondary" id="refresh">Обновить состояние</button><button class="secondary" id="logout">Выйти</button></div>
+</section>
+<p id="message" role="status" aria-live="polite"></p>
+<footer>Работает только в домашней сети. Данные не отправляются в облако.</footer>
+</main></body></html>

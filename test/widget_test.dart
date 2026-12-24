@@ -478,11 +478,41 @@ void main() {
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
     final begin=find.text('Начать тест');
     await tester.scrollUntilVisible(begin,300,scrollable:find.byType(Scrollable).first);
-    await tester.tap(begin);await tester.pumpAndSettle();
+    await tester.ensureVisible(begin);await tester.pumpAndSettle();
+    expect(begin.hitTestable(),findsOneWidget);await tester.tap(begin);await tester.pumpAndSettle();
     expect(marks,[true]);
     final end=find.text('Завершить тест');
     await tester.ensureVisible(end);await tester.tap(end);await tester.pumpAndSettle();
     expect(marks,[true,false]);expect(serviceCalls,0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Panel pairing requires locally chosen browser role', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    final storage=<String,String>{'config':jsonEncode(defaults())};
+    final pairs=<bool>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native,(call) async {
+      switch(call.method){
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':return {'ready':true,'active':true,'panelEnabled':true,'panelReady':true,
+          'panelStatus':'Доступна по HTTPS','panelUrl':'https://192.168.0.6:18762/panel/','panelFingerprint':'test-fingerprint','panelClients':0};
+        case 'metrics':return {'ramFreeMb':1800,'ramTotalMb':4096};
+        case 'panelPair':
+          pairs.add(call.arguments['admin'] as bool);
+          return {'code':'12345678','panelUrl':'https://192.168.0.6:18762/panel/'};
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    final pair=find.text('Подключить браузер');
+    await tester.scrollUntilVisible(pair,300,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(pair);await tester.pumpAndSettle();
+    expect(pair.hitTestable(),findsOneWidget);await tester.tap(pair);await tester.pumpAndSettle();
+    expect(pairs,isEmpty);
+    await tester.tap(find.text('Просмотр').last);await tester.pumpAndSettle();
+    expect(pairs,[false]);expect(find.text('Одноразовый код · 2 минуты'),findsOneWidget);
+    await tester.tap(find.text('Готово').last);await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('An in-flight metrics result is ignored after dashboard disposal', (tester) async {

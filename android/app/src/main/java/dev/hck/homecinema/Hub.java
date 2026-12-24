@@ -26,13 +26,16 @@ public class Hub extends Service {
     private volatile boolean ready, torrHealthy, active, destroyed, runtimeStarted;
     private volatile OwnedProcess torrent;
     private ManagedRuntime runtime;
+    private PanelManager panel;
+    private final java.util.concurrent.atomic.AtomicBoolean panelCommandQueued=new java.util.concurrent.atomic.AtomicBoolean();
     private ScheduledFuture<?> periodic;
     private final java.util.concurrent.atomic.AtomicBoolean applyQueued=new java.util.concurrent.atomic.AtomicBoolean();
     private final RetryBudget torrentBudget=new RetryBudget(), networkBudget=new RetryBudget();
     private final NetworkRecovery onlineRecovery=new NetworkRecovery();
     private long startedAt,lastNetworkProbe;
     private int misses;
-    private boolean parserRequested, parserPending, parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
+    private volatile boolean parserRequested;
+    private boolean parserPending, parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
     private String torrentIp="", observedIp="", observedNetwork="";
     private SSLContext tls;
     private volatile NsdManager.RegistrationListener advertisement;
@@ -87,6 +90,7 @@ public class Hub extends Service {
     private int traceState=-1,traceParser=-1,traceOnline=-1,traceBackend=-1;
     private volatile long lastTraceMetrics;
     private volatile String lastMetricSummary="";
+    private volatile Map<String,Object> latestMetrics=Collections.emptyMap();
     private final DeviceMetrics traceMetrics=new DeviceMetrics();
     private static long traceNumber(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
     private void traceHealth(){
@@ -102,14 +106,14 @@ public class Hub extends Service {
             lastTraceMetrics=now;
             try{
                 Map<String,Object> m=traceMetrics.sample(this);
-                lastMetricSummary=StatusMetrics.describe(m);
+                lastMetricSummary=StatusMetrics.describe(m);latestMetrics=Collections.unmodifiableMap(new HashMap<>(m));
                 int backend="rust".equals(m.get("metricsBackend"))?1:"java".equals(m.get("metricsBackend"))?0:-1;
                 if(backend!=traceBackend){traceBackend=backend;PhoneTrace.log("phone.metrics_backend",backend,0,0);}
                 PhoneTrace.log("phone.metrics",traceNumber(m,"ramFreeMb"),traceNumber(m,"appCpu"),traceNumber(m,"batteryTemp"));
                 PhoneTrace.log("phone.metrics_io",traceNumber(m,"diskFreeMb"),traceNumber(m,"rxMbps"),traceNumber(m,"txMbps"));
                 PhoneTrace.log("phone.metrics_memory",traceNumber(m,"appRssMb"),traceNumber(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);
                 PhoneTrace.moduleMetrics(m);
-            }catch(Exception ignored){lastMetricSummary="";}
+            }catch(Exception ignored){lastMetricSummary="";latestMetrics=Collections.emptyMap();}
         }
     }
     static long seenAge(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.age(id,key):-1;}
@@ -163,6 +167,100 @@ public class Hub extends Service {
             notificationText=sig;
             getSystemService(NotificationManager.class).notify(29,notification(title,detail,summary));
         }
+    }
+
+    static Map<String,Object> panelInfo(Context c){
+        Hub h=current;
+        if(h!=null&&h.panel!=null)return h.panel.info();
+        Map<String,Object> out=new HashMap<>();
+        out.put("panelEnabled",PanelManager.enabled(c));out.put("panelReady",false);
+        out.put("panelStatus","Запустите сервер NODE01");return out;
+    }
+    static boolean panelToggle(Context c,boolean enable){
+        Hub h=current;
+        if(enable&&(h==null||!h.active||h.destroyed))return false;
+        SharedPreferences p=prefs(c);
+        if(!p.edit().putBoolean("panelEnabled",enable).commit())return false;
+        boolean revoked=true;
+        if(!enable){
+            if(h!=null&&h.panel!=null)revoked=h.panel.revoke();
+            else revoked=PanelManager.sessions(c).revokeAll();
+        }
+        if(h!=null&&h.panel!=null)MONITOR.execute(()->{
+            if(!h.destroyed){h.panel.retry();h.panel.sync(h.observedIp);}
+        });
+        return revoked;
+    }
+    static boolean panelRetry(){
+        Hub h=current;
+        if(h==null||h.destroyed||!h.active||!PanelManager.enabled(h))return false;
+        MONITOR.execute(()->{if(!h.destroyed){h.panel.retry();h.panel.sync(h.observedIp);}});return true;
+    }
+    static PanelSessions.Pairing panelPair(boolean admin){
+        Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.pairing(admin);
+    }
+    static boolean panelRevoke(Context c){
+        Hub h=current;
+        return h!=null&&h.panel!=null?h.panel.revoke():PanelManager.sessions(c).revokeAll();
+    }
+    static File panelCertificate(){
+        Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.certificate();
+    }
+    private static long panelLong(Map<String,Object> data,String key){
+        Object value=data.get(key);return value instanceof Number?((Number)value).longValue():-1;
+    }
+    private static double panelDouble(Map<String,Object> data,String key){
+        Object value=data.get(key);return value instanceof Number?((Number)value).doubleValue():-1;
+    }
+    private List<PanelStatus.Tv> panelTvs(){
+        List<PanelStatus.Tv> result=new ArrayList<>();
+        SharedPreferences p=prefs(this);
+        try{
+            String raw=p.getString("tvs","[]");if(raw.length()>65536)return result;
+            JSONArray rows=new JSONArray(raw);
+            for(int i=0;i<Math.min(rows.length(),16);i++){
+                JSONObject row=rows.optJSONObject(i);if(row==null)continue;
+                String id=row.optString("id"),name=row.optString("name","Телевизор "+(i+1));
+                if(!id.matches("[0-9a-f]{32}"))continue;
+                if(name.length()>80)name=name.substring(0,80);
+                String key=p.getString("key."+id,"");boolean linked=key.length()==64;
+                long age=linked?seenAge(id,key):-1;
+                Map<String,Object> last=linked?lanResult(id,key):null;
+                result.add(new PanelStatus.Tv(name,linked,age>=0&&age<=Presence.TTL_MS,last==null?-1:panelDouble(last,"mbps")));
+            }
+        }catch(Exception ignored){}
+        return result;
+    }
+    private PanelStatus panelSnapshot(){
+        long age=lastTraceMetrics==0?-1:SystemClock.elapsedRealtime()-lastTraceMetrics;
+        Map<String,Object> metrics=age>=0&&age<96000?latestMetrics:Collections.emptyMap();
+        int[] tv=tvCounts(prefs(this));
+        return new PanelStatus(ready,isTorrReady(),runtime.ready(),runtime.onlineReady(),runtime.onlineProbeBusy(),
+            prefs(this).getBoolean("wantedOnline",false),parserRequested,tv[0],tv[1],metrics.isEmpty()?-1:age/1000,
+            panelLong(metrics,"diskFreeMb"),panelLong(metrics,"ramFreeMb"),panelLong(metrics,"ramTotalMb"),panelLong(metrics,"appRssMb"),
+            panelLong(metrics,"batteryPercent"),panelDouble(metrics,"appCpu"),panelDouble(metrics,"batteryTemp"),panelTvs());
+    }
+    private boolean panelCommand(PanelHttp.Command command){
+        if(destroyed||!active||current!=this||!runtimeStarted||!PanelManager.enabled(this)||!panelCommandQueued.compareAndSet(false,true))return false;
+        if(command==PanelHttp.Command.RETRY_TORRENT&&isTorrReady()||
+           command==PanelHttp.Command.RETRY_PARSER&&(!parserRequested||runtime.ready()||runtime.busy())){
+            panelCommandQueued.set(false);return false;
+        }
+        MONITOR.execute(()->{
+            try{
+                if(destroyed||!active||current!=this||!PanelManager.enabled(this))return;
+                boolean accepted=false;
+                switch(command){
+                    case START_ONLINE:accepted=!runtime.onlineReady()&&runtime.startOnlineProbe();break;
+                    case STOP_ONLINE:runtime.disableOnline();accepted=true;break;
+                    case RETRY_PARSER:if(parserRequested&&!runtime.ready()&&!runtime.busy()){parserPending=true;accepted=true;}break;
+                    case RETRY_TORRENT:if(!isTorrReady()){stopTorrent();torrentBudget.reset();misses=0;accepted=true;}break;
+                }
+                PhoneTrace.log("phone.panel_command",command.ordinal()+1,accepted?1:0,0);
+                if(accepted)monitoredTick();
+            }finally{panelCommandQueued.set(false);}
+        });
+        return true;
     }
 
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("hc",MODE_PRIVATE);}
@@ -231,6 +329,11 @@ public class Hub extends Service {
         super.onCreate();
         PhoneTrace.init(this);PhoneTrace.log("phone.start",1,0,0);
         runtime=new ManagedRuntime(this);
+        panel=new PanelManager(this,new PanelHttp.Backend(){
+            public PanelStatus status(){return panelSnapshot();}
+            public boolean command(PanelHttp.Command command){return panelCommand(command);}
+            public boolean available(){return active&&!destroyed&&current==Hub.this&&PanelManager.enabled(Hub.this);}
+        });
         current=this;lastSearch="";NativeTorrent.setEnabled(prefs(this).getBoolean("nativeTorrent",true));
         periodic=MONITOR.repeat(this::monitoredTick,5,8,TimeUnit.SECONDS);
     }
@@ -246,7 +349,7 @@ public class Hub extends Service {
             runtimeStarted=true;
             tick();
         }catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}
-        finally{if(!destroyed&&current==this){traceHealth();updateNotification();}}
+        finally{if(!destroyed&&current==this){traceHealth();updateNotification();panel.sync(observedIp);}}
     }
     private void closeGateway(){
         ready=false;session=null;
@@ -404,7 +507,7 @@ public class Hub extends Service {
         if(periodic!=null)periodic.cancel(false);
         MONITOR.execute(()->{
             try{
-                closeGateway();
+                try{closeGateway();}finally{panel.close();}
             }finally{
                 try{
                     runtime.stop();

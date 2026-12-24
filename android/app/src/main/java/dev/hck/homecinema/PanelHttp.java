@@ -1,0 +1,106 @@
+package dev.hck.homecinema;
+
+import fi.iki.elonen.NanoHTTPD;
+import org.json.JSONObject;
+import java.io.*;
+import java.util.*;
+import java.nio.charset.StandardCharsets;
+import static fi.iki.elonen.NanoHTTPD.Response.Status.*;
+
+/** Separate LAN listener. The owner must configure TLS before calling start(). */
+final class PanelHttp extends NanoHTTPD {
+    static final int PORT=18762;
+    enum Command { START_ONLINE, STOP_ONLINE, RETRY_PARSER, RETRY_TORRENT }
+    interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); }
+    interface Assets { InputStream open(String name)throws IOException; }
+    private final String host;
+    private final PanelSessions sessions;
+    private final Backend backend;
+    private final Assets assets;
+    PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets){
+        super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;
+        setAsyncRunner(new BoundedHttpRunner(4));
+    }
+    String origin(){return "https://"+host+":"+getListeningPort();}
+    @Override public Response serve(IHTTPSession request){
+        Response response;
+        try{response=dispatch(request);}catch(Exception bad){response=message(BAD_REQUEST,"Недопустимый запрос");}
+        response.closeConnection(true);
+        response.addHeader("Cache-Control","no-store");
+        response.addHeader("X-Content-Type-Options","nosniff");
+        response.addHeader("X-Frame-Options","DENY");
+        response.addHeader("Referrer-Policy","no-referrer");
+        response.addHeader("Cross-Origin-Resource-Policy","same-origin");
+        response.addHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        return response;
+    }
+    private Response dispatch(IHTTPSession r)throws Exception{
+        String expectedHost=host+":"+getListeningPort();
+        if(!backend.available()||!expectedHost.equals(r.getHeaders().get("host"))||r.getQueryParameterString()!=null&&!r.getQueryParameterString().isEmpty())
+            return message(FORBIDDEN,"Панель недоступна");
+        String path=r.getUri();
+        if(r.getMethod()==Method.GET){
+            if("/".equals(path)||"/panel".equals(path)||"/panel/".equals(path))return asset("index.html","text/html; charset=utf-8");
+            if("/panel/app.js".equals(path))return asset("app.js","application/javascript; charset=utf-8");
+            if("/panel/style.css".equals(path))return asset("style.css","text/css; charset=utf-8");
+            if(!"/panel/api/status".equals(path))return message(NOT_FOUND,"Не найдено");
+            PanelSessions.Session session=sessions.authenticate(cookie(r));
+            if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+            return json(OK,backend.status().json().put("admin",session.admin).put("csrf",session.csrf));
+        }
+        if(r.getMethod()!=Method.POST||!origin().equals(r.getHeaders().get("origin")))
+            return message(FORBIDDEN,"Недопустимый источник запроса");
+        if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command").contains(path))
+            return message(NOT_FOUND,"Не найдено");
+        JSONObject body=body(r);
+        if("/panel/api/pair".equals(path)){
+            PanelSessions.Login login=sessions.redeem(body.optString("code",null));
+            if(login==null)return message(UNAUTHORIZED,"Код не принят. Проверьте срок, попытки и число подключений.");
+            Response result=json(OK,new JSONObject().put("admin",login.session.admin));
+            result.addHeader("Set-Cookie",cookieHeader(login.token,PanelSessions.SESSION_MS/1000));return result;
+        }
+        String token=cookie(r);PanelSessions.Session session=sessions.authenticate(token);
+        if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+        if(!session.allows(r.getHeaders().get("x-node01-csrf")))return message(FORBIDDEN,"Недопустимый запрос");
+        if("/panel/api/logout".equals(path)){
+            if(!sessions.logout(token))return message(INTERNAL_ERROR,"Не удалось сохранить отзыв доступа");
+            Response result=json(OK,new JSONObject().put("ok",true));result.addHeader("Set-Cookie",cookieHeader("",0));return result;
+        }
+        if(!session.admin)return message(FORBIDDEN,"Этот браузер подключён только для просмотра");
+        Command command;
+        try{command=Command.valueOf(body.optString("command",""));}catch(IllegalArgumentException e){return message(BAD_REQUEST,"Команда недоступна");}
+        if(!backend.command(command))return message(SERVICE_UNAVAILABLE,"Операция занята или недоступна");
+        return json(OK,new JSONObject().put("accepted",true));
+    }
+    private static JSONObject body(IHTTPSession r)throws Exception{
+        String type=r.getHeaders().getOrDefault("content-type","");
+        int content=Integer.parseInt(r.getHeaders().getOrDefault("content-length","-1"));
+        if(!"application/json".equalsIgnoreCase(type.split(";",2)[0].trim())||content<2||content>256)throw new IOException("Invalid body");
+        Map<String,String> parsed=new HashMap<>();r.parseBody(parsed);
+        String raw=parsed.get("postData");
+        if(raw==null||raw.getBytes(StandardCharsets.UTF_8).length!=content)throw new IOException("Invalid body");
+        return new JSONObject(raw);
+    }
+    private Response asset(String name,String type)throws Exception{
+        try(InputStream in=assets.open(name);ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] buffer=new byte[8192];
+            for(int n;(n=in.read(buffer))!=-1;){if(out.size()+n>256*1024)throw new IOException("Asset limit");out.write(buffer,0,n);}
+            byte[] data=out.toByteArray();return newFixedLengthResponse(OK,type,new ByteArrayInputStream(data),data.length);
+        }
+    }
+    private static String cookie(IHTTPSession r){
+        String result=null;
+        for(String entry:r.getHeaders().getOrDefault("cookie","").split(";")){
+            String[] f=entry.trim().split("=",2);
+            if(f.length==2&&"node01_panel".equals(f[0])){
+                if(result!=null)return null;result=f[1];
+            }
+        }
+        return result;
+    }
+    private static String cookieHeader(String token,long seconds){
+        return "node01_panel="+token+"; Max-Age="+seconds+"; Path=/panel; Secure; HttpOnly; SameSite=Strict";
+    }
+    private static Response json(Response.Status status,JSONObject payload){return newFixedLengthResponse(status,"application/json; charset=utf-8",payload.toString());}
+    private static Response message(Response.Status status,String message){return newFixedLengthResponse(status,"text/plain; charset=utf-8",message);}
+}

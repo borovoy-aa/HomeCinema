@@ -1,0 +1,81 @@
+"""Bundled responsive Panel UI, only mocked local API. Real HTTPS is tested in PanelHttpTest."""
+import json
+from pathlib import Path
+import zipfile
+from playwright.sync_api import sync_playwright
+
+apk=zipfile.ZipFile("android/app/build/outputs/apk/release/app-release.apk")
+base="https://node01.test"
+state={"paired":False,"admin":True,"online":False,"fail":False}
+commands=[]
+def intercept(route):
+    req=route.request
+    if not req.url.startswith(base+"/"):return route.abort()
+    path=req.url[len(base):]
+    if path in ("/panel/","/panel/app.js","/panel/style.css"):
+        name="index.html" if path=="/panel/" else path.rsplit("/",1)[-1]
+        mime={"index.html":"text/html","app.js":"application/javascript","style.css":"text/css"}[name]
+        return route.fulfill(body=apk.read("assets/panel/"+name),content_type=mime)
+    if path=="/panel/api/pair":
+        assert req.method=="POST" and json.loads(req.post_data)["code"]=="12345678"
+        state["paired"]=True
+        return route.fulfill(json={"admin":state["admin"]})
+    if path=="/panel/api/status":
+        if not state["paired"]:return route.fulfill(status=401,body="Pair needed")
+        if state["fail"]:return route.fulfill(status=503,body="Offline")
+        return route.fulfill(json={"gateway":True,"torrent":True,"parser":False,"parserWanted":True,
+          "online":state["online"],"onlineWanted":state["online"],"onlineBusy":False,
+          "freshTvs":1,"linkedTvs":1,"sampleAgeSec":12,"freeMb":12000,"rssMb":300,
+          "ramFreeMb":1400,"ramTotalMb":4096,"cpu":4.0,"batteryPercent":80,"batteryTemp":32.5,
+          "tvs":[{"name":"<img> TCL","linked":True,"recent":True,"lanMbps":45.5}],
+          "csrf":"synthetic-csrf","admin":state["admin"]})
+    if path=="/panel/api/command":
+        assert state["admin"] and req.headers["x-node01-csrf"]=="synthetic-csrf"
+        command=json.loads(req.post_data)["command"];commands.append(command)
+        state["online"]=command=="START_ONLINE"
+        return route.fulfill(json={"accepted":True})
+    if path=="/panel/api/logout":
+        assert req.headers["x-node01-csrf"]=="synthetic-csrf"
+        state["paired"]=False
+        return route.fulfill(json={"ok":True})
+    return route.fulfill(status=404,body="")
+
+with sync_playwright() as pw:
+    with pw.chromium.launch(args=["--no-sandbox"]) as browser:
+        page=browser.new_page(viewport={"width":390,"height":844},device_scale_factor=2)
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.route("**/*",intercept)
+        page.goto(base+"/panel/")
+        page.get_by_role("heading",name="Подключить браузер").wait_for()
+        assert commands==[]
+        page.locator("#code").fill("12345678")
+        page.get_by_role("button",name="Подключиться").click()
+        page.get_by_role("heading",name="Станция в сети").wait_for()
+        assert page.get_by_text("<img> TCL",exact=True).is_visible()
+        assert page.get_by_text("Последний тест: 45.5 Мбит/с").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        page.screenshot(path="build/panel-mobile.png",full_page=True)
+        page.get_by_role("button",name="Запустить онлайн").click()
+        page.get_by_role("button",name="Остановить онлайн").wait_for()
+        assert commands==["START_ONLINE"]
+        page.on("dialog",lambda dialog:dialog.accept())
+        page.get_by_role("button",name="Остановить онлайн").click()
+        page.get_by_role("button",name="Запустить онлайн").wait_for()
+        assert commands==["START_ONLINE","STOP_ONLINE"]
+        state["fail"]=True
+        page.get_by_role("button",name="Обновить состояние").click()
+        page.get_by_text("Нет связи",exact=True).wait_for()
+        assert page.get_by_role("button",name="Запустить онлайн").is_disabled()
+        state["fail"]=False
+        page.get_by_role("button",name="Обновить состояние").click()
+        page.get_by_text("Связь есть",exact=True).wait_for()
+        page.get_by_role("button",name="Выйти").click()
+        page.get_by_role("heading",name="Подключить браузер").wait_for()
+        state["admin"]=False
+        page.locator("#code").fill("12345678")
+        page.get_by_role("button",name="Подключиться").click()
+        page.get_by_text("Только просмотр",exact=True).wait_for()
+        assert page.get_by_role("button",name="Запустить онлайн").count()==0
+        assert not errors,errors
+        print("Panel UI: responsive mobile viewport, explicit login, TV metrics, command and confirmation, stale controls, logout and read-only role")

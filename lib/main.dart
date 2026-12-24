@@ -1515,6 +1515,95 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]);
   }
 
+  Future<void> pairPanel() async {
+    final admin = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Подключить браузер'),
+        content: const Text(
+          'Просмотр: только состояние и показатели. Управление: запуск/остановка онлайн и повтор запуска неисправных модулей. Выдавайте доступ только своим устройствам.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Просмотр')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Управление')),
+        ],
+      ),
+    );
+    if (admin == null || !mounted) return;
+    final result = await native.invokeMapMethod<String, dynamic>('panelPair', {'admin': admin});
+    if (!mounted || result == null || result['code'] is! String) return;
+    final url = result['panelUrl'] as String? ?? '';
+    final code = result['code'] as String;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Одноразовый код · 2 минуты'),
+        content: SelectableText('$url\n\n$code\n\nВ браузере на своём устройстве введите этот код после настройки доверия HTTPS. Код одноразовый; доступ действует 7 дней.'),
+        actions: [
+          TextButton(onPressed: () async { await Clipboard.setData(ClipboardData(text: url)); }, child: const Text('Копировать адрес')),
+          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Готово')),
+        ],
+      ),
+    );
+  }
+
+  Widget panelCard() {
+    final enabled = state['panelEnabled'] == true;
+    final ready = state['panelReady'] == true;
+    final url = state['panelUrl'] as String? ?? '';
+    final fingerprint = state['panelFingerprint'] as String? ?? '';
+    return nodeCard([
+      nodeSection(Icons.language_rounded, 'NODE Panel'),
+      nodeNote('Управляйте телефоном-сервером с iPhone или ПК по домашней сети. Не открывает порт в интернет. Работает без открытого экрана телефона при запущенной службе.'),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        value: enabled,
+        title: const Text('Веб-панель'),
+        subtitle: Text(state['panelStatus'] as String? ?? 'Выключена'),
+        onChanged: !stateFresh || operation.isNotEmpty || (!serverActive && !enabled) ? null : (value) async {
+          if (!value && !await confirm('Отключить веб-панель?', 'Все браузерные сеансы будут отозваны. Сервисы кинотеатра продолжат работу.', 'Отключить')) return;
+          await run('Настраиваем панель…', () async {
+            await native.invokeMethod('panelToggle', {'enabled': value});
+            await refresh();
+          });
+        },
+      ),
+      if (enabled && !ready)
+        TextButton.icon(
+          onPressed: operation.isEmpty && serverActive ? () => run('Повторяем запуск панели…', () async { await native.invokeMethod('panelRetry'); }) : null,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Повторить HTTPS'),
+        ),
+      if (ready) ...[
+        const Divider(),
+        SelectableText(url, style: const TextStyle(color: accent, fontWeight: FontWeight.w600)),
+        TextButton.icon(
+          onPressed: () async { await Clipboard.setData(ClipboardData(text: url)); message('Адрес скопирован'); },
+          icon: const Icon(Icons.copy), label: const Text('Копировать адрес'),
+        ),
+        nodeNote('На iPhone/ПК один раз установите публичный сертификат именно своей станции и включите доверие к нему. Сравните SHA-256 перед установкой. Не вводите код, если браузер показывает ошибку сертификата.'),
+        if (fingerprint.isNotEmpty)
+          SelectableText('CA SHA-256: $fingerprint', style: const TextStyle(fontSize: 11, color: dim)),
+        TextButton.icon(
+          onPressed: operation.isEmpty ? () => run('Готовим сертификат…', () async { await native.invokeMethod('panelCertificate'); }) : null,
+          icon: const Icon(Icons.verified_user_outlined),
+          label: const Text('Передать публичный сертификат'),
+        ),
+        button('Подключить браузер', Icons.phonelink, () => run('Подключаем браузер…', pairPanel)),
+        nodeNote('Активные браузеры: ${state['panelClients'] ?? 0} из 4. Доступ можно отозвать в любой момент.'),
+        TextButton.icon(
+          onPressed: operation.isEmpty ? () async {
+            if (await confirm('Отозвать весь доступ?', 'Все браузеры отключатся. Для повторного входа потребуется новый код.', 'Отозвать')) {
+              await run('Отзываем доступ…', () async { await native.invokeMethod('panelRevoke'); });
+            }
+          } : null,
+          icon: const Icon(Icons.lock_reset), label: const Text('Отозвать все подключения'),
+        ),
+      ],
+    ]);
+  }
+
   List<Widget> server() => [
     nodeCard([
       nodeSection(Icons.hub_outlined, headline),
@@ -1582,6 +1671,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ],
     ], focus: true),
     if (stateFresh) ...[
+      panelCard(),
       nodeCard([
         nodeSection(Icons.dns_outlined, 'Сервисы'),
         for (final row in serviceRows(state, config)) serviceStatus(row),

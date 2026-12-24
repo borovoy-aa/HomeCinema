@@ -1,0 +1,86 @@
+package dev.hck.homecinema;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.SystemClock;
+import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
+
+/** Optional second HTTPS socket, not a separate process or scheduled worker.
+ * Its lifecycle is driven by the existing Hub supervisor tick. */
+final class PanelManager {
+    private static PanelSessions sharedSessions;
+    private final Context app;
+    private final SharedPreferences prefs;
+    private final PanelSessions sessions;
+    private final PanelHttp.Backend backend;
+    private volatile PanelHttp listener;
+    private volatile String status="Выключена",url="",fingerprint="";
+    private String observed="";
+    private boolean observedEnabled;
+    private long lastAttempt;
+    private int attempts;
+    PanelManager(Context context,PanelHttp.Backend backend){
+        app=context.getApplicationContext();prefs=Hub.prefs(app);this.backend=backend;
+        sessions=sessions(app);
+    }
+    static synchronized PanelSessions sessions(Context context){
+        if(sharedSessions==null)sharedSessions=new PanelSessions(store(Hub.prefs(context.getApplicationContext())));
+        return sharedSessions;
+    }
+    static PanelSessions.Store store(SharedPreferences prefs){
+        return new PanelSessions.Store(){
+            public String load(){return prefs.getString("panel.sessions","");}
+            public boolean save(String value){return prefs.edit().putString("panel.sessions",value).commit();}
+        };
+    }
+    static boolean enabled(Context c){return Hub.prefs(c).getBoolean("panelEnabled",false);}
+    boolean ready(){PanelHttp h=listener;return h!=null&&h.isAlive()&&prefs.getBoolean("panelEnabled",false);}
+    Map<String,Object> info(){
+        Map<String,Object> result=new HashMap<>();
+        result.put("panelEnabled",prefs.getBoolean("panelEnabled",false));result.put("panelReady",ready());
+        result.put("panelStatus",status);result.put("panelUrl",ready()?url:"");result.put("panelFingerprint",fingerprint);
+        result.put("panelClients",sessions.count());return result;
+    }
+    PanelSessions.Pairing pairing(boolean admin){
+        if(!ready())return null;
+        return sessions.issue(admin);
+    }
+    boolean revoke(){return sessions.revokeAll();}
+    File certificate(){File f=PanelIdentity.rootFile(app);return ready()&&f.isFile()?f:null;}
+    void retry(){attempts=0;lastAttempt=0;}
+    void sync(String local){
+        boolean enabled=prefs.getBoolean("panelEnabled",false);
+        if(!observed.equals(local)||observedEnabled!=enabled){
+            close();observed=local;observedEnabled=enabled;retry();sessions.clearPair();
+        }
+        if(!enabled){status="Выключена";return;}
+        if(local.isEmpty()){status="Ожидаем домашнюю сеть";return;}
+        if(ready())return;
+        close();
+        long now=SystemClock.elapsedRealtime();
+        if(attempts>=3){status="Не удалось запустить HTTPS панели · повторите вручную";return;}
+        if(lastAttempt!=0&&now-lastAttempt<30000)return;
+        lastAttempt=now;attempts++;status="Готовим отдельный HTTPS";
+        PanelHttp candidate=null;
+        int stage=1;
+        try{
+            PanelIdentity identity=PanelIdentity.create(app,local);
+            fingerprint=identity.fingerprint;stage=2;
+            candidate=new PanelHttp(local,PanelHttp.PORT,sessions,backend,name->app.getAssets().open("panel/"+name));
+            candidate.makeSecure(identity.tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
+            candidate.start(3000,true);
+            if(!prefs.getBoolean("panelEnabled",false)||!backend.available()){candidate.stop();status="Выключена";return;}
+            listener=candidate;url="https://"+local+":"+PanelHttp.PORT+"/panel/";status="Доступна по HTTPS";PhoneTrace.log("phone.panel_tls",1,0,0);retry();
+        }catch(Exception e){
+            if(candidate!=null)candidate.stop();
+            status=stage==1?"Не удалось создать сертификат панели":"Не удалось открыть порт HTTPS панели";
+            PhoneTrace.log("phone.panel_tls",0,stage,0);
+        }
+    }
+    void close(){
+        PanelHttp old=listener;listener=null;url="";
+        if(old!=null)old.stop();
+    }
+}
