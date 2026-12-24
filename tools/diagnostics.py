@@ -54,6 +54,14 @@ def label(r, legends):
     if r["code"] in ("phone.online_request","tv.request"):
         routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown"]
         return f'{routes[a-1]} {r["b"]}ms status={r["c"]}' if 0<a<=len(routes) else ""
+    if r["code"]=="tv.buffer":
+        reason={1:"startup",2:"waiting",3:"seek"}.get(a,"unknown")
+        phase={1:"begin",2:"playing",3:"cancelled"}.get(r["c"],"unknown")
+        return f'{reason} {phase}: {r["b"]}ms'
+    if r["code"]=="tv.quality_requested":
+        return f'requested {a}p' if a else 'requested unknown'
+    if r["code"]=="tv.player_phase":
+        return {1:"create",2:"start",3:"ready",4:"destroy",5:"external player (quality unknown)"}.get(a,"")
     if r["code"]=="tv.playquality":
         return f'{a}x{r["b"]}'
     if r["code"]=="tv.media":

@@ -67,7 +67,10 @@ final class ManagedRuntime {
     synchronized void startWantedOnline(){
         if(!onlineAttempted&&prefs.getBoolean("wantedOnline",false))startOnlineProbe();
     }
-    void disableOnline(){prefs.edit().putBoolean("wantedOnline",false).apply();stopOnlineProbe();}
+    synchronized boolean startOnlineRecovery(){
+        return prefs.getBoolean("wantedOnline",false)&&startOnlineProbe();
+    }
+    synchronized void disableOnline(){prefs.edit().putBoolean("wantedOnline",false).apply();stopOnlineProbe();}
     void stopOnlineProbe(){
         onlineReady=false;Thread t=onlineProbeThread;if(t!=null)t.interrupt();
         OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();

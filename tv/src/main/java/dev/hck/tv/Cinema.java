@@ -194,8 +194,9 @@ public class Cinema extends Activity {
             if(++count>20||a<0||a>100000||b<0||b>100000||c<0||c>100000)return;
             if(type==1&&(a>13||b>1||c!=0)||type==2&&(a>6||b!=0||c!=0)||
                type==3&&(a<1||a>12||c>4)||type==4&&(a>16384||b>16384||c!=0)||
-               type==5&&(a>2||b!=0||c!=0))return;
-            String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":null;
+               type==5&&(a>2||b!=0||c!=0)||type==6&&(a<1||a>3||c<1||c>3)||
+               type==7&&(a>4320||b!=0||c!=0)||type==8&&(a<1||a>5||b!=0||c!=0))return;
+            String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":type==6?"tv.buffer":type==7?"tv.quality_requested":type==8?"tv.player_phase":null;
             if(code!=null)log(code,a,b,c);
         }
     }

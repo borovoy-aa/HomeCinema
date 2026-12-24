@@ -50,6 +50,8 @@ jobs:
           python3 -m pip install playwright
           python3 -m playwright install --with-deps chromium
           python3 test/lampa_smoke.py
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          python3 test/playback_smoke.py
       - uses: actions/upload-artifact@v4
         with:
           name: HomeCinema-test-arm64

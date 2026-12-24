@@ -31,3 +31,5 @@ javac -d "$d" shared/src/main/java/dev/hck/diag/Journal.java test/JournalTest.ja
 java -ea -cp "$d" dev.hck.diag.JournalTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RuntimeGate.java test/RuntimeGateTest.java
 java -ea -cp "$d" dev.hck.homecinema.RuntimeGateTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NetworkRecovery.java test/NetworkRecoveryTest.java
+java -ea -cp "$d" dev.hck.homecinema.NetworkRecoveryTest

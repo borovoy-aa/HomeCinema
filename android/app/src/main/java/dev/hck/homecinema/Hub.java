@@ -22,6 +22,7 @@ public class Hub extends Service {
     private static volatile ManagedRuntime runtime;
     private final ScheduledExecutorService monitor=Executors.newSingleThreadScheduledExecutor();
     private final RetryBudget torrentBudget=new RetryBudget(), networkBudget=new RetryBudget();
+    private final NetworkRecovery onlineRecovery=new NetworkRecovery();
     private long startedAt,lastNetworkProbe;
     private int misses;
     private boolean parserRequested, parserPending, parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
@@ -157,7 +158,7 @@ public class Hub extends Service {
         monitor.execute(()->{
             synchronized(this){
                 if(!active)return;
-                torrentBudget.reset();networkBudget.reset();misses=0;
+                torrentBudget.reset();networkBudget.reset();onlineRecovery.reset();misses=0;
                 status="Запуск сервера";
                 event("Запрошен запуск / применение настроек");
                 try{
@@ -232,6 +233,7 @@ public class Hub extends Service {
             observedNetwork=network;observedIp=local;lastNetworkProbe=now;networkBudget.reset();dnsRefreshPending=true;
             closeGateway();
             if(local.isEmpty()&&parserRequested)parserNetworkLost=true;
+            if(local.isEmpty())onlineRecovery.lost(prefs(this).getBoolean("wantedOnline",false));
             event(local.isEmpty()?"Локальная сеть пропала":"Локальная сеть изменилась");
         }
         if(local.isEmpty()){
@@ -246,6 +248,10 @@ public class Hub extends Service {
         }
         if(dnsRefreshPending){runtime.refreshDns();dnsRefreshPending=false;}
         if(parserRequested&&parserPending&&runtime.start())parserPending=false;
+        boolean wantedOnline=prefs(this).getBoolean("wantedOnline",false);
+        if(onlineRecovery.shouldRetry(wantedOnline,runtime.onlineReady(),runtime.onlineProbeBusy())){
+            if(runtime.startOnlineRecovery())event("Один повтор Lampac после восстановления Wi-Fi");
+        }
         runtime.startWantedOnline();
         if(runtime.ready())parserNetworkLost=false;
         if(!local.equals(torrentIp)){
