@@ -79,7 +79,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final Map<String, String> adbChecks = {};
   int get recentTvs => tvs.where((tv) {
     final age = state['seen.${tv['id']}'];
-    return running &&
+    return stateFresh && running &&
         state['linked.${tv['id']}'] == true &&
         age is int &&
         age <= 150;
@@ -478,7 +478,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       await start();
     }
     message(
-      running
+      stateFresh && running
           ? 'Профиль № ${config['rev']} сохранён. ТВ получат изменения автоматически.'
           : 'Сохранено. Включите синхронизацию в разделе «Сервер».',
     );
@@ -638,8 +638,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Future<void> deploy(Json tv) async {
+    await refresh();
+    if (!stateFresh) {
+      throw const FormatException('Нет свежих данных о сервере. Откройте вкладку «Сервер» и обновите состояние.');
+    }
     if (!running) await start();
     if (cancelBatch) return;
+    if (!stateFresh || !running) {
+      throw const FormatException('Сервер пока недоступен. Проверьте домашнюю сеть и повторите установку.');
+    }
     operation = 'Установка на ${tv['name']}';
     adbInstalling = true;
     scheduleRefresh();
@@ -1014,7 +1021,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       note(
         tvs.isEmpty
             ? 'Подключите телефон и Android TV к одной сети. NODE01 установит Lampa и передаст профиль с этого телефона.'
-            : 'Недавно ответили: $recentTvs из ${tvs.length} ТВ · Расширений: ${plugins.length}',
+            : !stateFresh
+                ? 'Сохранено ТВ: ${tvs.length} · свежих данных нет'
+                : 'Недавно ответили: $recentTvs из ${tvs.length} ТВ · Расширений: ${plugins.length}',
       ),
       if (tvs.isEmpty)
         button(
@@ -1111,13 +1120,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ],
             ),
           ),
-          note(tvConnection(state, tv['id'])),
-          note(
-            state['linked.${tv['id']}'] == true
-                ? syncStatus(state['ack.${tv['id']}'], config['rev'])
-                : 'Требуется установка или повторная привязка',
-          ),
-          if (state['peer.${tv['id']}'] is String &&
+          note(tv['installed'] == true
+              ? 'Клиент: ранее установлен через NODE01'
+              : 'Клиент: установка ещё не подтверждена'),
+          note(stateFresh
+              ? tvConnection(state, tv['id'])
+              : 'Связь: нет свежих данных'),
+          note(!stateFresh
+              ? 'Профиль: нет свежего подтверждения'
+              : state['linked.${tv['id']}'] == true
+                  ? syncStatus(state['ack.${tv['id']}'], config['rev'])
+                  : 'Требуется установка или повторная привязка'),
+          if (stateFresh && state['peer.${tv['id']}'] is String &&
               state['peer.${tv['id']}'] != tv['host'] &&
               (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
             note("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
@@ -1435,6 +1449,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           Icons.fact_check_outlined,
           () => run('Проверяем систему…', runDoctor),
         ),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
+          await native.invokeMethod('exportLogs');
+        }) : null,
+        icon: const Icon(Icons.download_outlined),
+        label: const Text('Выгрузить журнал телефона и ТВ'),
+      ),
       note('Проверка служб и поиска не запускает видео. Для проверки декодера откройте тестовое видео NODE01 на ТВ.'),
     ], focus: true),
     if (stateFresh) ...[
@@ -1586,10 +1607,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           'После разблокировки, только если сервер не был остановлен вручную.',
         ),
         value: state['autoBoot'] == true,
-        onChanged: (v) => run('Сохраняем…', () async {
+        onChanged: stateFresh && operation.isEmpty ? (v) => run('Сохраняем…', () async {
           await native.invokeMethod('autoBoot', {'enabled': v});
           await refresh();
-        }),
+        }) : null,
       ),
       note(
         'Служба ожидает Wi-Fi и ограничивает повторные запуски при ошибке. ТВ ищет знакомый сервер в локальной сети.',
@@ -1607,14 +1628,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.copy_outlined),
         label: const Text('Скопировать диагностику'),
       ),
-      TextButton.icon(
-        onPressed: () => run('Готовим журнал…', () async {
-          await native.invokeMethod('exportLogs');
-        }),
-        icon: const Icon(Icons.download_outlined),
-        label: const Text('Выгрузить журнал телефона и ТВ'),
-      ),
-      note('Журнал ограничен по размеру. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
+      note('Журнал выгружается вверху вкладки. Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
     ]),
     box([
       section(Icons.lock_outline, 'Резервная копия'),
@@ -1782,104 +1796,101 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     await publish({'plugins': next});
   }
 
-  List<Widget> storePage() => [
-    box([
-      section(Icons.extension_outlined, 'Расширения дома'),
-      note(
-        'Общий набор для всех ТВ. Исключения настраиваются в карточке телевизора. Локальные копии позволяют вернуть предыдущий код без интернета.',
-      ),
-      button(
-        'Добавить по ссылке',
-        Icons.add_link,
-        () => run('Загружаем расширение…', addUrl),
-      ),
-      TextButton.icon(
-        onPressed: operation.isEmpty
-            ? () => run('Экспорт…', exportPortable)
-            : null,
-        icon: const Icon(Icons.ios_share),
-        label: const Text('Поделиться профилем'),
-      ),
-      TextButton.icon(
-        onPressed: operation.isEmpty
-            ? () => run('Импорт…', importPortable)
-            : null,
-        icon: const Icon(Icons.download_outlined),
-        label: const Text('Импортировать профиль'),
-      ),
-    ], focus: true),
-    if (plugins.isNotEmpty) ...[
-      label('Подключены · ${plugins.length}'),
-      for (final p in plugins)
+  List<Widget> storePage() {
+    final available = availableBuiltins(plugins);
+    final enabled = plugins.where((p) => p['enabled'] != false).length;
+    return [
+      box([
+        section(Icons.extension_outlined, 'Расширения дома'),
+        note(
+          'Общий набор для всех ТВ. Исключения настраиваются в карточке телевизора. Локальные копии позволяют вернуть предыдущий код без интернета.',
+        ),
+        button(
+          'Добавить по ссылке',
+          Icons.add_link,
+          () => run('Загружаем расширение…', addUrl),
+        ),
+        TextButton.icon(
+          onPressed: operation.isEmpty
+              ? () => run('Экспорт…', exportPortable)
+              : null,
+          icon: const Icon(Icons.ios_share),
+          label: const Text('Поделиться профилем'),
+        ),
+        TextButton.icon(
+          onPressed: operation.isEmpty
+              ? () => run('Импорт…', importPortable)
+              : null,
+          icon: const Icon(Icons.download_outlined),
+          label: const Text('Импортировать профиль'),
+        ),
+      ], focus: true),
+      if (plugins.isNotEmpty) ...[
+        label('Добавлены · ${plugins.length} · вкл. $enabled'),
+        for (final p in plugins)
+          box([
+            section(
+              Icons.check_circle_outline,
+              p['name'],
+              IconButton(
+                icon: const Icon(Icons.remove_circle_outline),
+                tooltip: 'Убрать',
+                onPressed: () => run('Сохраняем…', () async {
+                  if (await confirm('Убрать расширение?', p['name'], 'Убрать')) {
+                    await publish({'plugins': List.of(plugins)..remove(p)});
+                  }
+                }),
+              ),
+            ),
+            SwitchListTile(
+              title: const Text('Включено по умолчанию'),
+              contentPadding: EdgeInsets.zero,
+              value: p['enabled'] != false,
+              onChanged: operation.isEmpty
+                  ? (v) => run('Применяем профиль…', () => togglePlugin(p, v))
+                  : null,
+            ),
+            note(p['url'].startsWith('built:')
+                ? 'Встроенное расширение · NODE01'
+                : 'Из вашей ссылки · код хранится на телефоне'),
+            if (!p['url'].startsWith('built:')) ...[
+              note(p['url']),
+              TextButton(
+                onPressed: () => run(
+                  'Проверяем обновления…',
+                  () => addUrl(p['url'], plugins.indexOf(p)),
+                ),
+                child: const Text('Проверить обновление'),
+              ),
+            ],
+            TextButton.icon(
+              onPressed: operation.isEmpty ? () => run('Восстанавливаем…', () => restorePlugin(p)) : null,
+              icon: const Icon(Icons.history),
+              label: const Text('Предыдущая версия'),
+            ),
+          ]),
+      ],
+      label('Встроенный каталог'),
+      if (available.isEmpty)
+        note('Все встроенные расширения уже добавлены. Управляйте ими выше.'),
+      for (final addon in available)
         box([
           section(
-            Icons.check_circle_outline,
-            p['name'],
-            IconButton(
-              icon: const Icon(Icons.remove_circle_outline),
-              tooltip: 'Убрать',
-              onPressed: () => run('Сохраняем…', () async {
-                if (await confirm('Убрать расширение?', p['name'], 'Убрать')) {
-                  await publish({'plugins': List.of(plugins)..remove(p)});
+            Icons.style_outlined,
+            addon['name']!,
+            Switch(
+              value: false,
+              onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
+                if (v && !plugins.any((p) => p['url'] == builtin(addon)['url'])) {
+                  await publish({'plugins': [...plugins, builtin(addon)]});
                 }
-              }),
+              }) : null,
             ),
           ),
-          SwitchListTile(
-            title: const Text('Включено по умолчанию'),
-            contentPadding: EdgeInsets.zero,
-            value: p['enabled'] != false,
-            onChanged: operation.isEmpty
-                ? (v) => run('Применяем профиль…', () => togglePlugin(p, v))
-                : null,
-          ),
-          note(p['url'].startsWith('built:')
-              ? 'Встроенное расширение · NODE01'
-              : 'Из вашей ссылки · код хранится на телефоне'),
-          if (!p['url'].startsWith('built:')) ...[
-            note(p['url']),
-            TextButton(
-              onPressed: () => run(
-                'Проверяем обновления…',
-                () => addUrl(p['url'], plugins.indexOf(p)),
-              ),
-              child: const Text('Проверить обновление'),
-            ),
-          ],
-          TextButton.icon(
-            onPressed: operation.isEmpty ? () => run('Восстанавливаем…', () => restorePlugin(p)) : null,
-            icon: const Icon(Icons.history),
-            label: const Text('Предыдущая версия'),
-          ),
+          note('${addon['desc']} · включите, чтобы добавить'),
         ]),
-    ],
-    label('Встроенный каталог'),
-    for (final addon in catalog)
-      box([
-        section(
-          Icons.style_outlined,
-          addon['name']!,
-          Switch(
-            value: plugins.any(
-              (p) => p['url'] == builtin(addon)['url'] && p['enabled'] != false,
-            ),
-            onChanged: (v) => run('Сохраняем…', () async {
-              final matches = plugins.where(
-                (p) => p['url'] == builtin(addon)['url'],
-              );
-              if (matches.isNotEmpty) {
-                await togglePlugin(matches.first, v);
-              } else if (v) {
-                await publish({
-                  'plugins': [...plugins, builtin(addon)],
-                });
-              }
-            }),
-          ),
-        ),
-        note(addon['desc']!),
-      ]),
-  ];
+    ];
+  }
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(

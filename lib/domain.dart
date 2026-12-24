@@ -113,6 +113,12 @@ Json builtin(Map<String, String> p) => {
   'source':
       "(()=>{const s=document.createElement('style');s.textContent=${jsonEncode(p['css'])};document.head.appendChild(s)})();",
 };
+// Already added built-ins are controlled only in the installed list,
+// including disabled variants. Do not offer a second switch for them.
+List<Map<String, String>> availableBuiltins(List plugins) {
+  final installed = plugins.whereType<Map>().map((p) => p['url']).toSet();
+  return catalog.where((a) => !installed.contains(builtin(a)['url'])).toList();
+}
 // Overrides are local, only for existing extensions and known 32-hex device IDs.
 Json cleanTvOverrides(dynamic raw, dynamic plugins) {
   final result = <String, dynamic>{};

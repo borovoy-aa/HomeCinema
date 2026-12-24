@@ -42,6 +42,15 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - run: bash tools/build.sh
+      - name: Capture UI review fixtures
+        run: |
+          export FLUTTER_ROOT="${FLUTTER_ROOT:-$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")}"
+          HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'Install, server and catalog on a small screen'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NODE01-UI-previews
+          path: build/*.png
+          if-no-files-found: error
       - run: bash tools/protocol-test.sh
       - run: bash test/online-probe.sh
       - run: bash tools/runtime-test.sh

@@ -170,6 +170,13 @@ void main() {
     expect(syncStatus('3:ok', 3), contains('применённый'));
     expect(syncStatus('3:pending', 3), contains('открытии'));
   });
+  test('Catalog does not duplicate installed built-ins including disabled ones', () {
+    final disabled = {...builtin(catalog.first), 'enabled': false};
+    final installed = builtin(catalog[1]);
+    expect(availableBuiltins([disabled, installed]), [catalog[2]]);
+    expect(availableBuiltins([disabled, installed, builtin(catalog[2])]), isEmpty);
+    expect(availableBuiltins([]), catalog);
+  });
   test('Saved ACK never means current network connection', () {
     const id = 'tv';
     final state = {'ready': true, 'ack.tv': '3:ok', 'linked.tv': true};
@@ -213,6 +220,8 @@ void main() {
         : const Size(720, 1560);
     tester.view.devicePixelRatio = 2;
     final storage = <String, String>{};
+    const previewTv = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    bool previewRunning = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(native, (call) async {
           switch (call.method) {
@@ -222,7 +231,17 @@ void main() {
               storage[call.arguments['key']] = call.arguments['value'];
               return true;
             case 'state':
-              return {'ready': false};
+              return !previewRunning ? {'ready': false} : {
+                'ready':true,'active':true,'torrReady':true,'parserReady':true,
+                'onlineReady':true,'wantedOnline':true,'indexersEnabled':2,
+                'indexerStatus':'Индексаторы: 2 из 2 включено',
+                'linked.$previewTv':true,'seen.$previewTv':0,'ack.$previewTv':'2:ok',
+                'version':'0.2.0-alpha.2','ip':'192.168.0.6',
+              };
+            case 'metrics':
+              return {'ramFreeMb':2400,'ramTotalMb':4096,'appCpu':2.3,
+                'appRssMb':350,'appProcessCount':6,'metricsBackend':'rust',
+                'diskFreeMb':12000,'diskTotalMb':64000,'rxMbps':3.2,'txMbps':2.0};
             case 'local':
               return '';
             default:
@@ -294,6 +313,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(storage['config'], contains('Крупные подписи'));
     await tester.pumpWidget(const SizedBox.shrink());
+    if (Platform.environment.containsKey('HC_SHOTS')) {
+      previewRunning = true;
+      storage['tvs'] = jsonEncode([
+        {'name':'TCL C635','host':'192.168.0.7','port':5555,'id':previewTv,'installed':true}
+      ]);
+      final current = jsonDecode(storage['config']!) as Json;
+      storage['config'] = jsonEncode({...current,'managedParser':true});
+      await tester.pumpWidget(RepaintBoundary(key: boundary, child: app));
+      await tester.pumpAndSettle();
+      for (final screen in ['Телевизоры', 'Сервер', 'Расширения']) {
+        await tester.tap(find.text(screen).last);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.runAsync(() async {
+          final img = await (boundary.currentContext!.findRenderObject()
+              as RenderRepaintBoundary).toImage(pixelRatio: 2);
+          final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
+          File('build/active-$screen.png').writeAsBytesSync(bytes!.buffer.asUint8List());
+          img.dispose();
+        });
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
   });
   testWidgets('Server quick actions use saved settings and expose stale data', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
@@ -501,6 +543,52 @@ void main() {
     expect(tvOverrides(cfg, first), {plugin['url']: false});
     expect(tvOverrides(cfg, second), isEmpty);
     expect(restarted, false);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('TV installation, connection and acknowledgement are distinct; stale state is not live', (tester) async {
+    tester.view.physicalSize = const Size(640, 1500);
+    tester.view.devicePixelRatio = 2;
+    const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    final storage = <String, String>{
+      'tvs': jsonEncode([{'name':'TCL','host':'192.168.0.7','port':5555,'id':id,'installed':true}]),
+    };
+    bool fail = false;
+    int deploys = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native, (call) async {
+      switch(call.method) {
+        case 'load': return storage[call.arguments['key']] ?? '';
+        case 'save': storage[call.arguments['key']] = call.arguments['value']; return true;
+        case 'state':
+          if(fail) throw PlatformException(code:'state');
+          return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0,'ack.$id':'1:ok'};
+        case 'deploy': deploys++; return true;
+        default: return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    final client = find.text('Клиент: ранее установлен через NODE01');
+    await tester.scrollUntilVisible(client, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(client);
+    await tester.pumpAndSettle();
+    expect(client, findsOneWidget);
+    expect(find.textContaining('Lampa на связи'), findsOneWidget);
+    expect(find.textContaining('Последний применённый профиль'), findsOneWidget);
+    fail = true;
+    await tester.pump(const Duration(seconds:16));
+    await tester.pumpAndSettle();
+    expect(find.text('Связь: нет свежих данных'), findsOneWidget);
+    expect(find.text('Профиль: нет свежего подтверждения'), findsOneWidget);
+    expect(find.textContaining('Lampa на связи'), findsNothing);
+    final update = find.text('Обновить Lampa');
+    await tester.scrollUntilVisible(update, -200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(update);
+    await tester.pumpAndSettle();
+    await tester.tap(update);
+    await tester.pumpAndSettle();
+    expect(deploys, 0);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Restore one extension without modifying the second or starting services', (tester) async {
