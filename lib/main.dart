@@ -1331,13 +1331,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         List<Widget> overview() => [
           nodeCard([
             nodeSection(Icons.tv, report == null ? 'Состояние телевизора' : field('model')),
+            const SizedBox(height: 8),
+            inspectButton(),
             nodeNote(report == null
               ? 'Разовый замер по ADB. Не требует работающей Lampa.'
               : '${field('brand')} · Android ${field('android')}'),
-            Text('Последний успешный замер: ${sampledAt()}', style: const TextStyle(color: dim)),
+            if (report != null)
+              Text('Последний успешный замер: ${sampledAt()}', style: const TextStyle(color: dim)),
             if (report != null && !snapshotFresh) nodeNote('Данные сохранены от предыдущего замера. Обновите диагностику.'),
-            const SizedBox(height: 12),
-            inspectButton(),
             if (report != null) ...[
               const SizedBox(height: 16),
               resource('Оперативная память', Icons.memory, 'ramAvailableKb', 'ramTotalKb'),

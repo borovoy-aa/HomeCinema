@@ -772,8 +772,20 @@ void main() {
     tester.platformDispatcher.textScaleFactorTestValue=1.3;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Обновить диагностику'));await tester.pumpAndSettle();
-    expect(find.text('431 МБ'),findsOneWidget);
+    final diagnosticAction=find.text('Обновить диагностику');
+    final toolboxList=find.byType(ListView).last;
+    for(var i=0;i<8&&diagnosticAction.hitTestable().evaluate().isEmpty;i++){
+      await tester.drag(toolboxList,const Offset(0,-140));
+      await tester.pumpAndSettle();
+    }
+    expect(diagnosticAction.hitTestable(),findsOneWidget);
+    await tester.tap(diagnosticAction.hitTestable());await tester.pumpAndSettle();
+    expect(inspections,1);
+    final ram=find.text('431 МБ');
+    for(var i=0;i<8&&ram.evaluate().isEmpty;i++){
+      await tester.drag(toolboxList,const Offset(0,-140));await tester.pumpAndSettle();
+    }
+    expect(ram,findsOneWidget);
     expect(find.text('Нет данных'),findsOneWidget);
     expect(find.text('ТВ не вернул показатель'),findsOneWidget);
     await tester.tap(find.widgetWithText(ChoiceChip,'Оптимизация'));await tester.pumpAndSettle();
@@ -783,9 +795,11 @@ void main() {
     expect(needsTwo,findsOneWidget);
     expect(find.textContaining('Доступная RAM: 0 МБ'),findsNothing);
     final scan=find.text('Обновить диагностику');
-    await tester.scrollUntilVisible(scan,150,scrollable:find.byType(Scrollable).last);
-    await tester.ensureVisible(scan);await tester.pumpAndSettle();
-    await tester.tap(scan);await tester.pumpAndSettle();
+    for(var i=0;i<8&&scan.hitTestable().evaluate().isEmpty;i++){
+      await tester.drag(toolboxList,const Offset(0,-140));await tester.pumpAndSettle();
+    }
+    expect(scan.hitTestable(),findsOneWidget);
+    await tester.tap(scan.hitTestable());await tester.pumpAndSettle();
     expect(inspections,2);
     expect(find.text('Доступная RAM: 0 МБ'),findsOneWidget);
     expect(find.textContaining('Свободно на диске:'),findsNothing);
@@ -1429,7 +1443,17 @@ void main() {
       find.text('Операция отменена'),
       findsOneWidget,
     ); // explicit single-TV cancellation
-    expect(find.text('Последняя операция: Операция отменена'), findsOneWidget);
+    final details=find.byKey(const ValueKey('tv-details'));
+    scroll.position.jumpTo(0);await tester.pumpAndSettle();
+    for(var i=0;i<8&&details.hitTestable().evaluate().isEmpty;i++){
+      await tester.drag(find.byType(ListView).first,const Offset(0,-140));
+      await tester.pumpAndSettle();
+    }
+    expect(details.hitTestable(),findsOneWidget);
+    await tester.tap(find.text('Связь и диагностика').hitTestable());await tester.pumpAndSettle();
+    final cancelledStatus=find.text('Последняя операция: Операция отменена');
+    await tester.scrollUntilVisible(cancelledStatus,140,scrollable:find.byType(Scrollable).first);
+    expect(cancelledStatus,findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
