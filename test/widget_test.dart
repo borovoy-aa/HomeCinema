@@ -555,7 +555,7 @@ void main() {
           case 'state':return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0};
           case 'tvInspect':
             expect(call.arguments['id'],id);expect(call.arguments['host'],isNull);
-            commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':1,'systemCount':20,'apps':['com.example.app'],'backend':'rust'};
+            commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':1,'systemCount':20,'apps':['com.example.app'],'backend':'rust','device':'BeyondTV4','build':'fixture','optimizationProfile':'tcl_beyondtv4_30','optimization':[{'package':'com.tcl.bi','reason':'telemetry','action':'REVIEW'},{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
           case 'tvKey':
             expect(call.arguments['id'],id);commands.add(call.arguments['key'] as String);return true;
           case 'tvSettings':
@@ -576,6 +576,16 @@ void main() {
     expect(find.textContaining('RAM доступно: 1000 МБ'),findsOneWidget);
     final storageButton=find.text('Хранилище на ТВ');await tester.ensureVisible(storageButton);
     await tester.pumpAndSettle();await tester.tap(storageButton);await tester.pumpAndSettle();
+    expect(commands,['inspect','STORAGE']);
+    final advisor=find.text('Оптимизация ТВ · 1 кандидатов');
+    await tester.ensureVisible(advisor);await tester.pumpAndSettle();
+    await tester.tap(advisor);await tester.pumpAndSettle();
+    final item=find.text('com.tcl.bi');
+    await tester.scrollUntilVisible(item,150,scrollable:find.byType(Scrollable).last);
+    expect(item,findsOneWidget);
+    expect(find.text('com.tcl.channelplus'),findsOneWidget);
+    await tester.ensureVisible(advisor);await tester.pumpAndSettle();
+    await tester.tap(advisor);await tester.pumpAndSettle();
     expect(commands,['inspect','STORAGE']);
     final up=find.text('Вверх');await tester.scrollUntilVisible(up,220,scrollable:find.byType(Scrollable).last);
     await tester.ensureVisible(up);await tester.pumpAndSettle();await tester.tap(up);await tester.pumpAndSettle();

@@ -22,8 +22,12 @@ final class TvToolbox {
         "printf 'NODE01_SIZE\\n'; wm size; printf 'NODE01_DENSITY\\n'; wm density; "+
         "printf 'NODE01_RAM\\n'; cat /proc/meminfo; "+
         "printf 'NODE01_DISK\\n'; df -k /data; "+
-        "printf 'NODE01_USER\\n'; pm list packages -3 && printf 'NODE01_USER_OK\\n'; "+
-        "printf 'NODE01_SYSTEM\\n'; pm list packages -s && printf 'NODE01_SYSTEM_OK\\n'; "+
+        "printf 'NODE01_USER\\n'; pm list packages -3 --user 0 && printf 'NODE01_USER_OK\\n'; "+
+        "printf 'NODE01_SYSTEM\\n'; pm list packages -s --user 0 && printf 'NODE01_SYSTEM_OK\\n'; "+
+        "printf 'NODE01_DEVICE\\n'; getprop ro.product.device; "+
+        "printf 'NODE01_BUILD\\n'; getprop ro.build.display.id; "+
+        "printf 'NODE01_ENABLED\\n'; pm list packages -e -s --user 0 && printf 'NODE01_ENABLED_OK\\n'; "+
+        "printf 'NODE01_HOME\\n'; cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME && printf 'NODE01_HOME_OK\\n'; "+
         "printf 'NODE01_END\\n'";
     enum Key {
         UP(19),DOWN(20),LEFT(21),RIGHT(22),OK(23),BACK(4),HOME(3),VOLUME_UP(24),VOLUME_DOWN(25),MUTE(164),PLAY_PAUSE(85);
@@ -67,7 +71,7 @@ final class TvToolbox {
         return value.length()>100?value.substring(0,100):value;
     }
     private static Map<String,String> metadata(String raw){
-        Set<String> accepted=new HashSet<>(Arrays.asList("BRAND","MODEL","ANDROID","SDK","ABI","SIZE","DENSITY"));
+        Set<String> accepted=new HashSet<>(Arrays.asList("BRAND","MODEL","ANDROID","SDK","ABI","SIZE","DENSITY","DEVICE","BUILD"));
         Map<String,String> data=new LinkedHashMap<>();String section="";
         for(String line:raw.split("\\R")){
             line=line.trim();
@@ -121,7 +125,27 @@ final class TvToolbox {
         for(int i=0;i<keys.length;i++)result.put(keys[i],numeric(rows[i]));
         result.put("truncated",rows[6].equals("1"));
         List<String> apps=new ArrayList<>();
-        for(int i=7;i<rows.length&&apps.size()<LIMIT;i++)if(packageName(rows[i]))apps.add(rows[i]);
+        // The advisory is intentionally unavailable on Java fallback; it never guesses.
+        String profile="unavailable";
+        List<Map<String,String>> recommendations=new ArrayList<>();
+        Set<String> profiles=new HashSet<>(Arrays.asList("unavailable","protected_firmware","generic",
+            "tcl_beyondtv4_30","xiaomi_machuca_30","xiaomi_nino_28","sony_vh22_31","philips_ta_34","hisense_u8h_30"));
+        Set<String> reasons=new HashSet<>(Arrays.asList("feedback","telemetry","acr","promo","unused_app",
+            "inputs","home","updates","standby","system","screensaver","cast","voice"));
+        for(int i=7;i<rows.length;i++){
+            String row=rows[i];
+            if(packageName(row)&&apps.size()<LIMIT){apps.add(row);continue;}
+            String[] parts=row.split("\\t",-1);
+            if(parts.length==2&&parts[0].equals("OPT")&&profiles.contains(parts[1]))profile=parts[1];
+            if(parts.length==3&&(parts[0].equals("REVIEW")||parts[0].equals("KEEP"))&&packageName(parts[1])
+                &&reasons.contains(parts[2])&&recommendations.size()<64){
+                Map<String,String> entry=new LinkedHashMap<>();
+                entry.put("package",parts[1]);entry.put("reason",parts[2]);entry.put("action",parts[0]);
+                recommendations.add(entry);
+            }
+        }
+        if(profile.equals("unavailable")||profile.equals("protected_firmware"))recommendations.clear();
+        result.put("optimizationProfile",profile);result.put("optimization",recommendations);
         result.put("apps",apps);result.put("backend",backend);
         return result;
     }

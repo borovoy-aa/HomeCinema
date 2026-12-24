@@ -31,9 +31,22 @@ public final class TvToolboxTest {
         assert TvToolbox.setting("CLEAR")==null;
         boolean rejectedCommand=false;try{TvToolbox.settingsCommand(TvToolbox.Settings.APP,"com.foo; pm clear x");}catch(IllegalArgumentException e){rejectedCommand=true;}assert rejectedCommand;
         boolean rejected=false;try{TvToolbox.parse("NODE01_RAM\nMemTotal: 100 kB",true);}catch(IllegalArgumentException e){rejected=true;}assert rejected;
+        String inventory="package:com.android.vending\npackage:com.google.android.gms\npackage:com.tcl.bi\npackage:com.tcl.channelplus\npackage:com.google.android.youtube.tvmusic\n";
+        String optimization="NODE01_BRAND\nTCL\nNODE01_DEVICE\nBeyondTV4\nNODE01_SDK\n30\nNODE01_SYSTEM\n"+inventory+
+            "NODE01_SYSTEM_OK\nNODE01_ENABLED\n"+inventory+"NODE01_ENABLED_OK\nNODE01_HOME\ncom.google.android.apps.tv.launcherx/.Home\nNODE01_HOME_OK\nNODE01_END\n";
+        Map<String,Object> plan=TvToolbox.parse(optimization,true);
+        assert plan.get("optimizationProfile").equals(rust?"tcl_beyondtv4_30":"unavailable");
+        assert TvToolbox.parse(optimization,false).get("optimization").equals(Collections.emptyList());
+        List<?> entries=(List<?>)plan.get("optimization");
+        if(rust){
+            assert entries.contains(Map.of("package","com.tcl.bi","reason","telemetry","action","REVIEW"));
+            assert entries.contains(Map.of("package","com.tcl.channelplus","reason","inputs","action","KEEP"));
+            assert !entries.contains(Map.of("package","com.tcl.channelplus","reason","inputs","action","REVIEW"));
+            assert TvToolbox.parse(optimization.replace("NODE01_HOME_OK","NODE01_UNKNOWN"),true).get("optimization").equals(Collections.emptyList());
+        }
         TvToolboxCache cache=new TvToolboxCache();
-        cache.put("one","a",m,1000);
-        assert !cache.get("one","a",1001).containsKey("apps");
+        cache.put("one","a",plan,1000);
+        assert !cache.get("one","a",1001).containsKey("apps")&&!cache.get("one","a",1001).containsKey("optimization");
         assert cache.get("one","bad",1001).isEmpty()&&cache.get("one","a",601000).isEmpty();
         for(int i=0;i<16;i++)cache.put("other"+i,"x",m,1100);
         assert cache.get("one","a",1200).isEmpty();

@@ -728,8 +728,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Future<void> tvToolbox(Json tv) async {
     if (!mounted) return;
     final id = tv['id'];
-    final TextEditingController filter = TextEditingController();
+    String filter = '';
     Map? report;
+    Map? baseline;
     String statusText = 'Готово к проверке. Включите сетевую отладку на ТВ.';
     bool busy = false;
     await showModalBottomSheet<void>(
@@ -742,7 +743,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             final response = await native.invokeMethod(method, {'id': id, if (method == 'tvKey' && key != null) 'key': key, if (method == 'tvSettings' && key != null) 'setting': key, if (pkg != null) 'pkg': pkg});
             if (!ctx.mounted) return;
             update(() {
-              if (response is Map) { report = response; statusText = 'Паспорт обновлён. Это разовый замер.'; }
+              if (response is Map) {
+                if (baseline == null || ['brand','device','build'].any((key) => baseline?[key] != response[key])) baseline = response;
+                report = response; statusText = 'Паспорт обновлён. Это разовый замер.';
+              }
               else { statusText = response == true ? 'Команда передана телевизору' : 'ТВ не подтвердил операцию'; }
             });
           } on PlatformException catch (e) {
@@ -757,6 +761,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           final v = report?[key];
           return v is num && v >= 0 ? '${(v / 1024).toStringAsFixed(0)} МБ' : '—';
         }
+        String delta(String key) {
+          final first = baseline?[key], last = report?[key];
+          if (first is! num || last is! num || first < 0 || last < 0) return '—';
+          final mb = ((last-first)/1024).round();
+          return '${mb > 0 ? '+' : ''}$mb МБ';
+        }
         String field(String key) => report?[key]?.toString() ?? '—';
         String count(String key) {
           final v = report?[key];
@@ -767,7 +777,48 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4)),
             child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(icon), const SizedBox(height: 3), Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 10))])));
         final rawApps = report?['apps'];
-        final apps = rawApps is List ? rawApps.whereType<String>().where((p) => p.toLowerCase().contains(filter.text.toLowerCase())).toList() : <String>[];
+        final apps = rawApps is List ? rawApps.whereType<String>().where((p) => p.toLowerCase().contains(filter.toLowerCase())).toList() : <String>[];
+        final rawOptimization = report?['optimization'];
+        final optimization = rawOptimization is List ? rawOptimization.whereType<Map>().toList() : <Map>[];
+        final candidates = optimization.where((e) => e['action'] == 'REVIEW').toList();
+        final protected = optimization.where((e) => e['action'] == 'KEEP').toList();
+        final profile = field('optimizationProfile');
+        const profileNames = {
+          'generic': 'Общий профиль Google TV / Android TV',
+          'protected_firmware': 'Осторожный режим: прошивка не подтверждена',
+          'unavailable': 'Не удалось подтвердить список активных пакетов и HOME',
+          'tcl_beyondtv4_30': 'TCL BeyondTV4 · Android 11',
+          'xiaomi_machuca_30': 'Xiaomi machuca · Android 11',
+          'xiaomi_nino_28': 'Xiaomi nino · Android 9',
+          'sony_vh22_31': 'Sony BRAVIA VH22 · Android 12',
+          'philips_ta_34': 'Philips TA · Android 14',
+          'hisense_u8h_30': 'Hisense wuyishan · Android 11',
+        };
+        const reasons = {
+          'feedback': 'Сбор отчётов и журналов; лишается диагностики производителя',
+          'telemetry': 'Фоновая аналитика; возможны зависимости сервисов',
+          'acr': 'Распознавание просматриваемого контента; функции рекомендаций могут измениться',
+          'promo': 'Промо и предложения производителя; полки рекомендаций могут измениться',
+          'unused_app': 'Только если не пользуетесь приложением',
+          'inputs': 'Риск потери переключения ТВ-входов',
+          'home': 'Связь со штатным домашним экраном',
+          'updates': 'Связь с обновлением или сервисами ТВ',
+          'standby': 'Риск проблем после выхода из сна',
+          'system': 'Системная зависимость или первичная настройка',
+          'screensaver': 'Риск нарушения заставки или режима сна',
+          'cast': 'Трансляция с телефона',
+          'voice': 'Голосовой поиск и микрофон пульта',
+        };
+        Widget recommendation(Map entry, bool review) {
+          final pkg = entry['package'];
+          return ListTile(dense: true, contentPadding: EdgeInsets.zero,
+            title: Text(pkg?.toString() ?? '—', style: const TextStyle(fontSize: 12)),
+            subtitle: Text(reasons[entry['reason']] ?? 'Недостаточно данных'),
+            leading: Icon(review ? Icons.info_outline : Icons.lock_outline, size: 18),
+            trailing: review && pkg is String ? IconButton(
+              onPressed: busy ? null : () => perform('tvSettings','APP',pkg),
+              icon: const Icon(Icons.settings_outlined), tooltip: 'Открыть штатные настройки') : null);
+        }
         return SizedBox(
           height: MediaQuery.sizeOf(sheet).height * .88,
           child: Padding(
@@ -800,8 +851,29 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     nodeNote('Сторонних приложений: ${count('userCount')} · системных: ${count('systemCount')}'),
                     if (report?['truncated'] == true) nodeNote('Список ограничен 256 записями в категории.'),
                     nodeNote('Разбор: ${field('backend') == 'rust' ? 'Rust' : 'Java (резерв)'} · размеры отдельных приложений не измерены.'),
+                    ExpansionTile(
+                      leading: const Icon(Icons.speed_outlined),
+                      title: Text('Оптимизация ТВ · ${candidates.length} кандидатов'),
+                      subtitle: Text(profileNames[profile] ?? 'Нет подтверждённых данных'),
+                      children: [
+                        nodeNote('Плата: ${field('device')} · сборка: ${field('build')}. Совпадение семейства, не гарантия совместимости конкретной прошивки.'),
+                        if (baseline != null) ...[
+                          nodeNote('От первого замера: доступная RAM ${delta('ramAvailableKb')} · свободно на диске ${delta('diskAvailableKb')}. Это изменение показателей, не доказательство эффекта.'),
+                          TextButton(onPressed: busy ? null : () => update(() { baseline = report; }), child: const Text('Начать новый замер до/после')),
+                        ],
+                        nodeNote('Только анализ. Кандидаты не гарантируют прирост RAM. NODE01 не отключает пакеты, не удаляет данные и не меняет HOME.'),
+                        if (candidates.isNotEmpty) ...[
+                          const Text('Проверить вручную · открываются штатные настройки'),
+                          for (final entry in candidates) recommendation(entry, true),
+                        ] else const Text('Нет кандидатов по текущей проверке.'),
+                        if (protected.isNotEmpty) ...[
+                          const Text('Оставить включёнными'),
+                          for (final entry in protected) recommendation(entry, false),
+                        ],
+                      ],
+                    ),
                     ExpansionTile(title: const Text('Сторонние приложения'), children: [
-                      TextField(controller: filter, decoration: const InputDecoration(prefixIcon: Icon(Icons.search), labelText: 'Поиск по пакету'), onChanged: (_) => update(() {})),
+                      TextField(decoration: const InputDecoration(prefixIcon: Icon(Icons.search), labelText: 'Поиск по пакету'), onChanged: (value) => update(() { filter = value; })),
                       if (apps.isEmpty) const ListTile(title: Text('Нет доступных записей')),
                       for (final app in apps.take(40)) ListTile(dense: true, contentPadding: EdgeInsets.zero, title: Text(app, style: const TextStyle(fontSize: 12)), trailing: IconButton(onPressed: busy ? null : () => perform('tvSettings','APP',app), icon: const Icon(Icons.settings_outlined), tooltip: 'Открыть настройки приложения на ТВ')),
                       if (apps.length > 40) const Text('Первые 40 совпадений. Уточните поиск.'),
@@ -828,7 +900,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         );
       }),
     );
-    filter.dispose();
     if (busy) {
       try { await native.invokeMethod('cancelAdb'); } catch (_) {}
     }

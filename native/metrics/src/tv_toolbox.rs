@@ -9,7 +9,7 @@ const MAX_APPS: usize = 256;
 fn nonnegative(value: Option<&str>) -> i64 {
     value.and_then(|s| s.parse::<i64>().ok()).filter(|n| *n >= 0).unwrap_or(-1)
 }
-fn package(s: &str) -> bool {
+pub(super) fn package(s: &str) -> bool {
     s.len() <= 160 && (s.contains('.') || s == "android") && s.split('.').all(|segment| {
         !segment.is_empty() && segment.as_bytes()[0].is_ascii_alphabetic() &&
         segment.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -54,6 +54,7 @@ fn parse(input: &str) -> String {
     if disk<0 || disk_free>disk {disk_free=-1;}
     let mut out=format!("{total}\n{available}\n{disk}\n{disk_free}\n{}\n{}\n{}\n",if user_ok{user.len() as i64}else{-1},if system_ok{system.len() as i64}else{-1},if truncated {1}else{0});
     if user_ok {for p in user {out.push_str(p);out.push('\n');}}
+    super::tv_optimize::append_plan(input,&mut out);
     out
 }
 
