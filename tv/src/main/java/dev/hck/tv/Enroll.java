@@ -17,7 +17,10 @@ public class Enroll extends BroadcastReceiver {
                 if(!v.matches(k.equals("id")?"[0-9a-f]{32}":"[0-9a-f]{64}"))return;
                 cfg.put(k,v);
             }
-            if(c.getSharedPreferences("hc",0).edit().putString("request",cfg.toString()).commit())setResultCode(42);
+            synchronized(Link.ENROLL_LOCK){
+                if(c.getSharedPreferences("hc",0).edit().putString("request",cfg.toString())
+                    .putLong("requestAt",System.currentTimeMillis()).commit())setResultCode(42);
+            }
         }catch(Exception ignored){}
     }
 }

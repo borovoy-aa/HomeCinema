@@ -612,13 +612,9 @@ public class Hub extends Service {
         }
         Response json(String s){Response r=newFixedLengthResponse(OK,"application/json; charset=utf-8",s);r.addHeader("Cache-Control","no-store");return r;}
         Response deny(){return newFixedLengthResponse(FORBIDDEN,"text/plain","Forbidden");}
-        synchronized Response enroll(String ticket,String id) throws Exception{
-            if(!ticket.matches("[0-9a-f]{64}") || !id.equals(p.getString("ticket."+ticket,"")) ||
-              p.getLong("expires."+ticket,0)<System.currentTimeMillis())return deny();
-            String key=Identity.token();
-            if(!p.edit().remove("ticket."+ticket).remove("expires."+ticket).putString("key."+id,key).commit())return deny();
-            presence.forget(id);
-            return json(new JSONObject().put("key",key).toString());
+        Response enroll(String ticket,String id) throws Exception{
+            String key=Enrollment.redeem(p,id,ticket,System.currentTimeMillis());
+            return key==null?deny():json(new JSONObject().put("key",key).toString());
         }
         public Response serve(IHTTPSession req){
             // The connection limit must not be occupied by idle keep-alive
@@ -636,7 +632,9 @@ public class Hub extends Service {
                 if(!id.matches("[0-9a-f]{32}"))return deny();
                 String key=req.getHeaders().getOrDefault("x-access","");
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
-                if(key.length()!=64||!key.equals(p.getString("key."+id,"")))return deny();
+                int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
+                if(authority==0)return deny();
+                if(authority==2)presence.forget(id);
                 if(req.getUri().equals("/diagnostic-lan")){
                     if(!req.getParms().isEmpty())return deny();
                     InputStream stream=lanProbe.open();

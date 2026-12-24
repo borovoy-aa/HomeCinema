@@ -44,6 +44,9 @@ public class Cinema extends Activity {
     Link link;
     dev.hck.diag.Journal journal;
     private volatile int linkState=-1;
+    private volatile boolean playbackBusy;
+    private volatile boolean repairRequired;
+    private boolean recoveryPending;
     private void log(String name,long a,long b,long c){if(journal!=null)journal.log(name,a,b,c);}
     WebView web;
     FrameLayout root;
@@ -73,9 +76,10 @@ public class Cinema extends Activity {
         if(loading){reopenRequested|=allowOpen;return;}
         loading=true;
         worker.execute(()->{
-            boolean failed=false,unchanged=false;
+            boolean failed=false,unchanged=false,recovered=linkState==0;
             try{
                 JSONObject current=link.poll();
+                repairRequired=false;
                 if(linkState!=1){linkState=1;log("tv.link",1,0,0);}
                 syncTrace();
                 JSONObject a=active;
@@ -84,23 +88,31 @@ public class Cinema extends Activity {
                 unchanged=a!=null&&!sameRevision&&ProfileContent.same(a,current);
                 if((sameRevision||unchanged)&&!outcome.isEmpty())
                     link.ack(current.optInt("rev",-1),outcome);
-            }catch(Exception e){failed=true;if(linkState!=0){linkState=0;log("tv.link",0,0,0);}}
+            }catch(Exception e){
+                failed=true;repairRequired=e instanceof Link.RepairRequired;
+                if(linkState!=0){linkState=0;log("tv.link",0,repairRequired?1:0,0);}
+            }
             boolean error=failed,noContentChange=unchanged;
             JSONObject c=link.current();
             ui.post(()->{
                 loading=false;if(isDestroyed()||isFinishing())return;
                 boolean applyNow=allowOpen||reopenRequested;reopenRequested=false;
                 int n=c.optInt("rev",-1);
+                if(recovered&&!error)recoveryPending=true;
                 if(active==null)open(c);
                 else if(!profileVersion(c).equals(profileVersion(active))){
-                    if(noContentChange){active=c;notified="";} // A different TV changed; keep this WebView and its playback.
-                    else if(applyNow&&visible)open(c);
+                    if(noContentChange){active=c;notified="";recoveryPending=false;} // A different TV changed; keep this WebView and its playback.
+                    else if((applyNow||recoveryPending&&!error)&&visible&&!playbackBusy&&
+                        (!recoveryPending||!applied.isEmpty()))open(c);
                     else if(!notified.equals(profileVersion(c))){
                         notified=profileVersion(c);worker.execute(()->link.ack(n,"pending"));
                         Toast.makeText(this,"Новые настройки при следующем открытии Lampa",Toast.LENGTH_SHORT).show();
                     }
                 }
-                if(applyNow&&error)Toast.makeText(this,"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
+                else if(!error)recoveryPending=false;
+                if(applyNow&&error)Toast.makeText(this,repairRequired
+                    ?"Привязка недействительна. В NODE01 на телефоне выберите «Восстановить связь»."
+                    :"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
                 if(applyNow&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в NODE01 на телефоне",Toast.LENGTH_LONG).show();
                 ui.removeCallbacks(tick);if(visible)ui.postDelayed(tick,60000);
             });
@@ -132,7 +144,8 @@ public class Cinema extends Activity {
         profileDialog=true;
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Настройка")
             .setMessage("Профиль: "+profile+"\n\nРасширения NODE01: "+count+" выбрано. Управляйте ими на телефоне в разделе «Расширения», а не в штатном магазине Lampa.\n\nПоиск: "+parser+"\n\nОнлайн: "+online+"\n\nПосле изменения профиля вернитесь в Lampa.")
-            .setPositiveButton("Закрыть",null).create();
+            .setPositiveButton("Закрыть",null)
+            .setNeutralButton("Проверить связь",(d,w)->refresh(true)).create();
         dialog.setOnDismissListener(d->profileDialog=false);dialog.show();
     }
     private void runLanTest(){
@@ -180,7 +193,7 @@ public class Cinema extends Activity {
     }
     void open(JSONObject config){
         log("tv.profile",config.optInt("rev",-1),config.optBoolean("online")?1:0,0);
-        active=config;checks=0;applied="";notified="";
+        active=config;checks=0;applied="";notified="";playbackBusy=false;recoveryPending=false;
         root.removeAllViews();if(web!=null)web.destroy();
         web=new WebView(this);web.setBackgroundColor(0xff0a0d17);
         WebSettings settings=web.getSettings();
@@ -306,6 +319,11 @@ public class Cinema extends Activity {
                type==5&&(a>2||b!=0||c!=0)||type==6&&(a<1||a>3||c<1||c>3)||
                type==7&&(a>4320||b!=0||c!=0)||type==8&&(a<1||a>5||b!=0||c!=0))return;
             String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":type==6?"tv.buffer":type==7?"tv.quality_requested":type==8?"tv.player_phase":null;
+            if(type==8){
+                if(a==4)playbackBusy=false;
+                else playbackBusy=true;
+            }
+            if(type==3&&(a==1||a==3||a==4||a==6||a==7||a==8))playbackBusy=true;
             if(code!=null)log(code,a,b,c);
         }
     }

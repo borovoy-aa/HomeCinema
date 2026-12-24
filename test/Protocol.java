@@ -23,7 +23,8 @@ public class Protocol {
                 return proxy;
             });
         return (SharedPreferences)java.lang.reflect.Proxy.newProxyInstance(loader,new Class[]{SharedPreferences.class},
-            (proxy,m,a)->m.getName().equals("edit")?editor:values.getOrDefault(a[0],a[1]));
+            (proxy,m,a)->m.getName().equals("edit")?editor:
+                m.getName().equals("getAll")?new java.util.HashMap<>(values):values.getOrDefault(a[0],a[1]));
     }
     static String request(JSONObject cfg,String path,int rev) throws Exception {
         Method get=Class.forName("dev.hck.tv.Link").getDeclaredMethod("get",JSONObject.class,String.class,int.class,String.class);
@@ -119,6 +120,22 @@ public class Protocol {
         JSONObject cfg=new JSONObject().put("host","127.0.0.1").put("id",id).put("ticket",ticket).put("pin",identity.pin());
         parser.start();online.start();
         try{
+            String lost=Identity.token().substring(0,32),oldKey=Identity.token(),lostTicket=Identity.token();
+            long now=System.currentTimeMillis();
+            values.put("key."+lost,oldKey);
+            Enrollment.issue(memory(),lost,lostTicket,now);
+            String staged=Enrollment.redeem(memory(),lost,lostTicket,now+1);
+            assert staged!=null&&Enrollment.redeem(memory(),lost,lostTicket,now+2).equals(staged);
+            assert Enrollment.authorize(memory(),lost,oldKey,now+Enrollment.KEY_MS+10)==1;
+            assert Enrollment.authorize(memory(),lost,staged,now+Enrollment.KEY_MS+10)==0;
+            assert Enrollment.redeem(memory(),lost,lostTicket,now+Enrollment.TICKET_MS+1)==null;
+            String superseded=Identity.token();Enrollment.issue(memory(),lost,superseded,now+3);
+            assert Enrollment.redeem(memory(),lost,lostTicket,now+4)==null;
+            String staged2=Enrollment.redeem(memory(),lost,superseded,now+4);
+            assert Enrollment.forget(memory(),lost);
+            assert Enrollment.authorize(memory(),lost,oldKey,now+5)==0;
+            assert Enrollment.authorize(memory(),lost,staged2,now+5)==0;
+            assert Enrollment.redeem(memory(),lost,superseded,now+5)==null;
             ParserSearch.Sources sources=ParserSearch.sources(base,secret);
             assert sources.total==2&&sources.enabled==1;
             assert new ParserSearch.Sources(0,0).label().contains("Нет индексаторов");
@@ -129,7 +146,16 @@ public class Protocol {
             api.start(5000,true);
             denied(cfg,"/profile");
             assert api.presence.age(id,"invalid")==-1;
+            // Existing TV credential remains active while enrollment response is in-flight.
+            String previousKey=Identity.token();values.put("key."+id,previousKey);
+            JSONObject oldCfg=new JSONObject(cfg.toString());oldCfg.remove("ticket");oldCfg.put("key",previousKey);
             String key=new JSONObject(request(cfg,"/enroll",-1)).getString("key");
+            assert previousKey.equals(values.get("key."+id));
+            assert new JSONObject(request(cfg,"/enroll",-1)).getString("key").equals(key);
+            assert new JSONObject(request(oldCfg,"/profile",-1)).getInt("rev")==12;
+            // Simulate expired enrollment ticket after response delivery; the staged
+            // key is still usable for its separately bounded first request.
+            values.put("expires."+ticket,System.currentTimeMillis()-1L);
             Class<?> discovery=Class.forName("dev.hck.tv.HomeDiscovery");
             java.lang.reflect.Method matches=discovery.getDeclaredMethod("matchesName",String.class,String.class);
             matches.setAccessible(true);
@@ -141,9 +167,13 @@ public class Protocol {
             // The name is only a discovery hint: subsequent HTTPS still pins the certificate.
 
             denied(cfg,"/enroll");
+            JSONObject expiredTicket=new JSONObject(cfg.toString());
             cfg.remove("ticket");cfg.put("key",key);
             assert api.presence.age(id,key)==-1;
             String profile=request(cfg,"/profile",-1);
+            assert key.equals(values.get("key."+id));
+            denied(oldCfg,"/profile");denied(expiredTicket,"/enroll");
+            assert !values.containsKey("pendingKey."+id);
             assert api.presence.age(id,key)>=0&&api.presence.age(id,key)<10000;
             assert api.presence.peer(id,key).equals("127.0.0.1");
             assert api.presence.age(id,"other-key")==-1;

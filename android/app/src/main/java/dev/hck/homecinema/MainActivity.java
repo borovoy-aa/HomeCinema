@@ -371,11 +371,8 @@ public class MainActivity extends FlutterActivity {
                     }
                 }catch(Exception ex){result.error("adb","Журнал не прочитан; отвязка заблокирована",null);return;}
                 if(adbJob!=null){result.error("busy","Дождитесь завершения ADB",null);return;}
-                SharedPreferences.Editor edit=p.edit().remove("key."+id).remove("ack."+id);
-                for(Map.Entry<String,?> en:p.getAll().entrySet()){
-                    if(en.getKey().startsWith("ticket.")&&id.equals(en.getValue()))edit.remove(en.getKey());
-                }
-                edit.apply();Hub.forgetSeen(id);result.success(true);return;
+                if(!Enrollment.forget(p,id)){result.error("adb","Не удалось отозвать привязку",null);return;}
+                Hub.forgetSeen(id);result.success(true);return;
             }
             case "local":
                 try{result.success(Hub.address(this));}catch(Exception e){result.success("");}return;

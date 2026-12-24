@@ -124,6 +124,21 @@ final class Installer extends AbsAdbConnectionManager {
         String sdk=shell("getprop ro.build.version.sdk").trim();
         if(!sdk.matches("[0-9]+")||Integer.parseInt(sdk)<26)throw new IOException("Требуется Android TV 8 или новее");
     }
+    private void verifyInstalledApk()throws Exception{
+        String output=shell("pm path --user current "+TvClientVersion.PACKAGE).trim();
+        if(!output.startsWith("package:"))throw new IOException("Не удалось прочитать APK клиента");
+        String path=output.substring(8);
+        if(!path.matches("/data/app/[A-Za-z0-9_./=+~-]+/base[.]apk")||path.contains("/../"))
+            throw new IOException("Не удалось подтвердить путь установленного клиента");
+        String digest=shell("sha256sum "+path).trim();
+        java.security.MessageDigest local=java.security.MessageDigest.getInstance("SHA-256");
+        try(InputStream in=app.getAssets().open("tv.apk")){
+            byte[] buf=new byte[32768];int n;while((n=in.read(buf))>0)local.update(buf,0,n);
+        }
+        String expected=UpdateRelease.hex(local.digest());
+        if(!digest.equals(expected+"  "+path)&&!digest.equals(expected+" *"+path))
+            throw new IOException("Установленный APK не совпадает с подписанным клиентом NODE01. Привязка заблокирована");
+    }
     Object inspectClient(String host,int port,Consumer<String> stage)throws Exception{
         setTimeout(12,TimeUnit.SECONDS);
         connectClient(host,port,stage);
@@ -147,23 +162,26 @@ final class Installer extends AbsAdbConnectionManager {
         // Always recheck the live package before any write. If the result differs from
         // the chosen operation, return the newer observation and require a new choice.
         if(!before.permits(mode))return before.report("changed");
-        // Even explicit current-version repair verifies the existing package signer
-        // through Android's non-destructive pm install -r before any enrolment ticket.
-        // A lookalike APK with this package name/version must never get our ticket.
-        install(id,stage);
-        stage.accept("Проверка установленной версии");
+        if("link".equals(mode)){
+            stage.accept("Проверяем подпись уже установленного клиента");
+            verifyInstalledApk();
+        }else{
+            install(id,stage);
+            stage.accept("Проверка установленной версии");
+            TvClientVersion afterInstall=clientVersion();
+            if(afterInstall.current!=afterInstall.target)throw new IOException("Не удалось подтвердить установленную версию");
+        }
         TvClientVersion after=clientVersion();
-        if(after.current!=after.target)throw new IOException("Не удалось подтвердить установленную версию");
+        if(after.current!=after.target)throw new IOException("Версия клиента изменилась; повторите проверку");
         stage.accept("Привязка профиля");
         Hub.Snapshot pairing=Hub.snapshot();
         if(!pairing.ready||!initial.ip.equals(pairing.ip)||!initial.pin.equals(pairing.pin))throw new IOException("Сеть изменилась. Повторите привязку ТВ");
         String ticket=Identity.token();
         SharedPreferences p=Hub.prefs(app);
-        p.edit().putString("ticket."+ticket,id).putLong("expires."+ticket,System.currentTimeMillis()+120000)
-            .remove("ack."+id).apply();
+        Enrollment.issue(p,id,ticket,System.currentTimeMillis());
         String out=shell("am broadcast --user current --include-stopped-packages -n dev.hck.tv/.Enroll -a dev.hck.tv.ENROLL --es host "+
             pairing.ip+" --es pin "+pairing.pin+" --es id "+id+" --es ticket "+ticket);
-        if(!out.contains("result=42"))throw new IOException("APK установлен. Привязка отклонена, повторите подключение");
+        if(!out.contains("result=42"))throw new IOException("Привязка отклонена. Повторите подключение");
         stage.accept("Запуск Lampa");
         String start=shell("am start --user current -n dev.hck.tv/.Cinema");
         if(start.contains("Error")||start.contains("Exception"))throw new IOException("Откройте NODE01 TV на ТВ");

@@ -12,6 +12,9 @@ import dev.hck.diag.LanProbe;
 final class Link {
     static final class NoSources extends IOException {}
     static final class Busy extends IOException {}
+    static final class Forbidden extends IOException {}
+    static final class RepairRequired extends IOException {}
+    static final Object ENROLL_LOCK=new Object();
     final SharedPreferences p;
     private final Context ctx;
     Link(Context c){ctx=c.getApplicationContext();p=c.getSharedPreferences("hc",0);}
@@ -59,6 +62,7 @@ final class Link {
                             throw new SocketTimeoutException("Upstream timeout");
                     }
                 }
+                if(response==403)throw new Forbidden();
                 throw new IOException("HTTP "+response);
             }
             return ReadBudget.read(con.getInputStream(),limit,deadline);
@@ -110,42 +114,116 @@ final class Link {
     void ack(int rev,String state){
         try{get(home(),"/ack",rev,state);}catch(Exception ignored){}
     }
+    static boolean sameIdentity(JSONObject a,JSONObject b){
+        String id=a.optString("id"),pin=a.optString("pin");
+        return id.matches("[0-9a-f]{32}")&&pin.matches("[0-9a-f]{64}")&&
+            id.equals(b.optString("id"))&&pin.equals(b.optString("pin"));
+    }
+    static boolean validHome(JSONObject cfg){
+        return cfg.optString("id").matches("[0-9a-f]{32}")&&cfg.optString("pin").matches("[0-9a-f]{64}")&&
+            cfg.optString("key").matches("[0-9a-f]{64}")&&!cfg.has("ticket")&&!cfg.optString("host").isEmpty();
+    }
+    private static JSONObject decoded(String raw){
+        try{return new JSONObject(raw);}catch(Exception ignored){return new JSONObject();}
+    }
+    private boolean unchangedRequest(String expected){return expected.equals(p.getString("request",""));}
+    private JSONObject fullProfile(JSONObject cfg)throws Exception{
+        JSONObject profile=new JSONObject(get(cfg,"/profile",-1,""));
+        if(!profile.has("rev")||!profile.has("plugins"))throw new IOException("Invalid profile");
+        if(!profile.has("diagnosticMedia"))profile.put("diagnosticMedia",false);
+        return profile;
+    }
+    // Do not overwrite a newer ADB request while the network operation was running.
+    private JSONObject acceptProfile(JSONObject cfg,JSONObject profile,String expected)throws Exception{
+        synchronized(ENROLL_LOCK){
+            if(!unchangedRequest(expected))throw new IOException("New enrollment pending");
+            JSONObject old=home(),previous=current();
+            if(!sameIdentity(old,cfg))previous=new JSONObject();
+            if(!p.edit().putString("home",cfg.toString()).putString("last",previous.toString())
+                .putString("profile",profile.toString()).remove("request").remove("requestAt")
+                .remove("previousHome").remove("forceProfile").commit())throw new IOException("Unable to save profile");
+            return profile;
+        }
+    }
+    private boolean clearRejectedRequest(String expected){
+        synchronized(ENROLL_LOCK){
+            // 403 may be transient during server startup; allow a newly issued ticket
+            // time to become usable. Old alpha tickets with no timestamp are rejected.
+            long age=System.currentTimeMillis()-p.getLong("requestAt",0);
+            if(!unchangedRequest(expected)||age>=0&&age<120000L)return false;
+            return p.edit().remove("request").remove("requestAt").commit();
+        }
+    }
     JSONObject poll() throws Exception{
         String request=p.getString("request","");
-        boolean enrolled=!request.isEmpty()||p.getBoolean("forceProfile",false);
+        JSONObject cfg=home();
         if(!request.isEmpty()){
-            JSONObject cfg=new JSONObject(request);
-            JSONObject auth=new JSONObject(get(cfg,"/enroll",-1,""));
-            cfg.remove("ticket");cfg.put("key",auth.getString("key"));
-            SharedPreferences.Editor edit=p.edit().remove("request").putString("home",cfg.toString()).putBoolean("forceProfile",true);
-            if(!cfg.optString("pin").equals(home().optString("pin")))edit.remove("profile").remove("last");
-            if(!edit.commit())throw new IOException("Unable to save enrollment");
+            JSONObject pending=decoded(request),prior=cfg;
+            // When updating the same trusted television, always try its current
+            // credential against the phone's newly supplied address first.
+            if(validHome(prior)&&sameIdentity(prior,pending)){
+                JSONObject reuse=new JSONObject(prior.toString()).put("host",pending.optString("host"));
+                try{return acceptProfile(reuse,fullProfile(reuse),request);}catch(Exception ignored){}
+                if(!prior.optString("host").equals(reuse.optString("host")))
+                    try{return acceptProfile(prior,fullProfile(prior),request);}catch(Exception ignored){}
+            }
+            try{
+                JSONObject auth=new JSONObject(get(pending,"/enroll",-1,""));
+                String key=auth.optString("key");
+                if(!key.matches("[0-9a-f]{64}"))throw new IOException("Invalid enrollment");
+                pending.remove("ticket");pending.put("key",key);
+                synchronized(ENROLL_LOCK){
+                    if(!unchangedRequest(request))throw new IOException("New enrollment pending");
+                    SharedPreferences.Editor edit=p.edit().remove("request").remove("requestAt")
+                        .putString("home",pending.toString()).putBoolean("forceProfile",true);
+                    if(validHome(prior)&&sameIdentity(prior,pending))edit.putString("previousHome",prior.toString());
+                    else edit.remove("previousHome").remove("profile").remove("last");
+                    // Server still accepts previous credential until this staged key
+                    // is used; do not send first authenticated request before fsync.
+                    if(!edit.commit())throw new IOException("Unable to save enrollment");
+                    cfg=pending;
+                }
+            }catch(Forbidden denied){
+                if(!clearRejectedRequest(request))throw new IOException("Enrollment pending",denied);
+                if(!validHome(prior)||!sameIdentity(prior,pending))throw new RepairRequired();
+                // An expired request must not permanently shadow the previous binding.
+                cfg=prior;
+            }
         }
-        if(!p.contains("home"))return current();
-        JSONObject cfg=home(), candidate, previous=current();
-        int revision=enrolled||!previous.has("diagnosticMedia")?-1:previous.optInt("rev",-1);
+        if(!validHome(cfg))throw new RepairRequired();
+        JSONObject previous=current();
+        boolean forced=p.getBoolean("forceProfile",false);
+        int revision=forced||!previous.has("diagnosticMedia")?-1:previous.optInt("rev",-1);
         String version=(previous.optBoolean("online")?"online":"offline")+(previous.optBoolean("diagnosticMedia")?".diag":"")+(previous.optString("torr").isEmpty()?".no-torr":".torr");
+        JSONObject candidate;
         try{candidate=new JSONObject(get(cfg,"/profile",revision,version));}
         catch(Exception original){
+            // If the staged key expired before first use, try the still-valid same
+            // identity credential. Never use a different home's previous key.
+            JSONObject prior=decoded(p.getString("previousHome",""));
+            if(original instanceof Forbidden&&validHome(prior)&&sameIdentity(prior,cfg)){
+                try{return acceptProfile(prior,fullProfile(prior),"");}catch(Exception ignored){}
+            }
             // Discover a replacement address only after the old one fails.
             // Every request still pins the previously paired certificate before sending credentials.
             for(String host:HomeDiscovery.find(ctx,cfg.optString("pin"),cfg.optString("host"))){
                 JSONObject next=new JSONObject(cfg.toString()).put("host",host);
-                try{
-                    JSONObject profile=new JSONObject(get(next,"/profile",-1,""));
-                    if(!profile.has("rev")||!profile.has("plugins"))continue;
-                    if(!profile.has("diagnosticMedia"))profile.put("diagnosticMedia",false);
-                    if(!p.edit().putString("home",next.toString()).putString("last",previous.toString())
-                        .putString("profile",profile.toString()).remove("forceProfile").commit())throw new IOException();
-                    return profile;
-                }catch(Exception ignored){}
+                try{return acceptProfile(next,fullProfile(next),"");}catch(Exception ignored){}
+                if(original instanceof Forbidden&&validHome(prior)&&sameIdentity(prior,cfg)){
+                    try{
+                        JSONObject oldNext=new JSONObject(prior.toString()).put("host",host);
+                        return acceptProfile(oldNext,fullProfile(oldNext),"");
+                    }catch(Exception ignored){}
+                }
             }
+            if(original instanceof Forbidden)throw new RepairRequired();
             throw original;
         }
-        if(candidate.has("rev") && candidate.has("plugins")){
+        if(candidate.has("rev")&&candidate.has("plugins")){
             if(!candidate.has("diagnosticMedia"))candidate.put("diagnosticMedia",false);
-            p.edit().putString("last",previous.toString()).putString("profile",candidate.toString()).remove("forceProfile").commit();
+            return acceptProfile(cfg,candidate,"");
         }
+        if(forced||revision==-1)throw new IOException("Invalid profile");
         return current();
     }
 }
