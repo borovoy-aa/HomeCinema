@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
 
-const mint = Color(0xff70edc5),
+const mint = Color(0xffb6ff78),
     bg = Color(0xff0a131c),
     surface = Color(0xff142330),
     dim = Color(0xffa4bac8);
@@ -18,7 +18,7 @@ class HomeCinema extends StatelessWidget {
   const HomeCinema({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'HomeCinema',
+    title: 'NODE01',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       useMaterial3: true,
@@ -47,8 +47,9 @@ class HomeCinema extends StatelessWidget {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: bg,
-        indicatorColor: mint.withValues(alpha: .16),
+        backgroundColor: const Color(0xff172636).withValues(alpha: .96),
+        indicatorColor: mint.withValues(alpha: .19),
+        elevation: 0,
         iconTheme: WidgetStateProperty.resolveWith(
           (s) => IconThemeData(
             color: s.contains(WidgetState.selected) ? mint : dim,
@@ -73,6 +74,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   bool adbInstalling = false, cancelBatch = false;
   Json config = defaults();
   Map state = {};
+  Map metrics = {};
   final List<Json> tvs = [];
   final Map<String, String> adbChecks = {};
   int get recentTvs => tvs.where((tv) {
@@ -123,6 +125,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
     loading = false;
     render();
+  }
+
+  void selectPage(int index) {
+    setState(() => page = index);
+    if (index == 1) refresh();
   }
 
   void fields() {
@@ -215,7 +222,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Проверка HomeCinema'),
+        title: const Text('Проверка NODE01'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -289,6 +296,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     refreshing = true;
     try {
       final next = Map.of(await native.invokeMethod('state') ?? {});
+      if (foreground && page == 1) {
+        try {
+          final sample = Map.of(await native.invokeMethod('metrics') ?? {});
+          if (!mapEquals(metrics, sample)) {
+            metrics = sample;
+            render();
+          }
+        } catch (_) {}
+      }
       // Coarse buckets retain evidence of response age without a live clock.
       for (final k in next.keys.toList()) {
         if (k is String && k.startsWith('seen.') && next[k] is int) {
@@ -739,7 +755,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ),
       note(
         tvs.isEmpty
-            ? 'Подключите телефон и Android TV к одной сети. HomeCinema установит Lampa и передаст профиль с этого телефона.'
+            ? 'Подключите телефон и Android TV к одной сети. NODE01 установит Lampa и передаст профиль с этого телефона.'
             : 'Недавно ответили: $recentTvs из ${tvs.length} ТВ · Расширений: ${plugins.length}',
       ),
       if (tvs.isEmpty)
@@ -861,7 +877,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ],
     if (tvs.isNotEmpty)
       TextButton.icon(
-        onPressed: () => setState(() => page = 1),
+        onPressed: () => selectPage(1),
         icon: const Icon(Icons.dns_outlined),
         label: const Text('Состояние сервисов'),
       ),
@@ -870,6 +886,152 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         'Для установки включите сетевую отладку на ТВ. После привязки для синхронизации достаточно домашней сети и работающего сервера.',
       ),
   ];
+  Widget resourceTile(
+    String label,
+    String value,
+    String sub,
+    IconData icon, {
+    double? fraction,
+  }) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: const Color(0xff344b5d)),
+      gradient: const LinearGradient(
+        colors: [Color(0xff223849), Color(0xff142331)],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      ),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 16, color: mint),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                label,
+                style: const TextStyle(color: dim, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          value,
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+        ),
+        Text(sub, style: const TextStyle(fontSize: 11, color: dim)),
+        if (fraction != null) ...[
+          const SizedBox(height: 8),
+          LinearProgressIndicator(
+            value: fraction.clamp(0.0, 1.0).toDouble(),
+            minHeight: 4,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ],
+      ],
+    ),
+  );
+
+  Widget resourcePanel() {
+    num? n(String key) => metrics[key] is num ? metrics[key] as num : null;
+    final ramFree = n('ramFreeMb'),
+        ramTotal = n('ramTotalMb'),
+        diskFree = n('diskFreeMb'),
+        diskTotal = n('diskTotalMb');
+    final cpu = n('appCpu'),
+        rx = n('rxMbps'),
+        tx = n('txMbps'),
+        battery = n('batteryPercent'),
+        temp = n('batteryTemp');
+    String number(num? v) => v == null ? '—' : v.toStringAsFixed(1);
+    String gb(num? v) => v == null ? '—' : (v / 1024).toStringAsFixed(1);
+    final ramUsed = ramTotal != null && ramFree != null && ramTotal > 0
+        ? (ramTotal - ramFree) / ramTotal
+        : null;
+    final diskUsed = diskTotal != null && diskFree != null && diskTotal > 0
+        ? (diskTotal - diskFree) / diskTotal
+        : null;
+    return box([
+      section(Icons.monitor_heart_outlined, 'Нагрузка устройства'),
+      note(
+        'Реальные замеры при открытом экране. CPU показывает процессы NODE01, сеть — весь телефон.',
+      ),
+      LayoutBuilder(
+        builder: (context, layout) {
+          final width = (layout.maxWidth - 10) / 2;
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              SizedBox(
+                width: width,
+                child: resourceTile(
+                  'CPU',
+                  cpu == null ? '—' : '${number(cpu)}%',
+                  'Процессы приложения',
+                  Icons.memory,
+                  fraction: cpu == null ? null : cpu / 100,
+                ),
+              ),
+              SizedBox(
+                width: width,
+                child: resourceTile(
+                  'RAM',
+                  '${gb(ramFree)} ГБ',
+                  'Свободно из ${gb(ramTotal)}',
+                  Icons.storage,
+                  fraction: ramUsed,
+                ),
+              ),
+              SizedBox(
+                width: width,
+                child: resourceTile(
+                  'Диск',
+                  '${gb(diskFree)} ГБ',
+                  'Свободно из ${gb(diskTotal)}',
+                  Icons.sd_storage_outlined,
+                  fraction: diskUsed,
+                ),
+              ),
+              SizedBox(
+                width: width,
+                child: resourceTile(
+                  'Сеть',
+                  '↓ ${number(rx)}',
+                  '↑ ${number(tx)} Мбит/с',
+                  Icons.wifi_tethering,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+      const SizedBox(height: 8),
+      note(
+        'Батарея: ${battery == null ? '—' : '${battery.toInt()}%'} · ${number(temp)} °C${metrics['charging'] == true ? ' · заряжается' : ''}',
+      ),
+      if (temp != null && temp >= 45)
+        const Text(
+          'Повышенная температура батареи',
+          style: TextStyle(color: Colors.amber),
+        ),
+      if ((metrics['thermal'] as int? ?? 0) >= 3)
+        const Text(
+          'Android сообщает о повышенной тепловой нагрузке',
+          style: TextStyle(color: Colors.amber),
+        ),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? refresh : null,
+        icon: const Icon(Icons.refresh),
+        label: const Text('Обновить показатели'),
+      ),
+    ]);
+  }
+
   List<Widget> server() => [
     box([
       section(Icons.hub_outlined, 'Сервер дома'),
@@ -973,10 +1135,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
       ],
     ], focus: true),
+    resourcePanel(),
     box([
       section(Icons.dns_outlined, 'Мастер установки'),
       note(
-        'HomeCinema управляет своими сервисами. При переходе со старого сервера его можно временно остановить.',
+        'NODE01 управляет своими сервисами. При переходе со старого сервера его можно временно остановить.',
       ),
       const Divider(),
       const ListTile(
@@ -1140,7 +1303,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           controller: controller,
           maxLines: 6,
           decoration: const InputDecoration(
-            hintText: 'Вставьте текст профиля HomeCinema',
+            hintText: 'Вставьте текст профиля NODE01',
           ),
         ),
         actions: [
@@ -1296,15 +1459,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 padding: const EdgeInsets.fromLTRB(20, 18, 18, 12),
                 child: Row(
                   children: [
-                    const Icon(
-                      Icons.play_circle_fill_rounded,
-                      size: 29,
-                      color: mint,
+                    const SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: CustomPaint(painter: _NodeMark()),
                     ),
                     const SizedBox(width: 8),
                     const Expanded(
                       child: Text(
-                        'HomeCinema',
+                        'NODE01',
                         style: TextStyle(
                           fontSize: 19,
                           fontWeight: FontWeight.w700,
@@ -1313,7 +1476,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                       ),
                     ),
                     InkWell(
-                      onTap: () => setState(() => page = 1),
+                      onTap: () => selectPage(1),
                       child: Row(
                         children: [
                           Icon(
@@ -1406,7 +1569,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           const SizedBox(height: 16),
                           const Center(
                             child: Text(
-                              'HomeCinema   /   0.2.0   ·   alpha 1',
+                              'NODE01   /   0.2.0   ·   preview',
                               style: TextStyle(color: dim, fontSize: 12),
                             ),
                           ),
@@ -1418,19 +1581,67 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
       ),
     ),
-    bottomNavigationBar: NavigationBar(
-      selectedIndex: page,
-      onDestinationSelected: (i) => setState(() => page = i),
-      destinations: const [
-        NavigationDestination(icon: Icon(Icons.tv), label: 'Телевизоры'),
-        NavigationDestination(icon: Icon(Icons.dns_outlined), label: 'Сервер'),
-        NavigationDestination(
-          icon: Icon(Icons.widgets_outlined),
-          label: 'Расширения',
+    bottomNavigationBar: SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(26),
+          child: NavigationBar(
+            selectedIndex: page,
+            onDestinationSelected: selectPage,
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.tv), label: 'Телевизоры'),
+              NavigationDestination(
+                icon: Icon(Icons.dns_outlined),
+                label: 'Сервер',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.widgets_outlined),
+                label: 'Расширения',
+              ),
+            ],
+          ),
         ),
-      ],
+      ),
     ),
   );
+}
+
+class _NodeMark extends CustomPainter {
+  const _NodeMark();
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 108, size.height / 108);
+    final paint = Paint()..color = mint;
+    final zero = Path()..fillType = PathFillType.evenOdd;
+    zero.addRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTRB(20, 27, 62, 81),
+        const Radius.circular(13),
+      ),
+    );
+    zero.moveTo(34, 42);
+    zero.lineTo(50, 54);
+    zero.lineTo(34, 66);
+    zero.close();
+    canvas.drawPath(zero, paint);
+    final one = Path()
+      ..moveTo(70, 39)
+      ..lineTo(83, 27)
+      ..lineTo(91, 27)
+      ..lineTo(91, 81)
+      ..lineTo(77, 81)
+      ..lineTo(77, 45)
+      ..lineTo(70, 51)
+      ..close();
+    canvas.drawPath(one, paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _NodeMark oldDelegate) => false;
 }
 
 class _SourcePicker extends StatefulWidget {
@@ -1459,7 +1670,7 @@ class _SourcePickerState extends State<_SourcePicker> {
         child: Column(
           children: [
             const Text(
-              'Выберите источник, к которому у вас есть доступ. HomeCinema проверит его перед сохранением.',
+              'Выберите источник, к которому у вас есть доступ. NODE01 проверит его перед сохранением.',
             ),
             const SizedBox(height: 12),
             TextField(

@@ -29,7 +29,7 @@ public class Cinema extends Activity {
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff0b1720);
         TextView welcome=new TextView(this);
-        welcome.setText("HomeCinema   /   Lampa");welcome.setTextSize(27);
+        welcome.setText("NODE01   /   Lampa");welcome.setTextSize(27);
         welcome.setGravity(Gravity.CENTER);welcome.setTextColor(0xff62e6bb);
         root.addView(welcome);setContentView(root);
         ui.postDelayed(()->{if(active==null&&!isDestroyed())open(link.current());},6500);
@@ -66,7 +66,7 @@ public class Cinema extends Activity {
                     }
                 }
                 if(applyNow&&error)Toast.makeText(this,"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
-                if(applyNow&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в HomeCinema на телефоне",Toast.LENGTH_LONG).show();
+                if(applyNow&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в NODE01 на телефоне",Toast.LENGTH_LONG).show();
                 ui.removeCallbacks(tick);if(visible)ui.postDelayed(tick,60000);
             });
         });
@@ -121,7 +121,7 @@ public class Cinema extends Activity {
                         catch(Exception ex){
                             final String reason=ex instanceof Link.NoSources
                                 ?"Поиск не настроен: добавьте источник Prowlarr на телефоне."
-                                :"Поиск недоступен. Проверьте Prowlarr в HomeCinema.";
+                                :"Поиск недоступен. Проверьте Prowlarr в NODE01.";
                             ui.post(()->{if(!isFinishing()&&!isDestroyed())
                                 Toast.makeText(Cinema.this,reason,Toast.LENGTH_LONG).show();});
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
@@ -150,7 +150,7 @@ public class Cinema extends Activity {
             boolean ok="\"ok\"".equals(r);
             applied=ok?"ok":"error";
             worker.execute(()->link.ack(n,ok?"ok":"error"));
-            if(!ok)Toast.makeText(this,"Проверьте расширения в HomeCinema",Toast.LENGTH_LONG).show();
+            if(!ok)Toast.makeText(this,"Проверьте расширения в NODE01",Toast.LENGTH_LONG).show();
         });
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){

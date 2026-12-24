@@ -20,7 +20,7 @@ final class Installer extends AbsAdbConnectionManager {
     }
     protected PrivateKey getPrivateKey(){return keys.key;}
     protected Certificate getCertificate(){return keys.cert;}
-    protected String getDeviceName(){return "HomeCinema";}
+    protected String getDeviceName(){return "NODE01";}
     private AdbWire.Reply command(String command) throws Exception {
         String marker="__HC_"+Identity.token().substring(0,16);
         try(AdbStream s=openStream("shell:"+AdbWire.command(command,marker))){
@@ -104,6 +104,6 @@ final class Installer extends AbsAdbConnectionManager {
         if(!out.contains("result=42"))throw new IOException("APK установлен. Привязка отклонена, повторите подключение");
         stage.accept("Запуск Lampa");
         String start=shell("am start --user current -n dev.hck.tv/.Cinema");
-        if(start.contains("Error")||start.contains("Exception"))throw new IOException("Откройте Lampa • HomeCinema на ТВ");
+        if(start.contains("Error")||start.contains("Exception"))throw new IOException("Откройте NODE01 TV на ТВ");
     }
 }

@@ -13,6 +13,8 @@ import java.io.*;
 
 public class MainActivity extends FlutterActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
+    private final DeviceMetrics deviceMetrics=new DeviceMetrics();
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ScheduledExecutorService timers=Executors.newScheduledThreadPool(1);
     private volatile AdbJob adbJob;
@@ -67,6 +69,7 @@ public class MainActivity extends FlutterActivity {
         SharedPreferences p=Hub.prefs(this);
         switch(call.method){
             case "state":result.success(state());return;
+            case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);ui.post(()->result.success(m));});return;
             case "load":result.success(p.getString(call.argument("key"),""));return;
             case "save":{
                 String key=call.argument("key"),value=call.argument("value");
@@ -92,7 +95,7 @@ public class MainActivity extends FlutterActivity {
                 String network="нет";try{Hub.address(this);network="есть";}catch(Exception ignored){}
                 // Deliberately omit addresses, profile, credentials, query text and process output.
                 String version="неизвестна";try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception ignored){}
-                String report="HomeCinema "+version+"\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
+                String report="NODE01 "+version+"\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
                     "\nУстройство: "+Build.MODEL+" / "+String.join(",",Build.SUPPORTED_ABIS)+
                     "\nСвободно RAM: "+mem.availMem/1048576+" / "+mem.totalMem/1048576+" МБ"+
                     "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
@@ -138,7 +141,7 @@ public class MainActivity extends FlutterActivity {
                 if(profile==null||profile.length()>65536){result.error("profile","Профиль слишком большой",null);return;}
                 try{
                     Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,profile);
-                    startActivity(Intent.createChooser(share,"Поделиться профилем HomeCinema"));result.success(true);
+                    startActivity(Intent.createChooser(share,"Поделиться профилем NODE01"));result.success(true);
                 }catch(Exception e){result.error("share","Не удалось открыть меню отправки",null);}
                 return;
             }
@@ -277,5 +280,5 @@ public class MainActivity extends FlutterActivity {
         ui.postDelayed(()->{done.set(true);if(multicast!=null&&multicast.isHeld())multicast.release();for(NsdManager.DiscoveryListener d:listeners)try{nsd.stopServiceDiscovery(d);}catch(Exception ignored){}
             result.success(new HashMap<>(found));},5200);
     }
-    @Override protected void onDestroy(){AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

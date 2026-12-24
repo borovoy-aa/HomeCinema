@@ -66,14 +66,14 @@ public class Hub extends Service {
     }
     private Notification notification(String title,String detail){
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc)
+        return new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc_status)
             .setContentTitle(title).setContentText(detail).setStyle(new Notification.BigTextStyle().bigText(detail))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
     }
     private void updateNotification(){
         if(!active)return;
         int[] tv=tvCounts(prefs(this));
-        String title=ready?"HomeCinema · ТВ "+tv[0]+"/"+tv[1]+" недавно ответили":"HomeCinema · "+status;
+        String title=ready?"NODE01 · ТВ "+tv[0]+"/"+tv[1]+" недавно ответили":"NODE01 · "+status;
         String detail="TorrServer: "+(torrReady()?"готов":"не готов")+" · Prowlarr: "+
             (!parserRequested?"выкл.":parserReady()?indexers().label():"не готов")+
             (lastSearch.isEmpty()?"":"\nПоиск: "+lastSearch);
@@ -126,7 +126,7 @@ public class Hub extends Service {
         NotificationManager m=getSystemService(NotificationManager.class);
         m.createNotificationChannel(new NotificationChannel("sync","Домашняя сеть",2));
         notificationText="";
-        startForeground(29,notification("HomeCinema · запуск","Проверяем сеть и серверные модули"));
+        startForeground(29,notification("NODE01 · запуск","Проверяем сеть и серверные модули"));
         if(!prefs(this).getBoolean("wanted",false)){stopSelf();return START_NOT_STICKY;}
         active=true;
         monitor.execute(()->{

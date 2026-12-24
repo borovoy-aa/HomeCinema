@@ -23,3 +23,5 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RetryBudget.java andr
 java -ea -cp "$d" dev.hck.homecinema.RecoveryTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/AdbWire.java test/AdbWireTest.java
 java -ea -cp "$d" dev.hck.homecinema.AdbWireTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MetricsRate.java test/MetricsRateTest.java
+java -ea -cp "$d" dev.hck.homecinema.MetricsRateTest
