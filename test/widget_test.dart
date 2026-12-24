@@ -13,6 +13,13 @@ import 'dart:io';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+Future<void> goServerSection(WidgetTester tester,String title) async {
+  await tester.tap(find.byKey(const ValueKey('server-section')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(title).last);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   test('Starter additions affect only the chosen TV and are idempotent', () {
     const tv='0123456789abcdef0123456789abcdef', other='fedcba9876543210fedcba9876543210';
@@ -399,7 +406,7 @@ void main() {
       }
       await tester.tap(find.text('Сервер').last);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Нагрузка').first);await tester.pumpAndSettle();
+      await goServerSection(tester,'Нагрузка');await tester.pumpAndSettle();
       for(int i=0;i<5;i++){
         await tester.pump(const Duration(seconds:16));
         await tester.pumpAndSettle();
@@ -413,9 +420,9 @@ void main() {
         final bytes=await img.toByteData(format:ui.ImageByteFormat.png);
         File('build/graphs.png').writeAsBytesSync(bytes!.buffer.asUint8List()); img.dispose();
       });
-      await tester.tap(find.text('Обзор').first);
+      await goServerSection(tester,'Обзор');
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Нагрузка').first);
+      await goServerSection(tester,'Нагрузка');
       await tester.pumpAndSettle();
       final oled=find.text('OLED-монитор');
       await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
@@ -546,7 +553,7 @@ void main() {
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
-    await tester.tap(find.text('Диагностика').first); await tester.pumpAndSettle();
+    await goServerSection(tester,'Диагностика'); await tester.pumpAndSettle();
     final begin=find.text('Начать тест');
     await tester.scrollUntilVisible(begin,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(begin);await tester.pumpAndSettle();
@@ -577,7 +584,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
-    await tester.tap(find.text('Настройки').first); await tester.pumpAndSettle();
+    await goServerSection(tester,'Настройки'); await tester.pumpAndSettle();
     final pair=find.text('Подключить браузер');
     await tester.scrollUntilVisible(pair,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(pair);await tester.pumpAndSettle();
@@ -744,7 +751,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Нагрузка').first); await tester.pumpAndSettle();
+    await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
     final toggle = find.text('Защита от новых запусков');
     await tester.scrollUntilVisible(toggle, 300, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(toggle);
@@ -778,7 +785,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Нагрузка').first); await tester.pumpAndSettle();
+    await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
     final rss = find.text('RAM процессов NODE01');
     await tester.scrollUntilVisible(rss, 320, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(rss);
@@ -815,7 +822,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Нагрузка').first); await tester.pumpAndSettle();
+    await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
     final oled=find.text('OLED-монитор');
     await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(oled);
@@ -830,7 +837,7 @@ void main() {
     await tester.tap(find.byTooltip('Закрыть монитор'));
     await tester.pumpAndSettle();
     expect(screens,[[true,false],[true,true],[false,false]]);
-    await tester.tap(find.text('Настройки').first);await tester.pumpAndSettle();
+    await goServerSection(tester,'Настройки');await tester.pumpAndSettle();
     final reduced=find.text('Уменьшить движение');
     await tester.scrollUntilVisible(reduced,350,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(reduced);
@@ -904,7 +911,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Настройки').first); await tester.pumpAndSettle();
+    await goServerSection(tester,'Настройки'); await tester.pumpAndSettle();
     final target = find.text('История настроек / откат расширений');
     await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
     await tester.ensureVisible(target);
@@ -959,13 +966,22 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(target);
     await tester.pumpAndSettle();
-    expect(find.text('Расширения · TCL'), findsOneWidget);
-    await tester.tap(find.byType(DropdownButton<String>));
+    expect(find.text('Профиль TCL'), findsOneWidget);
+    expect(find.text('Настроено 1 из 1'), findsOneWidget);
+    final toggle=find.byKey(ValueKey('enabled:${plugin['url']}'));
+    await tester.scrollUntilVisible(toggle,180,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Всегда выключено').last);
+    final zero=find.text('Настроено 0 из 1');
+    await tester.scrollUntilVisible(zero,-180,scrollable:find.byType(Scrollable).first);
+    expect(zero, findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('extension-scope')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сохранить').last);
+    await tester.tap(find.text('Xiaomi').last);
     await tester.pumpAndSettle();
+    expect(find.text('Профиль Xiaomi'), findsOneWidget);
+    expect(find.text('Настроено 1 из 1'), findsOneWidget);
     final cfg = jsonDecode(storage['config']!) as Json;
     expect(cfg['rev'], 3);
     expect(cfg['plugins'], [plugin]);
@@ -1079,7 +1095,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(deploys, 0);
     await tapClient('Установить Lampa');
-    final oldPlugins = find.text('Плагины прежней сборки');
+    final oldPlugins = find.text('Расширенный интерфейс Lampa');
     await tester.ensureVisible(oldPlugins);
     await tester.tap(oldPlugins);
     await tester.pumpAndSettle();
@@ -1119,11 +1135,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Расширения').last);
     await tester.pumpAndSettle();
-    final target = find.byKey(const ValueKey('restore:built:Крупные подписи'));
+    final target = find.byKey(const ValueKey('extension-menu:built:Крупные подписи'));
     await tester.scrollUntilVisible(target, 300, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(target);
     await tester.pumpAndSettle();
     await tester.tap(target);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Предыдущая версия'));
     await tester.pumpAndSettle();
     expect(find.text('Редакция № 1'), findsOneWidget);
     await tester.tap(find.text('Редакция № 1'));
@@ -1160,7 +1178,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Настройки').first); await tester.pumpAndSettle();
+    await goServerSection(tester,'Настройки'); await tester.pumpAndSettle();
     final target = find.text('Восстановить из файла');
     await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
     await tester.ensureVisible(target);

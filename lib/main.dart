@@ -106,6 +106,54 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   bool get motion => !reduceMotion && !MediaQuery.disableAnimationsOf(context);
 
   final List<Json> tvs = [];
+  String? selectedTvId;
+  bool allTvDefaults = false;
+  Json? get selectedTv {
+    for (final tv in tvs) {
+      if (tv['id'] == selectedTvId) return tv;
+    }
+    return tvs.isEmpty ? null : tvs.first;
+  }
+  String? get extensionTvId => allTvDefaults ? null : selectedTv?['id'] as String?;
+  Widget devicePicker({required bool forExtensions}) {
+    final tv = selectedTv;
+    if (tv == null) return const SizedBox.shrink();
+    final scope = forExtensions && allTvDefaults ? 'all' : tv['id'] as String;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+        decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: edge)),
+        child: Row(children: [
+          const Icon(Icons.tv, color: accent, size: 22),
+          const SizedBox(width: 10),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(forExtensions ? 'Расширения для' : 'Выбранный телевизор',style: const TextStyle(color: dim,fontSize:12)),
+            DropdownButtonHideUnderline(child: DropdownButton<String>(
+              key: ValueKey(forExtensions ? 'extension-scope' : 'television-scope'),
+              isExpanded: true,
+              value: scope,
+              items: [
+                for (final item in tvs) DropdownMenuItem<String>(value: item['id'] as String, child: Text(item['name'] as String,overflow:TextOverflow.ellipsis)),
+                if (forExtensions) const DropdownMenuItem<String>(value:'all',child:Text('Все ТВ · по умолчанию',overflow:TextOverflow.ellipsis)),
+              ],
+              onChanged: operation.isEmpty ? (value) {
+                if(value==null)return;
+                setState(() {
+                  if(value=='all') {allTvDefaults=true;}
+                  else {selectedTvId=value;allTvDefaults=false;}
+                });
+              } : null,
+            )),
+          ])),
+        ]),
+      ),
+    );
+  }
+  bool tvRecentlyConnected(String id) {
+    final age=state['seen.$id'];
+    return stateFresh && running && state['linked.$id']==true && age is int && age<=150;
+  }
   final Map<String, String> adbChecks = {};
   // A manual, authenticated ADB observation. Do not infer installation state
   // from the linked profile, a previous deployment, or the availability of a port.
@@ -793,10 +841,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             contentPadding: EdgeInsets.zero,
             value: local && community,
             onChanged: local ? (v)=>update(()=>community=v==true) : null,
-            title: const Text('Плагины прежней сборки'),
-            subtitle: const Text('Full Hero, Стильный интерфейс, Status Serials, Collections. Код загружается из закреплённых версий GitHub и проверяется. Требуется интернет.'),
+            title: const Text('Расширенный интерфейс Lampa'),
+            subtitle: const Text('Красивые карточки, статусы сериалов и подборки. Для загрузки нужен интернет.'),
           ),
-          nodeNote('Без галочки ваш профиль не меняется. Дополнительные плагины можно добавить позже в каталоге.'),
+          nodeNote('Снимите галочки, чтобы оставить текущие расширения без изменений.'),
         ])),
         actions: [
           TextButton(onPressed: ()=>Navigator.pop(ctx),child: const Text('Отмена')),
@@ -1247,6 +1295,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
     if (edit == null) {
       tvs.add(tv);
+      selectedTvId=tv['id'] as String;
+      allTvDefaults=false;
     } else {
       adbChecks.remove(id);
       tvClientChecks.remove(id);
@@ -1301,7 +1351,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             children: [
               nodeNote(
-                'Укажите адрес доверенного расширения .js. Скрипт будет работать внутри Lampa на всех привязанных ТВ и получит доступ к данным веб-клиента.',
+                'Укажите адрес доверенного расширения .js. Скрипт получит доступ к данным Lampa. Будет добавлен в выбранный профиль.',
               ),
               field(input, 'Адрес .js'),
             ],
@@ -1332,7 +1382,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     };
     final data = List.of(plugins);
     if (replace == null) {
-      data.add(p);
+      await addScopedPlugin(p,extensionTvId);
+      return;
     } else {
       if (js == plugins[replace]['source']) {
         message('Уже актуальная версия');
@@ -1377,111 +1428,46 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Widget button(String text, IconData icon, VoidCallback press) =>
       nodeButton(text, icon, operation.isEmpty ? press : null);
 
-  Future<void> editTvExtensions(Json tv) async {
-    final id = tv['id'] as String;
-    final draft = tvOverrides(config, id);
-    final result = await showDialog<Json>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          title: Text('Расширения · ${tv['name']}'),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  nodeNote('Общие настройки действуют по умолчанию. Здесь можно сделать исключение только для этого ТВ.'),
-                  if (plugins.isEmpty) nodeNote('Сначала добавьте расширения в общий каталог.'),
-                  for (final p in plugins) ...[
-                    const Divider(),
-                    Text(p['name']?.toString() ?? p['url'].toString()),
-                    DropdownButton<String>(
-                      isExpanded: true,
-                      value: draft[p['url']] == true ? 'on' : draft[p['url']] == false ? 'off' : 'inherit',
-                      items: [
-                        DropdownMenuItem(value: 'inherit', child: Text('Общий профиль: ${p['enabled'] != false ? "вкл." : "выкл."}', overflow: TextOverflow.ellipsis)),
-                        const DropdownMenuItem(value: 'on', child: Text('Всегда включено', overflow: TextOverflow.ellipsis)),
-                        const DropdownMenuItem(value: 'off', child: Text('Всегда выключено', overflow: TextOverflow.ellipsis)),
-                      ],
-                      onChanged: (value) => update(() {
-                        if (value == 'inherit') { draft.remove(p['url']); }
-                        else { draft[p['url']] = value == 'on'; }
-                      }),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, draft), child: const Text('Сохранить')),
-          ],
-        ),
-      ),
-    );
-    if (result == null || !mounted) return;
-    final all = cleanTvOverrides(config['tvOverrides'], plugins);
-    if (mapEquals(tvOverrides(config, id), result)) return;
-    if (result.isEmpty) { all.remove(id); } else { all[id] = result; }
-    await publish({'tvOverrides': all});
+  void openTvExtensions(Json tv) {
+    selectedTvId=tv['id'] as String;
+    allTvDefaults=false;
+    selectPage(2);
+  }
+
+  Future<void> setScopedPlugin(Map plugin,bool enabled,String? id) async {
+    if(id==null){await togglePlugin(plugin,enabled);return;}
+    final all=cleanTvOverrides(config['tvOverrides'],plugins);
+    final row=tvOverrides(config,id);
+    row[plugin['url'] as String]=enabled;
+    all[id]=row;
+    await publish({'tvOverrides':all});
+  }
+
+  Future<void> clearScopedPlugin(Map plugin,String id) async {
+    final all=cleanTvOverrides(config['tvOverrides'],plugins);
+    final row=tvOverrides(config,id);
+    if(row.remove(plugin['url'])==null)return;
+    if(row.isEmpty){all.remove(id);}else{all[id]=row;}
+    await publish({'tvOverrides':all});
+  }
+
+  Future<void> addScopedPlugin(Json plugin,String? id) async {
+    if(id==null){await publish({'plugins':[...plugins,plugin]});return;}
+    final patch=starterPatch(config,id,[plugin]);
+    if(patch!=null)await publish(patch);
   }
 
   List<Widget> televisions() => [
-    nodeCard([
-      nodeSection(
-        Icons.connected_tv_rounded,
-        tvs.isEmpty ? 'Первое подключение' : 'Домашняя сеть',
-      ),
-      nodeNote(
-        tvs.isEmpty
-            ? 'Подключите телефон и Android TV к одной сети. NODE01 установит Lampa и передаст профиль с этого телефона.'
-            : !stateFresh
-                ? 'Сохранено ТВ: ${tvs.length} · свежих данных нет'
-                : 'Недавно ответили: $recentTvs из ${tvs.length} ТВ · Расширений: ${plugins.length}',
-      ),
-      if (tvs.isEmpty)
-        button(
-          'Найти телевизор',
-          Icons.radar,
-          () => run('Ищем ТВ в домашней сети…', discover),
-        )
-      else
-        nodeNote('Проверяйте и обновляйте клиент на карточке нужного ТВ. '
-            'NODE01 не переустанавливает актуальную сборку.'),
-      if (tvs.isEmpty)
-        TextButton(
-          onPressed: operation.isEmpty ? addTv : null,
-          child: const Text('Добавить по IP'),
-        ),
-      if (stateFresh && running) ...[
-        const Divider(),
-        Text(mediaSetupSummary(state, config), style: const TextStyle(color: dim)),
-        TextButton.icon(
-          onPressed: operation.isEmpty ? () => selectPage(1) : null,
-          icon: const Icon(Icons.play_circle_outline),
-          label: const Text('Настроить просмотр'),
-        ),
-      ],
-      const Divider(),
-      InkWell(
-        onTap: () => selectPage(1),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          child: Row(children: [
-            Icon(Icons.dns_outlined, color: stateFresh && running ? successColor : dim, size: 20),
-            const SizedBox(width: 10),
-            Expanded(child: Text(headline)),
-            const Icon(Icons.chevron_right, color: dim),
-          ]),
-        ),
-      ),
-    ], focus: true),
+    if (tvs.isEmpty) nodeCard([
+      nodeSection(Icons.connected_tv_rounded,'Подключите первый телевизор'),
+      nodeNote('Телефон и Android TV должны быть в одной домашней сети. NODE01 установит Lampa и передаст настройки.'),
+      button('Найти телевизор', Icons.radar, () => run('Ищем ТВ в домашней сети…', discover)),
+      TextButton(onPressed:operation.isEmpty?addTv:null,child:const Text('Добавить по IP')),
+      if(!running) TextButton.icon(onPressed:()=>selectPage(1),
+        icon:const Icon(Icons.dns_outlined),label:const Text('Настроить сервер')),
+    ],focus:true),
     if (tvs.isNotEmpty) ...[
-      nodeLabel('Мои телевизоры'),
-      for (final tv in tvs)
+      for (final tv in tvs.where((item)=>item['id']==selectedTv?['id']))
         nodeCard([
           nodeSection(
             Icons.tv,
@@ -1517,6 +1503,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     adbChecks.remove(tv['id']);
                     tvClientChecks.remove(tv['id']);
                     tvs.remove(tv);
+                    if(selectedTvId==tv['id'])selectedTvId=null;
                     await save('tvs', tvs);
                     render();
                   });
@@ -1528,55 +1515,23 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ],
             ),
           ),
+          ListTile(
+            dense:true, contentPadding:EdgeInsets.zero,
+            leading:Icon(tvRecentlyConnected(tv['id'] as String) ? Icons.check_circle_outline : Icons.warning_amber_rounded,
+              color:tvRecentlyConnected(tv['id'] as String) ? successColor : Colors.amber),
+            title:Text(tvRecentlyConnected(tv['id'] as String)?'ТВ на связи':'Связь не подтверждена'),
+            subtitle:Text(stateFresh?tvConnection(state,tv['id']):'Связь: нет свежих данных'),
+          ),
           nodeNote(tvClientSummary(tv)),
-          nodeNote(stateFresh
-              ? tvConnection(state, tv['id'])
-              : 'Связь: нет свежих данных'),
           nodeNote(!stateFresh
               ? 'Профиль: нет свежего подтверждения'
               : state['linked.${tv['id']}'] == true
                   ? syncStatus(state['ack.${tv['id']}'], config['rev'])
                   : 'Требуется установка или повторная привязка'),
-          if (stateFresh && state['peer.${tv['id']}'] is String &&
-              state['peer.${tv['id']}'] != tv['host'] &&
-              (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
-            nodeNote("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
-          if (stateFresh && state['lan.mbps.${tv['id']}'] is num)
-            nodeNote('Последний LAN-тест телефон → ТВ: ${(state['lan.mbps.${tv['id']}'] as num).toStringAsFixed(1)} Мбит/с · подключение ${state['lan.setupMs.${tv['id']}']} мс')
-          else
-            nodeNote('Локальный LAN-тест: «NODE01 · Скорость сети (локальная)» на ТВ'),
           if (adbChecks[tv['id']] != null)
             nodeNote('Последняя операция: ${adbChecks[tv['id']]}'),
           nodeNote(managedExtensionSummary(config, tv['id'],
               stateFresh ? state['ack.${tv['id']}'] as String? : null)),
-          TextButton.icon(
-            onPressed: operation.isEmpty
-                ? () => run('Применяем профиль…', () => editTvExtensions(tv))
-                : null,
-            icon: const Icon(Icons.tune),
-            label: const Text('Расширения для этого ТВ'),
-          ),
-          TextButton.icon(
-            onPressed: operation.isEmpty && stateFresh && state['linked.${tv['id']}'] == true
-                ? () => tvToolbox(tv) : null,
-            icon: const Icon(Icons.settings_remote),
-            label: const Text('TV Toolbox · диагностика и пульт'),
-          ),
-          TextButton.icon(
-            onPressed: operation.isEmpty
-                ? () => run('Проверяем порт ТВ…', () async {
-                    final error = await native.invokeMethod<String>(
-                      'checkTv',
-                      tv,
-                    );
-                    adbChecks[tv['id']] = error == ''
-                        ? 'Порт ADB доступен · авторизация не проверялась'
-                        : error ?? 'Не удалось проверить порт ТВ';
-                  })
-                : null,
-            icon: const Icon(Icons.network_check),
-            label: const Text('Проверить связь ADB'),
-          ),
           if (tvClientChecks[tv['id']] == null)
             button('Проверить состояние клиента', Icons.search,
                 () => run('Проверяем порт…', () => checkTvClient(tv)))
@@ -1604,15 +1559,51 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   (state['seen.${tv['id']}'] as int? ?? 999) > 150))
               TextButton.icon(
                 onPressed: operation.isEmpty ? () async {
-                  if (await confirm('Повторно привязать ${tv['name']}?',
-                      'Для проверки подписи и восстановления подключения текущий APK будет установлен поверх себя без удаления данных. Lampa откроется заново.', 'Привязать')) {
+                  if (await confirm('Восстановить связь с ${tv['name']}?',
+                      'Проверим установленный клиент и обновим привязку. APK не переустанавливается; если проверка не пройдёт, покажем причину.', 'Восстановить')) {
                     await run('Подготовка…', () => deploy(tv, 'link'));
                   }
                 } : null,
                 icon: const Icon(Icons.link),
-                label: const Text('Восстановить привязку'),
+                label: const Text('Восстановить связь'),
               ),
           ],
+          const Divider(),
+          nodeLabel('Управление телевизором'),
+          TextButton.icon(
+            onPressed: operation.isEmpty ? () => openTvExtensions(tv) : null,
+            icon: const Icon(Icons.tune),
+            label: const Text('Расширения для этого ТВ'),
+          ),
+          TextButton.icon(
+            onPressed: operation.isEmpty && stateFresh && state['linked.${tv['id']}'] == true
+                ? () => tvToolbox(tv) : null,
+            icon: const Icon(Icons.settings_remote),
+            label: const Text('TV Toolbox · диагностика и пульт'),
+          ),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => run('Проверяем порт ТВ…', () async {
+                    final error = await native.invokeMethod<String>(
+                      'checkTv',
+                      tv,
+                    );
+                    adbChecks[tv['id']] = error == ''
+                        ? 'Порт ADB доступен · авторизация не проверялась'
+                        : error ?? 'Не удалось проверить порт ТВ';
+                  })
+                : null,
+            icon: const Icon(Icons.network_check),
+            label: const Text('Проверить связь ADB'),
+          ),
+          if (stateFresh && state['peer.${tv['id']}'] is String &&
+              state['peer.${tv['id']}'] != tv['host'] &&
+              (state['seen.${tv['id']}'] as int? ?? 999) <= 150)
+            nodeNote("Адрес последнего ответа: ${state['peer.${tv['id']}']}"),
+          if (stateFresh && state['lan.mbps.${tv['id']}'] is num)
+            nodeNote('Последний LAN-тест телефон → ТВ: ${(state['lan.mbps.${tv['id']}'] as num).toStringAsFixed(1)} Мбит/с · подключение ${state['lan.setupMs.${tv['id']}']} мс')
+          else
+            nodeNote('Локальный LAN-тест: «NODE01 · Скорость сети (локальная)» на ТВ'),
         ]),
       TextButton.icon(
         onPressed: () => run('Ищем ТВ…', discover),
@@ -1624,7 +1615,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       TextButton.icon(
         onPressed: () => selectPage(1),
         icon: const Icon(Icons.dns_outlined),
-        label: const Text('Состояние сервисов'),
+        label: const Text('Сервер и источники'),
       ),
     if (tvs.isEmpty)
       nodeNote(
@@ -2049,12 +2040,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Widget serverNavigation() => Padding(
-    padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
-    child: Wrap(
-      spacing: 6, runSpacing: 2,
-      children: [for (var i = 0; i < serverSections.length; i++)
-        ChoiceChip(label: Text(serverSections[i], style: const TextStyle(fontSize: 12)),
-          selected: serverArea == i, onSelected: (_) => goServerArea(i))],
+    padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal:12),
+      decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(14),border:Border.all(color:edge)),
+      child:Row(children:[
+        const Icon(Icons.dashboard_outlined,color:accent,size:20),
+        const SizedBox(width:10),
+        const Text('Раздел',style:TextStyle(color:dim,fontSize:13)),
+        const SizedBox(width:12),
+        Expanded(child:DropdownButtonHideUnderline(child:DropdownButton<int>(
+          key:const ValueKey('server-section'),
+          isExpanded:true, value:serverArea,
+          items:[for(var i=0;i<serverSections.length;i++)DropdownMenuItem(value:i,child:Text(serverSections[i],overflow:TextOverflow.ellipsis))],
+          onChanged:(v){if(v!=null)goServerArea(v);},
+        ))),
+      ]),
     ),
   );
 
@@ -2077,16 +2078,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               ? 'Локальная сеть · ${state['ip'] ?? '—'}'
               : state['status'] ?? 'Служба остановлена'),
       if (running && stateFresh)
-        nodeNote('Ответили ТВ: $recentTvs из ${tvs.length} · профиль № ${config['rev']}'),
-      if (running && metricsFresh)
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: Wrap(spacing: 8, runSpacing: 8, children: [
-            metricPill(Icons.speed, 'CPU ${metricNumber(metrics, 'appCpu', digits: 1)}%'),
-            metricPill(Icons.memory, 'RSS ${metricNumber(metrics, 'appRssMb')} МБ'),
-            if (metrics['batteryTemp'] is num)
-              metricPill(Icons.thermostat, '${metricNumber(metrics, 'batteryTemp', digits: 1)}°C'),
-          ]),
+        nodeNote(tvs.isEmpty ? 'Телевизоры пока не добавлены' : 'На связи $recentTvs из ${tvs.length} ТВ'),
+      if (running && stateFresh && selectedTv!=null && !tvRecentlyConnected(selectedTv!['id'] as String))
+        ListTile(
+          contentPadding:EdgeInsets.zero,
+          leading:const Icon(Icons.error_outline,color:Colors.amber),
+          title:Text('${selectedTv!['name']}: нет связи с клиентом'),
+          subtitle:const Text('Сервер работает, но ТВ не получил настройки.'),
+          trailing:const Icon(Icons.chevron_right),
+          onTap:()=>selectPage(0),
         ),
       if (!stateFresh)
         button('Обновить состояние', Icons.refresh, refresh)
@@ -2112,7 +2112,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
       if (running && stateFresh) ...[
         const Divider(),
-        nodeNote(mediaSetupSummary(state, config)),
+        Text(mediaSetupSummary(state, config),style:const TextStyle(fontWeight:FontWeight.w600)),
         if (state['onlineProbeBusy'] != true && state['onlineReady'] != true)
           button(state['wantedOnline'] == true ? 'Повторить запуск онлайн' : 'Включить онлайн (Lampac)',
             Icons.movie_filter_outlined, () => run('Запускаем онлайн…', startOnline)),
@@ -2134,16 +2134,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ], focus: true),
 
     if (stateFresh) nodeCard([
-      nodeSection(Icons.movie_filter_outlined, 'Кинотеатр'),
+      nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
       for (final row in serviceRows(state, config)) serviceStatus(row),
       button('Управление источниками', Icons.tune, () => goServerArea(1)),
     ]),
     nodeCard([
       nodeSection(Icons.dashboard_outlined, 'Управление'),
       for (final item in const [
-        (2, Icons.speed_outlined, 'Нагрузка и OLED', 'Ресурсы телефона и Health Guard'),
-        (3, Icons.fact_check_outlined, 'Проверки и журнал', 'NODE Pulse, сеть и сессия теста'),
-        (4, Icons.settings_outlined, 'Настройки станции', 'Веб-панель, обновление, резервные копии'),
+        (2, Icons.speed_outlined, 'Нагрузка', 'Ресурсы телефона, графики и OLED'),
+        (3, Icons.fact_check_outlined, 'Диагностика', 'Проверки, отчёты и журнал событий'),
+        (4, Icons.settings_outlined, 'Настройки', 'Веб-панель, обновление, резервные копии'),
       ]) ListTile(
         contentPadding: EdgeInsets.zero, leading: Icon(item.$2, color: accent),
         title: Text(item.$3), subtitle: Text(item.$4),
@@ -2156,8 +2156,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!stateFresh) nodeNote('Нет свежего состояния сервера.'),
     if (stateFresh) ...[
       nodeCard([
-        nodeSection(Icons.movie_filter_outlined, 'Подготовка кинотеатра'),
-        nodeNote('Сервер доступен — это только связь. Для просмотра выберите онлайн или настройте поиск. Воспроизведение проверяется отдельно.'),
+        nodeSection(Icons.movie_filter_outlined, 'Онлайн'),
         serviceStatus(serviceRows(state, config)[2]),
         if (state['onlineProbeBusy'] == true || state['onlineReady'] == true)
           TextButton.icon(
@@ -2179,31 +2178,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             icon: const Icon(Icons.stop_circle_outlined),
             label: const Text('Отключить онлайн'),
           ),
-        const Divider(),
-        serviceStatus(serviceRows(state, config)[1]),
-        const Divider(),
-        serviceStatus(serviceRows(state, config)[0]),
-        if (state['onlineReady'] == true || (state['parserReady'] == true &&
-            (state['indexersEnabled'] as int? ?? 0) > 0))
-          nodeNote('После изменений вернитесь в Lampa на ТВ для применения. Состояние API не равно успешному просмотру.'),
-        TextButton.icon(
-          onPressed: operation.isEmpty ? () => selectPage(2) : null,
-          icon: const Icon(Icons.extension_outlined),
-          label: const Text('Настроить расширения')),
       ], focus: true),
       nodeCard([
-        nodeSection(Icons.search, 'Дополнительно · поиск'),
+        nodeSection(Icons.search, 'Поиск по источникам'),
+        serviceStatus(serviceRows(state, config)[1]),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: managedParser,
           onChanged: operation.isEmpty ? (v) => setState(() => managedParser = v) : null,
-          title: const Text('Prowlarr'),
+          title: const Text('Использовать поиск Prowlarr'),
           subtitle: Text(parserChanged
               ? 'Изменение ещё не применено'
               : managedParser ? 'Включён в профиле' : 'Выключен в профиле'),
         ),
         if (managedParser)
-          nodeNote('При первой установке нужны интернет и 768 МБ свободного места. NODE01 один раз проверит основные источники (RuTor, NoNaMe Club, BigFANGroup); сохранённые настройки не меняются.'),
+          nodeNote('При первом запуске NODE01 проверит три основных источника. Дополнительные доступны ниже.'),
         if (parserChanged || (serverActive && config['managedParser'] == true && state['parserReady'] != true && state['parserBusy'] != true))
           button(
             parserChanged
@@ -2287,12 +2276,23 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ),
         ],
       ]),
+      nodeCard([
+        nodeSection(Icons.play_circle_outline, 'Воспроизведение'),
+        serviceStatus(serviceRows(state, config)[0]),
+        nodeNote('Это состояние службы, видео проверяется на ТВ.'),
+      ]),
     ],
   ];
 
   List<Widget> serverResources() => [
     nodeCard([
       nodeSection(Icons.monitor_outlined, 'Монитор'),
+      if(metricsFresh) Wrap(spacing:8,runSpacing:8,children:[
+        metricPill(Icons.speed, 'CPU ${metricNumber(metrics,'appCpu',digits:1)}%'),
+        metricPill(Icons.memory, 'RSS ${metricNumber(metrics,'appRssMb')} МБ'),
+        if(metrics['batteryTemp'] is num)
+          metricPill(Icons.thermostat, '${metricNumber(metrics,'batteryTemp',digits:1)}°C'),
+      ]),
       nodeNote('Компактная чёрная заставка с основными показателями.'),
       button('OLED-монитор', Icons.monitor_outlined, openOledMonitor),
     ]),
@@ -2620,111 +2620,113 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> storePage() {
     final available = availableBuiltins(plugins);
-    final enabled = plugins.where((p) => p['enabled'] != false).length;
+    final id = extensionTvId;
+    final tvName = id == null ? 'все ТВ' : selectedTv!['name'] as String;
+    final overrides = id == null ? <String,dynamic>{} : tvOverrides(config,id);
+    final enabled = plugins.where((p)=>pluginEnabledFor(p as Map,overrides)).length;
+    final ack = id == null || !stateFresh ? null : state['ack.$id'];
+    final applied = id != null && tvRecentlyConnected(id) && ack == '${config['rev']}:ok';
+    final pending = id != null && ack == '${config['rev']}:pending';
     return [
       nodeCard([
-        nodeSection(Icons.extension_outlined, 'Расширения дома'),
-        nodeNote(
-          'Общий набор для всех ТВ. Исключения настраиваются в карточке телевизора. Локальные копии позволяют вернуть предыдущий код без интернета.',
-        ),
-        if (plugins.isEmpty)
-          nodeNote('Управляемый профиль пуст. Расширения выбираются здесь; дополнительные встроенные модули поиска и онлайн включаются на вкладке «Сервер».'),
-        if (plugins.isEmpty)
-          button('Добавить базовое оформление', Icons.auto_awesome_outlined,
-            () => run('Применяем профиль…', () async {
-              if (!await confirm('Добавить оформление?', 'Крупные подписи и приглушённый фон. Это два локальных расширения; поиск и онлайн настраиваются отдельно.', 'Добавить')) return;
-              if (plugins.isEmpty) await publish({'plugins': catalog.take(2).map(builtin).toList()});
-            })),
-        if (plugins.isEmpty)
-          TextButton.icon(onPressed: operation.isEmpty ? () => selectPage(1) : null,
-            icon: const Icon(Icons.movie_filter_outlined), label: const Text('Настроить поиск и онлайн')),
-        nodeNote('Управляемые расширения загружаются NODE01 и не обязаны отображаться в штатном магазине Lampa. На ТВ: меню «NODE01 · Настройка».'),
-        button(
-          'Добавить по ссылке',
-          Icons.add_link,
-          () => run('Загружаем расширение…', addUrl),
-        ),
-        TextButton.icon(
-          onPressed: operation.isEmpty
-              ? () => run('Экспорт…', exportPortable)
-              : null,
-          icon: const Icon(Icons.ios_share),
-          label: const Text('Поделиться профилем'),
-        ),
-        TextButton.icon(
-          onPressed: operation.isEmpty
-              ? () => run('Импорт…', importPortable)
-              : null,
-          icon: const Icon(Icons.download_outlined),
-          label: const Text('Импортировать профиль'),
+        nodeSection(Icons.extension_outlined, id==null ? 'Общие настройки' : 'Профиль $tvName'),
+        Text(id==null ? 'По умолчанию включено $enabled из ${plugins.length}' : 'Настроено $enabled из ${plugins.length}',
+          style: const TextStyle(fontSize:19,fontWeight:FontWeight.w700)),
+        if (id!=null)
+          ListTile(
+            dense:true, contentPadding:EdgeInsets.zero,
+            leading:Icon(applied ? Icons.check_circle_outline : Icons.info_outline,color: applied ? successColor : Colors.amber),
+            title:Text(applied ? 'Профиль подтверждён на ТВ' : pending ? 'Ожидает открытия Lampa' : 'ТВ ещё не подтвердил профиль'),
+            subtitle:Text(!tvRecentlyConnected(id) ? 'Нет свежей связи с $tvName' : 'Версия настроек № ${config['rev']}'),
+            trailing:applied ? null : const Icon(Icons.chevron_right),
+            onTap:applied ? null : () => selectPage(0),
+          )
+        else
+          nodeNote('Действует для всех ТВ без индивидуальных настроек. Для конкретного ТВ выберите его выше.'),
+        if (id!=null && plugins.isEmpty)
+          button('Настроить стартовый набор', Icons.auto_awesome_outlined,
+            () => installWithChoice(selectedTv!, 'profile')),
+        if (plugins.isEmpty && id==null)
+          nodeNote('Добавьте расширения из каталога ниже.'),
+        button('Добавить по ссылке', Icons.add_link, () => run('Загружаем расширение…', addUrl)),
+        ExpansionTile(
+          title: const Text('Импорт и экспорт профиля'), tilePadding: EdgeInsets.zero,
+          children: [
+            TextButton.icon(onPressed: operation.isEmpty ? () => run('Экспорт…', exportPortable) : null,
+              icon: const Icon(Icons.ios_share), label: const Text('Поделиться профилем')),
+            TextButton.icon(onPressed: operation.isEmpty ? () => run('Импорт…', importPortable) : null,
+              icon: const Icon(Icons.download_outlined), label: const Text('Импортировать профиль')),
+          ],
         ),
       ], focus: true),
       if (plugins.isNotEmpty) ...[
-        nodeLabel('Добавлены · ${plugins.length} · вкл. $enabled'),
+        nodeLabel('Добавленные расширения'),
         for (final p in plugins)
           nodeCard([
-            nodeSection(
-              Icons.check_circle_outline,
-              p['name'],
-              IconButton(
-                icon: const Icon(Icons.remove_circle_outline),
-                tooltip: 'Убрать',
-                onPressed: () => run('Сохраняем…', () async {
-                  if (await confirm('Убрать расширение?', p['name'], 'Убрать')) {
-                    await publish({'plugins': List.of(plugins)..remove(p)});
+            Row(children: [
+              Icon(pluginEnabledFor(p,overrides)?Icons.check_circle_outline:Icons.extension_outlined,
+                color:pluginEnabledFor(p,overrides)?accent:dim),
+              const SizedBox(width:10),
+              Expanded(child: Column(crossAxisAlignment:CrossAxisAlignment.start, children:[
+                Text(p['name'].toString(),style:const TextStyle(fontWeight:FontWeight.w700,fontSize:16)),
+                const SizedBox(height:3),
+                Text(id==null
+                    ? (pluginEnabledFor(p,overrides)?'Включено по умолчанию':'Выключено по умолчанию')
+                    : (pluginEnabledFor(p,overrides)?'Включено на $tvName':'Выключено на $tvName')+
+                      (overrides.containsKey(p['url'])?' · индивидуально':' · общий профиль'),
+                  style:const TextStyle(color:dim,fontSize:12)),
+              ])),
+              Switch(
+                key:ValueKey('enabled:${p['url']}'),
+                value:pluginEnabledFor(p,overrides),
+                onChanged:operation.isEmpty ? (v)=>run('Сохраняем…',()=>setScopedPlugin(p,v,id)) : null,
+              ),
+              PopupMenuButton<String>(
+                key:ValueKey('extension-menu:${p['url']}'),
+                tooltip:'Действия: ${p['name']}',
+                enabled:operation.isEmpty,
+                onSelected:(v) async {
+                  if(v=='inherit' && id!=null){
+                    await run('Сохраняем…',()=>clearScopedPlugin(p,id));return;
                   }
-                }),
+                  if(v=='restore'){await run('Восстанавливаем…',()=>restorePlugin(p));return;}
+                  if(v=='update'){await run('Проверяем обновления…',()=>addUrl(p['url'],plugins.indexOf(p)));return;}
+                  if(v=='remove'&&await confirm('Удалить расширение со всех ТВ?',
+                      '${p['name']}. Для отключения только на выбранном ТВ используйте переключатель.', 'Удалить')){
+                    await run('Сохраняем…',()=>publish({'plugins':List.of(plugins)..remove(p)}));
+                  }
+                },
+                itemBuilder:(_)=>[
+                  if(id!=null&&overrides.containsKey(p['url']))const PopupMenuItem(value:'inherit',child:Text('Вернуть общую настройку')),
+                  if(!p['url'].startsWith('built:')&&!communityStarter.any((addon)=>addon.url==p['url'])) const PopupMenuItem(value:'update',child:Text('Проверить обновление кода')),
+                  const PopupMenuItem(value:'restore',child:Text('Предыдущая версия')),
+                  const PopupMenuItem(value:'remove',child:Text('Удалить со всех ТВ')),
+                ],
               ),
-            ),
-            SwitchListTile(
-              title: const Text('Включено по умолчанию'),
-              contentPadding: EdgeInsets.zero,
-              value: p['enabled'] != false,
-              onChanged: operation.isEmpty
-                  ? (v) => run('Применяем профиль…', () => togglePlugin(p, v))
-                  : null,
-            ),
-            nodeNote(p['url'].startsWith('built:')
-                ? 'Встроенное расширение · NODE01'
-                : 'Из вашей ссылки · код хранится на телефоне'),
-            if (!p['url'].startsWith('built:')) ...[
-              nodeNote(p['url']),
-              TextButton(
-                onPressed: () => run(
-                  'Проверяем обновления…',
-                  () => addUrl(p['url'], plugins.indexOf(p)),
-                ),
-                child: const Text('Проверить обновление'),
-              ),
-            ],
-            TextButton.icon(
-              key: ValueKey('restore:${p['url']}'),
-              onPressed: operation.isEmpty ? () => run('Восстанавливаем…', () => restorePlugin(p)) : null,
-              icon: const Icon(Icons.history),
-              label: const Text('Предыдущая версия'),
-            ),
+            ]),
           ]),
       ],
-      nodeLabel('Встроенный каталог'),
+      nodeLabel('Каталог встроенных расширений'),
       if (available.isEmpty)
-        nodeNote('Все встроенные расширения уже добавлены. Управляйте ими выше.'),
+        nodeNote('Все встроенные расширения уже добавлены.'),
       for (final addon in available)
         nodeCard([
-          nodeSection(
-            Icons.style_outlined,
-            addon['name']!,
-            Switch(
-              key: ValueKey('catalog:${addon['name']}'),
-              value: false,
-              onChanged: operation.isEmpty ? (v) => run('Сохраняем…', () async {
-                if (v && !plugins.any((p) => p['url'] == builtin(addon)['url'])) {
-                  await publish({'plugins': [...plugins, builtin(addon)]});
-                }
-              }) : null,
+          Row(children:[
+            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(addon['name']!,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:16)),
+              const SizedBox(height:4),
+              Text(addon['desc']!,style:const TextStyle(color:dim,fontSize:13)),
+            ])),
+            const SizedBox(width:8),
+            IconButton(
+              key:ValueKey('catalog:${addon['name']}'),
+              tooltip:'Добавить ${addon['name']}',
+              icon:const Icon(Icons.add_circle_outline,color:accent),
+              onPressed:operation.isEmpty ? ()=>run('Добавляем…',()=>addScopedPlugin(builtin(addon),id)) : null,
             ),
-          ),
-          nodeNote('${addon['desc']} · включите, чтобы добавить'),
+          ]),
         ]),
+      nodeNote('На ТВ управление набором доступно через NODE01 · Настройка. Штатный каталог Lampa не показывает управляемые расширения.'),
     ];
   }
   @override
@@ -2814,6 +2816,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 ),
               ],
               if (!loading && page == 1) serverNavigation(),
+              if (!loading && (page == 0 || page == 2))
+                devicePicker(forExtensions: page == 2),
               Expanded(
                 child: loading
                     ? const Center(child: CircularProgressIndicator())

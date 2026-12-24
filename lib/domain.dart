@@ -356,9 +356,9 @@ List<Json> diagnosisRows(Map state, Json config, int linked, int recent) {
   final searchOk = parserReady && hasSearch &&
       RegExp(r'передано [1-9][0-9]*').hasMatch(state['searchStatus'].toString());
   return [
-    healthRow('Связь с телефоном',
+    healthRow('Сервер на телефоне',
       state['ready'] == true ? 'ok' : state['active'] == true ? 'warn' : 'off',
-      state['ready'] == true ? 'Локальный HTTPS отвечает' :
+      state['ready'] == true ? 'Локальная служба отвечает; связь с ТВ проверяется отдельно' :
       state['status'] ?? 'Сервер не запущен'),
     ...serviceRows(state, config),
     healthRow('Последний поиск',
