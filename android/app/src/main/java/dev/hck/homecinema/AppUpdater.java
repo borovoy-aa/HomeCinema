@@ -11,7 +11,7 @@ import java.net.*;
 import java.security.MessageDigest;
 import java.util.*;
 import javax.net.ssl.HttpsURLConnection;
-import dev.hck.diag.DiagnosticMedia;
+import dev.hck.diag.ReadBudget;
 
 /** User-initiated only. No polling, service, account, or external install command. */
 final class AppUpdater {
@@ -38,7 +38,7 @@ final class AppUpdater {
         c.setRequestProperty("Accept","application/vnd.github+json");
         try{
             if(c.getResponseCode()!=200)throw new IOException("GitHub недоступен или ограничил число запросов");
-            String body=new String(DiagnosticMedia.read(c.getInputStream(),2*1024*1024),java.nio.charset.StandardCharsets.UTF_8);
+            String body=ReadBudget.text(c.getInputStream(),2*1024*1024,ReadBudget.deadline(15000));
             candidate=UpdateRelease.choose(body,version(info));
             Map<String,Object> m=new HashMap<>();m.put("current",info.versionName);m.put("available",candidate!=null);
             if(candidate!=null){m.put("tag",candidate.tag);m.put("size",candidate.size);m.put("code",candidate.code);}

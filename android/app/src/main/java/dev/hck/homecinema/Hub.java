@@ -16,11 +16,18 @@ import static fi.iki.elonen.NanoHTTPD.Response.Status.*;
 
 public class Hub extends Service {
     static final int PORT = 18761;
-    static volatile String status="Выключен", ip="", pin="", torrStatus="Выключен";
-    static volatile boolean ready, torrHealthy, active;
-    private static volatile OwnedProcess torrent;
-    private static volatile ManagedRuntime runtime;
-    private final ScheduledExecutorService monitor=Executors.newSingleThreadScheduledExecutor();
+    // Lifecycle callbacks are short; every slow gateway/process transition is
+    // serialized on one worker, also across Service stop/start.
+    private static final ServiceWork MONITOR=new ServiceWork();
+    private static volatile Hub current;
+    private static volatile ManagedRuntime retiring;
+    private static final java.util.concurrent.atomic.AtomicInteger pendingRetirements=new java.util.concurrent.atomic.AtomicInteger();
+    private volatile String status="Запуск сервера", ip="", pin="", torrStatus="Выключен";
+    private volatile boolean ready, torrHealthy, active, destroyed, runtimeStarted;
+    private volatile OwnedProcess torrent;
+    private ManagedRuntime runtime;
+    private ScheduledFuture<?> periodic;
+    private final java.util.concurrent.atomic.AtomicBoolean applyQueued=new java.util.concurrent.atomic.AtomicBoolean();
     private final RetryBudget torrentBudget=new RetryBudget(), networkBudget=new RetryBudget();
     private final NetworkRecovery onlineRecovery=new NetworkRecovery();
     private long startedAt,lastNetworkProbe;
@@ -37,30 +44,48 @@ public class Hub extends Service {
     static synchronized String events(){return String.join("\n", journal);}
     static String discoveryName(String fingerprint){return "hc-"+fingerprint.substring(0,16);}
 
-    static String parserStatus(){return runtime==null?"Выключен":runtime.status();}
-    static String parserDiagnostic(){return runtime==null?"Выключен":runtime.diagnostic();}
-    static boolean parserReady(){ManagedRuntime r=runtime;return r!=null&&r.ready();}
-    static boolean parserBusy(){ManagedRuntime r=runtime;return r!=null&&r.busy();}
+    // External callers only see the current owner, never a retiring instance.
+    static final class Snapshot {
+        final String status, ip, pin, torrStatus;
+        final boolean active, ready;
+        Snapshot(Hub hub){
+            if(hub==null||hub.destroyed){
+                ManagedRuntime old=retiring;
+                status=pendingRetirements.get()>0||old!=null&&(old.busy()||old.onlineProbeBusy())?"Останавливается":"Выключен";
+                ip="";pin="";torrStatus=status;active=false;ready=false;
+            }else{
+                status=hub.status;ip=hub.ip;pin=hub.pin;torrStatus=hub.torrStatus;
+                active=hub.active;ready=active&&hub.ready;
+            }
+        }
+    }
+    static Snapshot snapshot(){return new Snapshot(current);}
+    private static ManagedRuntime currentRuntime(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.runtimeStarted?h.runtime:null;}
+    static String parserStatus(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.status();}
+    static String parserDiagnostic(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.diagnostic();}
+    static boolean parserReady(){ManagedRuntime r=currentRuntime();return r!=null&&r.ready();}
+    static boolean parserBusy(){ManagedRuntime r=currentRuntime();return r!=null&&r.busy();}
     static volatile String lastSearch="";
-    static ParserSearch.Sources indexers(){return runtime==null?new ParserSearch.Sources(-1,-1):runtime.indexers();}
-    static void refreshIndexers(){ManagedRuntime r=runtime;if(r!=null)r.refreshIndexers();}
-    static String parserLogin(){return runtime==null?"":runtime.loginPassword();}
-    static void stopOnlineProbe(){ManagedRuntime r=runtime;if(r!=null)r.disableOnline();}
-    static boolean startOnlineProbe(){ManagedRuntime r=runtime;return active&&r!=null&&r.startOnlineProbe();}
-    static String onlineProbeStatus(){ManagedRuntime r=runtime;return r==null?"Не проверено":r.onlineProbeStatus();}
-    static boolean onlineReady(){ManagedRuntime r=runtime;return r!=null&&r.onlineReady();}
-    static boolean onlineProbeBusy(){ManagedRuntime r=runtime;return r!=null&&r.onlineProbeBusy();}
-    static boolean torrReady(){return running()&&torrHealthy;}
+    static ParserSearch.Sources indexers(){ManagedRuntime r=currentRuntime();return r==null?new ParserSearch.Sources(-1,-1):r.indexers();}
+    static void refreshIndexers(){ManagedRuntime r=currentRuntime();if(r!=null)r.refreshIndexers();}
+    static String parserLogin(){ManagedRuntime r=currentRuntime();return r==null?"":r.loginPassword();}
+    static void stopOnlineProbe(){ManagedRuntime r=currentRuntime();if(r!=null)r.disableOnline();}
+    static boolean startOnlineProbe(){ManagedRuntime r=currentRuntime();return r!=null&&r.startOnlineProbe();}
+    static String onlineProbeStatus(){ManagedRuntime r=currentRuntime();return r==null?"Не проверено":r.onlineProbeStatus();}
+    static boolean onlineReady(){ManagedRuntime r=currentRuntime();return r!=null&&r.onlineReady();}
+    static boolean onlineProbeBusy(){ManagedRuntime r=currentRuntime();return r!=null&&r.onlineProbeBusy();}
+    static boolean torrReady(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.isTorrReady();}
+    private boolean isTorrReady(){return isRunning()&&torrHealthy;}
     static OwnedProcess[] moduleProcesses(){
-        ManagedRuntime r=runtime;
-        return new OwnedProcess[]{torrent,r==null?null:r.parserProcess(),r==null?null:r.onlineProcess()};
+        Hub h=current;ManagedRuntime r=currentRuntime();
+        return new OwnedProcess[]{h==null||h.destroyed?null:h.torrent,r==null?null:r.parserProcess(),r==null?null:r.onlineProcess()};
     }
     private NanoHTTPD http;
-    private static volatile Presence session;
-    private String notificationText="";
+    private volatile Presence session;
+    private volatile String notificationText="";
     private int traceState=-1,traceParser=-1,traceOnline=-1,traceBackend=-1;
-    private long lastTraceMetrics;
-    private String lastMetricSummary="";
+    private volatile long lastTraceMetrics;
+    private volatile String lastMetricSummary="";
     private final DeviceMetrics traceMetrics=new DeviceMetrics();
     private static long traceNumber(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
     private void traceHealth(){
@@ -86,9 +111,9 @@ public class Hub extends Service {
             }catch(Exception ignored){lastMetricSummary="";}
         }
     }
-    static long seenAge(String id,String key){Presence p=session;return ready&&p!=null?p.age(id,key):-1;}
-    static String seenPeer(String id,String key){Presence p=session;return ready&&p!=null?p.peer(id,key):"";}
-    static void forgetSeen(String id){Presence p=session;if(p!=null)p.forget(id);}
+    static long seenAge(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.age(id,key):-1;}
+    static String seenPeer(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.peer(id,key):"";}
+    static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);}
     static int[] tvCounts(SharedPreferences prefs){
         int linked=0,fresh=0;
         for(Map.Entry<String,?> entry:prefs.getAll().entrySet()){
@@ -119,7 +144,7 @@ public class Hub extends Service {
         return builder.build();
     }
     private void updateNotification(){
-        if(!active)return;
+        if(!active||destroyed||current!=this)return;
         int[] tv=tvCounts(prefs(this));
         String title=ready?"NODE01 · ТВ "+tv[0]+"/"+tv[1]+" недавно ответили":"NODE01 · "+status;
         String detail="TorrServer: "+(torrReady()?"готов":"не готов")+" · Prowlarr: "+
@@ -180,32 +205,42 @@ public class Hub extends Service {
         startForeground(29,notification("NODE01 · запуск","Проверяем сеть и серверные модули",publicMetricSummary()));
         if(!prefs(this).getBoolean("wanted",false)){stopSelf();return START_NOT_STICKY;}
         active=true;
-        monitor.execute(()->{
-            synchronized(this){
-                if(!active)return;
-                torrentBudget.reset();networkBudget.reset();onlineRecovery.reset();misses=0;
-                status="Запуск сервера";
-                event("Запрошен запуск / применение настроек");
-                try{
-                    JSONObject config=new JSONObject(prefs(this).getString("config","{}"));
-                    parserRequested=config.optBoolean("managedParser");
-                    parserPending=parserRequested;parserRecoveryUsed=false;parserNetworkLost=false;
-                    if(!parserRequested)runtime.stopParser();
-                }catch(Exception e){event("Ошибка профиля");}
-                try{tick();}finally{traceHealth();updateNotification();}
-            }
+        if(applyQueued.compareAndSet(false,true))MONITOR.execute(()->{
+            applyQueued.set(false);
+            if(!active||destroyed)return;
+            torrentBudget.reset();networkBudget.reset();onlineRecovery.reset();misses=0;
+            status="Запуск сервера";
+            event("Запрошен запуск / применение настроек");
+            try{
+                JSONObject config=new JSONObject(prefs(this).getString("config","{}"));
+                parserRequested=config.optBoolean("managedParser");
+                parserPending=parserRequested;parserRecoveryUsed=false;parserNetworkLost=false;
+                if(!parserRequested)runtime.stopParser();
+            }catch(Exception e){event("Ошибка профиля");}
+            monitoredTick();
         });
         return START_STICKY;
     }
     @Override public void onCreate(){
         super.onCreate();
         PhoneTrace.init(this);PhoneTrace.log("phone.start",1,0,0);
-        runtime=new ManagedRuntime(this);lastSearch="";NativeTorrent.setEnabled(prefs(this).getBoolean("nativeTorrent",true));
-        monitor.scheduleWithFixedDelay(()->{
-            synchronized(this){
-                if(active)try{tick();}catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}finally{traceHealth();updateNotification();}
+        runtime=new ManagedRuntime(this);
+        current=this;lastSearch="";NativeTorrent.setEnabled(prefs(this).getBoolean("nativeTorrent",true));
+        periodic=MONITOR.repeat(this::monitoredTick,5,8,TimeUnit.SECONDS);
+    }
+    private void monitoredTick(){
+        if(!active||destroyed||current!=this)return;
+        try{
+            ManagedRuntime old=retiring;
+            if(old!=null&&(old.busy()||old.onlineProbeBusy())){
+                status="Ожидаем завершение предыдущего запуска";
+                return;
             }
-        },5,8,TimeUnit.SECONDS);
+            retiring=null;
+            runtimeStarted=true;
+            tick();
+        }catch(Exception e){status="Ошибка проверки сервера";event("Ошибка проверки");}
+        finally{if(!destroyed&&current==this){traceHealth();updateNotification();}}
     }
     private void closeGateway(){
         ready=false;session=null;
@@ -241,12 +276,15 @@ public class Hub extends Service {
             SSLContext ctx=SSLContext.getInstance("TLS");ctx.init(km.getKeyManagers(),null,null);tls=ctx;
         }
         // Each listener serves only its bound address, even while the LAN changes.
-        API candidate=new API(local,prefs(this));
+        if(destroyed)return;
+        API candidate=new API(local,prefs(this),ManagedRuntime.BASE,runtime::ready,this::isTorrReady,runtime::onlineReady);
+        candidate.accepting=()->active&&!destroyed&&current==this;
         candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
             candidate.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
             candidate.start(3000,true);
         }catch(Exception e){candidate.stop();throw e;}
+        if(destroyed){candidate.stop();return;}
         http=candidate;session=candidate.presence;ip=local;ready=true;status="Работает";advertise();
         event("HTTPS готов");
     }
@@ -272,7 +310,9 @@ public class Hub extends Service {
             parserPending=true;parserRecoveryUsed=true;parserNetworkLost=false;
             event("Один повтор Prowlarr после восстановления Wi-Fi");
         }
+        if(destroyed)return;
         if(dnsRefreshPending){runtime.refreshDns();dnsRefreshPending=false;}
+        if(destroyed)return;
         if(parserRequested&&parserPending&&runtime.start())parserPending=false;
         boolean wantedOnline=prefs(this).getBoolean("wantedOnline",false);
         if(onlineRecovery.shouldRetry(wantedOnline,runtime.onlineReady(),runtime.onlineProbeBusy())){
@@ -280,6 +320,7 @@ public class Hub extends Service {
         }
         runtime.startWantedOnline();
         if(runtime.ready())parserNetworkLost=false;
+        if(destroyed)return;
         if(!local.equals(torrentIp)){
             stopTorrent();torrentIp=local;torrentBudget.reset();misses=0;
             event("Сетевой адрес TorrServer обновлён");
@@ -292,7 +333,7 @@ public class Hub extends Service {
             }else if(networkBudget.exhausted())status="HTTPS: лимит повторов. Нажмите повтор";
         }else {networkBudget.healthy(now);status="Работает";}
         // API readiness and retry budget are independent from the parser and the HTTPS listener.
-        if(running()){
+        if(isRunning()){
             torrHealthy=probeTorrent();
             if(torrHealthy){
                 torrentBudget.healthy(now);misses=0;
@@ -306,9 +347,10 @@ public class Hub extends Service {
         if(torrentBudget.take(now)){startTorrent();misses=0;}
         else if(torrentBudget.exhausted())torrStatus="Ошибка запуска · лимит повторов";
     }
-    static boolean running(){OwnedProcess p=torrent;return p!=null&&p.alive();}
+    private boolean isRunning(){OwnedProcess p=torrent;return p!=null&&p.alive();}
+    static boolean running(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.isRunning();}
     private void startTorrent(){
-        if(running())return;
+        if(destroyed||isRunning())return;
         startedAt=SystemClock.elapsedRealtime();
         if(torrent!=null){torrent.stop();torrent=null;}
         try{
@@ -348,14 +390,34 @@ public class Hub extends Service {
         if(torrent!=null){torrent.stop();torrent=null;}
         torrStatus="Выключен";
     }
-    public synchronized void onDestroy(){
-        active=false;monitor.shutdownNow();closeGateway();
-        if(runtime!=null)runtime.stop();
-        stopTorrent();status="Выключен";ip="";event("Служба остановлена");PhoneTrace.log("phone.stop",1,0,0);super.onDestroy();
+    @Override public void onDestroy(){
+        // Never wait for a socket, process or disk on Android's main thread.
+        destroyed=true;active=false;ready=false;runtimeStarted=false;
+        if(current==this)current=null;
+        pendingRetirements.incrementAndGet();
+        if(periodic!=null)periodic.cancel(false);
+        MONITOR.execute(()->{
+            try{
+                closeGateway();
+            }finally{
+                try{
+                    runtime.stop();
+                    if(runtime.busy()||runtime.onlineProbeBusy())retiring=runtime;
+                }finally{
+                    try{stopTorrent();}
+                    finally{
+                        pendingRetirements.decrementAndGet();
+                        event("Служба остановлена");PhoneTrace.log("phone.stop",1,0,0);
+                    }
+                }
+            }
+        });
+        super.onDestroy();
     }
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
         final Presence presence=new Presence();
+        volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile dev.hck.diag.DiagnosticMedia.Source diagnosticMedia;
         private final String managedBase, boundHost;
         private final java.util.function.BooleanSupplier parserAvailable;
@@ -383,6 +445,7 @@ public class Hub extends Service {
         }
         public Response serve(IHTTPSession req){
             try{
+                if(!accepting.getAsBoolean())return deny();
                 boolean telemetry=req.getUri().equals("/telemetry")&&req.getMethod()==Method.POST;
                 if(req.getMethod()!=Method.GET&&!telemetry)return deny();
                 String id=req.getHeaders().getOrDefault("x-device","");

@@ -39,6 +39,21 @@ public class UpdateReleaseTest {
         ByteArrayOutputStream out=new ByteArrayOutputStream();
         UpdateRelease.transfer(new ByteArrayInputStream(bytes),out,4,hash,Long.MAX_VALUE);
         assert java.util.Arrays.equals(out.toByteArray(),bytes);
+        try{
+            UpdateRelease.transfer(new ByteArrayInputStream(bytes),new ByteArrayOutputStream(),4,hash,System.nanoTime()-1);
+            throw new AssertionError("expired download accepted");
+        }catch(IOException expected){}
+        InputStream cancelledAtEof=new ByteArrayInputStream(bytes){
+            @Override public synchronized int read(byte[] b,int off,int len){
+                int n=super.read(b,off,len);
+                if(n==-1)Thread.currentThread().interrupt();
+                return n;
+            }
+        };
+        try{
+            UpdateRelease.transfer(cancelledAtEof,new ByteArrayOutputStream(),4,hash,Long.MAX_VALUE);
+            throw new AssertionError("cancelled download accepted");
+        }catch(IOException expected){}finally{Thread.interrupted();}
         reject(bytes,3,hash);reject(bytes,5,hash);reject(bytes,4,"0".repeat(64));
         System.out.println("Update release selection: official URL, SHA256, monotonic version, draft/invalid/oversize rejection, redirect and streaming integrity passed");
     }

@@ -117,10 +117,11 @@ public class MainActivity extends FlutterActivity {
         Map<String,Object> s=new HashMap<>();
         try{s.put("version",getPackageManager().getPackageInfo(getPackageName(),0).versionName);}catch(Exception ignored){}
         s.put("updateBytes",updater.downloaded);s.put("updateTotal",updater.totalBytes);
-        s.put("status",Hub.status);s.put("ready",Hub.ready);s.put("ip",Hub.ip);
-        s.put("active",Hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
+        Hub.Snapshot hub=Hub.snapshot();
+        s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
+        s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
-        s.put("torrStatus",Hub.running()?Hub.torrStatus:Hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":Hub.torrStatus);
+        s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
         s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());
         ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("searchStatus",Hub.lastSearch);
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
@@ -298,11 +299,12 @@ public class MainActivity extends FlutterActivity {
                 String network="нет";try{Hub.address(this);network="есть";}catch(Exception ignored){}
                 // Deliberately omit addresses, profile, credentials, query text and process output.
                 String version="неизвестна";try{version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception ignored){}
+                Hub.Snapshot hub=Hub.snapshot();
                 String report="NODE01 "+version+"\nAndroid "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+
                     "\nУстройство: "+Build.MODEL+" / "+String.join(",",Build.SUPPORTED_ABIS)+
                     "\nСвободно RAM: "+mem.availMem/1048576+" / "+mem.totalMem/1048576+" МБ"+
                     "\nДиск: "+getFilesDir().getUsableSpace()/1048576+" МБ"+
-                    "\nЛокальная сеть: "+network+"\nСлужба: "+Hub.active+" / HTTPS: "+Hub.ready+
+                    "\nЛокальная сеть: "+network+"\nСлужба: "+hub.active+" / HTTPS: "+hub.ready+
                     "\nTorrServer: "+Hub.torrReady()+" / Prowlarr: "+Hub.parserDiagnostic()+" / "+Hub.indexers().label()+" / Поиск: "+Hub.lastSearch+
                     "\nОнлайн: "+Hub.onlineProbeStatus()+"\nАвтозапуск: "+p.getBoolean("autoBoot",false)+"\nЗапрошенная работа: "+p.getBoolean("wanted",false)+
                     "\nADB: "+lastAdbStage+" / "+lastAdbResult+
@@ -349,8 +351,13 @@ public class MainActivity extends FlutterActivity {
                 return;
             }
             case "startOnlineProbe":
-                if(!Hub.startOnlineProbe()){result.error("probe","Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);return;}
-                result.success(true);return;
+                worker.execute(()->{
+                    boolean started=Hub.startOnlineProbe();
+                    ui.post(()->{
+                        if(started)result.success(true);
+                        else result.error("probe","Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);
+                    });
+                });return;
             case "sourceCatalog":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 worker.execute(()->{

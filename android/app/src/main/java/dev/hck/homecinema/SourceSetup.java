@@ -5,6 +5,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.json.*;
+import dev.hck.diag.ReadBudget;
 
 // User-selected public torrent definitions. Prowlarr owns credentials,
 // validation and storage; never expose its API key or schema fields to Flutter.
@@ -13,7 +14,9 @@ final class SourceSetup {
     SourceSetup(String base,String key){this.base=base;this.key=key;}
     private String call(String path,String method,JSONObject data)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(Proxy.NO_PROXY);
-        c.setRequestMethod(method);c.setConnectTimeout(3000);c.setReadTimeout(data==null?10000:25000);
+        int timeout=data==null?10000:25000;
+        long deadline=ReadBudget.deadline(timeout);
+        c.setRequestMethod(method);c.setConnectTimeout(3000);c.setReadTimeout(timeout);
         c.setInstanceFollowRedirects(false);c.setRequestProperty("X-Api-Key",key);
         try{
             if(data!=null){
@@ -22,7 +25,7 @@ final class SourceSetup {
             }
             int code=c.getResponseCode();
             if(code<200||code>=300)throw new IOException("HTTP "+code);
-            try(InputStream in=c.getInputStream()){return Hub.read(in,16*1024*1024);}
+            return ReadBudget.text(c.getInputStream(),16*1024*1024,deadline);
         }finally{c.disconnect();}
     }
     static String id(JSONObject item){

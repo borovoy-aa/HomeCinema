@@ -5,7 +5,9 @@ import java.util.concurrent.locks.ReentrantLock;
 // Interrupting a waiting worker never cancels the worker already holding a gate.
 final class RuntimeGate {
     interface Work { void run() throws Exception; }
-    private final ReentrantLock guest=new ReentrantLock(),packages=new ReentrantLock();
+    // The on-disk Alpine and package database outlive Service instances.
+    // A stop/start while an old worker unwinds must not create a second lock.
+    private static final ReentrantLock guest=new ReentrantLock(),packages=new ReentrantLock();
     private boolean prepared;
     void prepare(Work work)throws Exception{
         guest.lockInterruptibly();

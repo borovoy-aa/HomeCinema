@@ -13,6 +13,7 @@ final class GuestTar {
     private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
     private static final long LIMIT = 128L * 1024 * 1024;
     private final Path root;
+    private final byte[] copyBuffer=new byte[32768];
     GuestTar(Path root) throws IOException {
         Files.createDirectories(root);
         this.root = root.toRealPath();
@@ -121,11 +122,26 @@ final class GuestTar {
         }
         return fields;
     }
+    private static void checkCancelled()throws InterruptedIOException{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Rootfs extraction interrupted");
+    }
     private static void exact(InputStream in,byte[] b)throws IOException{
-        int off=0;while(off<b.length){int n=in.read(b,off,b.length-off);if(n<0)throw new EOFException("Incomplete rootfs");off+=n;}
+        int off=0;
+        while(off<b.length){
+            checkCancelled();
+            int n=in.read(b,off,b.length-off);
+            if(n<0)throw new EOFException("Incomplete rootfs");
+            off+=n;
+        }
     }
-    private static void copy(InputStream in,OutputStream out,long size)throws IOException{
-        byte[] b=new byte[32768];while(size>0){int n=in.read(b,0,(int)Math.min(size,b.length));if(n<0)throw new EOFException("Incomplete rootfs");if(out!=null)out.write(b,0,n);size-=n;}
+    private void copy(InputStream in,OutputStream out,long size)throws IOException{
+        while(size>0){
+            checkCancelled();
+            int n=in.read(copyBuffer,0,(int)Math.min(size,copyBuffer.length));
+            if(n<0)throw new EOFException("Incomplete rootfs");
+            if(out!=null)out.write(copyBuffer,0,n);
+            size-=n;
+        }
     }
-    private static void padding(InputStream in,long size)throws IOException{copy(in,null,(512-size%512)%512);}
+    private void padding(InputStream in,long size)throws IOException{copy(in,null,(512-size%512)%512);}
 }

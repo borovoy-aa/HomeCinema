@@ -85,7 +85,8 @@ final class Installer extends AbsAdbConnectionManager {
             if(!pair(host,pairPort,code))throw new IOException("Не удалось выполнить сопряжение");
             return;
         }
-        if(!Hub.ready || !Hub.ip.equals(Hub.address(app)))throw new IOException("Запустите сервер заново");
+        Hub.Snapshot initial=Hub.snapshot();
+        if(!initial.ready || !initial.ip.equals(Hub.address(app)))throw new IOException("Запустите сервер заново");
         stage.accept("Проверка сетевого порта ТВ");
         String problem=probe(host,port);if(!problem.isEmpty())throw new IOException(problem);
         stage.accept("Подключение ADB · подтвердите доступ на ТВ");
@@ -95,12 +96,14 @@ final class Installer extends AbsAdbConnectionManager {
         if(!sdk.matches("[0-9]+")||Integer.parseInt(sdk)<26)throw new IOException("Требуется Android TV 8 или новее");
         install(id,stage);
         stage.accept("Привязка профиля");
+        Hub.Snapshot pairing=Hub.snapshot();
+        if(!pairing.ready||!initial.ip.equals(pairing.ip)||!initial.pin.equals(pairing.pin))throw new IOException("Сеть изменилась. Повторите привязку ТВ");
         String ticket=Identity.token();
         SharedPreferences p=Hub.prefs(app);
         p.edit().putString("ticket."+ticket,id).putLong("expires."+ticket,System.currentTimeMillis()+120000)
             .remove("ack."+id).apply();
         String out=shell("am broadcast --user current --include-stopped-packages -n dev.hck.tv/.Enroll -a dev.hck.tv.ENROLL --es host "+
-            Hub.ip+" --es pin "+Hub.pin+" --es id "+id+" --es ticket "+ticket);
+            pairing.ip+" --es pin "+pairing.pin+" --es id "+id+" --es ticket "+ticket);
         if(!out.contains("result=42"))throw new IOException("APK установлен. Привязка отклонена, повторите подключение");
         stage.accept("Запуск Lampa");
         String start=shell("am start --user current -n dev.hck.tv/.Cinema");

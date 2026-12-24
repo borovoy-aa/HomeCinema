@@ -37,3 +37,5 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/StatusMetrics.java te
 java -ea -cp "$d" dev.hck.homecinema.StatusMetricsTest
 javac -d "$d" shared/src/main/java/dev/hck/diag/ReadBudget.java test/ReadBudgetTest.java
 java -ea -cp "$d" dev.hck.diag.ReadBudgetTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/ServiceWork.java test/ServiceWorkTest.java
+java -ea -cp "$d" dev.hck.homecinema.ServiceWorkTest

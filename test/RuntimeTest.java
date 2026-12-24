@@ -26,6 +26,14 @@ public class RuntimeTest {
                 try{extract(parent.resolve("bad"),in);throw new AssertionError("traversal accepted");}catch(IOException expected){}
             }
             assert Files.readAllLines(outside).get(0).equals("safe");
+            // A stopped service must not finish writing a shared staging root
+            // after the next service has been asked to launch.
+            Thread.currentThread().interrupt();
+            try(InputStream in=Files.newInputStream(Paths.get(args[1]))){
+                try{extract(parent.resolve("cancelled"),in);throw new AssertionError("interruption ignored");}
+                catch(InterruptedIOException expected){assert Thread.currentThread().isInterrupted();}
+            }finally{Thread.interrupted();}
+            assert !Files.exists(parent.resolve("cancelled/real/inside"));
             System.out.println("Alpine rootfs extraction, executable permissions, guest symlinks and traversal protection OK");
         }finally{GuestTar.remove(parent);}
     }

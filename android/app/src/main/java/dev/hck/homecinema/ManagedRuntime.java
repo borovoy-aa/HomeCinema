@@ -221,7 +221,7 @@ final class ManagedRuntime {
         parserStopping=false;status="Подготовка";ready=false;
         thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();return true;
     }
-    void stop(){stopping=true;stopOnlineProbe();stopParser();}
+    synchronized void stop(){stopping=true;stopOnlineProbe();stopParser();}
     void stopParser(){
         parserStopping=true;ready=false;
         Thread t=thread;

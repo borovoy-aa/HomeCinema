@@ -22,7 +22,21 @@ public class RuntimeGateTest{
             Thread t=new Thread(()->{waiting.countDown();try{gate.lockPackages();enteredPackages.set(true);gate.unlockPackages();}catch(InterruptedException e){waitingInterrupted.set(true);}});
             t.start();assert waiting.await(2,TimeUnit.SECONDS);t.interrupt();t.join(2000);
             assert waitingInterrupted.get()&&!enteredPackages.get();
-            gate.unlockPackages();gate.lockPackages();gate.unlockPackages();
+            RuntimeGate next=new RuntimeGate();
+            AtomicBoolean secondRuntimeEntered=new AtomicBoolean();
+            CountDownLatch nextWaiting=new CountDownLatch(1);
+            Future<?> other=pool.submit(()->{
+                nextWaiting.countDown();
+                try{next.lockPackages();try{secondRuntimeEntered.set(true);}finally{next.unlockPackages();}}
+                catch(InterruptedException e){Thread.currentThread().interrupt();}
+            });
+            assert nextWaiting.await(2,TimeUnit.SECONDS);
+            try{other.get(100,TimeUnit.MILLISECONDS);throw new AssertionError("second runtime bypassed package lock");}
+            catch(TimeoutException expected){}
+            assert !secondRuntimeEntered.get();
+            gate.unlockPackages();other.get(2,TimeUnit.SECONDS);
+            assert secondRuntimeEntered.get();
+            gate.lockPackages();gate.unlockPackages();
             System.out.println("Shared runtime preparation once, failed preparation retriable, package wait cancellation isolated");
         }finally{pool.shutdownNow();}
     }

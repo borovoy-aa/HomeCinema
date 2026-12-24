@@ -50,8 +50,11 @@ final class UpdateRelease {
     static void transfer(InputStream in,OutputStream out,long size,String sha,long deadline)throws Exception{
         MessageDigest md=MessageDigest.getInstance("SHA-256");
         byte[] chunk=new byte[65536];long total=0;int n;
-        while((n=in.read(chunk))!=-1){
-            if(Thread.currentThread().isInterrupted()||System.nanoTime()>deadline)throw new IOException("Загрузка прервана");
+        while(true){
+            if(Thread.currentThread().isInterrupted()||deadline-System.nanoTime()<=0)throw new IOException("Загрузка прервана");
+            n=in.read(chunk);
+            if(Thread.currentThread().isInterrupted()||deadline-System.nanoTime()<=0)throw new IOException("Загрузка прервана");
+            if(n==-1)break;
             total+=n;if(total>size||total>LIMIT)throw new IOException("Размер обновления не совпадает");
             out.write(chunk,0,n);md.update(chunk,0,n);
         }
