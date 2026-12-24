@@ -212,10 +212,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Future<void> starterSource() async {
-    final added = await native.invokeMethod<bool>('starterSource');
+    final status = await native.invokeMethod<String>('starterSource');
     await refresh();
-    message(added == true ? 'Открытый источник проверен и добавлен. Проверьте поиск разрешённого материала.'
-        : 'Существующие источники сохранены. Управляйте ими в каталоге.');
+    message(status ?? 'Проверка завершена. Состояние источников в каталоге.');
   }
 
   Future<void> chooseSource() async {
@@ -2048,8 +2047,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           button('Выбрать источники поиска', Icons.list_alt, () => run('Загружаем каталог…', chooseSource)),
           if ((state['indexersEnabled'] as int? ?? -1) == 0)
             TextButton.icon(
-              onPressed: operation.isEmpty ? () => run('Проверяем открытый источник…', starterSource) : null,
-              icon: const Icon(Icons.refresh), label: const Text('Подключить открытый стартовый источник')),
+              onPressed: operation.isEmpty && state['starterStatus'] != 'Подключаем основные источники…' ? () => run('Подключаем основные источники…', starterSource) : null,
+              icon: const Icon(Icons.refresh), label: const Text('Подключить основные источники')),
         ],
       ],
     ], focus: true),
@@ -2124,7 +2123,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               : managedParser ? 'Включён в профиле' : 'Выключен в профиле'),
         ),
         if (managedParser)
-          nodeNote('При первой установке нужны интернет и 768 МБ свободного места. NODE01 один раз проверит открытый стартовый источник; существующие настройки не меняются.'),
+          nodeNote('При первой установке нужны интернет и 768 МБ свободного места. NODE01 один раз проверит основные источники (RuTor, NoNaMe Club, BigFANGroup); сохранённые настройки не меняются.'),
         if (parserChanged || (serverActive && config['managedParser'] == true && state['parserReady'] != true && state['parserBusy'] != true))
           button(
             parserChanged
@@ -2135,6 +2134,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ),
         if (state['parserReady'] == true && config['managedParser'] == true) ...[
           nodeNote(state['indexerStatus'] ?? 'Источники ещё не проверены'),
+          if ((state['starterStatus'] as String? ?? '').isNotEmpty)
+            nodeNote(state['starterStatus']),
+          TextButton.icon(
+            onPressed: operation.isEmpty && state['starterStatus'] != 'Подключаем основные источники…'
+                ? () => run('Подключаем основные источники…', starterSource) : null,
+            icon: const Icon(Icons.playlist_add_check),
+            label: const Text('Подключить основные источники'),
+          ),
           button(
             'Добавить источники',
             Icons.settings_outlined,

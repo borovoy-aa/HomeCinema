@@ -4,48 +4,73 @@ import com.sun.net.httpserver.HttpServer;
 import java.net.*;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.*;
 import java.util.concurrent.atomic.*;
 import org.json.*;
 
 public final class SourceSetupTest {
+    private static JSONObject source(String id,String name,String privacy)throws Exception{
+        return new JSONObject().put("name",name).put("definitionName",id)
+            .put("implementation","Cardigann").put("protocol","torrent").put("privacy",privacy)
+            .put("supportsSearch",true).put("fields",new JSONArray().put(new JSONObject().put("name","secret").put("value","never-leak")));
+    }
     public static void main(String[] args)throws Exception{
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
-        AtomicBoolean installed=new AtomicBoolean(false),testPass=new AtomicBoolean(false);
+        Map<String,JSONObject> installed=new java.util.concurrent.ConcurrentHashMap<>();
+        AtomicBoolean testPass=new AtomicBoolean(false);
         AtomicInteger saves=new AtomicInteger(),tests=new AtomicInteger();
-        JSONObject publicSource=new JSONObject().put("name","Open Test").put("definitionName","internetarchive")
-            .put("implementation","Cardigann").put("protocol","torrent").put("privacy","public")
-            .put("supportsSearch",true).put("fields",new JSONArray().put(new JSONObject().put("name","secret").put("value","never-leak")));
-        JSONObject privateSource=new JSONObject(publicSource.toString()).put("definitionName","closed").put("privacy","private");
-        server.createContext("/api/v1/indexer/schema",x->send(x,200,new JSONArray().put(publicSource).put(privateSource).toString()));
+        JSONObject ru=source("rutor","RuTor","public");
+        JSONObject nnm=source("nnmclub","NoNaMe Club","public");
+        JSONObject bfg=source("bigfangroup","BigFANGroup","public");
+        JSONObject extra=source("internetarchive","Open Test","public");
+        JSONObject privateSource=source("closed","Closed","private");
+        installed.put(SourceSetup.id(extra),new JSONObject(extra.toString()).put("enable",true));
+        installed.put(SourceSetup.id(nnm),new JSONObject(nnm.toString()).put("enable",false));
+        server.createContext("/api/v1/indexer/schema",x->send(x,200,new JSONArray().put(ru).put(nnm).put(bfg).put(extra).put(privateSource).toString()));
         server.createContext("/api/v1/appprofile",x->send(x,200,"[{\"id\":1}]"));
         server.createContext("/api/v1/indexer/test",x->{
             tests.incrementAndGet();
             try{
                 JSONObject body=new JSONObject(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));
                 assert body.getBoolean("enable")&&body.getInt("appProfileId")==1;
-                assert SourceSetup.STARTER.equals(SourceSetup.id(body));
-                send(x,testPass.get()?200:400,"{}");
+                assert !body.optString("definitionName").equals("closed");
+                send(x,body.optString("definitionName").equals("bigfangroup")&&!testPass.get()?400:200,"{}");
             }catch(Exception e){send(x,500,"{}");}
         });
         server.createContext("/api/v1/indexer",x->{
             if(x.getRequestMethod().equals("POST")){
-                assert testPass.get();saves.incrementAndGet();installed.set(true);send(x,201,"{}");
-            }else send(x,200,installed.get()?new JSONArray().put(new JSONObject(publicSource.toString()).put("enable",true)).toString():"[]");
+                try{
+                    JSONObject body=new JSONObject(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));
+                    assert !body.optString("definitionName").equals("bigfangroup")||testPass.get();
+                    assert installed.putIfAbsent(SourceSetup.id(body),body)==null;
+                    saves.incrementAndGet();send(x,201,"{}");
+                }catch(Exception e){send(x,500,"{}");}
+            }else send(x,200,new JSONArray(new ArrayList<>(installed.values())).toString());
         });
         server.start();
         try{
             SourceSetup setup=new SourceSetup("http://127.0.0.1:"+server.getAddress().getPort(),"my-local-key");
             JSONArray catalog=setup.catalog();
-            assert catalog.length()==1&&!catalog.toString().contains("never-leak");
-            assert !catalog.getJSONObject(0).getBoolean("installed");
-            try{setup.add("Cardigann|closed");throw new AssertionError("Private source accepted");}catch(java.io.IOException expected){}
-            try{setup.starter();throw new AssertionError("Failed source saved");}catch(java.io.IOException expected){}
-            assert tests.get()==1&&saves.get()==0;
-            testPass.set(true);assert setup.starter();
-            assert saves.get()==1&&setup.catalog().getJSONObject(0).getBoolean("enabled");
-            try{setup.add(SourceSetup.STARTER);throw new AssertionError("Duplicate accepted");}catch(java.io.IOException expected){}
-            assert saves.get()==1;assert !setup.starter();assert saves.get()==1;
-            System.out.println("Source wizard: private excluded, secrets omitted, failed test not saved, success saved once, duplicate rejected");
+            assert catalog.length()==4&&!catalog.toString().contains("never-leak");
+            try{setup.add("Cardigann|closed");throw new AssertionError("Private source accepted");}catch(IOException expected){}
+            String partial=setup.starter();
+            assert partial.contains("1 из 3")&&partial.contains("Отключены: NoNaMe Club")
+                &&partial.contains("Не подключены: BigFANGroup");
+            assert tests.get()==2&&saves.get()==1&&installed.size()==3;
+            assert !installed.get(SourceSetup.id(nnm)).getBoolean("enable");
+            assert installed.get(SourceSetup.id(extra)).getBoolean("enable");
+            testPass.set(true);
+            String retried=setup.starter();
+            assert retried.contains("2 из 3")&&retried.contains("Отключены: NoNaMe Club")&&!retried.contains("Не подключены");
+            assert tests.get()==3&&saves.get()==2;
+            assert setup.starter().equals(retried)&&saves.get()==2&&tests.get()==3;
+            try{setup.add(SourceSetup.id(ru));throw new AssertionError("Duplicate accepted");}catch(IOException expected){}
+            installed.clear();
+            assert setup.starter().contains("3 из 3")&&saves.get()==5&&tests.get()==6;
+            assert installed.size()==3&&!installed.containsKey(SourceSetup.id(extra));
+            try{setup.starter(()->true);throw new AssertionError("Cancellation ignored");}catch(InterruptedException expected){}
+            assert saves.get()==5;
+            System.out.println("Source wizard: three-source setup, independent failure, retry, disabled preserved, duplicate rejected, private excluded, no secrets, cancellation");
         }finally{server.stop(0);}
     }
     private static void send(com.sun.net.httpserver.HttpExchange x,int status,String data)throws IOException{

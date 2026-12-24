@@ -445,13 +445,13 @@ public class MainActivity extends FlutterActivity {
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 worker.execute(()->{
                     try{
-                        boolean added=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey","")).starter();
+                        p.edit().putBoolean("managedStarterAttemptedV2",true).putString("managedStarterStatus","Подключаем основные источники…").apply();
+                        String status=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey","")).starter();
                         Hub.refreshIndexers();
-                        String status=added?"Открытый стартовый источник подключён":"Существующие источники сохранены";
-                        p.edit().putBoolean("managedStarterAttemptedV1",true).putString("managedStarterStatus",status).apply();
-                        ui.post(()->result.success(added));
-                    }catch(Exception e){p.edit().putBoolean("managedStarterAttemptedV1",true).putString("managedStarterStatus","Стартовый источник недоступен").apply();
-                        ui.post(()->result.error("source","Стартовый источник не прошёл проверку. Выберите доступный вам источник.",null));}
+                        p.edit().putString("managedStarterStatus",status).apply();
+                        ui.post(()->result.success(status));
+                    }catch(Exception e){p.edit().putString("managedStarterStatus","Настройка основных источников не завершена").apply();
+                        ui.post(()->result.error("source","Не удалось проверить набор. Повторите позже или откройте каталог.",null));}
                 });return;
             case "addSource":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}

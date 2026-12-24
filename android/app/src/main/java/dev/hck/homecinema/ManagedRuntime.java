@@ -406,19 +406,17 @@ final class ManagedRuntime {
             prefs.edit().putBoolean("managedParserLoginReady",true).apply();
         }catch(Exception ignored){/* do not print settings or credentials */}
     }
-    // The owner chose automatic initial setup. Try once on an empty store after
-    // the explicitly enabled search service becomes ready. Failure is actionable,
-    // not an infinite retry or a reason to prevent the parser from starting.
+    // One automatic migration/initialization after Prowlarr becomes ready.
+    // No retry on every start, no permanent extra worker, no stored credentials.
     private void initialSources(){
-        if(prefs.getBoolean("managedStarterAttemptedV1",false)||stopping||parserStopping)return;
-        if(!prefs.edit().putBoolean("managedStarterAttemptedV1",true)
-                .putString("managedStarterStatus","Проверяем открытый стартовый источник…").commit())return;
+        if(prefs.getBoolean("managedStarterAttemptedV2",false)||stopping||parserStopping)return;
+        if(!prefs.edit().putBoolean("managedStarterAttemptedV2",true)
+                .putString("managedStarterStatus","Подключаем основные источники…").commit())return;
         try{
-            boolean added=new SourceSetup(BASE,key()).starter();
-            prefs.edit().putString("managedStarterStatus",added
-                ?"Открытый стартовый источник подключён":"Существующие источники сохранены").apply();
+            String status=new SourceSetup(BASE,key()).starter(()->stopping||parserStopping);
+            prefs.edit().putString("managedStarterStatus",status).apply();
         }catch(Exception e){prefs.edit().putString("managedStarterStatus",
-            "Стартовый источник недоступен. Можно повторить проверку вручную.").apply();}
+            "Настройка основных источников не завершена. Можно повторить вручную.").apply();}
         lastIndexerCheck=0;checkIndexers();
     }
     private void run(){

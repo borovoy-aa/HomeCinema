@@ -12,7 +12,24 @@ import dev.hck.diag.ReadBudget;
 final class SourceSetup {
     private final String base,key;
     private static final Object MUTATION=new Object();
-    static final String STARTER="Cardigann|internetarchive";
+    // Historical cinema-source preset. Resolve only official public Prowlarr definitions
+    // and never bundle third-party URLs, credentials or media.
+    static final String[] STARTER_NAMES={"RuTor","NoNaMe Club","BigFANGroup"};
+    private static final String[][] STARTER_ALIASES={
+        {"rutor"},{"nnmclub","nonameclub"},{"bigfangroup"}
+    };
+    private static String normalized(String value){
+        return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");
+    }
+    private static int starterIndex(JSONObject row){
+        if(row==null||!"Cardigann".equalsIgnoreCase(row.optString("implementation")))return -1;
+        String definition=normalized(row.optString("definitionName")),name=normalized(row.optString("name"));
+        for(int i=0;i<STARTER_NAMES.length;i++){
+            for(String alias:STARTER_ALIASES[i])
+                if(alias.equals(definition)||alias.equals(name))return i;
+        }
+        return -1;
+    }
     SourceSetup(String base,String key){this.base=base;this.key=key;}
     private String call(String path,String method,JSONObject data)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(Proxy.NO_PROXY);
@@ -61,13 +78,39 @@ final class SourceSetup {
         out.sort(Comparator.comparing(r->r.optString("name").toLowerCase(Locale.ROOT)));
         return new JSONArray(out);
     }
-    // Only the public, explicitly identified archive definition is a starter.
-    // Never replace user settings, enable private sources or retry indefinitely.
-    boolean starter()throws Exception{
+    // One finite pass over the previous cinema setup, with independent results.
+    // Existing (including disabled) sources are never overwritten or re-enabled.
+    String starter()throws Exception{return starter(()->false);}
+    String starter(java.util.function.BooleanSupplier cancelled)throws Exception{
         synchronized(MUTATION){
-            if(!existing().isEmpty())return false;
-            addLocked(STARTER);
-            return true;
+            JSONArray current=new JSONArray(call("/api/v1/indexer","GET",null));
+            JSONArray all=schemas();
+            boolean[] present=new boolean[STARTER_NAMES.length],enabled=new boolean[STARTER_NAMES.length];
+            JSONObject[] candidates=new JSONObject[STARTER_NAMES.length];
+            for(int i=0;i<current.length();i++){
+                JSONObject row=current.optJSONObject(i);int n=starterIndex(row);
+                if(n>=0){present[n]=true;enabled[n]|=row.optBoolean("enable");}
+            }
+            for(int i=0;i<all.length();i++){
+                JSONObject row=all.optJSONObject(i);int n=starterIndex(row);
+                if(n>=0&&supported(row)&&candidates[n]==null)candidates[n]=new JSONObject(row.toString());
+            }
+            List<String> connected=new ArrayList<>(),disabled=new ArrayList<>(),failed=new ArrayList<>();
+            for(int i=0;i<STARTER_NAMES.length;i++){
+                if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedException();
+                String name=STARTER_NAMES[i];
+                if(present[i]){
+                    (enabled[i]?connected:disabled).add(name);continue;
+                }
+                if(candidates[i]==null){failed.add(name+" (нет в каталоге)");continue;}
+                try{saveSelected(candidates[i]);connected.add(name);}
+                catch(Exception e){failed.add(name+" (не прошёл проверку)");}
+            }
+            String status="Основные источники: "+connected.size()+" из "+STARTER_NAMES.length+" включено";
+            if(!connected.isEmpty())status+=" · "+String.join(", ",connected);
+            if(!disabled.isEmpty())status+=" · Отключены: "+String.join(", ",disabled);
+            if(!failed.isEmpty())status+=" · Не подключены: "+String.join(", ",failed);
+            return status;
         }
     }
     void add(String requested)throws Exception{
@@ -82,6 +125,11 @@ final class SourceSetup {
             if(supported(row)&&id(row).equals(requested)){selected=new JSONObject(row.toString());break;}
         }
         if(selected==null)throw new IOException("Unknown source");
+        saveSelected(selected);
+    }
+    private void saveSelected(JSONObject selected)throws Exception{
+        String requested=id(selected);
+        if(existing().containsKey(requested))throw new IOException("Already added");
         selected.remove("id");selected.put("enable",true);
         int priority=selected.optInt("priority");if(priority<1||priority>50)selected.put("priority",25);
         if(selected.optInt("appProfileId")<1){
