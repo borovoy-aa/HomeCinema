@@ -99,6 +99,13 @@ fn fingerprint_matches(f:&str,brand:&str,device:&str,release:&str)->bool {
         p[2].eq_ignore_ascii_case(device)&&t[0]==release&&word(t[1])&&word(incremental)&&
         kind=="user"&&t[3]=="release-keys"
 }
+fn sdk_release(sdk:&str,release:&str)->bool {
+    let major=release.split('.').next().unwrap_or("");
+    match sdk {
+        "26"|"27"=>major=="8","28"=>major=="9","29"=>major=="10","30"=>major=="11",
+        "31"|"32"=>major=="12","33"=>major=="13","34"=>major=="14","35"=>major=="15","36"=>major=="16",_=>false
+    }
+}
 fn google_home(p:&str)->bool{
     matches!(p,"com.google.android.tvlauncher"|"com.google.android.apps.tv.launcherx")
 }
@@ -151,7 +158,7 @@ pub(super) fn append_plan(input: &str, output: &mut String) {
             _ => {}
         }
     }
-    if invalid || !required.iter().all(|m|seen.contains(m)) || homes.is_empty() ||
+    if invalid || !["NODE01_SYSTEM","NODE01_SYSTEM_OK","NODE01_ENABLED","NODE01_ENABLED_OK","NODE01_END"].iter().all(|m|seen.contains(m)) ||
         !enabled.is_subset(&system) {
         fail(output,"unavailable","inventory");return;
     }
@@ -161,7 +168,7 @@ pub(super) fn append_plan(input: &str, output: &mut String) {
     }
     let brand=get("NODE01_BRAND");let device=get("NODE01_DEVICE");let sdk=get("NODE01_SDK");
     if !fingerprint_matches(get("NODE01_FINGERPRINT"),brand,device,get("NODE01_ANDROID"))||
-        !sdk.parse::<u32>().is_ok_and(|n|(26..=99).contains(&n)) {
+        !sdk_release(sdk,get("NODE01_ANDROID")) {
         fail(output,"protected_firmware","firmware");return;
     }
     // Play/GMS installed AND enabled. China PatchWall or an unconfirmed stock default
@@ -169,7 +176,8 @@ pub(super) fn append_plan(input: &str, output: &mut String) {
     if !enabled.contains("com.android.vending")||!enabled.contains("com.google.android.gms") {
         fail(output,"protected_firmware","google");return;
     }
-    if default_homes.len()!=1||!default_homes.is_subset(&homes)||
+    if !["NODE01_HOME","NODE01_HOME_OK","NODE01_DEFAULT_HOME","NODE01_DEFAULT_HOME_OK"].iter().all(|m|seen.contains(m))||
+        homes.is_empty()||default_homes.len()!=1||!default_homes.is_subset(&homes)||
         !default_homes.iter().all(|p|google_home(p)&&enabled.contains(p))||homes.contains("com.mitv.tvhome") {
         fail(output,"protected_firmware","home");return;
     }
@@ -231,11 +239,12 @@ mod tests {
         assert!(plan(&s).contains("REVIEW\tcom.miui.tv.analytics"));
         assert!(plan(&fixture("mi","nino","28","com.google.android.tvlauncher",&["com.xiaomi.mimusic2"])).contains("OPT\txiaomi_nino_28"));
         for (bad,reason) in [
-            (s.replace("NODE01_HOME_OK","NODE01_OTHER"),"inventory"),
+            (s.replace("NODE01_HOME_OK","NODE01_OTHER"),"home"),
             (s.replace("NODE01_CURRENT\n0","NODE01_CURRENT\n10"),"owner"),
             (s.replace("/product/machuca:","/product/unknown:"),"firmware"),
             (s.replace("user/release-keys","userdebug/test-keys"),"firmware"),
-            (s.replace("NODE01_FINGERPRINT\nXiaomi","NODE01_OTHER\nXiaomi"),"inventory"),
+            (s.replace("NODE01_SDK\n30","NODE01_SDK\n31"),"firmware"),
+            (s.replace("NODE01_FINGERPRINT\nXiaomi","NODE01_OTHER\nXiaomi"),"firmware"),
             (s.replace("com.google.android.tvlauncher","com.mitv.tvhome"),"home"),
             (s.replace("com.android.vending","com.unknown.store"),"google"),
             (s.replace("NODE01_DEFAULT_DREAM\nnull","NODE01_DEFAULT_DREAM\ninvalid"),"screensaver"),

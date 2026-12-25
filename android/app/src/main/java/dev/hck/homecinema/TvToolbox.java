@@ -155,7 +155,8 @@ final class TvToolbox {
         String brand=one(raw,"NODE01_BRAND").toLowerCase(Locale.ROOT),device=one(raw,"NODE01_DEVICE").toLowerCase(Locale.ROOT),sdk=one(raw,"NODE01_SDK");
         boolean known=brand.equals("tcl")&&device.equals("beyondtv4")&&sdk.equals("30")||
             xiaomi(brand)&&(device.equals("machuca")&&sdk.equals("30")||device.equals("nino")&&sdk.equals("28"));
-        if(!known||firmwareId(raw).isEmpty()||!"0".equals(one(raw,"NODE01_CURRENT")))return false;
+        String release=one(raw,"NODE01_ANDROID"),major=release.split("\\.",2)[0];
+        if(!known||!(sdk.equals("30")&&major.equals("11")||sdk.equals("28")&&major.equals("9"))||firmwareId(raw).isEmpty()||!"0".equals(one(raw,"NODE01_CURRENT")))return false;
         Set<String> homes=homePackages(raw,"NODE01_HOME"),effective=homePackages(raw,"NODE01_DEFAULT_HOME");
         if(homes==null||effective==null||effective.size()!=1||!homes.containsAll(effective)||homes.contains("com.mitv.tvhome")||homes.contains(candidate))return false;
         if(!effective.contains("com.google.android.tvlauncher")&&!effective.contains("com.google.android.apps.tv.launcherx"))return false;
