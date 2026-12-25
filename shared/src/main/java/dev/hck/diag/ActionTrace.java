@@ -35,7 +35,7 @@ public final class ActionTrace {
         return new ActionTrace(sink,channel,operation,context,clock);
     }
     private void safeLog(String code,long a,long b,long c){try{sink.log(code,a,b,c);}catch(RuntimeException ignored){}}
-    public void target(int slot){if(channel==Channel.PHONE_CALL&&slot>=1&&slot<=128)safeLog("phone.call_target",id,slot,0);
+    public void target(int slot){if(channel==Channel.PHONE_CALL&&slot>=1&&slot<=128)safeLog("phone.call_target",id,slot,0);}
     public long ageMs(){return Math.max(0,(clock.getAsLong()-started)/1000000);}
     public void end(int result){
         if(!ended.compareAndSet(false,true))return;
