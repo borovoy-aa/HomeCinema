@@ -416,6 +416,22 @@ public class MainActivity extends FlutterActivity {
                 Map<String,Object> report=PhoneTrace.pulse(this);ui.post(()->result.success(report));
             });return;
             case "state":result.success(state());return;
+            case "rootCompatibilityCheck":{
+                // Explicit device-only visibility check. No process, permissions,
+                // root-manager query, file contents, iptables or privileged operation.
+                try{networkDoctorWorker.execute(()->{
+                    Map<String,Object> report=RootCompatibility.inspect(Build.VERSION.SDK_INT,Build.SUPPORTED_ABIS,path->{
+                        try{android.system.Os.lstat(path);return RootCompatibility.Visibility.VISIBLE;}
+                        catch(android.system.ErrnoException e){
+                            if(e.errno==android.system.OsConstants.ENOENT||e.errno==android.system.OsConstants.ENOTDIR)
+                                return RootCompatibility.Visibility.NOT_VISIBLE;
+                            return RootCompatibility.Visibility.UNKNOWN;
+                        }
+                    });
+                    ui.post(()->result.success(report));
+                });}catch(RejectedExecutionException e){result.error("network","Другая проверка сети уже выполняется",null);}
+                return;
+            }
             case "networkRouteStamp":result.success(NetworkDoctor.stamp(getApplicationContext()));return;
             case "networkDoctor":case "localProxyDoctor":case "p2pMeasure":case "dohDoctor":{
                 final boolean proxy=call.method.equals("localProxyDoctor"),p2p=call.method.equals("p2pMeasure"),doh=call.method.equals("dohDoctor");

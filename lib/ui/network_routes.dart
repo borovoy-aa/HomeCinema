@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../palette.dart';
 import 'components.dart';
+import 'root_compatibility.dart';
 
 class _Observation {
   const _Observation(this.report,this.stamp,this.at,this.elapsed);
@@ -166,7 +167,9 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
       ]),
       planned('Локальный HTTP-прокси','Prowlarr поддерживает отдельный HTTP-прокси. Собственный профиль и проверка ещё не реализованы.'),
       planned('Встроенный rootless-движок','ByeDPI и сходные решения исследованы; нужен безопасный source-pinned ARM64 компонент без глобального VPN, с явным запуском/остановкой и ограничением назначений. Пока не включается.'),
-      planned('Устройства с root / NFQWS2','Только добровольно на подтверждённом совместимом ядре. NODE01 не запрашивает root при запуске, не устанавливает модули и не меняет firewall.'),
+      RootCompatibilityCard(native:widget.native,canRun:canRun,
+        onNetworkTest:()=>measure('rootExternal','networkDoctor'),
+        networkResult:observation('rootExternal')),
     ]),
   );
 }

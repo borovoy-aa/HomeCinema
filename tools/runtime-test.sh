@@ -71,3 +71,7 @@ java -ea -cp "$d" dev.hck.homecinema.PersonalMediaIndexTest
 
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaDoctor.java test/MediaDoctorTest.java
 java -ea -cp "$d" dev.hck.homecinema.MediaDoctorTest
+
+# Explicit, unprivileged visibility hints for an existing external rooted module.
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RootCompatibility.java test/RootCompatibilityTest.java
+java -ea -cp "$d" dev.hck.homecinema.RootCompatibilityTest
