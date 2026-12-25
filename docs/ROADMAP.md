@@ -337,3 +337,7 @@ Health Guard: реализован на Rust с Java fallback; [Android CI №46
 ### 25 декабря, 10:15 МСК — защита от неверной версии
 
 Объединённый CI прошёл тесты, но проверка подписи не допустила APK с прежним versionCode 14. Убраны отдельные устаревшие константы Gradle, единый источник версии pubspec.yaml и проверка metadata обоих реально собранных APK. Повторный CI перед выпуском.
+
+### 25 декабря, 10:29 МСК — alpha.8 опубликована
+
+[Релиз v0.2.0-alpha.8](https://github.com/borovoy-aa/HomeCinema/releases/tag/v0.2.0-alpha.8), code15 (ARM64), точный протестированный коммит `d19f3f642138329577eeab720b133d844a0ae5ce`. [Общий CI 51745937568](https://github.com/borovoy-aa/HomeCinema/actions/runs/51745937568): 44 Flutter и 16 Rust (1 пропущен), Java/runtime/протокол, UI snapshots, browser/LAN и синтетическое VAST→HLS, локальная медиатека. Фактические версии обоих APK сверены, подпись прежняя, полезные данные совпадают с CI. [APK](https://github.com/borovoy-aa/HomeCinema/releases/download/v0.2.0-alpha.8/NODE01-15-arm64.apk) 86 661 751 байт; контрольная сумма повторно скачанного файла SHA-256 `60e8d92ffd8ff65e9e540ca4c9a88bcafbe15848ec9a6565a81f6e4d9d418637` совпала. Включены все три согласованных пакета. Следующий этап — физическая приёмка телефона и ТВ, Network Doctor в домашней сети, воспроизведение и измерение нагрузки; не считаться подтверждённой beta до этих проверок.
