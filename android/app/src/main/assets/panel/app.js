@@ -2,9 +2,10 @@
 const $=id=>document.getElementById(id);
 let csrf='', admin=false, timer=null, fetching=false, working=false, last=null;
 let pulse=null,pulseBusy=false;
+let lanController=null;
 const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
-function show(active){if(!active){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
+function show(active){if(!active){cancelLan('session');$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
 function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
@@ -40,12 +41,26 @@ function draw(s){
   $('torrent-detail').textContent=s.torrentDetail||'Воспроизведение';$('parser-detail').textContent=s.parserDetail||'Поиск';$('online-detail').textContent=s.onlineDetail||'Онлайн';
   const tvs=Array.isArray(s.tvs)?s.tvs:[];
   const list=$('tv-list');list.textContent='';
+  $('tv-snapshot').textContent=tvs.length?'Сохранено: '+tvs.length+' · ответы и профиль проверяются независимо':'Телевизоры пока не добавлены. Добавьте ТВ на телефоне.';
   if(!tvs.length){const empty=document.createElement('p');empty.textContent='Нет сохранённых ТВ';list.append(empty);}
   for(const tv of tvs){
     const row=document.createElement('div');row.className='tv-row';
     const name=document.createElement('strong');name.textContent=tv.name;
-    const state=document.createElement('span');state.textContent=tv.recent?'Ответил недавно':tv.linked?'Нет свежего ответа':'Не привязан';
+    const state=document.createElement('span');
+    const connection={recent:'Ответил недавно',stale:'Ответ устарел',unknown:'Ответ ещё не получен',unlinked:'Не привязан',unavailable:'Шлюз недоступен'};
+    state.textContent=connection[tv.connection]||(tv.recent?'Ответил недавно':tv.linked?'Нет свежего ответа':'Не привязан');
+    state.className='tv-status '+(tv.connection==='recent'?'tv-ok':'tv-muted');
     row.append(name,state);
+    if(tv.selected===true){const selected=document.createElement('small');selected.className='tv-selected';selected.textContent='Выбран в приложении';row.append(selected);}
+    const facts=document.createElement('dl');facts.className='tv-facts';
+    const fact=(label,value)=>{const term=document.createElement('dt');term.textContent=label;const written=document.createElement('dd');written.textContent=value;facts.append(term,written);};
+    fact('Последний ответ',typeof tv.seenAgeSec==='number'?tv.seenAgeSec+' с назад':'Нет данных');
+    fact('Код клиента',typeof tv.clientCode==='number'?String(tv.clientCode)+(tv.recent?' · сообщил ТВ':' · прошлый ответ'):'Не сообщён');
+    const profiles={confirmed:'Подтверждён',pending:'Ожидает применения',error:'Ошибка применения',stale:'Последний ответ о профиле устарел',unknown:'Нет подтверждения'};
+    fact('Профиль',profiles[tv.profileState]||profiles.unknown);
+    if(typeof tv.expectedRevision==='number')fact('Ожидаемая редакция','№ '+tv.expectedRevision);
+    if(typeof tv.lastAckRevision==='number')fact('Последний ответ о профиле','№ '+tv.lastAckRevision+(typeof tv.lastAckAgeSec==='number'?' · '+tv.lastAckAgeSec+' с назад':''));
+    row.append(facts);
     if(typeof tv.lanMbps==='number'){const speed=document.createElement('small');speed.textContent='Последний LAN-тест телефон → ТВ: '+number(tv.lanMbps,'Мбит/с',1);row.append(speed);}
     const box=tv.toolbox||{};
     if(typeof box.ageSec==='number'){
@@ -69,6 +84,9 @@ function draw(s){
   visible('RESTART_PARSER',admin&&s.parser);
   visible('RESTART_TORRENT',admin&&s.torrent);
   $('settings').hidden=!admin;
+  $('lan-card').hidden=!admin;
+  if(!admin)cancelLan('session');
+  $('lan-start').disabled=!!lanController||working;
   $('pulse-card').hidden=!admin;if(!admin){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';}
   $('boot-mode').textContent=s.autoBoot?'Включён':'Выключен';
   $('metrics-mode').textContent=s.nativeMetrics?'Rust (с резервом Java)':'Java';
@@ -99,17 +117,17 @@ async function post(path,body,auth=true){
 }
 function schedule(){
   if(timer!==null)clearTimeout(timer);timer=null;
-  if(csrf&&!document.hidden)timer=setTimeout(refresh,15000);
+  if(csrf&&!document.hidden&&!lanController)timer=setTimeout(refresh,15000);
 }
 async function refresh(){
-  if(fetching||document.hidden)return;
+  if(fetching||document.hidden||lanController)return;
   fetching=true;
   try{
     const response=await fetch(api+'status',{credentials:'same-origin',cache:'no-store'});
     if(response.status===401){csrf='';admin=false;last=null;show(false);return;}
     if(!response.ok)throw Error('Недоступно');
     draw(await response.json());say('');
-  }catch(e){$('connection').textContent='Нет связи';say('Не удалось обновить состояние. Последние показатели не являются текущими.');document.querySelectorAll('.admin').forEach(b=>b.disabled=true);}
+  }catch(e){$('connection').textContent='Нет связи';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';for(const el of document.querySelectorAll('#tv-list .tv-status')){el.className='tv-status tv-muted';el.textContent='Текущий статус неизвестен';}say('Не удалось обновить состояние. Последние показатели не являются текущими.');document.querySelectorAll('.admin').forEach(b=>b.disabled=true);$('lan-start').disabled=true;}
   finally{fetching=false;schedule();}
 }
 $('pairform').addEventListener('submit',async e=>{
@@ -166,13 +184,64 @@ $('pulse-refresh').addEventListener('click',async()=>{
   }catch(e){if(admin&&csrf===session){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Не удалось получить снимок журнала.';}}
   finally{pulseBusy=false;$('pulse-refresh').disabled=false;}
 });
+// Browser throughputs are calculated only from bytes actually consumed to EOF.
+const LAN_BYTES=8*1024*1024;
+function cancelLan(reason){
+  if(lanController){lanController.reason=reason;lanController.abort();}
+}
+$('lan-cancel').addEventListener('click',()=>cancelLan('user'));
+$('lan-start').addEventListener('click',async()=>{
+  if(!admin||!csrf||working||fetching||lanController||document.hidden||$('lan-start').disabled)return;
+  if(typeof AbortController==='undefined'||typeof ReadableStream==='undefined'){
+    $('lan-result').textContent='Этот браузер не поддерживает потоковый тест.';return;
+  }
+  const session=csrf,controller=new AbortController();
+  lanController=controller;let reader=null,total=0,complete=false;
+  $('lan-start').disabled=true;$('lan-cancel').hidden=false;
+  $('lan-result').textContent='Принимаем тестовые данные…';
+  schedule();
+  const started=performance.now();
+  const deadline=setTimeout(()=>cancelLan('timeout'),18000);
+  try{
+    const response=await fetch(api+'lan-test',{method:'POST',headers:{'Content-Type':'application/json','X-Node01-CSRF':session},credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,body:'{}'});
+    if(response.status===503)throw Error('busy');
+    if(!response.ok)throw Error('http');
+    const encoding=response.headers.get('Content-Encoding');
+    if(Number(response.headers.get('Content-Length'))!==LAN_BYTES||response.headers.get('Content-Type')?.split(';')[0]!=='application/octet-stream'||(encoding&&encoding!=='identity')||!response.body)throw Error('format');
+    reader=response.body.getReader();
+    for(;;){
+      const chunk=await reader.read();
+      if(chunk.done)break;
+      total+=chunk.value.byteLength;
+      if(total>LAN_BYTES)throw Error('oversize');
+    }
+    const elapsed=performance.now()-started;
+    if(total!==LAN_BYTES||controller.signal.aborted||!admin||session!==csrf||!Number.isFinite(elapsed)||elapsed<=0)throw Error('incomplete');
+    complete=true;
+    const speed=total*8/(elapsed*1000);
+    $('lan-result').textContent=speed.toFixed(1)+' Мбит/с · '+(total/1048576).toFixed(0)+' МиБ полностью за '+(elapsed/1000).toFixed(2)+' с (включая HTTPS/ответ). Замер только в домашней сети.';
+  }catch(e){
+    if(admin&&csrf===session){
+      const reason=controller.reason;
+      $('lan-result').textContent=reason==='user'||reason==='hidden'?'Тест отменён. Скорость не рассчитана.':reason==='timeout'?'Время теста истекло. Скорость не рассчитана.':e.message==='busy'?'LAN-тест уже занят или действует пауза. Повторите позже.':'Тест не завершён: получено '+total+' байт. Скорость не рассчитана.';
+    }
+  }finally{
+    clearTimeout(deadline);
+    if(!complete){controller.abort();if(reader)try{await reader.cancel();}catch(_){}}
+    if(lanController===controller)lanController=null;
+    $('lan-cancel').hidden=true;
+    $('lan-start').disabled=!admin||!csrf||working||$('connection').textContent!=='Связь есть';
+    schedule();
+  }
+});
 $('pulse-filter').addEventListener('change',drawPulse);
 $('refresh').addEventListener('click',refresh);
 $('logs').addEventListener('click',()=>{if(admin&&csrf&&!$('logs').disabled)window.location.assign(api+'logs');});
 $('logout').addEventListener('click',async()=>{
   if(!csrf||working)return;
+  cancelLan('session');
   try{const response=await post('logout',{});if(!response.ok){say(await response.text());return;}csrf='';admin=false;last=null;show(false);schedule();say('Доступ отозван.');}
   catch(e){say('Не удалось подтвердить выход.');}
 });
-document.addEventListener('visibilitychange',()=>{if(document.hidden)schedule();else refresh();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelLan('hidden');schedule();}else refresh();});
 refresh();

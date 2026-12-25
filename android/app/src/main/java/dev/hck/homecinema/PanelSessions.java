@@ -80,6 +80,9 @@ final class PanelSessions {
         if(token==null||!token.matches("[A-Za-z0-9_-]{43}"))return null;
         prune();return sessions.get(hash(token));
     }
+    synchronized boolean stillActive(Session expected){
+        prune();return expected!=null&&sessions.get(expected.hash)==expected;
+    }
     synchronized boolean logout(String token){
         Session session=authenticate(token);
         if(session==null)return true;

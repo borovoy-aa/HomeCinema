@@ -279,16 +279,31 @@ public class Hub extends Service {
         SharedPreferences p=prefs(this);
         try{
             String raw=p.getString("tvs","[]");if(raw.length()>65536)return result;
-            JSONArray rows=new JSONArray(raw);
+            JSONArray rows=new JSONArray(raw);Set<String> ids=new LinkedHashSet<>();
+            for(int i=0;i<Math.min(rows.length(),16);i++){
+                JSONObject row=rows.optJSONObject(i);if(row!=null&&row.optString("id").matches("[0-9a-f]{32}"))ids.add(row.optString("id"));
+            }
+            String selected="";int rev=-1;
+            try{selected=new JSONObject(p.getString("deviceScope","{}")).optString("id");}catch(Exception ignored){}
+            try{rev=new JSONObject(p.getString("config","{}")).optInt("rev",-1);}catch(Exception ignored){}
+            if(!ids.contains(selected)&&!ids.isEmpty())selected=ids.iterator().next();
+            Presence observed=session;long now=Presence.now();
             for(int i=0;i<Math.min(rows.length(),16);i++){
                 JSONObject row=rows.optJSONObject(i);if(row==null)continue;
                 String id=row.optString("id"),name=row.optString("name","Телевизор "+(i+1));
-                if(!id.matches("[0-9a-f]{32}"))continue;
-                if(name.length()>80)name=name.substring(0,80);
-                String key=p.getString("key."+id,"");boolean linked=key.length()==64;
-                long age=linked?seenAge(id,key):-1;
-                Map<String,Object> last=linked?lanResult(id,key):null;
-                result.add(new PanelStatus.Tv(name,linked,age>=0&&age<=Presence.TTL_MS,last==null?-1:panelDouble(last,"mbps"),toolboxCache.get(id,key,SystemClock.elapsedRealtime())));
+                if(!ids.remove(id))continue;
+                String key=p.getString("key."+id,"");boolean linked=key.matches("[0-9a-f]{64}");
+                boolean gateway=active&&!destroyed&&current==this&&ready&&observed!=null&&session==observed;
+                Presence.TvEvidence evidence=linked&&gateway?observed.panelEvidence(id,key,rev,true,now):
+                    new Presence.TvEvidence(gateway,-1,-1,rev,-1,null,-1);
+                Map<String,Object> last=linked&&gateway?observed.lanResult(id,key):null;
+                // Do not publish active evidence if network generation or identity changed mid-read.
+                if(!key.equals(p.getString("key."+id,""))||observed!=session){
+                    linked=key.equals(p.getString("key."+id,""))&&linked;
+                    evidence=new Presence.TvEvidence(false,-1,-1,rev,-1,null,-1);last=null;
+                }
+                result.add(new PanelStatus.Tv(name,linked,id.equals(selected),last==null?-1:panelDouble(last,"mbps"),
+                    linked?toolboxCache.get(id,key,SystemClock.elapsedRealtime()):Collections.emptyMap(),evidence));
             }
         }catch(Exception ignored){}
         return result;
@@ -652,7 +667,7 @@ public class Hub extends Service {
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
         final Presence presence=new Presence();
-        private final dev.hck.diag.LanProbe.Gate lanProbe=new dev.hck.diag.LanProbe.Gate();
+        private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile dev.hck.diag.DiagnosticMedia.Source diagnosticMedia;
         private final String managedBase, boundHost;
@@ -672,6 +687,9 @@ public class Hub extends Service {
         }
         API(String host,SharedPreferences p,String managedBase,java.util.function.BooleanSupplier parserAvailable,java.util.function.BooleanSupplier torrAvailable,java.util.function.BooleanSupplier onlineAvailable,java.util.function.Supplier<String> onlineLocalAccess){
             super(host,PORT);setAsyncRunner(new BoundedHttpRunner(16));this.p=p;this.boundHost=host;this.managedBase=managedBase;this.parserAvailable=parserAvailable;this.torrAvailable=torrAvailable;this.onlineAvailable=onlineAvailable;this.onlineLocalAccess=onlineLocalAccess;
+        }
+        @Override protected ClientHandler createClientHandler(java.net.Socket socket,InputStream input){
+            return BoundedHttpRunner.socketHandler(this,socket,input);
         }
         Response json(String s){Response r=newFixedLengthResponse(OK,"application/json; charset=utf-8",s);r.addHeader("Cache-Control","no-store");return r;}
         Response deny(){return newFixedLengthResponse(FORBIDDEN,"text/plain","Forbidden");}
@@ -704,7 +722,9 @@ public class Hub extends Service {
                 if(authority==2)presence.forget(id);
                 if(req.getUri().equals("/diagnostic-lan")){
                     if(!req.getParms().isEmpty())return deny();
-                    InputStream stream=lanProbe.open();
+                    Runnable abort=BoundedHttpRunner.currentSocketAbort();
+                    if(abort==null)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","LAN_BUSY");
+                    InputStream stream=lanProbe.open(abort,()->accepting.getAsBoolean()&&key.equals(p.getString("key."+id,"")));
                     if(stream==null)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","LAN_BUSY");
                     Response result=newFixedLengthResponse(OK,"application/octet-stream",stream,dev.hck.diag.LanProbe.BYTES);
                     result.addHeader("Cache-Control","no-store");
@@ -744,7 +764,7 @@ public class Hub extends Service {
                 long searchArrived=System.nanoTime();
                 if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,1,0);
                 if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
-                    presence.record(id,key,req.getRemoteIpAddress());
+                    presence.record(id,key,req.getRemoteIpAddress(),req.getHeaders().get("x-node01-client-code"));
                 JSONObject profile=new JSONObject(p.getString("config","{}"));
                 boolean online=onlineAvailable.getAsBoolean();
                 if(req.getUri().startsWith("/online/")){

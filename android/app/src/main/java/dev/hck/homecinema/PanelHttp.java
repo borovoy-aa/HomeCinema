@@ -2,6 +2,8 @@ package dev.hck.homecinema;
 
 import fi.iki.elonen.NanoHTTPD;
 import org.json.JSONObject;
+import dev.hck.diag.LanProbe;
+import java.net.Socket;
 import java.io.*;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +23,9 @@ final class PanelHttp extends NanoHTTPD {
     PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets){
         super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;
         setAsyncRunner(new BoundedHttpRunner(4));
+    }
+    @Override protected ClientHandler createClientHandler(Socket socket,InputStream input){
+        return BoundedHttpRunner.socketHandler(this,socket,input);
     }
     String origin(){return "https://"+host+":"+getListeningPort();}
     @Override public Response serve(IHTTPSession request){
@@ -62,7 +67,7 @@ final class PanelHttp extends NanoHTTPD {
         }
         if(r.getMethod()!=Method.POST||!origin().equals(r.getHeaders().get("origin")))
             return message(FORBIDDEN,"Недопустимый источник запроса");
-        if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command").contains(path))
+        if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command","/panel/api/lan-test").contains(path))
             return message(NOT_FOUND,"Не найдено");
         JSONObject body=body(r);
         if("/panel/api/pair".equals(path)){
@@ -79,6 +84,16 @@ final class PanelHttp extends NanoHTTPD {
             Response result=json(OK,new JSONObject().put("ok",true));result.addHeader("Set-Cookie",cookieHeader("",0));return result;
         }
         if(!session.admin)return message(FORBIDDEN,"Этот браузер подключён только для просмотра");
+        if("/panel/api/lan-test".equals(path)){
+            if(body.length()!=0)return message(BAD_REQUEST,"Недопустимые параметры теста");
+            Runnable abort=BoundedHttpRunner.currentSocketAbort();
+            if(abort==null)return message(SERVICE_UNAVAILABLE,"Тест недоступен");
+            InputStream stream=LanProbe.sharedGate().open(abort,()->backend.available()&&sessions.stillActive(session));
+            if(stream==null)return message(SERVICE_UNAVAILABLE,"LAN-тест занят. Подождите несколько секунд.");
+            Response result=newFixedLengthResponse(OK,"application/octet-stream",stream,LanProbe.BYTES);
+            result.addHeader("Content-Encoding","identity");
+            return result;
+        }
         Command command;
         try{command=Command.valueOf(body.optString("command",""));}catch(IllegalArgumentException e){return message(BAD_REQUEST,"Команда недоступна");}
         if(!backend.command(command))return message(SERVICE_UNAVAILABLE,"Операция занята или недоступна");

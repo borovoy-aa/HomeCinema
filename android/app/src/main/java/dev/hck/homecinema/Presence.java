@@ -12,8 +12,9 @@ final class Presence {
     final long generation=GENERATIONS.incrementAndGet();
     private static final class Seen {
         final String key,ip;
-        final long at;
-        Seen(String key,String ip,long at){this.key=key;this.ip=ip;this.at=at;}
+        final long at,clientCode;
+        Seen(String key,String ip,long at){this(key,ip,at,-1);}
+        Seen(String key,String ip,long at,long clientCode){this.key=key;this.ip=ip;this.at=at;this.clientCode=clientCode;}
     }
     private final ConcurrentHashMap<String,Seen> seen=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,Seen> profiles=new ConcurrentHashMap<>();
@@ -49,7 +50,36 @@ final class Presence {
         return out;
     }
     static long now(){return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());}
-    void record(String id,String key,String ip){seen.put(id,new Seen(key,ip,now()));}
+    void record(String id,String key,String ip){record(id,key,ip,null);}
+    void record(String id,String key,String ip,String clientCode){
+        long code=-1;
+        if(clientCode!=null&&clientCode.matches("[1-9][0-9]{0,8}"))code=Long.parseLong(clientCode);
+        seen.put(id,new Seen(key,ip,now(),code));
+    }
+    static final class TvEvidence {
+        final boolean gateway;final long ageMs,clientCode,ackAgeMs;
+        final int expected,ackRevision;final String ackResult;
+        TvEvidence(boolean gateway,long ageMs,long clientCode,int expected,int ackRevision,String ackResult,long ackAgeMs){
+            this.gateway=gateway;this.ageMs=ageMs;this.clientCode=clientCode;
+            this.expected=expected;this.ackRevision=ackRevision;this.ackResult=ackResult;this.ackAgeMs=ackAgeMs;
+        }
+        boolean recent(){return gateway&&ageMs>=0&&ageMs<=Presence.TTL_MS;}
+        String profileState(){
+            if(!recent())return ackRevision>0?"stale":"unknown";
+            if(ackRevision<=0||expected<=0||ackAgeMs<0)return "unknown";
+            if(ackRevision!=expected||ackAgeMs>Presence.TTL_MS)return "stale";
+            return "ok".equals(ackResult)?"confirmed":"pending".equals(ackResult)?"pending":"error".equals(ackResult)?"error":"unknown";
+        }
+    }
+    // Session-local history scoped to the active authenticated key; no address or key reaches JSON.
+    TvEvidence panelEvidence(String id,String key,int expected,boolean gateway,long now){
+        Seen s=seen.get(id);Ack a=acks.get(id);
+        long age=s!=null&&s.key.equals(key)&&s.at<=now?now-s.at:-1;
+        long code=age>=0?s.clientCode:-1;
+        long ackAge=a!=null&&a.key.equals(key)&&a.at<=now?now-a.at:-1;
+        return new TvEvidence(gateway,age,code,expected,
+            ackAge>=0?a.rev:-1,ackAge>=0?a.result:null,ackAge);
+    }
     long age(String id,String key){
         Seen s=seen.get(id);
         return s!=null&&s.key.equals(key)?Math.max(0,now()-s.at):-1;

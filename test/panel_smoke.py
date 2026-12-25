@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 source_mode=os.environ.get("HC_LAMPA_SOURCE")=="1"
 apk=None if source_mode else zipfile.ZipFile("android/app/build/outputs/apk/release/app-release.apk")
 base="https://node01.test"
-state={"paired":False,"admin":True,"online":False,"fail":False,"autoBoot":True,"nativeMetrics":True,"nativeTorrent":True,"guard":False,"critical":False}
+state={"paired":False,"admin":True,"online":False,"fail":False,"autoBoot":True,"nativeMetrics":True,"nativeTorrent":True,"guard":False,"critical":False,"emptyTvs":False}
 commands=[]
 pulse_requests=[]
 def intercept(route):
@@ -30,7 +30,7 @@ def intercept(route):
           "online":state["online"],"onlineWanted":state["online"],"onlineBusy":False,
           "freshTvs":1,"linkedTvs":1,"sampleAgeSec":12,"freeMb":12000,"rssMb":300,
           "ramFreeMb":1400,"ramTotalMb":4096,"cpu":4.0,"batteryPercent":80,"batteryTemp":32.5,
-          "tvs":[{"name":"<img> TCL","linked":True,"recent":True,"lanMbps":45.5,"toolbox":{"brand":"TCL","model":"Fixture","android":"11","ramAvailableKb":1024000,"ramTotalKb":2048000,"diskAvailableKb":4096000,"diskTotalKb":8192000,"backend":"rust","ageSec":12}}],
+          "tvs":[] if state["emptyTvs"] else [{"name":"<img> TCL","linked":True,"recent":True,"selected":True,"connection":"recent","seenAgeSec":1,"clientCode":15,"expectedRevision":8,"lastAckRevision":8,"lastAckAgeSec":2,"profileState":"confirmed","lanMbps":45.5,"toolbox":{"brand":"TCL","model":"Fixture","android":"11","ramAvailableKb":1024000,"ramTotalKb":2048000,"diskAvailableKb":4096000,"diskTotalKb":8192000,"backend":"rust","ageSec":12}},{"name":"Старый ТВ","linked":True,"recent":False,"connection":"stale","seenAgeSec":220,"profileState":"stale","expectedRevision":8,"lastAckRevision":7}],
           "csrf":"synthetic-csrf","admin":state["admin"],"autoBoot":state["autoBoot"],"nativeMetrics":state["nativeMetrics"],"nativeTorrent":state["nativeTorrent"],
           "health":{"enabled":state["guard"],"severity":"critical" if state["critical"] else "ok","critical":1 if state["critical"] else 0,"warning":0,"known":63,"backend":"rust","deferred":state["guard"] and state["critical"]},
           "history":[{"ageSec":60,"cpu":4,"rssMb":300},{"ageSec":12,"cpu":8,"rssMb":310}]})
@@ -69,6 +69,12 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Подключиться").click()
         page.get_by_role("heading",name="Станция в сети").wait_for()
         assert page.get_by_text("<img> TCL",exact=True).is_visible()
+        assert page.locator("#tv-list img").count()==0
+        assert page.get_by_text("Выбран в приложении",exact=True).is_visible()
+        assert page.get_by_text("15 · сообщил ТВ",exact=True).is_visible()
+        assert page.get_by_text("Подтверждён",exact=True).is_visible()
+        assert page.get_by_text("Ответ устарел",exact=True).is_visible()
+        assert page.get_by_text("Последний ответ о профиле устарел",exact=True).is_visible()
         assert page.get_by_text("Последний LAN-тест телефон → ТВ: 45.5 Мбит/с").is_visible()
         assert page.get_by_text("Паспорт: TCL · Fixture · Android 11").is_visible()
         assert page.get_by_text("RAM доступно 1000 МБ / 2000 МБ",exact=False).is_visible()
@@ -111,10 +117,15 @@ with sync_playwright() as pw:
         state["fail"]=True
         page.get_by_role("button",name="Обновить состояние").click()
         page.get_by_text("Нет связи",exact=True).wait_for()
+        assert page.get_by_text("Снимок устарел: текущая связь и профиль неизвестны.").is_visible()
         assert page.get_by_role("button",name="Запустить онлайн").is_disabled()
         state["fail"]=False
         page.get_by_role("button",name="Обновить состояние").click()
         page.get_by_text("Связь есть",exact=True).wait_for()
+        state["emptyTvs"]=True
+        page.get_by_role("button",name="Обновить состояние").click()
+        page.get_by_text("Нет сохранённых ТВ",exact=True).wait_for()
+        state["emptyTvs"]=False
         page.get_by_role("button",name="Выйти").click()
         page.get_by_role("heading",name="Подключить браузер").wait_for()
         state["admin"]=False
@@ -122,6 +133,8 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Подключиться").click()
         page.get_by_text("Только просмотр",exact=True).wait_for()
         assert page.get_by_role("button",name="Запустить онлайн").count()==0
+        assert page.get_by_text("Подтверждён",exact=True).is_visible()
+        assert page.locator("#tv-list button").count()==0
         assert not page.get_by_role("button",name="Включить защиту").is_visible()
         assert not page.locator("#pulse-card").is_visible() and pulse_requests==[1]
         assert not errors,errors

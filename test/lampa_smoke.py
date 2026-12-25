@@ -107,3 +107,4 @@ with sync_playwright() as pw:
 # All HTTP traffic is intercepted by the fixture in panel_smoke.py.
 import runpy
 runpy.run_path("test/panel_smoke.py",run_name="__main__")
+runpy.run_path("test/panel_lan_smoke.py",run_name="__main__")
