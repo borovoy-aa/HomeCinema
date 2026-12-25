@@ -242,7 +242,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(mounted){
       setState((){
         checking=false;stamp=after;
-        if(updated!=null){report=updated!;statusReadAt=DateTime.now();}
+        if(updated!=null){report=updated;statusReadAt=DateTime.now();}
         if(queryText.text.trim()==query){
           // Keep per-method evidence for this source and query only. No
           // diagnosis of ISP access, or cross-network comparison, is implied.
