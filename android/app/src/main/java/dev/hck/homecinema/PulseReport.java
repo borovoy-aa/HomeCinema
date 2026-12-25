@@ -91,6 +91,14 @@ final class PulseReport {
                 title="Ошибка HTML video";detail="Код "+a+" · "+reasons[(int)b];break;
             case 21:title="Запрос медиаданных";detail=a<0?"Сетевая ошибка "+a:http(a);break;
             case 22:title="Ошибка WebView при воспроизведении";detail=a==1?"CORS / доступ":a==2?"TLS / безопасность":a==3?"Сеть":"Декодирование / формат";break;
+            case 23:
+                if(a==0){title="Сеть Linux · политика DNS";detail=GuestDnsPlan.blocked((int)b).label();}
+                else{
+                    String[] stages={"","Android DNS","Android HTTPS","Linux DNS","Linux HTTPS","Linux IPv4 HTTPS","Linux IPv6 HTTPS"};
+                    if(a<1||a>=stages.length)return null;
+                    title="Проверка сети · "+stages[(int)a];detail=new NetworkCheck((int)a,(int)b,(int)c).description();
+                }
+                break;
             default:return null;
         }
         Map<String,Object> e=new LinkedHashMap<>();e.put("at",at);e.put("slot",slot);e.put("category",CATS[(int)cat]);e.put("level",level);e.put("title",title);e.put("detail",detail);return e;

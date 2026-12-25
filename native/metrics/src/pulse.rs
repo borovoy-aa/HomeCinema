@@ -13,6 +13,12 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
     let phone=slot==0;
     let row=match code{
         "phone.network" if phone&&(0..=31).contains(&a)=>(1,1,if a&1!=0&&a&2==0{1}else{0}),
+        "phone.net_doctor" if phone&&a==0&&(1..=8).contains(&b)&&(0..=127).contains(&c)=>
+            (23,1,if b==1{0}else{1}),
+        "phone.net_doctor" if phone&&(1..=6).contains(&a)&&(1..=10).contains(&b)&&
+            ((b==1&&((matches!(a,1|3)&&(1..=3).contains(&c))||(matches!(a,2|4|5|6)&&(200..=299).contains(&c))))||
+             (b==7&&(c==0||(100..=599).contains(&c)))||(b==2&&(0..=6).contains(&c))||(b!=1&&b!=2&&b!=7&&c==0))=>
+            (23,1,if b==1{0}else if matches!(b,2|9|10){1}else{2}),
         "tv.link" if !phone&&(0..=1).contains(&a)=>(2,1,if a==0{2}else{0}),
         "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
         "tv.request" if !phone&&(1..=11).contains(&a)&&valid_ms(b)&&(c==0||c==1||(100..=599).contains(&c))=>

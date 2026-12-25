@@ -214,6 +214,12 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                 adpage.wait_for_function("traceEvents.some(v=>v[0]===4&&v[1]===320&&v[2]===180)",timeout=30000)
                 adpage.wait_for_function("traceEvents.some(v=>v[0]===11&&v[1]===2&&v[2]===2&&(v[3]&24)===24)",timeout=30000)
                 adpage.wait_for_function("()=>{const v=Lampa.PlayerVideo.video();return v&&v.videoHeight===360&&v.currentTime>0.2&&!v.paused}",timeout=30000)
+                # Require hls.js manifest/fragment callbacks, not merely a
+                # browser-native decoder that happens to accept HLS.
+                adpage.wait_for_function("traceEvents.some(v=>v[0]===10&&v[1]===1&&(v[3]&2))&&traceEvents.some(v=>v[0]===10&&v[1]===3&&(v[3]&2))",timeout=10000)
+                assert adpage.evaluate("Lampa.Player.playdata() && Lampa.Player.playdata().node01_media_format==='hls' && Lampa.Player.playdata().isonline")
+                assert adpage.evaluate("()=>{let i=traceEvents.findIndex(v=>v[0]===11&&v[1]===2);return i>0&&traceEvents.slice(0,i).some(v=>v[0]===3&&v[1]===10)}")
+
             except Exception:
                 print("Ad transition fixture requests",counts,"numeric trace",adpage.evaluate("traceEvents.slice(-80)"),flush=True)
                 raise

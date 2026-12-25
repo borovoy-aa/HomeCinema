@@ -59,4 +59,15 @@ def patch_hls(js):
     replace("error: 'code [' + error.code + '] details [' + msg + ']',", "error: node01Error || 'Video error',")
     # Avoid direct fallback after known HLS returned an invalid manifest.
     replace('window.hcMediaFormat(src) !== "hls"', 'window.hcMediaFormat(src, playdata.node01_media_format) !== "hls"')
+    # Preroll can trigger Player.destroy() while it is active. The pinned
+    # destroy$4 clears global work; the original ad completion then starts
+    # content without restoring it. Bind the actual content data before
+    # start listeners, and carry it explicitly to the media dispatcher.
+    replace("  function url$2(src, change_quality) {", "  function url$2(src, change_quality, node01PlaybackData) {")
+    replace("    var node01Data = Player.playdata() || {};", "    var node01Data = node01PlaybackData || Player.playdata() || {};")
+    replace("HlsStream.shouldUseProgram(_video, Player.playdata())", "HlsStream.shouldUseProgram(_video, node01Data)")
+    replace("HlsStream.createProgram(src, _video, Player.playdata(),", "HlsStream.createProgram(src, _video, node01Data,")
+    replace("HlsStream.createParser(src, Player.playdata(),", "HlsStream.createParser(src, node01Data,")
+    replace("      Preroll.show(data, function () {\n        listener$7.send('start', data);\n        console.log('Player', 'play url', data.url);\n        PlayerVideo.url(Torserver.toPlayUrl(data.url));",
+            "      Preroll.show(data, function () {\n        work = data;\n        listener$7.send('start', data);\n        console.log('Player', 'play url', data.url);\n        PlayerVideo.url(Torserver.toPlayUrl(data.url), false, data);")
     return js

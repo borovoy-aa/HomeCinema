@@ -20,7 +20,7 @@ javac -d "$host" android/app/src/main/java/dev/hck/homecinema/NativeMetrics.java
   android/app/src/main/java/dev/hck/homecinema/HealthPolicy.java android/app/src/main/java/dev/hck/homecinema/HealthGuard.java test/HealthPolicyTest.java \
   android/app/src/main/java/dev/hck/homecinema/TvToolbox.java android/app/src/main/java/dev/hck/homecinema/TvToolboxCache.java test/TvToolboxTest.java \
   android/app/src/main/java/dev/hck/homecinema/TvChange.java test/TvChangeTest.java \
-  android/app/src/main/java/dev/hck/homecinema/PulseReport.java test/PulseReportTest.java
+  android/app/src/main/java/dev/hck/homecinema/PulseReport.java android/app/src/main/java/dev/hck/homecinema/NetworkCheck.java android/app/src/main/java/dev/hck/homecinema/GuestDnsPlan.java test/PulseReportTest.java
 java -ea -cp "$host" dev.hck.homecinema.ModuleMetricsTest
 java -ea -Djava.library.path="$host/empty" -cp "$host" dev.hck.homecinema.NativeMetricsTest "$(id -u)"
 java -ea -Djava.library.path="$host" -cp "$host" dev.hck.homecinema.NativeMetricsTest "$(id -u)" native

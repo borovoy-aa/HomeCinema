@@ -54,6 +54,13 @@ def label(r, legends):
     if r["code"]=="phone.search_result":
         outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked"]
         return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
+    if r["code"]=="phone.net_doctor":
+        if a==0:
+            policy={1:"plain default DNS",2:"no default",3:"VPN unverified",4:"private DNS",5:"system proxy",6:"no compatible DNS",7:"unknown",8:"changed"}
+            return f'Guest policy: {policy.get(r["b"], "unknown")}; network flags={r["c"]}'
+        stages={1:"Android DNS",2:"Android HTTPS",3:"Linux DNS",4:"Linux HTTPS",5:"Linux IPv4 HTTPS",6:"Linux IPv6 HTTPS"}
+        reasons={1:"success",2:"unavailable",3:"DNS",4:"connect",5:"timeout",6:"TLS",7:"HTTP non-success",8:"other",9:"changed",10:"busy"}
+        return f'{stages.get(a,"unknown")}: {reasons.get(r["b"],"unknown")}; detail={r["c"]}'
     if r["code"]=="phone.search_groups":
         return f'API groups {r["b"]}/{a}; timed out={r["c"]}; failed/busy={a-r["b"]-r["c"]}'
     if r["code"] in ("phone.search_trace","tv.search_trace"):

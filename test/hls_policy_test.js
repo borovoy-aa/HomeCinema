@@ -66,4 +66,12 @@ assert(!JSON.stringify(traces).includes('secret'));
 assert(app.includes("window.hcMediaFormat(src, node01Data.node01_media_format)"));
 assert(app.includes("window.hcMediaFormat(src, playdata.node01_media_format)"));
 assert(app.includes("node01Route(2)"));
+// Exact pinned content callback restores the play data after preroll teardown
+// and hands the same data to the real HLS dispatcher.
+assert(app.includes("Preroll.show(data, function () {\n        work = data;\n        listener$7.send('start', data);"));
+assert(app.includes("PlayerVideo.url(Torserver.toPlayUrl(data.url), false, data)"));
+assert(app.includes("var node01Data = node01PlaybackData || Player.playdata() || {};"));
+assert(app.includes("HlsStream.shouldUseProgram(_video, node01Data)"));
+assert(app.includes("HlsStream.createProgram(src, _video, node01Data,"));
+
 console.log('HLS player policy, URL path, sanitized messages, stage/status/fatal/origin flags and duplicate suppression passed');

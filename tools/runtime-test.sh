@@ -49,3 +49,6 @@ java -ea -cp "$d" dev.hck.homecinema.TvClientVersionTest
 
 javac -d "$d" shared/src/main/java/dev/hck/diag/EnrollProbe.java shared/src/main/java/dev/hck/diag/LanProbe.java android/app/src/main/java/dev/hck/homecinema/RouteAssessment.java android/app/src/main/java/dev/hck/homecinema/Presence.java test/LinkDiagnosticsTest.java
 java -ea -cp "$d" dev.hck.homecinema.LinkDiagnosticsTest
+
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestDnsPlan.java android/app/src/main/java/dev/hck/homecinema/NetworkCheck.java test/GuestDnsPlanTest.java
+java -ea -cp "$d" dev.hck.homecinema.GuestDnsPlanTest

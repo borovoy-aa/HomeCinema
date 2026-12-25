@@ -85,7 +85,7 @@ final class ManagedRuntime {
         OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();
     }
     private OwnedProcess spawnOnlineProbe(String... argv)throws Exception{
-        cancelled();
+        cancelled();requireGuestDns();
         OwnedProcess p=new OwnedProcess(command(argv),environment(),home,new File("/dev/null"));
         onlineProbeProcess=p;
         if(stopping||Thread.currentThread().isInterrupted()){p.stop();throw new InterruptedException();}
@@ -144,7 +144,7 @@ final class ManagedRuntime {
             }finally{running.stop();onlineProbeProcess=null;}
             if(probeOk)runOnlineCore();
         }catch(InterruptedException stopped){onlineProbeStatus="Онлайн остановлен";}
-        catch(Exception e){onlineProbeStatus="Онлайн: ошибка подготовки или запуска";}
+        catch(Exception e){onlineProbeStatus=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().startsWith("DNS Linux:")?e.getMessage():"Онлайн: ошибка подготовки или запуска";}
         finally{onlineReady=false;onlineAccess="";OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
     }
     private String onlineGet(String path,int max)throws Exception{
@@ -227,7 +227,7 @@ final class ManagedRuntime {
     String status(){return status;}
     String diagnostic(){
         String s=status;
-        for(String prefix:new String[]{"Выключен","Подготовка","Ожидаем Linux-среду","Ожидаем установку системных пакетов","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API отвечает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","Повреждён Alpine","Незавершённая Linux-среда"})
+        for(String prefix:new String[]{"Выключен","Подготовка","Ожидаем Linux-среду","Ожидаем установку системных пакетов","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API отвечает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","DNS Linux:","Повреждён Alpine","Незавершённая Linux-среда"})
             if(s.startsWith(prefix))return prefix;
         return "Неизвестная ошибка среды";
     }
@@ -276,25 +276,73 @@ final class ManagedRuntime {
             if(!stage.renameTo(root))throw new IOException("Не удалось сохранить Alpine");
         }finally{archive.delete();GuestTar.remove(stage.toPath());}
     }
+    private volatile NetworkSnapshot guestDns;
     private void writeDns()throws Exception{
-        List<String> names=new ArrayList<>();
-        ConnectivityManager cm=ctx.getSystemService(ConnectivityManager.class);
-        for(Network network:cm.getAllNetworks()){
-            NetworkCapabilities cap=cm.getNetworkCapabilities(network);LinkProperties lp=cm.getLinkProperties(network);
-            if(cap==null||lp==null||(!cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&!cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))continue;
-            for(InetAddress addr:lp.getDnsServers())if(!addr.isLinkLocalAddress()&&!addr.isAnyLocalAddress()&&!addr.isLoopbackAddress()){
-                String name=addr.getHostAddress().split("%")[0];if(!names.contains(name)&&names.size()<3)names.add(name);
-            }
-        }
-        if(names.isEmpty())throw new IOException("Wi-Fi не предоставил DNS");
-        StringBuilder dns=new StringBuilder();for(String name:names)dns.append("nameserver ").append(name).append('\n');
-        File resolv=new File(root,"etc/resolv.conf"), part=new File(root,"etc/.hc-resolv");
-        Files.deleteIfExists(part.toPath());write(part,dns.toString()+"options timeout:2 attempts:3\n");
-        Files.move(part.toPath(),resolv.toPath(),StandardCopyOption.REPLACE_EXISTING);
+        NetworkSnapshot active=NetworkSnapshot.read(ctx);
+        if(!active.dns.allowed())throw new IOException("DNS Linux: "+active.dns.label());
+        File resolv=new File(root,"etc/resolv.conf"),part=new File(root,"etc/.hc-resolv");
+        try{
+            Files.deleteIfExists(part.toPath());write(part,active.dns.resolv());
+            if(!active.same(NetworkSnapshot.read(ctx)))throw new IOException("DNS Linux: сеть изменилась");
+            Files.move(part.toPath(),resolv.toPath(),StandardCopyOption.REPLACE_EXISTING);
+            guestDns=active;
+        }finally{Files.deleteIfExists(part.toPath());}
     }
     synchronized void refreshDns(){
         if(!new File(root,".hc-alpine-3.25.0").isFile())return;
-        try{writeDns();}catch(Exception ignored){}
+        try{writeDns();}catch(Exception ignored){guestDns=null;}
+    }
+    private synchronized void requireGuestDns()throws Exception{
+        NetworkSnapshot current=NetworkSnapshot.read(ctx);
+        if(!current.dns.allowed())throw new IOException("DNS Linux: "+current.dns.label());
+        if(!current.same(guestDns))writeDns();
+    }
+    String dnsWarning(){
+        if(!new File(root,".hc-alpine-3.25.0").isFile())return "";
+        NetworkSnapshot current=NetworkSnapshot.read(ctx);
+        boolean running=ready()||onlineReady()||busy()||onlineProbeBusy();
+        String suffix=running?". Уже запущенные службы не остановлены; их соответствие DNS-политике не гарантируется. При необходимости остановите Linux-службы.":". Новый запуск Linux требует совместимой DNS-политики.";
+        if(!current.dns.allowed())return "DNS Linux: "+current.dns.label()+suffix;
+        return current.same(guestDns)?"":"DNS Linux: текущая сеть ещё не подтверждена для среды"+suffix;
+    }
+    private boolean probeDnsMatches(NetworkSnapshot expected)throws IOException{
+        if(stopping||!expected.dns.allowed()||!expected.same(NetworkSnapshot.read(ctx)))return false;
+        File f=new File(root,"etc/resolv.conf");
+        return f.isFile()&&f.length()<=4096&&expected.dns.resolv().equals(new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8));
+    }
+    // Manual diagnostic processes do not occupy or modify either service slot.
+    NetworkCheck networkProbe(NetworkSnapshot expected,int stage){
+        File out=null;OwnedProcess owned=null;
+        try{
+            if(!new File(root,".hc-alpine-3.25.0").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
+            if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,4);
+            List<String> args=new ArrayList<>();
+            if(stage==3){
+                if(!new File(root,"bin/busybox").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,5);
+                // Do not expose resolver/server addresses. BusyBox prints its resolver
+                // first; count only answer records following a Name line.
+                args.addAll(Arrays.asList("/bin/sh","-c","/bin/busybox nslookup "+NetworkDoctor.HOST+
+                    " 2>/dev/null | /bin/busybox awk '/^Name:[[:space:]]/{answer=1;next} answer && /^Address(:| [0-9]+:)/{if($NF ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/)v4=1;else if($NF ~ /^[0-9A-Fa-f:]+$/ && $NF ~ /:/)v6=1} END{print v4+2*v6}'"));
+            }else{
+                if(stage<4||stage>6||!new File(root,"usr/bin/curl").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,5);
+                args.addAll(Arrays.asList("/usr/bin/curl","--head","--silent","--output","/dev/null","--write-out","%{http_code}","--connect-timeout","2","--max-time","4","--proto","=https"));
+                if(stage==5)args.add("--ipv4");else if(stage==6)args.add("--ipv6");
+                args.add(NetworkDoctor.URL);
+            }
+            out=File.createTempFile("net-doctor-",".tmp",tmp);
+            if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
+            owned=new OwnedProcess(command(args.toArray(new String[0])),environment(),home,out);
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while(!owned.process.waitFor(200,TimeUnit.MILLISECONDS)){
+                if(stopping||!expected.same(NetworkSnapshot.read(ctx)))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
+                if(System.nanoTime()>=deadline)return new NetworkCheck(stage,NetworkCheck.TIMEOUT,0);
+            }
+            if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
+            String output=out.length()<=64?new String(Files.readAllBytes(out.toPath()),StandardCharsets.UTF_8).trim():"";
+            return stage==3?NetworkCheck.guestDns(owned.process.exitValue(),output):NetworkCheck.curl(stage,owned.process.exitValue(),output);
+        }catch(InterruptedException e){Thread.currentThread().interrupt();return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,6);}
+        catch(Exception e){return new NetworkCheck(stage,NetworkCheck.OTHER,0);}
+        finally{if(owned!=null)owned.stop();if(out!=null)out.delete();}
     }
     private void prepareGuest()throws Exception{
         synchronized(this){writeDns();}
@@ -322,7 +370,7 @@ final class ManagedRuntime {
         if(plainPtrace)e.put("PROOT_NO_SECCOMP","1");return e;
     }
     private OwnedProcess spawn(File out,String... argv)throws Exception{
-        cancelled();
+        cancelled();requireGuestDns();
         OwnedProcess p=new OwnedProcess(command(argv),environment(),home,out);
         process=p;
         if(stopping||parserStopping||Thread.currentThread().isInterrupted()){p.stop();throw new InterruptedException();}
@@ -340,13 +388,15 @@ final class ManagedRuntime {
     // owns the other's process slot. apk operations are separately serialized.
     private void ensureGuest(boolean online)throws Exception{
         stage(online,"Ожидаем Linux-среду");
+        NetworkSnapshot active=NetworkSnapshot.read(ctx);
+        if(!active.dns.allowed())throw new IOException("DNS Linux: "+active.dns.label());
         gate.prepare(()->{
             cancelled();
             unpack(online);cancelled();prepareGuest();
             stage(online,"Проверка PRoot");
             if(!probe(online)){cancelled();plainPtrace=true;if(!probe(online))throw new IOException("Linux не запустился на этом Android");}
         });
-        cancelled();
+        cancelled();requireGuestDns();
     }
     private boolean probe(boolean online)throws InterruptedException{
         File out=new File(tmp,"probe");OwnedProcess owned=null;

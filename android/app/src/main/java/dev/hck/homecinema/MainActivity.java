@@ -131,7 +131,7 @@ public class MainActivity extends FlutterActivity {
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
-        s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());
+        s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());s.put("guestDnsWarning",Hub.guestDnsWarning());
         ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("starterStatus",p.getString("managedStarterStatus",""));s.put("searchStatus",Hub.lastSearch);
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
@@ -345,6 +345,11 @@ public class MainActivity extends FlutterActivity {
                 Map<String,Object> report=PhoneTrace.pulse(this);ui.post(()->result.success(report));
             });return;
             case "state":result.success(state());return;
+            case "networkDoctor":
+                worker.execute(()->{
+                    try{Map<String,Object> report=Hub.networkDoctor(getApplicationContext());ui.post(()->result.success(report));}
+                    catch(Exception e){ui.post(()->result.error("network","Проверка сети не завершилась",null));}
+                });return;
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
             case "starterDigest":{
                 String value=call.argument("text");
@@ -550,9 +555,9 @@ public class MainActivity extends FlutterActivity {
                 return;
             case "parserLogin":
                 result.success(Hub.parserLogin());return;
-            case "openParser":
+            case "openParser":case "openParserProxy":
                 if(!Hub.parserReady()){result.error("parser","Prowlarr ещё не готов",null);return;}
-                try{Intent browser=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(ManagedRuntime.BASE));browser.addCategory(Intent.CATEGORY_BROWSABLE);startActivity(browser);result.success(true);}
+                try{Intent browser=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(ManagedRuntime.BASE+("openParserProxy".equals(call.method)?"/settings/indexers":"")));browser.addCategory(Intent.CATEGORY_BROWSABLE);startActivity(browser);result.success(true);}
                 catch(Exception e){result.error("browser","Нет браузера. Адрес "+ManagedRuntime.BASE,null);}
                 return;
             case "discover":discover(result);return;

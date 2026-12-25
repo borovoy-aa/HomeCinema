@@ -452,16 +452,59 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (action == 'online') await startOnline();
   }
 
-  Future<void> openSources() async {
+  Future<void> runNetworkDoctor() async {
+    final report = await native.invokeMapMethod<String, dynamic>('networkDoctor');
+    if (!mounted || report == null) return;
+    final summary = report['summary']?.toString() ?? 'Результат не получен.';
+    final rows = (report['rows'] as List? ?? const []).whereType<Map>().toList();
+    final note = report['note']?.toString() ?? '';
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Проверка сети'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(summary),
+              const SizedBox(height: 8),
+              for (final row in rows)
+                ListTile(
+                  dense: true, contentPadding: EdgeInsets.zero,
+                  leading: Icon(row['level'] == 'error' ? Icons.error_outline : statusIcon(row['level']),
+                    color: row['level'] == 'error' ? Colors.redAccent : statusColor(row['level'])),
+                  title: Text(row['name']?.toString() ?? ''),
+                  subtitle: Text(row['detail']?.toString() ?? ''),
+                ),
+              if (note.isNotEmpty) Text(note),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Clipboard.setData(ClipboardData(text: [
+              summary, for (final row in rows) "${row['name']}: ${row['detail']}", note,
+            ].join('\n'))),
+            child: const Text('Копировать результат'),
+          ),
+          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> openSources({bool proxy = false}) async {
+    final method = proxy ? 'openParserProxy' : 'openParser';
     final pass = await native.invokeMethod<String>('parserLogin') ?? '';
     if (pass.isNotEmpty && mounted) {
       final agreed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Вход в Prowlarr'),
-          content: const Text(
-            'Имя: homecinema. Скопируйте локальный пароль, откройте Indexers и добавьте разрешённый источник. Затем вернитесь сюда.',
-          ),
+          content: Text(proxy
+            ? 'Имя: homecinema. Откроется Settings → Indexers. Если у вас есть собственный доверенный HTTP/SOCKS5 прокси, настройте его в Indexer Proxies. Пароль для входа в Prowlarr копируется отдельно.'
+            : 'Имя: homecinema. Скопируйте локальный пароль и откройте Indexers для разрешённых источников.'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -476,9 +519,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       );
       if (agreed != true) return;
       await Clipboard.setData(ClipboardData(text: pass));
-      await native.invokeMethod('openParser');
+      await native.invokeMethod(method);
     } else {
-      await native.invokeMethod('openParser');
+      await native.invokeMethod(method);
     }
   }
 
@@ -2622,6 +2665,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
           trailing: const Icon(Icons.chevron_right), onTap: () => selectPage(0)),
     ], focus: true),
+    if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
+      nodeCard([
+        nodeSection(Icons.warning_amber_outlined, 'Сеть Linux'),
+        Text(state['guestDnsWarning'].toString()),
+        TextButton.icon(onPressed: () => goServerArea(3),
+          icon: const Icon(Icons.fact_check_outlined), label: const Text('Перейти к диагностике')),
+      ]),
     if (stateFresh) nodeCard([
       nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
       for (final row in serviceRows(state, config)) serviceStatus(row),
@@ -2668,6 +2718,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> serverSources() => [
     if (!stateFresh) nodeNote('Нет свежего состояния сервера.'),
+    if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
+      nodeCard([
+        nodeSection(Icons.warning_amber_outlined, 'Сеть Linux'),
+        Text(state['guestDnsWarning'].toString()),
+        TextButton.icon(onPressed: () => goServerArea(3),
+          icon: const Icon(Icons.fact_check_outlined), label: const Text('Перейти к диагностике')),
+      ]),
     if (stateFresh) ...[
       nodeCard([
         nodeSection(Icons.movie_filter_outlined, 'Онлайн'),
@@ -2788,6 +2845,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             icon: const Icon(Icons.settings_outlined),
             label: const Text('Полные настройки Prowlarr'),
           ),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => run('Открываем источники…', () => openSources(proxy: true))
+                : null,
+            icon: const Icon(Icons.network_check),
+            label: const Text('Прокси источников (Prowlarr)'),
+          ),
+          nodeNote('Необязательно. Только ваш доверенный прокси для разрешённых источников; локальная сеть ТВ не меняется. NODE01 не предоставляет и не подбирает прокси.'),
         ],
       ]),
       nodeCard([
@@ -2819,6 +2884,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeSection(Icons.fact_check_outlined, 'Проверки и отчёты'),
       if (stateFresh)
         button('Проверить всё', Icons.fact_check_outlined, () => run('Проверяем систему…', runDoctor)),
+      button('Проверить сеть Android и Linux', Icons.network_check,
+        () => run('Проверяем сеть…', runNetworkDoctor)),
+      nodeNote('Разовая проверка DNS и HTTPS официального Alpine CDN; без проверки индексаторов, фильма или смены сети.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
           await native.invokeMethod('exportLogs');
