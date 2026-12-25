@@ -2,10 +2,10 @@
 const $=id=>document.getElementById(id);
 let csrf='', admin=false, timer=null, fetching=false, working=false, last=null;
 let pulse=null,pulseBusy=false;
-let lanController=null;
+let lanController=null,dropController=null;
 const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
-function show(active){if(!active){cancelLan('session');$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
+function show(active){if(!active){cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
 function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
@@ -85,7 +85,9 @@ function draw(s){
   visible('RESTART_TORRENT',admin&&s.torrent);
   $('settings').hidden=!admin;
   $('lan-card').hidden=!admin;
-  if(!admin)cancelLan('session');
+  $('drop-card').hidden=!admin;
+  if(!admin){cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';}
+  $('drop-send').disabled=!admin||working||!!lanController||!!dropController;
   $('lan-start').disabled=!!lanController||working;
   $('pulse-card').hidden=!admin;if(!admin){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';}
   $('boot-mode').textContent=s.autoBoot?'Включён':'Выключен';
@@ -117,17 +119,17 @@ async function post(path,body,auth=true){
 }
 function schedule(){
   if(timer!==null)clearTimeout(timer);timer=null;
-  if(csrf&&!document.hidden&&!lanController)timer=setTimeout(refresh,15000);
+  if(csrf&&!document.hidden&&!lanController&&!dropController)timer=setTimeout(refresh,15000);
 }
 async function refresh(){
-  if(fetching||document.hidden||lanController)return;
+  if(fetching||document.hidden||lanController||dropController)return;
   fetching=true;
   try{
     const response=await fetch(api+'status',{credentials:'same-origin',cache:'no-store'});
     if(response.status===401){csrf='';admin=false;last=null;show(false);return;}
     if(!response.ok)throw Error('Недоступно');
     draw(await response.json());say('');
-  }catch(e){$('connection').textContent='Нет связи';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';for(const el of document.querySelectorAll('#tv-list .tv-status')){el.className='tv-status tv-muted';el.textContent='Текущий статус неизвестен';}say('Не удалось обновить состояние. Последние показатели не являются текущими.');document.querySelectorAll('.admin').forEach(b=>b.disabled=true);$('lan-start').disabled=true;}
+  }catch(e){$('connection').textContent='Нет связи';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';for(const el of document.querySelectorAll('#tv-list .tv-status')){el.className='tv-status tv-muted';el.textContent='Текущий статус неизвестен';}say('Не удалось обновить состояние. Последние показатели не являются текущими.');document.querySelectorAll('.admin').forEach(b=>b.disabled=true);$('lan-start').disabled=true;$('drop-send').disabled=true;}
   finally{fetching=false;schedule();}
 }
 $('pairform').addEventListener('submit',async e=>{
@@ -173,7 +175,7 @@ function drawPulse(){
   }
 }
 $('pulse-refresh').addEventListener('click',async()=>{
-  if(!admin||!csrf||pulseBusy)return;
+  if(!admin||!csrf||pulseBusy||dropController)return;
   pulseBusy=true;$('pulse-refresh').disabled=true;const session=csrf;
   $('pulse-summary').textContent='Читаем локальный журнал…';
   try{
@@ -191,13 +193,13 @@ function cancelLan(reason){
 }
 $('lan-cancel').addEventListener('click',()=>cancelLan('user'));
 $('lan-start').addEventListener('click',async()=>{
-  if(!admin||!csrf||working||fetching||lanController||document.hidden||$('lan-start').disabled)return;
+  if(!admin||!csrf||working||fetching||lanController||dropController||document.hidden||$('lan-start').disabled)return;
   if(typeof AbortController==='undefined'||typeof ReadableStream==='undefined'){
     $('lan-result').textContent='Этот браузер не поддерживает потоковый тест.';return;
   }
   const session=csrf,controller=new AbortController();
   lanController=controller;let reader=null,total=0,complete=false;
-  $('lan-start').disabled=true;$('lan-cancel').hidden=false;
+  $('lan-start').disabled=true;$('drop-send').disabled=true;$('lan-cancel').hidden=false;
   $('lan-result').textContent='Принимаем тестовые данные…';
   schedule();
   const started=performance.now();
@@ -231,7 +233,44 @@ $('lan-start').addEventListener('click',async()=>{
     if(lanController===controller)lanController=null;
     $('lan-cancel').hidden=true;
     $('lan-start').disabled=!admin||!csrf||working||$('connection').textContent!=='Связь есть';
+    $('drop-send').disabled=!admin||!csrf||working||$('connection').textContent!=='Связь есть';
     schedule();
+  }
+});
+// A File is passed directly to fetch, never arrayBuffer/base64. No auto-send,
+// retry, file name in results, or background upload. Cancel is best effort:
+// the receiver may have already committed a completely received file.
+const DROP_MAX=64*1024*1024;
+function cancelDrop(reason){if(dropController){dropController.reason=reason;dropController.abort();}}
+$('drop-cancel').addEventListener('click',()=>cancelDrop('user'));
+$('drop-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(!admin||!csrf||working||fetching||lanController||dropController||document.hidden||$('drop-send').disabled)return;
+  const code=$('drop-code').value||'',file=$('drop-file').files?.[0];
+  if(!/^[0-9]{8}$/.test(code)||!file||file.size<16||file.size>DROP_MAX||!/^.+\.(png|jpe?g|pdf|mp4|mov|mkv|webm)$/i.test(file.name)){
+    $('drop-result').textContent='Проверьте код, тип и размер файла (до 64 МиБ).';return;
+  }
+  if(typeof AbortController==='undefined'){$('drop-result').textContent='Этот браузер не поддерживает отмену передачи.';return;}
+  const session=csrf,controller=new AbortController();dropController=controller;working=true;
+  $('drop-code').value='';$('drop-file').value='';$('drop-send').disabled=true;$('lan-start').disabled=true;
+  $('drop-code').disabled=true;$('drop-file').disabled=true;document.querySelectorAll('.admin').forEach(b=>b.disabled=true);
+  $('drop-cancel').hidden=false;$('drop-result').textContent='Передаём файл и ожидаем сохранение на телефоне…';schedule();
+  const timer=setTimeout(()=>cancelDrop('timeout'),125000);
+  try{
+    const response=await fetch(api+'drop',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Node01-CSRF':session,
+      'X-Node01-Drop':code,'X-Node01-Name':encodeURIComponent(file.name)},credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,body:file});
+    if(!response.ok)throw Error('rejected');
+    const result=await response.json();
+    if(result.received!==file.size||controller.signal.aborted||!admin||csrf!==session)throw Error('unconfirmed');
+    $('drop-result').textContent='Файл принят полностью. Откройте NODE Drop на телефоне для передачи или удаления.';
+  }catch(error){
+    if(admin&&csrf===session)$('drop-result').textContent=controller.signal.aborted?'Передача отменена. Если файл уже успел сохраниться, он будет виден на телефоне.':'Приём не подтверждён. Проверьте состояние NODE Drop на телефоне; для повтора создайте новый код.';
+  }finally{
+    clearTimeout(timer);if(dropController===controller)dropController=null;
+    working=false;$('drop-cancel').hidden=true;$('drop-code').disabled=false;$('drop-file').disabled=false;
+    if(last&&$('connection').textContent==='Связь есть')draw(last);
+    const available=admin&&!!csrf&&$('connection').textContent==='Связь есть';
+    $('drop-send').disabled=!available;$('lan-start').disabled=!available;schedule();
   }
 });
 $('pulse-filter').addEventListener('change',drawPulse);
@@ -239,9 +278,9 @@ $('refresh').addEventListener('click',refresh);
 $('logs').addEventListener('click',()=>{if(admin&&csrf&&!$('logs').disabled)window.location.assign(api+'logs');});
 $('logout').addEventListener('click',async()=>{
   if(!csrf||working)return;
-  cancelLan('session');
+  cancelLan('session');cancelDrop('session');
   try{const response=await post('logout',{});if(!response.ok){say(await response.text());return;}csrf='';admin=false;last=null;show(false);schedule();say('Доступ отозван.');}
   catch(e){say('Не удалось подтвердить выход.');}
 });
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelLan('hidden');schedule();}else refresh();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelLan('hidden');cancelDrop('hidden');schedule();}else refresh();});
 refresh();

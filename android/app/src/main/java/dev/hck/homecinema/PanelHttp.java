@@ -20,8 +20,12 @@ final class PanelHttp extends NanoHTTPD {
     private final PanelSessions sessions;
     private final Backend backend;
     private final Assets assets;
+    private final NodeDrop drop;
     PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets){
-        super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;
+        this(host,port,sessions,backend,assets,null);
+    }
+    PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets,NodeDrop drop){
+        super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;this.drop=drop;
         setAsyncRunner(new BoundedHttpRunner(4));
     }
     @Override protected ClientHandler createClientHandler(Socket socket,InputStream input){
@@ -67,6 +71,7 @@ final class PanelHttp extends NanoHTTPD {
         }
         if(r.getMethod()!=Method.POST||!origin().equals(r.getHeaders().get("origin")))
             return message(FORBIDDEN,"Недопустимый источник запроса");
+        if("/panel/api/drop".equals(path))return receiveDrop(r);
         if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command","/panel/api/lan-test").contains(path))
             return message(NOT_FOUND,"Не найдено");
         JSONObject body=body(r);
@@ -98,6 +103,29 @@ final class PanelHttp extends NanoHTTPD {
         try{command=Command.valueOf(body.optString("command",""));}catch(IllegalArgumentException e){return message(BAD_REQUEST,"Команда недоступна");}
         if(!backend.command(command))return message(SERVICE_UNAVAILABLE,"Операция занята или недоступна");
         return json(OK,new JSONObject().put("accepted",true));
+    }
+    /** File input bypasses NanoHTTPD parseBody (which spools large bodies to temp files).
+     * Never allocate or read a user file before role/CSRF/origin/size validation. */
+    private Response receiveDrop(IHTTPSession r)throws Exception{
+        String token=cookie(r);
+        PanelSessions.Session session=sessions.authenticate(token);
+        if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+        if(!session.admin||!session.allows(r.getHeaders().get("x-node01-csrf")))return message(FORBIDDEN,"Недопустимый запрос");
+        if(drop==null)return message(SERVICE_UNAVAILABLE,"NODE Drop недоступен");
+        Map<String,String> headers=r.getHeaders();
+        String length=headers.getOrDefault("content-length","");
+        if(!"application/octet-stream".equalsIgnoreCase(headers.getOrDefault("content-type",""))
+            ||headers.containsKey("transfer-encoding")||!"identity".equalsIgnoreCase(headers.getOrDefault("content-encoding","identity"))
+            ||!length.matches("[0-9]{1,9}"))return message(BAD_REQUEST,"Недопустимый формат передачи");
+        long size=Long.parseLong(length);
+        NodeDrop.Outcome result=drop.receive(headers.get("x-node01-drop"),headers.get("x-node01-name"),size,r.getInputStream(),
+            BoundedHttpRunner.currentSocketAbort(),()->backend.available()&&sessions.stillActive(session));
+        switch(result){
+            case OK:return json(OK,new JSONObject().put("received",size));
+            case BAD_FILE:return message(BAD_REQUEST,"Формат, имя или размер файла недопустимы");
+            case REJECTED:return message(FORBIDDEN,"Разрешите приём на телефоне и проверьте код");
+            default:return message(SERVICE_UNAVAILABLE,"Файл не принят. Проверьте хранилище и создайте новый код.");
+        }
     }
     private static JSONObject body(IHTTPSession r)throws Exception{
         String type=r.getHeaders().getOrDefault("content-type","");

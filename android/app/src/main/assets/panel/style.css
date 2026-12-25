@@ -35,3 +35,5 @@ button{background:var(--accent);color:#0b1020;font-weight:700;cursor:pointer;min
 .tv-facts dt{color:var(--dim);overflow-wrap:anywhere}.tv-facts dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
 .tv-note{margin:12px 0 0}
 @media(max-width:350px){.tv-row{grid-template-columns:minmax(0,1fr)}.tv-facts{grid-template-columns:minmax(0,1fr)}.tv-facts dd{margin-bottom:4px}}
+
+#drop-file{font-size:14px;letter-spacing:normal;max-width:100%}#drop-cancel{margin-top:12px}

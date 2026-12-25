@@ -235,7 +235,7 @@ public class Hub extends Service {
         if(h!=null&&h.panel!=null)return h.panel.info();
         Map<String,Object> out=new HashMap<>();
         out.put("panelEnabled",PanelManager.enabled(c));out.put("panelReady",false);
-        out.put("panelStatus","Запустите сервер NODE01");return out;
+        out.put("panelStatus","Запустите сервер NODE01");out.putAll(PanelManager.drop(c).info());return out;
     }
     static boolean panelToggle(Context c,boolean enable){
         Hub h=current;
@@ -244,6 +244,7 @@ public class Hub extends Service {
         // The enabled flag and invalidated credentials must become durable
         // together. A failed revocation must not resurrect old browser sessions
         // on the next process start or re-enable.
+        if(!enable)PanelManager.drop(c).cancel();
         if(!enable||!p.getBoolean("panelEnabled",false)){
             if(!PanelManager.sessions(c).resetForToggle(()->p.edit().putBoolean("panelEnabled",enable)
                     .putString("panel.sessions","").commit()))return false;
@@ -263,7 +264,11 @@ public class Hub extends Service {
     }
     static boolean panelRevoke(Context c){
         Hub h=current;
+        PanelManager.drop(c).cancel();
         return h!=null&&h.panel!=null?h.panel.revoke():PanelManager.sessions(c).revokeAll();
+    }
+    static String dropIssue(){
+        Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.issueDrop();
     }
     static File panelCertificate(){
         Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.certificate();

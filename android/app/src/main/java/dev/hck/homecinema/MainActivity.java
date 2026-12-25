@@ -382,6 +382,25 @@ public class MainActivity extends FlutterActivity {
             }
             case "panelRevoke":
                 worker.execute(()->{boolean ok=Hub.panelRevoke(this);ui.post(()->{if(ok)result.success(true);else result.error("panel","Не удалось сохранить отзыв доступа",null);});});return;
+            case "dropIssue":{
+                worker.execute(()->{
+                    String code=Hub.dropIssue();
+                    ui.post(()->{if(code==null)result.error("drop","Панель, свободное место или приём недоступны. Проверьте состояние.",null);else result.success(code);});
+                });return;
+            }
+            case "dropCancel":
+                worker.execute(()->{PanelManager.drop(this).cancel();ui.post(()->result.success(true));});return;
+            case "dropDelete":
+                worker.execute(()->{boolean ok=PanelManager.drop(this).deleteReceipt();ui.post(()->{if(ok)result.success(true);else result.error("drop","Не удалось удалить принятый файл.",null);});});return;
+            case "dropShare":
+                try{
+                    File f=PanelManager.drop(this).receipt();
+                    if(f==null||isFinishing()||isDestroyed())throw new IOException();
+                    android.net.Uri uri=androidx.core.content.FileProvider.getUriForFile(this,getPackageName()+".diagnostics",f);
+                    Intent share=new Intent(Intent.ACTION_SEND).setType(NodeDrop.mime(f.getName())).putExtra(Intent.EXTRA_STREAM,uri);
+                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);share.setClipData(ClipData.newRawUri("NODE Drop",uri));
+                    startActivity(Intent.createChooser(share,"Передать принятый файл"));result.success(true);
+                }catch(Exception failed){result.error("drop","Принятый файл или меню передачи недоступны.",null);}return;
             case "panelCertificate":
                 worker.execute(()->{
                     try{

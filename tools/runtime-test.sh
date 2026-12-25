@@ -64,3 +64,7 @@ java -ea -cp "$d" dev.hck.homecinema.PersonalMediaIndexTest
 
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaDoctor.java test/MediaDoctorTest.java
 java -ea -cp "$d" dev.hck.homecinema.MediaDoctorTest
+
+# NODE Drop: private single-file gate (real HTTPS path covered by protocol suite).
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NodeDrop.java test/NodeDropTest.java
+java -ea -cp "$d" dev.hck.homecinema.NodeDropTest

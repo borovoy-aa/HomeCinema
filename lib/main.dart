@@ -2658,6 +2658,58 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> issueDrop() async {
+    if (!await confirm('Разрешить приём одного файла?',
+        'Разрешение действует 2 минуты только для браузера с доступом «Управление» и отдельным кодом. Файл до 64 МиБ останется в закрытом хранилище NODE01. Приём можно отменить на телефоне.', 'Разрешить')) return;
+    if (!mounted) return;
+    final code = await native.invokeMethod<String>('dropIssue');
+    await refresh();
+    if (!mounted || code == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('NODE Drop · код приёма'),
+        content: SelectableText('$code\n\nВведите код в разделе NODE Drop в подключённом браузере. Действует 2 минуты, затем нужно новое разрешение.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Готово')),
+        ],
+      ),
+    );
+  }
+
+  Widget dropCard() {
+    final dropState = state['dropState'] as String? ?? '';
+    final ready = state['panelReady'] == true;
+    final waiting = dropState == 'waiting';
+    final receiving = dropState == 'receiving';
+    final received = dropState == 'received';
+    final bytes = state['dropBytes'];
+    return nodeCard([
+      nodeSection(Icons.folder_outlined, 'NODE Drop'),
+      nodeNote('Приём с iPhone или ПК через HTTPS-панель. Один файл до 64 МиБ: фото, PDF или видео. Не открывается автоматически и не попадает в системную папку.'),
+      if (dropState == 'unavailable')
+        nodeNote('Хранилище приёма недоступно.'),
+      if (received) ...[
+        Text(state['dropName'] as String? ?? 'Принятый файл', style: const TextStyle(fontWeight: FontWeight.w600)),
+        if (bytes is num) Text('${(bytes / 1048576).toStringAsFixed(1)} МиБ', style: const TextStyle(color: dim)),
+        nodeNote('Выберите передачу, чтобы сохранить или отправить файл через системное меню. Проверьте содержимое перед открытием.'),
+        button('Передать файл', Icons.share_outlined, () => run('Готовим передачу…', () async { await native.invokeMethod('dropShare'); })),
+        TextButton.icon(
+          onPressed: operation.isEmpty ? () async {
+            if (!await confirm('Удалить принятый файл?', 'Удаляется только файл из закрытого хранилища NODE01.', 'Удалить')) return;
+            await run('Удаляем принятый файл…', () async { await native.invokeMethod('dropDelete'); await refresh(); });
+          } : null,
+          icon: const Icon(Icons.delete_outline), label: const Text('Удалить файл'),
+        ),
+      ] else if (waiting || receiving) ...[
+        nodeNote(receiving ? 'Принимаем файл. Дождитесь подтверждения.' : 'Окно приёма открыто до 2 минут. Передайте код своему устройству.'),
+        button('Отменить приём', Icons.close, () => run('Отменяем приём…', () async { await native.invokeMethod('dropCancel'); await refresh(); })),
+      ] else if (ready && dropState == 'idle')
+        button('Разрешить приём файла', Icons.download_outlined, () => run('Разрешаем приём…', issueDrop)),
+      if (!ready && !received) nodeNote('Сначала включите веб-панель и подключите браузер в режиме управления.'),
+    ]);
+  }
+
   Widget panelCard() {
     final enabled = state['panelEnabled'] == true;
     final ready = state['panelReady'] == true;
@@ -3050,6 +3102,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> serverSettings() => [
     if (stateFresh) panelCard(),
+    if (stateFresh && state['dropState'] is String) dropCard(),
     nodeCard([
       nodeSection(Icons.video_library_outlined, 'Личные медиа'),
       nodeNote('Эксперимент: локальная папка личных файлов, только чтение и открытие в приложениях телефона. Без передачи на ТВ и фоновой работы.'),

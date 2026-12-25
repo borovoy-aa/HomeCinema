@@ -607,6 +607,56 @@ void main() {
     await tester.tap(find.text('Готово').last);await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('NODE Drop requires phone consent; receipt actions do not start services', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    final storage=<String,String>{'config':jsonEncode(defaults())};
+    String drop='idle';
+    final dropCalls=<String>[];
+    int serviceCalls=0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native,(call) async {
+      switch(call.method){
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':return {'ready':true,'active':true,'panelEnabled':true,'panelReady':true,
+          'panelStatus':'Доступна по HTTPS','panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':drop,
+          if(drop=='received') 'dropName':'fixture.png',
+          if(drop=='received') 'dropBytes':2097152};
+        case 'metrics':return {'ramFreeMb':1800,'ramTotalMb':4096};
+        case 'dropIssue':dropCalls.add(call.method);drop='waiting';return '12345678';
+        case 'dropCancel':dropCalls.add(call.method);drop='received';return true;
+        case 'dropShare':dropCalls.add(call.method);return true;
+        case 'dropDelete':dropCalls.add(call.method);drop='idle';return true;
+        case 'start':case 'stop':serviceCalls++;return true;
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await goServerSection(tester,'Настройки');await tester.pumpAndSettle();
+    Future<void> tapVisible(String title) async {
+      final f=find.text(title);
+      await tester.scrollUntilVisible(f,250,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(f);await tester.pumpAndSettle();
+      expect(f.hitTestable(),findsOneWidget);await tester.tap(f);await tester.pumpAndSettle();
+    }
+    await tapVisible('Разрешить приём файла');
+    expect(dropCalls,isEmpty);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(dropCalls,isEmpty);
+    await tapVisible('Разрешить приём файла');
+    await tester.tap(find.text('Разрешить').last);await tester.pumpAndSettle();
+    expect(dropCalls,['dropIssue']);expect(find.text('NODE Drop · код приёма'),findsOneWidget);
+    await tester.tap(find.text('Готово').last);await tester.pumpAndSettle();
+    await tapVisible('Отменить приём');
+    await tapVisible('Передать файл');
+    expect(dropCalls,['dropIssue','dropCancel','dropShare']);
+    await tapVisible('Удалить файл');
+    expect(dropCalls,['dropIssue','dropCancel','dropShare']);
+    await tester.tap(find.text('Удалить').last);await tester.pumpAndSettle();
+    expect(dropCalls,['dropIssue','dropCancel','dropShare','dropDelete']);
+    expect(serviceCalls,0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('An in-flight metrics result is ignored after dashboard disposal', (tester) async {
     final pending = Completer<Map<String, Object>>();
     final storage = <String, String>{'config': jsonEncode(defaults())};
