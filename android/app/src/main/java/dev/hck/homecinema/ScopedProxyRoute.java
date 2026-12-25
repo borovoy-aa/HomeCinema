@@ -486,7 +486,7 @@ final class ScopedProxyRoute {
                 if(after!=profile)throw new Conflict();
                 retry=searchBackoff(source);
                 if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
-                return searchResult(count==0?"empty":"ok",count==0?"Источник ответил, совпадений нет.":"Поиск источника вернул результаты.",scope,source,profile,count,started);
+                return searchResult(count==0?"empty":"ok",count==0?"Prowlarr вернул корректный пустой ответ поиска.":"Поиск источника вернул результаты.",scope,source,profile,count,started);
             }catch(Conflict|Refused e){
                 return searchResult("stale","Источник или маршрут не подтверждён. Обновите состояние и повторите вручную.",scope,source,profile,-1,started);
             }catch(SocketTimeoutException e){

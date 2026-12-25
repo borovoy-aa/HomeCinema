@@ -135,9 +135,19 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
       });}
     }finally{if(mounted){setState(()=>checking=false);}}
   }
+  bool get hasBackoff=>baselineCheck?['status']=='backoff'||profileCheck?['status']=='backoff';
+  Future<void> openRecovery()async{
+    if(busy||checking)return;
+    final agreed=await confirm('Открыть Prowlarr?',
+      'Если причина паузы точно была сетевой ошибкой, а не ограничением частоты запросов или отказом в доступе, откройте нужный источник и один раз нажмите Test. При успехе Prowlarr сам восстановит источник. При неизвестной причине, 429 или отказе дождитесь окончания паузы. NODE01 не сбрасывает ограничение и не будет повторять запросы автоматически.',
+      'Открыть');
+    if(!mounted||!agreed||busy||checking)return;
+    try{await widget.native.invokeMethod('openParser');}
+    catch(_){if(mounted){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Не удалось открыть Prowlarr.')));}}
+  }
   String checkLabel(Map<String,dynamic> value)=>switch(value['status']){
     'ok'=>'Найдено: ${value['count']}',
-    'empty'=>'Источник ответил: 0 совпадений',
+    'empty'=>'Prowlarr вернул 0 совпадений',
     'backoff'=>value['retryAfterSeconds'] is num?
       'Источник приостановлен · осталось около ${((value['retryAfterSeconds'] as num)/60).ceil()} мин':
       'Источник временно приостановлен',
@@ -163,6 +173,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
     if(checking)const LinearProgressIndicator(),
     if(baselineCheck!=null)checkRow('Без профиля NODE01',baselineCheck!),
     if(profileCheck!=null)checkRow(profileCheck!['profile'] is int?'С профилем ${byeDpiProfileName(profileCheck!['profile'] as int)}':'С назначенным прокси',profileCheck!),
+    if(hasBackoff)...[
+      nodeNote('Пауза Prowlarr не исчезает при смене профиля. При неизвестной причине или лимите запросов дождитесь окончания паузы. Если текущая сессия закончится раньше, уберите профиль и повторите позднее.'),
+      nodeButton('Открыть Prowlarr для проверки',Icons.open_in_new,busy||checking?null:openRecovery),
+    ],
     if(baselineCheck!=null||profileCheck!=null)nodeNote('Результат последней ручной проверки этого запроса. Не гарантия воспроизведения.'),
   ];
 
