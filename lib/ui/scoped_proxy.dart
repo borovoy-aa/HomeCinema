@@ -38,6 +38,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   int get sourceCount=>report['sourcesEnabled'] is int?report['sourcesEnabled'] as int:
       readiness['sourcesEnabled'] is int?readiness['sourcesEnabled'] as int:-1;
   bool get parserReady=>parser['status']=='ready'&&sourceCount!=0;
+  Map get parserDisplay=>parser['status']=='ready'&&sourceCount==0?
+      {...parser,'status':'no_sources','detail':'Сервис запущен'}:parser;
   bool get torrentReady=>torrent['status']=='ready';
   List<Map> get sources=>(report['sources'] is List?(report['sources'] as List):const [])
       .whereType<Map>().where((row)=>row['id'] is int).take(512).toList();
@@ -223,6 +225,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
 
   String statusLabel(Map service)=>switch(service['status']){
     'ready'=>'Готов',
+    'no_sources'=>'Нет источников',
     'stopped'=>'Остановлен',
     'starting'=>'Запускается',
     'preparing'=>'Подготовка',
@@ -250,7 +253,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     nodeSection(Icons.dns_outlined,'Готовность'),
     if(busy)const LinearProgressIndicator(),
     const SizedBox(height:6),
-    serviceRow('Сервис поиска',parser,showReadyDetail:false,extra:sourceCount>=0?
+    serviceRow('Сервис поиска',parserDisplay,showReadyDetail:false,extra:sourceCount>=0?
       report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Источников: $sourceCount (последние данные)':null),
     serviceRow('Сервис передачи',torrent,showReadyDetail:false),
     if(!parserReady)nodeNote(parser['status']=='ready'?
@@ -305,6 +308,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   );
 
   Widget searchCard(){
+    if(!parserReady)return nodeCard([
+      nodeSection(Icons.search,'Проверка поиска'),
+      nodeNote('Станет доступна после запуска сервиса и подключения источника.'),
+    ],focus:true);
     final direct=status=='off';
     final usable=direct||active;
     final hasSelection=direct?chosenRow!=null:report['searchSelection'] is String;
@@ -336,7 +343,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         if(checking)const LinearProgressIndicator(),
         if(checks.isEmpty&&!checking)nodeNote('Поиск ещё не проверяли.'),
       ],
-      if(!usable)nodeNote('Сначала восстановите доступ к сервису или верните обычное подключение.'),
+      if(!usable)nodeNote(report['hasProfile']==true||status=='conflict'?
+        'Сначала восстановите доступ к сервису или верните обычное подключение.':
+        'Не удалось подтвердить связь с сервисом поиска. Обновите экран.'),
       if(checks.isNotEmpty)...[
         const Divider(),
         if(checks['direct']!=null)checkRow(checks['direct']!),
@@ -372,7 +381,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(report['canRevert']==true)
       nodeButton('Вернуть обычное подключение',Icons.undo,locked?null:revert),
     if(status=='off'&&chosenRow!=null)...[
-      nodeNote('Если поиск не дал результатов, выберите другой способ и повторите запрос.'),
+      nodeNote('Если источник не отвечает, попробуйте другой способ. При нуле результатов можно изменить запрос.'),
       const SizedBox(height:8),
       DropdownButtonFormField<int>(
         key:ValueKey('scoped-method-$method'),initialValue:method,isExpanded:true,
@@ -437,7 +446,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
       readinessCard(),
       searchCard(),
-      connectionCard(),
+      if(parserReady||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(widget.networkEntry)p2pCard(),
       if(widget.openDetails!=null)nodeCard([
         ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.tune),title:const Text('Подробная диагностика'),

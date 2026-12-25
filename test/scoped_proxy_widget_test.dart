@@ -232,7 +232,13 @@ void main(){
       tester.widget<ListView>(find.byType(ListView)).controller!.jumpTo(0);await tester.pumpAndSettle();
       expect(find.text('Настройки поиска'),findsOneWidget);
       expect(find.text('Проверить поиск'),findsNothing);
-      if(scenario=='no-sources')expect(find.textContaining('Нет включённых источников'),findsOneWidget);
+      expect(find.byType(DropdownButtonFormField<int>),findsNothing);
+      expect(find.text('Подключение'),findsNothing);
+      if(scenario=='no-sources'){
+        expect(find.textContaining('Нет включённых источников'),findsOneWidget);
+        expect(find.text('Сервис поиска · Нет источников'),findsOneWidget);
+        expect(find.text('Сервис поиска · Готов'),findsNothing);
+      }
       if(scenario=='disabled')expect(find.text('Сервис поиска · Выключен'),findsOneWidget);
       if(scenario=='unavailable')expect(find.textContaining('Готовность сервера не подтверждена'),findsOneWidget);
       await capture('network-search-$scenario');
