@@ -69,7 +69,7 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Подключиться").click()
         page.get_by_role("heading",name="Станция в сети").wait_for()
         page.evaluate("document.fonts.ready")
-        assert page.evaluate("document.fonts.check('16px Onest', 'Ёё0123')")
+        assert page.evaluate("document.fonts.check('16px Onest', 'Ёё0123') && Array.from(document.fonts).some(f => f.family === 'Onest' && f.status === 'loaded')")
         assert page.get_by_text("CPU NODE01 · все ядра",exact=True).is_visible()
         page.screenshot(path="build/panel-monitor.png",full_page=True)
         page.locator("[data-panel-view=television]").click()

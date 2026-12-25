@@ -994,7 +994,7 @@ void main() {
       switch(call.method){
         case 'load':return '';
         case 'save':return true;
-        case 'state':return pending!=null?pending!.future:{'ready':true,'active':true};
+        case 'state':return pending!=null?pending.future:{'ready':true,'active':true};
         case 'metrics':samples++;return {'sampleMs':samples*15000,'appCpu':cpu,'ramFreeMb':1500};
         default:return null;
       }
@@ -1006,7 +1006,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('station-monitor-entry')));await tester.pump();
     expect(find.text('3.0 %'),findsNothing);
     expect(find.textContaining('Нет свежего замера'),findsWidgets);
-    final done=pending!;pending=null;done.complete({'ready':true,'active':true});
+    final done=pending;pending=null;done.complete({'ready':true,'active':true});
     await tester.pumpAndSettle();
     expect(find.text('9.0 %'),findsOneWidget);
     expect(tester.takeException(),isNull);

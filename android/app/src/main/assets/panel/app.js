@@ -19,7 +19,7 @@ const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
 function show(active){if(!active){selectPanelView('monitor');window.nodeCast?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
-function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+' '+suffix:'—';}
+function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)&&value>=0?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
   const canvas=$(id);if(!canvas||canvas.clientWidth<2)return;
   const width=canvas.clientWidth,height=112,dpr=Math.min(2,window.devicePixelRatio||1);
@@ -28,12 +28,12 @@ function chart(id,points,key,color,maxValue){
   ctx.strokeStyle='#29334b';ctx.lineWidth=1;
   for(let i=0;i<=4;i++){const y=4+(height-8)*i/4;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(width,y);ctx.stroke();}
   const maxAge=Math.max(60,...points.map(p=>typeof p.ageSec==='number'?p.ageSec:0));
-  const valid=points.filter(p=>typeof p[key]==='number'&&Number.isFinite(p[key]));
+  const valid=points.filter(p=>typeof p[key]==='number'&&Number.isFinite(p[key])&&p[key]>=0);
   const limit=maxValue||Math.max(256,...valid.map(p=>p[key]*1.15));
   if(!valid.length){ctx.fillStyle='#a1abc8';ctx.font='12px system-ui';ctx.fillText('Нет замеров',8,22);return;}
   ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2;ctx.beginPath();let active=false,lastAge=null;
   for(const point of points){
-    if(typeof point[key]!=='number'||!Number.isFinite(point[key])||!Number.isFinite(point.ageSec)){active=false;continue;}
+    if(typeof point[key]!=='number'||!Number.isFinite(point[key])||point[key]<0||!Number.isFinite(point.ageSec)){active=false;continue;}
     const x=Math.max(0,width-2-point.ageSec/maxAge*(width-4));
     const y=height-4-Math.min(limit,Math.max(0,point[key]))/limit*(height-8);
     if(active&&lastAge!==null&&Math.abs(lastAge-point.ageSec)<=100)ctx.lineTo(x,y);else ctx.moveTo(x,y);active=true;lastAge=point.ageSec;

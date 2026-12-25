@@ -1,4 +1,3 @@
-import 'dart:ui' show FontFeature;
 import 'dart:async';
 import 'dart:convert';
 
@@ -2345,9 +2344,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Widget moduleLoad(String title, String key) {
     final raw = currentMetrics['moduleMetrics'];
     final row = raw is Map ? raw[key] : null;
-    final rss = row is Map && row['rssMb'] is num ? row['rssMb'] as num : null;
-    final cpu = row is Map && row['cpu'] is num ? row['cpu'] as num : null;
-    final count = row is Map && row['count'] is num ? row['count'] as num : null;
+    final rss = row is Map ? LoadPoint.number(row['rssMb']) : null;
+    final cpu = row is Map ? LoadPoint.number(row['cpu']) : null;
+    final count = row is Map ? LoadPoint.number(row['count']) : null;
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
@@ -2465,8 +2464,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Map get currentMetrics => metricsFresh ? metrics : const {};
-  num? metric(String key) => currentMetrics[key] is num && (currentMetrics[key] as num).isFinite
-      ? currentMetrics[key] as num : null;
+  num? metric(String key) => LoadPoint.number(currentMetrics[key]);
   String measure(String key, String unit, {int digits = 0}) {
     final v = metricNumber(currentMetrics, key, digits: digits);
     return v == '—' ? v : '$v $unit';
@@ -2551,7 +2549,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   List<Widget> resourceModulesPage()=>[
     nodeCard([
       nodeSection(Icons.dns_outlined,'Службы NODE01'),
-      for(final row in serviceRows(stateFresh?state:const {},config)) serviceStatus(row),
+      if(stateFresh) for(final row in serviceRows(state,config)) serviceStatus(row)
+      else nodeNote('Нет свежего состояния служб.'),
       TextButton.icon(onPressed:openServerOverview,icon:const Icon(Icons.movie_outlined),
         label:const Text('Управление просмотром')),
     ]),
@@ -3648,7 +3647,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         key:const ValueKey('station-monitor-entry'),
                         borderRadius:BorderRadius.circular(12),
                         onTap: () => openPage(OmniPage.phoneResources,
-                          rememberOrigin: !currentPage.needsMetrics),
+                          rememberOrigin: ![OmniPage.phoneResources,OmniPage.resourceCharts,OmniPage.resourceModules].contains(currentPage)),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
