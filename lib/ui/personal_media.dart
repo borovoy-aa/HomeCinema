@@ -1,6 +1,8 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'media_doctor.dart';
+
 /// Local-only experimental picker and metadata view. No periodic polling.
 class PersonalMediaScreen extends StatefulWidget {
   const PersonalMediaScreen({super.key, required this.native});
@@ -90,6 +92,20 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> {
     if (mounted && state != null) describe(state);
   });
 
+  Future<void> inspect(Map<String, dynamic> row) async {
+    Map<String, dynamic>? report;
+    await run(() async {
+      report = await widget.native.invokeMapMethod<String, dynamic>(
+        'personalMediaInspect', {'revision': revision, 'id': row['id']});
+    });
+    if (!mounted || report == null) return;
+    await showModalBottomSheet<void>(
+      context: context, isScrollControlled: true, useSafeArea: true,
+      builder: (context) => MediaDoctorSheet(
+        name: row['name'] as String? ?? 'Без имени', report: report!),
+    );
+  }
+
   String size(dynamic value) {
     if (value is! num || value < 0) return 'Размер не указан';
     if (value < 1024) return '${value.toInt()} Б';
@@ -134,7 +150,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> {
           Text(note, key: const ValueKey('personalMediaStatus')),
           if (files.isNotEmpty) const Padding(
             padding: EdgeInsets.only(top: 12),
-            child: Text('Нажмите файл, чтобы открыть его выбранным вами приложением Android. Оно получит доступ на чтение только этого файла. NODE01 не передаёт медиа на ТВ.')),
+            child: Text('Нажмите файл, чтобы открыть его выбранным вами приложением Android. Оно получит доступ на чтение только этого файла. Для видео нажмите значок проверки справа, чтобы узнать кодек, размер и оценку битрейта. NODE01 пока не передаёт медиа на ТВ.')),
         ]),
       )),
       SliverList(delegate: SliverChildBuilderDelegate((context, index) {
@@ -143,7 +159,15 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> {
           leading: Icon(mime.startsWith('video/') ? Icons.movie_outlined : mime.startsWith('audio/') ? Icons.audiotrack : Icons.image_outlined),
           title: Text(row['name'] as String? ?? 'Без имени', maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text(size(row['bytes'])),
-          trailing: const Icon(Icons.open_in_new),
+          trailing: mime.startsWith('video/')
+              ? Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: 'Проверить видео',
+                    onPressed: busy || !permission || revision.isEmpty ? null : () => inspect(row),
+                    icon: const Icon(Icons.info_outline)),
+                  const Icon(Icons.open_in_new),
+                ])
+              : const Icon(Icons.open_in_new),
           enabled: !busy && permission && revision.isNotEmpty,
           onTap: () => run(() async {
             await widget.native.invokeMethod('personalMediaOpen', {'revision': revision, 'id': row['id']});

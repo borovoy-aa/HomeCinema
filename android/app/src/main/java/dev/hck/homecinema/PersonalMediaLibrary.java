@@ -9,7 +9,8 @@ import java.io.IOException;
 import java.util.*;
 
 /** User-selected local Android external-storage tree only. No raw path access,
- * no media body reads, writes, background indexing, upload, or network API. */
+ * no writes, background indexing, upload, or network API. Explicit video
+ * inspection may read bounded local container metadata only. */
 final class PersonalMediaLibrary {
     private static final String LOCAL="com.android.externalstorage.documents", KEY="folder";
     private final ContentResolver resolver;
@@ -100,7 +101,7 @@ final class PersonalMediaLibrary {
         result.put("folders",index.folders);result.put("scanned",index.scanned);result.put("truncated",index.truncated);
         return result;
     }
-    synchronized Intent viewer(String expected,int id)throws IOException{
+    private Uri indexedFile(String expected,int id)throws IOException{
         Uri tree=selected();
         if(expected==null||!expected.equals(revision)||id<0||id>=entries.size()||!Objects.equals(tree,indexedTree)||!granted(tree)){
             invalidate();throw new IOException();
@@ -110,6 +111,20 @@ final class PersonalMediaLibrary {
         Uri uri=DocumentsContract.buildDocumentUriUsingTree(tree,entry.document);
         String type=resolver.getType(uri);
         if(!PersonalMediaIndex.allowed(type)||!type.equals(entry.mime))throw new IOException();
+        return uri;
+    }
+    synchronized Map<String,Object> inspect(String expected,int id,CancellationSignal cancel)throws IOException{
+        Uri uri=indexedFile(expected,id);
+        if(!entries.get(id).mime.startsWith("video/"))throw new IOException();
+        Map<String,Object> result=LocalMediaProbe.inspect(resolver,uri,cancel);
+        if(!Objects.equals(selected(),indexedTree)||!granted(indexedTree)){
+            invalidate();throw new IOException();
+        }
+        return result;
+    }
+    synchronized Intent viewer(String expected,int id)throws IOException{
+        Uri uri=indexedFile(expected,id);
+        String type=entries.get(id).mime;
         Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         view.setClipData(ClipData.newRawUri("NODE01 personal media",uri));
         return Intent.createChooser(view,"Открыть файл");
