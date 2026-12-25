@@ -12,15 +12,21 @@ fn http_level(code:i64)->i64{if code==429{1}else if code>=400||code<200{2}else{0
 fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
     let phone=slot==0;
     let row=match code{
+        "phone.doh_test" if phone&&(1..=2).contains(&a)&&(1..=6).contains(&b)&&
+            ((b==2&&(0..=15).contains(&c))||(b==3&&(c==0||((100..=599).contains(&c)&&c!=200)))||(b!=2&&b!=3&&c==0))=>(26,1,if b==1{0}else if b==6{1}else{2}),
+        "phone.p2p_test" if phone&&(0..=2).contains(&a)&&(1..=7).contains(&b)&&
+            ((b==3&&(2500..=10000).contains(&c))||(b!=3&&c==0))=>(24,1,if b==3{0}else{1}),
+        "phone.p2p_transfer" if phone&&(0..=1073741824).contains(&a)&&(2500..=10000).contains(&b)&&(0..=100000).contains(&c)=>(25,1,if a==0{1}else{0}),
         "phone.network" if phone&&(0..=31).contains(&a)=>(1,1,if a&1!=0&&a&2==0{1}else{0}),
         "phone.net_doctor" if phone&&a==0&&(1..=8).contains(&b)&&(0..=127).contains(&c)=>
             (23,1,if b==1{0}else{1}),
-        "phone.net_doctor" if phone&&(1..=8).contains(&a)&&(1..=10).contains(&b)&&
-            ((b==1&&((matches!(a,1|3)&&(1..=3).contains(&c))||(matches!(a,2|4|5|6|7|8)&&(200..=299).contains(&c))))||
+        "phone.net_doctor" if phone&&(1..=10).contains(&a)&&(1..=11).contains(&b)&&
+            ((b==1&&((matches!(a,1|3)&&(1..=3).contains(&c))||(matches!(a,2|4|5|6|7|8|9|10)&&(200..=299).contains(&c))))||
              (b==7&&!matches!(a,1|3)&&(c==0||((100..=599).contains(&c)&&!(200..=299).contains(&c))))||
              (b==2&&((1..=6).contains(&c)||(matches!(a,5|6)&&c==7)))||
-             (matches!(b,5|8)&&matches!(a,4|5|6|8)&&(0..=4).contains(&c))||
-             (b!=1&&b!=2&&b!=7&&c==0))=>
+             (matches!(b,5|8)&&matches!(a,4|5|6|8|9|10)&&(0..=4).contains(&c)&&!(a==10&&c==1))||
+             (b==11&&a==10&&c==0)||
+             (b!=1&&b!=2&&b!=7&&b!=11&&c==0))=>
             (23,1,if b==1{0}else if matches!(b,2|9|10){1}else{2}),
         "tv.link" if !phone&&(0..=1).contains(&a)=>(2,1,if a==0{2}else{0}),
         "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
@@ -134,9 +140,23 @@ mod tests{
         assert_eq!(classify("phone.net_doctor",0,7,1,204),Some((23,1,0)));
         assert_eq!(classify("phone.net_doctor",0,6,2,7),Some((23,1,1)));
         assert_eq!(classify("phone.net_doctor",0,4,8,4),Some((23,1,2)));
-        for (a,b,c) in [(2,5,2),(1,8,4),(7,2,7),(8,5,5),(3,7,403),(4,7,200),(9,1,200)]{
+        assert_eq!(classify("phone.net_doctor",0,9,1,204),Some((23,1,0)));
+        assert_eq!(classify("phone.net_doctor",0,10,5,2),Some((23,1,2)));
+        assert_eq!(classify("phone.net_doctor",0,10,11,0),Some((23,1,2)));
+        for (a,b,c) in [(2,5,2),(1,8,4),(7,2,7),(8,5,5),(3,7,403),(4,7,200),(11,1,200),(9,11,0),(10,5,1)]{
             assert_eq!(classify("phone.net_doctor",0,a,b,c),None);
         }
+    }
+    #[test] fn manual_p2p_and_doh_are_strict_numeric_rows(){
+        assert_eq!(classify("phone.doh_test",0,1,1,0),Some((26,1,0)));
+        assert_eq!(classify("phone.doh_test",0,2,2,3),Some((26,1,2)));
+        assert_eq!(classify("phone.doh_test",0,3,1,0),None);
+        assert_eq!(classify("phone.doh_test",0,1,1,15),None);
+        assert_eq!(classify("phone.p2p_test",0,1,3,3000),Some((24,1,0)));
+        assert_eq!(classify("phone.p2p_test",0,2,1,3000),None);
+        assert_eq!(classify("phone.p2p_transfer",0,200,3000,3),Some((25,1,0)));
+        assert_eq!(classify("phone.p2p_transfer",0,0,3000,3),Some((25,1,1)));
+        assert_eq!(classify("phone.p2p_transfer",0,200,1,3),None);
     }
     #[test] fn bounded_latest(){
         let mut s="PHONE\n".to_owned();for i in 1..=150{s.push_str(&format!("{i}\t{i}\tphone.search_result\t0\t1\t25\n"));}

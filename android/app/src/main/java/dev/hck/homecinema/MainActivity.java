@@ -435,11 +435,20 @@ public class MainActivity extends FlutterActivity {
                 Map<String,Object> report=PhoneTrace.pulse(this);ui.post(()->result.success(report));
             });return;
             case "state":result.success(state());return;
-            case "networkDoctor":
+            case "networkRouteStamp":result.success(NetworkDoctor.stamp(getApplicationContext()));return;
+            case "networkDoctor":case "localProxyDoctor":case "p2pMeasure":case "dohDoctor":{
+                final boolean proxy=call.method.equals("localProxyDoctor"),p2p=call.method.equals("p2pMeasure"),doh=call.method.equals("dohDoctor");
+                final int provider=doh?DohProbe.provider(call.argument("provider")):0;
+                if(doh&&provider==0){result.error("network","Выберите доверенный DoH-сервис",null);return;}
+                final int port=proxy?LocalProxyProbe.port(call.argument("port")):0;
+                final int label=p2p?P2pMeasure.label(call.argument("label")):0;
+                if(proxy&&port==0){result.error("network","Введите порт локального SOCKS5 от 1 до 65535",null);return;}
+                if(p2p&&label<0){result.error("network","Выберите метку текущей сети",null);return;}
                 try{networkDoctorWorker.execute(()->{
-                    try{Map<String,Object> report=Hub.networkDoctor(getApplicationContext());ui.post(()->result.success(report));}
+                    try{Map<String,Object> report=doh?NetworkDoctor.doh(getApplicationContext(),provider):p2p?Hub.p2pMeasure(getApplicationContext(),label):proxy?Hub.localProxyDoctor(getApplicationContext(),port):Hub.networkDoctor(getApplicationContext());ui.post(()->result.success(report));}
                     catch(Exception e){ui.post(()->result.error("network","Проверка сети не завершилась",null));}
                 });}catch(RejectedExecutionException e){result.error("network","Проверка сети уже выполняется",null);}return;
+            }
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
             case "starterDigest":{
                 String value=call.argument("text");

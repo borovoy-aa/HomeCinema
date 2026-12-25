@@ -6,15 +6,15 @@ import javax.net.ssl.SSLException;
 
 /** Fixed result schema shared by Android and Linux; no URLs, DNS/IP values or exceptions. */
 final class NetworkCheck {
-    static final int OK=1,UNAVAILABLE=2,DNS=3,CONNECT=4,TIMEOUT=5,TLS=6,HTTP=7,OTHER=8,CHANGED=9,BUSY=10;
+    static final int OK=1,UNAVAILABLE=2,DNS=3,CONNECT=4,TIMEOUT=5,TLS=6,HTTP=7,OTHER=8,CHANGED=9,BUSY=10,PROXY_ERROR=11;
     // Existing stage IDs 0..6 stay stable for exported alpha.8 journals.
-    static final int ANDROID_CONTROL=7,GUEST_CONTROL=8;
+    static final int ANDROID_CONTROL=7,GUEST_CONTROL=8,PROXY_DIRECT=9,PROXY_LOCAL=10;
     static final int NO_FAMILY=7;
     static final int CHECKPOINT_DNS=1,CHECKPOINT_TCP=2,CHECKPOINT_TLS=3,CHECKPOINT_HTTP=4;
     private static final String CHECKPOINTS[]={"","DNS","TCP","TLS","начало HTTP-ответа"};
     static boolean dnsStage(int stage){return stage==1||stage==3;}
-    static boolean guestHttps(int stage){return stage==4||stage==5||stage==6||stage==GUEST_CONTROL;}
-    static boolean failed(NetworkCheck r){return r!=null&&r.result>=DNS&&r.result<=OTHER;}
+    static boolean guestHttps(int stage){return stage==4||stage==5||stage==6||stage==GUEST_CONTROL||stage==PROXY_DIRECT||stage==PROXY_LOCAL;}
+    static boolean failed(NetworkCheck r){return r!=null&&(r.result>=DNS&&r.result<=OTHER||r.result==PROXY_ERROR);}
     static boolean success(NetworkCheck r){return r!=null&&r.result==OK;}
     final int stage,result,detail;
     NetworkCheck(int stage,int result,int detail){this.stage=stage;this.result=result;this.detail=detail;}
@@ -47,11 +47,12 @@ final class NetworkCheck {
         return reached;
     }
     static NetworkCheck curl(int stage,int exit,String output){
-        int result=exit==6||exit==5?DNS:exit==7?CONNECT:exit==28?TIMEOUT:exit==35||exit==51||exit==58||exit==60||exit==77?TLS:OTHER;
+        int result=stage==PROXY_LOCAL&&exit==97?PROXY_ERROR:exit==6||exit==5?DNS:exit==7?CONNECT:exit==28?TIMEOUT:exit==35||exit==51||exit==58||exit==60||exit==77?TLS:OTHER;
         String[] fields=output.split(" ",-1);
         if(!fields[0].matches("[0-9]{3}"))return new NetworkCheck(stage,result,0);
         int reached=checkpoint(fields);
         if(reached<0)return new NetworkCheck(stage,result,0);
+        if(stage==PROXY_LOCAL&&reached==CHECKPOINT_DNS)reached=0; // not remote DNS evidence
         int status=Integer.parseInt(fields[0]);
         if(exit==0&&status>=100&&status<=599)return http(stage,status);
         return new NetworkCheck(stage,result,(result==TIMEOUT||result==OTHER)&&guestHttps(stage)?reached:0);
@@ -96,8 +97,9 @@ final class NetworkCheck {
             case UNAVAILABLE:
                 String[] unavailable={"среда или политика не подтверждена","нет default network","Linux-среда не готова","DNS-политика Linux не подтверждена","DNS-файл Linux не соответствует текущей сети","инструмент не установлен","проверка прервана","DNS не подтвердил адресное семейство Alpine"};
                 return "Не проверено: "+unavailable[detail>=0&&detail<unavailable.length?detail:0];
-            case DNS:return stage==3?"DNS: нет подтверждённых A/AAAA в ответе":"DNS: имя не разрешено";
-            case CONNECT:return "Не удалось открыть сетевое соединение";
+            case DNS:return stage==PROXY_LOCAL?"Ошибка разрешения имени при запросе через SOCKS5":stage==3?"DNS: нет подтверждённых A/AAAA в ответе":"DNS: имя не разрешено";
+            case CONNECT:return stage==PROXY_LOCAL?"Не удалось подключиться к локальному SOCKS5":"Не удалось открыть сетевое соединение";
+            case PROXY_ERROR:return "SOCKS5 не согласовал подключение";
             case TIMEOUT:return "Истекло время ожидания"+checkpointLabel();
             case TLS:return "Ошибка проверки HTTPS/TLS";
             case HTTP:return "HTTPS ответил HTTP "+detail+" · не успех проверки";
@@ -107,6 +109,10 @@ final class NetworkCheck {
         }
     }
     private String checkpointLabel(){
+        if(stage==PROXY_LOCAL){
+            if(detail==CHECKPOINT_TCP)return " · завершённый этап: TCP до локального SOCKS5";
+            if(detail==CHECKPOINT_DNS)return ""; // no remote DNS assertion
+        }
         return guestHttps(stage)&&detail>0&&detail<CHECKPOINTS.length?" · завершённый этап: "+CHECKPOINTS[detail]:"";
     }
     Map<String,Object> row(String name){

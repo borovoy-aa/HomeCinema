@@ -18,6 +18,7 @@ import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
+import 'ui/network_routes.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
 
@@ -462,48 +463,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!mounted) return;
     if (action == 'sources') await chooseSource();
     if (action == 'online') await startOnline();
-  }
-
-  Future<void> runNetworkDoctor() async {
-    final report = await native.invokeMapMethod<String, dynamic>('networkDoctor');
-    if (!mounted || report == null) return;
-    final summary = report['summary']?.toString() ?? 'Результат не получен.';
-    final rows = (report['rows'] as List? ?? const []).whereType<Map>().toList();
-    final note = report['note']?.toString() ?? '';
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Проверка сети'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(summary),
-              const SizedBox(height: 8),
-              for (final row in rows)
-                ListTile(
-                  dense: true, contentPadding: EdgeInsets.zero,
-                  leading: Icon(row['level'] == 'error' ? Icons.error_outline : statusIcon(row['level']),
-                    color: row['level'] == 'error' ? Colors.redAccent : statusColor(row['level'])),
-                  title: Text(row['name']?.toString() ?? ''),
-                  subtitle: Text(row['detail']?.toString() ?? ''),
-                ),
-              if (note.isNotEmpty) Text(note),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Clipboard.setData(ClipboardData(text: [
-              summary, for (final row in rows) "${row['name']}: ${row['detail']}", note,
-            ].join('\n'))),
-            child: const Text('Копировать результат'),
-          ),
-          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
-        ],
-      ),
-    );
   }
 
   Future<void> openSources({bool proxy = false}) async {
@@ -3044,9 +3003,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeSection(Icons.fact_check_outlined, 'Проверки и отчёты'),
       if (stateFresh)
         button('Проверить всё', Icons.fact_check_outlined, () => run('Проверяем систему…', runDoctor)),
-      button('Проверить сеть Android и Linux', Icons.network_check,
-        () => run('Проверяем сеть…', runNetworkDoctor)),
-      nodeNote('Разовая проверка DNS и HTTPS Alpine; при ошибке сравнение с независимым HTTPS-контролем. Без проверки источников, фильма или смены сети.'),
+      button('Сетевые маршруты и тесты', Icons.network_check, () => Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const NetworkRoutesScreen(native:native)),
+      )),
+      nodeNote('Штатная сеть, защищённый DNS, локальный SOCKS5 и отдельный P2P-замер. Ручные проверки не меняют настройки.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
           await native.invokeMethod('exportLogs');

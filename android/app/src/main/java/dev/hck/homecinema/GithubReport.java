@@ -52,14 +52,18 @@ final class GithubReport {
             case "phone.search_trace":case "tv.search_trace":return range(a,1,999999999)&&range(b,1,2)&&range(c,0,100000);
             case "phone.search_http":return range(a,1,4)&&(b==0||range(b,100,599))&&range(c,0,100000);
             case "phone.search_health":return range(a,0,128)&&range(b,-1,a)&&range(c,1,2);
+            case "phone.doh_test":return range(a,1,2)&&range(b,1,6)&&(b==2?range(c,0,15):b==3?(c==0||range(c,100,599)&&c!=200):c==0);
+            case "phone.p2p_test":return range(a,0,2)&&range(b,1,7)&&(b==3?range(c,2500,10000):c==0);
+            case "phone.p2p_transfer":return range(a,0,1073741824L)&&range(b,2500,10000)&&range(c,0,100000);
             case "phone.net_doctor":
                 if(a==0)return range(b,1,8)&&range(c,0,127);
-                if(!range(a,1,8)||!range(b,1,10))return false;
-                boolean dns=a==1||a==3,guestHttps=a==4||a==5||a==6||a==8;
+                if(!range(a,1,10)||!range(b,1,11))return false;
+                if(b==11)return a==10&&c==0;
+                boolean dns=a==1||a==3,guestHttps=a==4||a==5||a==6||a==8||a==9||a==10;
                 if(b==1)return dns?range(c,1,3):range(c,200,299);
                 if(b==2)return range(c,1,6)||((a==5||a==6)&&c==7);
                 if(b==7)return !dns&&(c==0||range(c,100,599)&&!range(c,200,299));
-                if((b==5||b==8)&&guestHttps)return range(c,0,4);
+                if((b==5||b==8)&&guestHttps)return range(c,0,4)&&(a!=10||c!=1);
                 return c==0;
             case "phone.start":case "phone.stop":case "phone.test_mark":case "phone.panel_command":
             case "phone.panel_tls":case "phone.tv_toolbox":case "phone.page":case "phone.action":

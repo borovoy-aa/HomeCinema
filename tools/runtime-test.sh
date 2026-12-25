@@ -53,6 +53,13 @@ java -ea -cp "$d" dev.hck.homecinema.LinkDiagnosticsTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestDnsPlan.java android/app/src/main/java/dev/hck/homecinema/NetworkCheck.java test/GuestDnsPlanTest.java
 java -ea -cp "$d" dev.hck.homecinema.GuestDnsPlanTest
 
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NetworkCheck.java android/app/src/main/java/dev/hck/homecinema/LocalProxyProbe.java test/LocalProxyProbeTest.java
+java -ea -cp "$d" dev.hck.homecinema.LocalProxyProbeTest
+python3 test/local_proxy_smoke.py "$d"
+
+javac -cp "$d" -d "$d" shared/src/main/java/dev/hck/diag/ReadBudget.java android/app/src/main/java/dev/hck/homecinema/DohProbe.java test/DohProbeTest.java
+java -ea -cp "$d" dev.hck.homecinema.DohProbeTest
+
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NetworkChangeSignal.java test/NetworkChangeSignalTest.java
 java -ea -cp "$d" dev.hck.homecinema.NetworkChangeSignalTest
 

@@ -312,6 +312,13 @@ final class ManagedRuntime {
     }
     // Manual diagnostic processes do not occupy or modify either service slot.
     NetworkCheck networkProbe(NetworkSnapshot expected,int stage){
+        return networkProbe(expected,stage,0);
+    }
+    NetworkCheck localProxyProbe(NetworkSnapshot expected,int stage,int port){
+        if(!LocalProxyProbe.stage(stage)||LocalProxyProbe.port(port)==0)return new NetworkCheck(stage,NetworkCheck.OTHER,0);
+        return networkProbe(expected,stage,port);
+    }
+    private NetworkCheck networkProbe(NetworkSnapshot expected,int stage,int port){
         File out=null;OwnedProcess owned=null;
         try{
             if(!new File(root,".hc-alpine-3.25.0").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
@@ -326,9 +333,12 @@ final class ManagedRuntime {
                     " 2>/dev/null; printf '\\nHC_STATUS:%s\\n' \"$?\"; } | /bin/busybox awk '"+NetworkCheck.DNS_FILTER+"'"));
             }else{
                 if(!NetworkCheck.guestHttps(stage)||!new File(root,"usr/bin/curl").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,5);
-                args.addAll(Arrays.asList("/usr/bin/curl","--disable","--head","--silent","--output","/dev/null","--write-out",NetworkCheck.CURL_FORMAT,"--connect-timeout","2","--max-time","4","--proto","=https"));
-                if(stage==5)args.add("--ipv4");else if(stage==6)args.add("--ipv6");
-                args.add(stage==NetworkCheck.GUEST_CONTROL?NetworkDoctor.CONTROL_URL:NetworkDoctor.URL);
+                if(LocalProxyProbe.stage(stage))args.addAll(LocalProxyProbe.command(stage,port));
+                else{
+                    args.addAll(Arrays.asList("/usr/bin/curl","--disable","--head","--silent","--output","/dev/null","--write-out",NetworkCheck.CURL_FORMAT,"--connect-timeout","2","--max-time","4","--proto","=https"));
+                    if(stage==5)args.add("--ipv4");else if(stage==6)args.add("--ipv6");
+                    args.add(stage==NetworkCheck.GUEST_CONTROL?NetworkDoctor.CONTROL_URL:NetworkDoctor.URL);
+                }
             }
             out=File.createTempFile("net-doctor-",".tmp",tmp);
             if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);

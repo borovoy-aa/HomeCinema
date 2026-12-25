@@ -75,6 +75,30 @@ public class Hub extends Service {
     static String parserStatus(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.status();}
     static String guestDnsWarning(){ManagedRuntime r=currentRuntime();return r==null?"":r.dnsWarning();}
     static Map<String,Object> networkDoctor(Context c){return NetworkDoctor.run(c,currentRuntime());}
+    static Map<String,Object> localProxyDoctor(Context c,int port){return NetworkDoctor.proxy(c,currentRuntime(),port);}
+    static Map<String,Object> p2pMeasure(Context c,int label){
+        Hub h=current;
+        if(h==null||!h.active||h.destroyed||!h.isTorrReady())return P2pMeasure.report(label,P2pMeasure.UNAVAILABLE,null,null,0);
+        OwnedProcess owned=h.torrent;String address=h.torrentIp;
+        NetworkSnapshot network=NetworkSnapshot.read(c);
+        java.util.function.BooleanSupplier unchanged=()->current==h&&h.active&&!h.destroyed&&h.isTorrReady()&&
+            owned!=null&&owned==h.torrent&&owned.alive()&&address.equals(h.torrentIp)&&
+            network.same(NetworkSnapshot.read(c));
+        Map<String,Object> report=P2pMeasure.run(label,()->{
+            if(!unchanged.getAsBoolean())throw new IOException();
+            return P2pMeasure.fetch(new URL("http",address,18090,"/torrents"),prefs(h).getString("tsPass",""));
+        },unchanged);
+        int status=((Number)report.get("status")).intValue();
+        long elapsed=report.get("elapsedMs") instanceof Number?((Number)report.get("elapsedMs")).longValue():0;
+        PhoneTrace.log("phone.p2p_test",label,status,elapsed);
+        if(status==P2pMeasure.COMPLETE){
+            long bytes=((Number)report.get("bytes")).longValue();
+            int peers=((Number)report.get("peers")).intValue();
+            // Bounded numeric projection only; no identifiers or user labels.
+            PhoneTrace.log("phone.p2p_transfer",Math.min(bytes/1024,1073741824L),elapsed,peers);
+        }
+        return report;
+    }
     static String parserDiagnostic(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.diagnostic();}
     static boolean parserReady(){ManagedRuntime r=currentRuntime();return r!=null&&r.ready();}
     static boolean parserBusy(){ManagedRuntime r=currentRuntime();return r!=null&&r.busy();}

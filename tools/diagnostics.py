@@ -54,14 +54,27 @@ def label(r, legends):
     if r["code"]=="phone.search_result":
         outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked"]
         return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
+    if r["code"]=="phone.doh_test":
+        provider={1:"Cloudflare",2:"Google"}
+        outcome={1:"A answer",2:"no A answer",3:"HTTP error",4:"transport error",5:"malformed",6:"unavailable"}
+        return f'DoH {provider.get(a,"unknown")}: {outcome.get(r["b"],"unknown")}; detail={r["c"]}'
+    if r["code"]=="phone.p2p_test":
+        labels={0:"current",1:"A (user label)",2:"B (user label)"}
+        outcomes={1:"no active torrent",2:"multiple torrents",3:"complete",4:"changed",5:"unavailable",6:"API error",7:"interrupted"}
+        return f'P2P test {labels.get(a,"unknown")}; {outcomes.get(r["b"],"unknown")}; {r["c"]}ms'
+    if r["code"]=="phone.p2p_transfer":
+        return f'P2P useful data {a} KiB; {r["b"]}ms; active peers={r["c"]}'
     if r["code"]=="phone.net_doctor":
         if a==0:
             policy={1:"plain default DNS",2:"no default",3:"VPN unverified",4:"private DNS",5:"system proxy",6:"no compatible DNS",7:"unknown",8:"changed"}
             return f'Guest policy: {policy.get(r["b"], "unknown")}; network flags={r["c"]}'
-        stages={1:"Android DNS",2:"Android HTTPS",3:"Linux DNS",4:"Linux HTTPS",5:"Linux IPv4 HTTPS",6:"Linux IPv6 HTTPS",7:"Android independent HTTPS",8:"Linux independent HTTPS"}
-        reasons={1:"success",2:"unavailable",3:"DNS",4:"connect",5:"timeout",6:"TLS",7:"HTTP non-success",8:"other",9:"changed",10:"busy"}
-        if a in (4,5,6,8) and r["b"] in (5,8):
+        stages={1:"Android DNS",2:"Android HTTPS",3:"Linux DNS",4:"Linux HTTPS",5:"Linux IPv4 HTTPS",6:"Linux IPv6 HTTPS",7:"Android independent HTTPS",8:"Linux independent HTTPS",9:"Linux direct comparison",10:"Linux local SOCKS5 comparison"}
+        reasons={1:"success",2:"unavailable",3:"DNS",4:"connect",5:"timeout",6:"TLS",7:"HTTP non-success",8:"other",9:"changed",10:"busy",11:"SOCKS5 handshake failure"}
+        if a in (4,5,6,8,9,10) and r["b"] in (5,8):
             checkpoint={0:"unknown",1:"DNS",2:"TCP",3:"TLS",4:"HTTP started"}
+            if a==10:
+                checkpoint[1]="unknown"
+                checkpoint[2]="TCP to local SOCKS5"
             return f'{stages[a]}: {reasons[r["b"]]}; completed checkpoint={checkpoint.get(r["c"],"unknown")}'
         if a in (5,6) and r["b"]==2 and r["c"]==7:
             return f'{stages[a]}: unavailable; Alpine DNS family not observed'
