@@ -98,6 +98,17 @@ final class PulseReport {
                 title="Ошибка HTML video";detail="Код "+a+" · "+reasons[(int)b];break;
             case 21:title="Запрос медиаданных";detail=a<0?"Сетевая ошибка "+a:http(a);break;
             case 22:title="Ошибка WebView при воспроизведении";detail=a==1?"CORS / доступ":a==2?"TLS / безопасность":a==3?"Сеть":"Декодирование / формат";break;
+            case 26:
+                if(a<1||a>2||b<1||b>6)return null;
+                title="DNS через HTTPS · "+(a==1?"Cloudflare":"Google");
+                String[] doh={"","A-ответ получен","Нет A-ответа","HTTP ошибка","Сетевая ошибка","Некорректный ответ","Не проверено"};
+                detail=doh[(int)b]+(b==2?" · DNS код "+c:b==3?" · HTTP "+c:"");break;
+            case 24:
+                String[] labels={"Текущая сеть","Вариант A","Вариант B"};
+                String[] p2p={"","Нет активной раздачи","Несколько раздач","Замер завершён","Изменились условия","Нет собственного TorrServer","Ошибка API","Прервано"};
+                if(a<0||a>=labels.length||b<1||b>=p2p.length)return null;
+                title="Замер P2P · "+labels[(int)a];detail=p2p[(int)b]+(b==3?" · "+time(c):"");break;
+            case 25:title="Наблюдаемые полезные P2P-данные";detail=a+" КиБ · "+time(b)+" · пиры "+c;break;
             case 23:
                 if(a==0){title="Сеть Linux · политика DNS";detail=GuestDnsPlan.blocked((int)b).label();}
                 else{

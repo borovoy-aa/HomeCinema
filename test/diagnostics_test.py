@@ -19,4 +19,6 @@ assert "Alpine DNS family not observed" in label({"code":"phone.net_doctor","a":
 assert "Android independent HTTPS" in label({"code":"phone.net_doctor","a":7,"b":1,"c":204},{})
 assert "TCP to local SOCKS5" in label({"code":"phone.net_doctor","a":10,"b":5,"c":2},{})
 assert "SOCKS5 handshake failure" in label({"code":"phone.net_doctor","a":10,"b":11,"c":0},{})
+assert "P2P test A" in label({"code":"phone.p2p_test","a":1,"b":3,"c":3000},{})
+assert "active peers=2" in label({"code":"phone.p2p_transfer","a":100,"b":3000,"c":2},{})
 print("Diagnostic timeline parser: phone/TV timestamps, labels, invalid lines")

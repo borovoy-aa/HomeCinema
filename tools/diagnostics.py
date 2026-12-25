@@ -54,6 +54,16 @@ def label(r, legends):
     if r["code"]=="phone.search_result":
         outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked"]
         return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
+    if r["code"]=="phone.doh_test":
+        provider={1:"Cloudflare",2:"Google"}
+        outcome={1:"A answer",2:"no A answer",3:"HTTP error",4:"transport error",5:"malformed",6:"unavailable"}
+        return f'DoH {provider.get(a,"unknown")}: {outcome.get(r["b"],"unknown")}; detail={r["c"]}'
+    if r["code"]=="phone.p2p_test":
+        labels={0:"current",1:"A (user label)",2:"B (user label)"}
+        outcomes={1:"no active torrent",2:"multiple torrents",3:"complete",4:"changed",5:"unavailable",6:"API error",7:"interrupted"}
+        return f'P2P test {labels.get(a,"unknown")}; {outcomes.get(r["b"],"unknown")}; {r["c"]}ms'
+    if r["code"]=="phone.p2p_transfer":
+        return f'P2P useful data {a} KiB; {r["b"]}ms; active peers={r["c"]}'
     if r["code"]=="phone.net_doctor":
         if a==0:
             policy={1:"plain default DNS",2:"no default",3:"VPN unverified",4:"private DNS",5:"system proxy",6:"no compatible DNS",7:"unknown",8:"changed"}

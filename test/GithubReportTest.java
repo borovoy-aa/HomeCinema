@@ -41,6 +41,10 @@ public final class GithubReportTest {
         for(long[][] group:new long[][][]{acceptedNet,rejectedNet})for(long[] v:group)network.append("1700000000000\t").append(seq++).append("\tphone.net_doctor\t").append(v[0]).append('\t').append(v[1]).append('\t').append(v[2]).append('\n');
         GithubReport net=projection(network.toString());
         assert net.phoneCount==acceptedNet.length&&net.omitted==rejectedNet.length:net.summary();
+        GithubReport p2p=projection("[PHONE]\n1700000000000\t1\tphone.p2p_test\t1\t3\t3000\n1700000000100\t2\tphone.p2p_transfer\t100\t3000\t2\n1700000000200\t3\tphone.p2p_test\t1\t1\t3000\n1700000000300\t4\tphone.p2p_transfer\t100\t1\t2\n");
+        assert p2p.phoneCount==2&&p2p.omitted==2:p2p.summary();
+        GithubReport doh=projection("[PHONE]\n1700000000000\t1\tphone.doh_test\t1\t1\t0\n1700000000100\t2\tphone.doh_test\t2\t2\t3\n1700000000200\t3\tphone.doh_test\t1\t1\t9\n1700000000300\t4\tphone.doh_test\t3\t2\t3\n");
+        assert doh.phoneCount==2&&doh.omitted==2:doh.summary();
         StringBuilder large=new StringBuilder("[PHONE]\n");
         for(int i=0;i<3000;i++)large.append("1700000000000\t").append(i+1).append("\tphone.search_result\t4\t-1\t4000\n");
         GithubReport big=projection(large.toString());

@@ -52,6 +52,9 @@ final class GithubReport {
             case "phone.search_trace":case "tv.search_trace":return range(a,1,999999999)&&range(b,1,2)&&range(c,0,100000);
             case "phone.search_http":return range(a,1,4)&&(b==0||range(b,100,599))&&range(c,0,100000);
             case "phone.search_health":return range(a,0,128)&&range(b,-1,a)&&range(c,1,2);
+            case "phone.doh_test":return range(a,1,2)&&range(b,1,6)&&(b==2?range(c,0,15):b==3?(c==0||range(c,100,599)&&c!=200):c==0);
+            case "phone.p2p_test":return range(a,0,2)&&range(b,1,7)&&(b==3?range(c,2500,10000):c==0);
+            case "phone.p2p_transfer":return range(a,0,1073741824L)&&range(b,2500,10000)&&range(c,0,100000);
             case "phone.net_doctor":
                 if(a==0)return range(b,1,8)&&range(c,0,127);
                 if(!range(a,1,10)||!range(b,1,11))return false;

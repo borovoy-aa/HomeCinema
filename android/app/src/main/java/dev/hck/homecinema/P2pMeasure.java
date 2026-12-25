@@ -1,0 +1,138 @@
+package dev.hck.homecinema;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+import org.json.*;
+import dev.hck.diag.ReadBudget;
+
+/** Manual two-snapshot observation of the owned TorrServer, not a download or
+ * search. Torrent names, hashes, links, file_stats and credentials never enter
+ * the projection, result map or journal. The API body is bounded and discarded. */
+final class P2pMeasure {
+    static final int NO_ACTIVE=1,MULTIPLE=2,COMPLETE=3,CHANGED=4,UNAVAILABLE=5,ERROR=6,INTERRUPTED=7;
+    static final int WAIT_MS=3000, MAX_ROWS=128, MAX_PEERS=100000, MAX_HTTP_BYTES=512*1024;
+    static final long MAX_COUNTER=1L<<50;
+    interface Reader{Sample read()throws Exception;}
+    interface Sleeper{void sleep()throws InterruptedException;}
+    private P2pMeasure(){}
+    static int label(Object value){
+        if(!(value instanceof Number))return -1;Number n=(Number)value;
+        return n.doubleValue()==n.longValue()&&n.longValue()>=0&&n.longValue()<=2?n.intValue():-1;
+    }
+    static final class Sample{
+        final int active,peers,seeders;
+        final long useful,stamp,size;
+        Sample(int active,int peers,int seeders,long useful,long stamp,long size){
+            this.active=active;this.peers=peers;this.seeders=seeders;this.useful=useful;this.stamp=stamp;this.size=size;
+        }
+    }
+    private static long number(JSONObject row,String key,long max,boolean required)throws IOException{
+        if(!row.has(key)&&!required)return 0; // omitempty in MatriX.152
+        Object raw=row.opt(key);
+        if(!(raw instanceof Number))throw new IOException("Invalid numeric field");
+        Number n=(Number)raw;long v=n.longValue();
+        if(n.doubleValue()!=v||v<0||v>max)throw new IOException("Invalid value");
+        return v;
+    }
+    static Sample project(String body)throws IOException,JSONException{
+        JSONTokener input=new JSONTokener(body);
+        Object parsed=input.nextValue();
+        if(!(parsed instanceof JSONArray)||input.nextClean()!=0)throw new IOException("Invalid torrent list");
+        JSONArray rows=(JSONArray)parsed;
+        if(rows.length()>MAX_ROWS)throw new IOException("Too many torrent rows");
+        int active=0,peers=0,seeders=0;long useful=0,stamp=0,size=0;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            int stat=(int)number(row,"stat",5,true);
+            if(stat>=4)continue; // closed / in DB
+            active++;
+            peers=Math.addExact(peers,(int)number(row,"active_peers",MAX_PEERS,false));
+            seeders=Math.addExact(seeders,(int)number(row,"connected_seeders",MAX_PEERS,false));
+            useful=Math.addExact(useful,number(row,"bytes_read_useful_data",MAX_COUNTER,false));
+            if(peers>MAX_PEERS||seeders>MAX_PEERS||useful>MAX_COUNTER)throw new IOException("Counter limit");
+            if(active==1){
+                stamp=number(row,"timestamp",4000000000L,true);
+                size=number(row,"torrent_size",MAX_COUNTER,false);
+            }
+        }
+        return new Sample(active,peers,seeders,useful,stamp,size);
+    }
+    static Sample fetch(URL endpoint,String pass)throws Exception{
+        // Caller is the current owned Hub/port. No user input can select a URL.
+        if(endpoint==null||!"http".equals(endpoint.getProtocol())||endpoint.getUserInfo()!=null||
+            endpoint.getQuery()!=null||endpoint.getRef()!=null||!"/torrents".equals(endpoint.getPath())||
+            !endpoint.getHost().matches("[0-9.]+")||endpoint.getPort()<1||
+            pass==null||pass.isEmpty())throw new IOException("Invalid local endpoint");
+        HttpURLConnection c=(HttpURLConnection)endpoint.openConnection(Proxy.NO_PROXY);
+        c.setRequestMethod("POST");c.setConnectTimeout(1200);c.setReadTimeout(1200);
+        c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setDoOutput(true);
+        c.setRequestProperty("Content-Type","application/json");
+        c.setRequestProperty("Authorization","Basic "+Base64.getEncoder().encodeToString(
+            ("home:"+pass).getBytes(StandardCharsets.UTF_8)));
+        try{
+            byte[] payload="{\"action\":\"list\"}".getBytes(StandardCharsets.UTF_8);
+            c.setFixedLengthStreamingMode(payload.length);
+            try(OutputStream out=c.getOutputStream()){out.write(payload);}
+            if(c.getResponseCode()!=200)throw new IOException("Local API response");
+            return project(ReadBudget.text(c.getInputStream(),MAX_HTTP_BYTES,ReadBudget.deadline(2500)));
+        }finally{c.disconnect();}
+    }
+    static Map<String,Object> report(int label,int status,Sample before,Sample after,long elapsed){
+        Map<String,Object> r=new LinkedHashMap<>();r.put("label",label);r.put("status",status);
+        List<Map<String,Object>> rows=new ArrayList<>();r.put("rows",rows);
+        Sample observed=after!=null?after:before;
+        String summary;
+        switch(status){
+            case NO_ACTIVE:summary="Нет активной контрольной раздачи. Откройте один разрешённый тестовый материал и повторите.";break;
+            case MULTIPLE:summary="Активно несколько раздач. Для сопоставимого теста оставьте одну.";break;
+            case COMPLETE:
+                long delta=after.useful-before.useful;
+                r.put("bytes",delta);r.put("elapsedMs",elapsed);r.put("peers",after.peers);
+                summary=delta>0?"За время замера получены новые полезные P2P-данные.":"Новые полезные данные за время замера не наблюдались.";
+                row(rows,"Активные пиры",before.peers+" → "+after.peers,"ok");
+                row(rows,"Подключённые сиды",before.seeders+" → "+after.seeders,"ok");
+                row(rows,"Новые полезные данные",String.format(Locale.ROOT,"%.2f МиБ · %.2f Мбит/с за %.1f с",delta/1048576.0,delta*8.0/(elapsed*1000.0),elapsed/1000.0),delta>0?"ok":"warn");
+                break;
+            case CHANGED:summary="Сеть, процесс или контрольная раздача изменились. Сравнение отменено.";break;
+            case INTERRUPTED:summary="Проверка прервана.";break;
+            case ERROR:summary="Не удалось получить полный числовой ответ локального TorrServer.";break;
+            default:summary="Собственный TorrServer или текущая сеть недоступны.";
+        }
+        if(status!=COMPLETE&&observed!=null)row(rows,"Активные раздачи",Integer.toString(observed.active),"warn");
+        String context=label==1?"Вариант A (метка пользователя)":label==2?"Вариант B (метка пользователя)":"Текущая сеть";
+        r.put("summary",context+" · "+summary);
+        r.put("note","NODE01 не запускает раздачу, не меняет сеть, VPN, роутер или DNS. Метки A/B указывает владелец; режим подключения не определяется автоматически. Только существующий разрешённый материал, одинаковый в двух тестах. Нулевой прирост может быть связан с кэшем, отсутствием пиров или ожиданием данных; это не доказательство блокировки и не тест индексатора.");
+        return r;
+    }
+    private static void row(List<Map<String,Object>> rows,String name,String detail,String level){
+        Map<String,Object> m=new LinkedHashMap<>();m.put("name",name);m.put("detail",detail);m.put("level",level);rows.add(m);
+    }
+    static Map<String,Object> run(int label,Reader reader,BooleanSupplier unchanged){
+        return run(label,reader,unchanged,()->Thread.sleep(WAIT_MS),System::nanoTime);
+    }
+    static Map<String,Object> run(int label,Reader reader,BooleanSupplier unchanged,Sleeper sleep,java.util.function.LongSupplier nanos){
+        Sample first=null,second=null;
+        if(label(label)<0||!unchanged.getAsBoolean())return report(label,UNAVAILABLE,null,null,0);
+        try{
+            if(Thread.currentThread().isInterrupted())return report(label,INTERRUPTED,null,null,0);
+            first=reader.read();long started=nanos.getAsLong();
+            if(!unchanged.getAsBoolean())return report(label,CHANGED,first,null,0);
+            if(first.active==0)return report(label,NO_ACTIVE,first,null,0);
+            if(first.active!=1)return report(label,MULTIPLE,first,null,0);
+            sleep.sleep();
+            if(!unchanged.getAsBoolean())return report(label,CHANGED,first,null,0);
+            second=reader.read();long elapsed=(nanos.getAsLong()-started)/1000000L;
+            if(!unchanged.getAsBoolean()||second.active!=1||first.stamp<=0||second.stamp!=first.stamp||
+                first.size!=second.size||second.useful<first.useful||elapsed<2500||elapsed>10000)
+                return report(label,CHANGED,first,second,0);
+            return report(label,COMPLETE,first,second,elapsed);
+        }catch(InterruptedException e){Thread.currentThread().interrupt();return report(label,INTERRUPTED,first,second,0);}
+        catch(Exception e){
+            if(Thread.currentThread().isInterrupted())return report(label,INTERRUPTED,first,second,0);
+            return report(label,unchanged.getAsBoolean()?ERROR:CHANGED,first,second,0);
+        }
+    }
+}

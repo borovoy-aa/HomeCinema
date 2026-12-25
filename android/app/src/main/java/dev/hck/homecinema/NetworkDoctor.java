@@ -19,6 +19,16 @@ final class NetworkDoctor {
     static {NATIVE.allowCoreThreadTimeOut(true);}
     private static final String[] LABELS={"","Android · DNS","Android · HTTPS","Linux · DNS","Linux · HTTPS","Linux · IPv4 HTTPS","Linux · IPv6 HTTPS","Android · независимый HTTPS","Linux · независимый HTTPS","Linux · напрямую","Linux · локальный SOCKS5"};
     private NetworkDoctor(){}
+    private static NetworkSnapshot lastStamp;
+    private static int epoch;
+    static synchronized int stamp(Context context){
+        NetworkSnapshot now=NetworkSnapshot.read(context);
+        if(now.network==null){lastStamp=null;return 0;}
+        if(lastStamp==null||!lastStamp.same(now)){
+            lastStamp=now;epoch=epoch==Integer.MAX_VALUE?1:epoch+1;
+        }
+        return epoch;
+    }
     static Map<String,Object> run(Context context,ManagedRuntime runtime){
         List<Map<String,Object>> rows=new ArrayList<>();Map<String,Object> report=new LinkedHashMap<>();
         report.put("rows",rows);
@@ -27,36 +37,81 @@ final class NetworkDoctor {
             NetworkSnapshot snapshot=NetworkSnapshot.read(context);
             PhoneTrace.log("phone.net_doctor",0,snapshot.dns.reason,snapshot.flags);
             report.put("summary",snapshot.dns.label()+". Проверка официального Alpine CDN; источники и скорость интернета не проверяются.");
+            long started=System.nanoTime();
             NetworkCheck dns=snapshot.network==null?new NetworkCheck(1,NetworkCheck.UNAVAILABLE,1):
                 checked(context,snapshot,1,4500,()->{
                     int family=NetworkCheck.addressFamilies(InetAddress.getAllByName(HOST));
                     return new NetworkCheck(1,family==0?NetworkCheck.DNS:NetworkCheck.OK,family);
                 });
-            add(rows,dns);
+            add(rows,dns,started);
+            started=System.nanoTime();
             NetworkCheck android=https(context,snapshot,2,URL);
-            add(rows,android);
+            add(rows,android,started);
+            started=System.nanoTime();
             NetworkCheck guestDns=guest(context,snapshot,runtime,3);
-            add(rows,guestDns);
+            add(rows,guestDns,started);
+            started=System.nanoTime();
             NetworkCheck guestHttps=guest(context,snapshot,runtime,4);
-            add(rows,guestHttps);
+            add(rows,guestHttps,started);
             for(int stage=5;stage<=6;stage++){
+                started=System.nanoTime();
                 // A missing address family for the control host does not mean
                 // that family's general network is down. No avoidable request.
                 int family=stage==5?1:2;
                 NetworkCheck check=snapshot.same(NetworkSnapshot.read(context))&&guestDns.result==NetworkCheck.OK&&(guestDns.detail&family)==0?
                     new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,NetworkCheck.NO_FAMILY):guest(context,snapshot,runtime,stage);
-                add(rows,check);
+                add(rows,check,started);
             }
             NetworkCheck androidControl=null,guestControl=null;
             if(NetworkCheck.needsControl(android,guestHttps)&&snapshot.same(NetworkSnapshot.read(context))){
+                started=System.nanoTime();
                 androidControl=https(context,snapshot,NetworkCheck.ANDROID_CONTROL,CONTROL_URL);
-                add(rows,androidControl);
+                add(rows,androidControl,started);
+                started=System.nanoTime();
                 guestControl=guest(context,snapshot,runtime,NetworkCheck.GUEST_CONTROL);
-                add(rows,guestControl);
+                add(rows,guestControl,started);
             }
             if(snapshot.network!=null&&!snapshot.same(NetworkSnapshot.read(context)))report.put("summary","Сеть изменилась. Результаты относятся к моменту теста; повторите после стабилизации.");
             else report.put("summary",snapshot.dns.label()+". "+NetworkCheck.comparison(android,guestHttps,androidControl,guestControl));
             report.put("note","Проверены только нейтральные HTTPS-узлы Alpine и, при ошибке, независимый контроль Android (Google). Это не проверка источников, торрентов или доказательство блокировки провайдером. Используются обычные DNS/маршрут/TLS; Linux — только при подтверждённой политике. Отсутствие адреса IPv4/IPv6 Alpine не означает недоступность всего семейства. HEAD не загружает пакеты. Прокси Prowlarr не тестируется.");
+            return report;
+        }finally{RUNS.release();}
+    }
+    static Map<String,Object> doh(Context context,int provider){
+        List<Map<String,Object>> rows=new ArrayList<>();Map<String,Object> report=new LinkedHashMap<>();report.put("rows",rows);
+        if(DohProbe.provider(provider)==0){report.put("summary","Выберите доверенный DoH-сервис");return report;}
+        if(!RUNS.tryAcquire()){report.put("summary","Проверка сети уже выполняется");return report;}
+        try{
+            NetworkSnapshot snapshot=NetworkSnapshot.read(context);
+            long started=System.nanoTime();
+            NetworkCheck system=snapshot.network==null?new NetworkCheck(1,NetworkCheck.UNAVAILABLE,1):
+                checked(context,snapshot,1,4500,()->{
+                    int family=NetworkCheck.addressFamilies(InetAddress.getAllByName(HOST));
+                    return new NetworkCheck(1,family==0?NetworkCheck.DNS:NetworkCheck.OK,family);
+                });
+            add(rows,system,started);
+            long dohStarted=System.nanoTime();
+            DohProbe.Result doh=new DohProbe.Result(DohProbe.UNAVAILABLE,0);
+            // Same platform worker and bound as existing neutral HTTPS probes.
+            if(snapshot.network!=null&&snapshot.same(NetworkSnapshot.read(context))&&!Thread.currentThread().isInterrupted()){
+                Future<DohProbe.Result> task=null;
+                try{
+                    task=NATIVE.submit(()->snapshot.same(NetworkSnapshot.read(context))?DohProbe.request(provider):new DohProbe.Result(DohProbe.UNAVAILABLE,0));
+                    doh=task.get(6500,TimeUnit.MILLISECONDS);
+                }catch(InterruptedException e){if(task!=null){task.cancel(true);NATIVE.remove((Runnable)task);}Thread.currentThread().interrupt();}
+                catch(TimeoutException e){if(task!=null){task.cancel(true);NATIVE.remove((Runnable)task);}doh=new DohProbe.Result(DohProbe.TRANSPORT,0);}
+                catch(ExecutionException|RejectedExecutionException e){doh=new DohProbe.Result(DohProbe.UNAVAILABLE,0);}
+            }
+            if(snapshot.network==null||!snapshot.same(NetworkSnapshot.read(context)))doh=new DohProbe.Result(DohProbe.UNAVAILABLE,0);
+            Map<String,Object> dohRow=doh.row(provider);
+            if(doh.kind!=DohProbe.UNAVAILABLE)dohRow.put("elapsedMs",elapsed(dohStarted));
+            rows.add(dohRow);PhoneTrace.log("phone.doh_test",provider,doh.kind,doh.detail);
+            if(doh.kind==DohProbe.ANSWER&&(system.result!=NetworkCheck.OK||(system.detail&1)==0))
+                report.put("summary","DoH получил A-ответ, системный DNS IPv4 не подтвердил. Возможна разница DNS; повторите проверку.");
+            else if(doh.kind==DohProbe.ANSWER)
+                report.put("summary","И системный DNS, и DoH вернули наблюдаемый IPv4-ответ Alpine.");
+            else report.put("summary","Защищённый DNS не подтвердил A-ответ контрольного узла.");
+            report.put("note","Одна явная DNS-over-HTTPS проба только для Alpine через выбранного доверенного оператора. Запрос имени видит оператор DoH. Проверка не меняет Android DNS, PRoot, индексеры или P2P; не доказывает доступность HTTPS самого Alpine. DoH может не работать при недоступности самого резолвера или ограничениях IP/TLS.");
             return report;
         }finally{RUNS.release();}
     }
@@ -68,10 +123,12 @@ final class NetworkDoctor {
         try{
             NetworkSnapshot snapshot=NetworkSnapshot.read(context);
             PhoneTrace.log("phone.net_doctor",0,snapshot.dns.reason,snapshot.flags);
+            long started=System.nanoTime();
             NetworkCheck direct=proxyRow(context,snapshot,runtime,NetworkCheck.PROXY_DIRECT,port);
-            add(rows,direct);
+            add(rows,direct,started);
+            started=System.nanoTime();
             NetworkCheck local=proxyRow(context,snapshot,runtime,NetworkCheck.PROXY_LOCAL,port);
-            add(rows,local);
+            add(rows,local,started);
             if(snapshot.network!=null&&!snapshot.same(NetworkSnapshot.read(context)))
                 report.put("summary","Сеть изменилась. Повторите после стабилизации.");
             else report.put("summary",snapshot.dns.label()+". "+LocalProxyProbe.compare(direct,local));
@@ -125,8 +182,12 @@ final class NetworkDoctor {
         catch(ExecutionException e){result=NetworkCheck.failure(stage,e.getCause());}
         return snapshot.same(NetworkSnapshot.read(context))?result:new NetworkCheck(stage,NetworkCheck.CHANGED,0);
     }
-    private static void add(List<Map<String,Object>> rows,NetworkCheck result){
-        rows.add(result.row(LABELS[result.stage]));
+    private static long elapsed(long start){return Math.max(0,TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));}
+    private static void add(List<Map<String,Object>> rows,NetworkCheck result,long started){
+        Map<String,Object> row=result.row(LABELS[result.stage]);
+        if(result.result!=NetworkCheck.UNAVAILABLE&&result.result!=NetworkCheck.CHANGED&&result.result!=NetworkCheck.BUSY)
+            row.put("elapsedMs",elapsed(started));
+        rows.add(row);
         PhoneTrace.log("phone.net_doctor",result.stage,result.result,result.detail);
     }
 }
