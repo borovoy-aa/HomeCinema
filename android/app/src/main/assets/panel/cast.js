@@ -17,6 +17,7 @@
  async function call(path,data,token,signal,headers={}){
    const payload=data instanceof ArrayBuffer?data:JSON.stringify(data);
    const response=await fetch('/panel/api/cast-'+path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'content-type':data instanceof ArrayBuffer?'application/octet-stream':'application/json','x-node01-csrf':token,...headers},body:payload,signal});
+   if(path==='chunk'&&response.status===409)return {stale:true};
    if(!response.ok)throw new Error('session unavailable');return response.json();
  }
  async function request(path,data,token,headers){
@@ -41,7 +42,7 @@
      if(status.state==='idle'||status.state==='busy'||status.role!==role){stop('Сеанс завершён. Начните новый.');return;}
      if(role==='receiver'&&status.state==='ready'&&video.hidden){
        el('cast-code-output').hidden=true;video.hidden=false;video.src='/panel/api/cast-video';
-       say(video.canPlayType(status.type||'')?'Видео подключено. Нажмите ▶, чтобы начать просмотр со звуком.':'Формат может не поддерживаться браузером. Попробуйте ▶; при ошибке выберите MP4 H.264/AAC.');
+       say(video.canPlayType(status.type||'')?'Видео подключено до 3 часов. Нажмите ▶, чтобы начать просмотр со звуком.':'Формат может не поддерживаться браузером. Попробуйте ▶; при ошибке выберите MP4 H.264/AAC.');
      }else if(role==='sender'){
        if(!file)throw Error('no file');
        if(Number.isSafeInteger(status.id)){
@@ -49,8 +50,11 @@
          if(!Number.isSafeInteger(offset)||!Number.isInteger(length)||offset<0||length<1||length>524288||offset+length>file.size)throw Error('invalid range');
          const bytes=await file.slice(offset,offset+length).arrayBuffer();
          if(generation!==serial)return;
-         await request('chunk',bytes,token,{'x-node01-cast-id':String(status.id)});
+         const ack=await request('chunk',bytes,token,{'x-node01-cast-id':String(status.id)});
          if(generation!==serial)return;
+         // Seeking may supersede an in-flight range; it is not a transport failure.
+         if(ack.stale===true){failures=0;pollTimer=setTimeout(()=>poll(generation),0);return;}
+         if(ack.ok!==true)throw Error('unconfirmed fragment');
          say('Передаём нужные фрагменты. Оставьте Safari открытым.');
        }
      }
@@ -79,7 +83,7 @@
    try{
      await request('join',{code,bytes:selected.size,type},token);
      if(generation!==serial||!admin||token!==csrf)return;
-     file=selected;setup('sender',token);say('Подключено. Запустите видео на ПК. Оставьте Safari открытым.');
+     file=selected;setup('sender',token);say('Подключено до 3 часов. Запустите видео на ПК. Оставьте Safari открытым.');
    }catch(e){if(generation===serial)say('Код не принят или сеанс занят. Создайте новый код на ПК.');}
    finally{if(generation===serial)busy=false;}
  });

@@ -35,11 +35,13 @@ public final class PanelCastTest {
         long id=req.getLong("id");int len=req.getInt("length");
         assert req.getLong("offset")==offset&&len<=PanelCast.CHUNK;
         assert cast.expected(outsider,id)==-1;
+        assert cast.expected(phone,id+1)==-1;
         assert !cast.accept(outsider,id,new byte[len]);
         assert !cast.accept(phone,id+1,new byte[len]);
         assert !cast.accept(phone,id,new byte[1]);
         byte[] data=new byte[len];for(int i=0;i<len;i++)data[i]=(byte)((offset+i)%251);
         assert cast.accept(phone,id,data);
+        assert cast.expected(phone,id)==-1;
         offset+=len;chunks++;
       }
       byte[] received=result.get(3,TimeUnit.SECONDS);
@@ -54,6 +56,15 @@ public final class PanelCastTest {
       code=cast.create(pc).getString("code");
       assert cast.join(phone,code,100,"video/webm")!=null;
       mono.set(TimeUnit.SECONDS.toNanos(21));
+      assert cast.status(pc).getString("state").equals("idle");
+      code=cast.create(pc).getString("code");assert cast.join(phone,code,100,"video/mp4")!=null;
+      long start=mono.get();
+      for(int seconds=15;seconds<3*60*60;seconds+=15){
+        mono.set(start+TimeUnit.SECONDS.toNanos(seconds));
+        assert cast.status(pc).getString("state").equals("ready");
+        assert cast.status(phone).getString("state").equals("ready");
+      }
+      mono.set(start+TimeUnit.HOURS.toNanos(3));
       assert cast.status(pc).getString("state").equals("idle");
       code=cast.create(pc).getString("code");assert cast.join(phone,code,100,"video/mp4")!=null;
       sessions.revokeAll();assert cast.status(pc).getString("state").equals("idle");

@@ -134,9 +134,13 @@ final class PanelHttp extends NanoHTTPD {
                 !length.matches("[0-9]{1,6}")||!id.matches("[0-9]{1,15}"))return message(BAD_REQUEST,"Недопустимый блок");
             long requestId=Long.parseLong(id);int bytes=Integer.parseInt(length);
             if(bytes<=0||bytes>PanelCast.CHUNK||!cast.senderAuthorized(session))return message(BAD_REQUEST,"Недопустимый блок");
-            int expected=cast.expected(session,requestId);if(expected>=0&&bytes!=expected)return message(BAD_REQUEST,"Недопустимый блок");
+            int expected=cast.expected(session,requestId);
+            // A cancelled seek/request must never allocate or read another body.
+            if(expected<0)return message(CONFLICT,"Запрос фрагмента устарел");
+            if(bytes!=expected)return message(BAD_REQUEST,"Недопустимый блок");
             byte[] chunk=new byte[bytes];new DataInputStream(r.getInputStream()).readFully(chunk);
-            return json(OK,new JSONObject().put("ok",cast.accept(session,requestId,chunk)));
+            if(!cast.accept(session,requestId,chunk))return message(CONFLICT,"Запрос фрагмента устарел");
+            return json(OK,new JSONObject().put("ok",true));
         }
         JSONObject data=body(r),out;
         switch(path){
