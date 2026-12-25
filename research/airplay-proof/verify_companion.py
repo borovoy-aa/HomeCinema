@@ -4,7 +4,7 @@ import pathlib,sys,xml.etree.ElementTree as ET,zipfile
 ns='{http://schemas.android.com/apk/res/android}'
 root=ET.parse(sys.argv[1]).getroot()
 assert root.get('package')=='dev.hck.airplay',root.get('package')
-assert root.get(ns+'versionCode')=='1'
+assert int(root.get(ns+'versionCode'),0)==1
 permission='dev.hck.airplay.permission.CONTROL'
 perm=[x for x in root.findall('permission') if x.get(ns+'name')==permission]
 assert len(perm)==1 and perm[0].get(ns+'protectionLevel') in ('signature','0x2','0x00000002','2')
