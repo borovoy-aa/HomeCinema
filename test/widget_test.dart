@@ -634,7 +634,7 @@ void main() {
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
     await goServerSection(tester,'Настройки');await tester.pumpAndSettle();
     Future<void> tapVisible(String title) async {
-      final f=find.text(title).last;
+      final f=find.text(title);
       await tester.scrollUntilVisible(f,250,scrollable:find.byType(Scrollable).first);
       await tester.ensureVisible(f);await tester.pumpAndSettle();
       expect(f.hitTestable(),findsOneWidget);await tester.tap(f);await tester.pumpAndSettle();
