@@ -35,6 +35,20 @@ public final class PanelHttpTest {
             return new Answer(status,text,c.getHeaderField("Set-Cookie"),c.getHeaderField("Content-Security-Policy"));
         }finally{c.disconnect();}
     }
+    static int drop(SSLSocketFactory client,String origin,String cookie,String csrf,String requestOrigin,String code,String name,int size,boolean chunked)throws Exception{
+        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/panel/api/drop").openConnection(Proxy.NO_PROXY);
+        c.setSSLSocketFactory(client);c.setConnectTimeout(2000);c.setReadTimeout(5000);c.setRequestMethod("POST");
+        c.setRequestProperty("Connection","close");if(cookie!=null)c.setRequestProperty("Cookie",cookie);
+        if(csrf!=null)c.setRequestProperty("X-Node01-CSRF",csrf);
+        if(requestOrigin!=null)c.setRequestProperty("Origin",requestOrigin);
+        c.setRequestProperty("X-Node01-Drop",code);c.setRequestProperty("X-Node01-Name",name);
+        c.setRequestProperty("Content-Type","application/octet-stream");c.setDoOutput(true);
+        if(chunked)c.setChunkedStreamingMode(1024);else c.setFixedLengthStreamingMode(size);
+        byte[] chunk=new byte[16384];
+        System.arraycopy(new byte[]{(byte)137,80,78,71,13,10,26,10},0,chunk,0,8);
+        try{try(OutputStream out=c.getOutputStream()){for(int left=size;left>0;left-=Math.min(left,chunk.length))out.write(chunk,0,Math.min(left,chunk.length));}
+            return c.getResponseCode();}finally{c.disconnect();}
+    }
     static String cookie(Answer answer){
         assert answer.status==200&&answer.cookie.contains("Secure")&&answer.cookie.contains("HttpOnly")&&answer.cookie.contains("SameSite=Strict");
         return answer.cookie.split(";",2)[0];
@@ -57,13 +71,14 @@ public final class PanelHttpTest {
         SSLContext clientTls=SSLContext.getInstance("TLS");clientTls.init(null,tm.getTrustManagers(),null);
         PanelSessions sessions=new PanelSessions(new PanelSessions.Store(){String value="";public String load(){return value;}public boolean save(String s){value=s;return true;}});
         AtomicInteger commands=new AtomicInteger();java.util.concurrent.atomic.AtomicBoolean enabled=new java.util.concurrent.atomic.AtomicBoolean(true);
+        File inbox=java.nio.file.Files.createTempDirectory("node-drop-https").toFile();NodeDrop drop=new NodeDrop(inbox);
         PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
             public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5,Map.of("host","192.168.1.22","key","fixture-secret"),new Presence.TvEvidence(true,10,15,8,8,"ok",20)),new PanelStatus.Tv("Other",false,false,-1)),new org.json.JSONArray(),"ready","off","off",true,true,true,Collections.singletonMap("severity","ok"));}
             public boolean command(PanelHttp.Command cmd){commands.incrementAndGet();return cmd==PanelHttp.Command.START_ONLINE;}
             public boolean available(){return enabled.get();}
             public byte[] logs(){return "redacted fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8);}
             public Map<String,Object> pulse(){return Map.of("available",true,"events",List.of(Map.of("title","Fixture","level",1)));}
-        },n->new ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        },n->new ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)),drop);
         http.makeSecure(serverTls.getServerSocketFactory(),new String[]{"TLSv1.2"});http.start(3000,true);
         SSLSocketFactory client=clientTls.getSocketFactory();String origin=http.origin(),p="/panel/api/";
         try{
@@ -128,11 +143,26 @@ public final class PanelHttpTest {
             assert call(client,origin,p+"command","POST","{\"command\":\"SHELL\"}",admin,access,origin).status==400;
             assert commands.get()==0;
             assert call(client,origin,p+"command","POST",command,admin,access,origin).status==200&&commands.get()==1;
+            assert drop(client,origin,null,null,origin,"00000000","fixture.png",64,false)==401;
+            String receiveCode=drop.issue();assert receiveCode!=null;
+            assert drop(client,origin,reader,csrf,origin,receiveCode,"fixture.png",64,false)==403;
+            assert drop(client,origin,admin,null,origin,receiveCode,"fixture.png",64,false)==403;
+            assert drop(client,origin,admin,access,"https://outside.example",receiveCode,"fixture.png",64,false)==403;
+            assert drop(client,origin,admin,access,origin,receiveCode,"../fixture.png",64,false)==400;
+            assert drop(client,origin,admin,access,origin,receiveCode,"fixture.png",64,true)==400;
+            int filesize=2*1024*1024+16;
+            assert drop(client,origin,admin,access,origin,receiveCode,"fixture.png",filesize,false)==200;
+            assert drop.receipt()!=null&&drop.receipt().length()==filesize;
+            assert drop(client,origin,admin,access,origin,receiveCode,"another.png",64,false)==403;
+            String panelStatus=call(client,origin,p+"status","GET",null,admin,null,null).body;
+            assert !panelStatus.contains("fixture.png")&&!panelStatus.contains(receiveCode)&&!panelStatus.contains("dropName");
+            assert drop.deleteReceipt();
+            assert drop(client,origin,admin,access,origin,receiveCode,"another.png",64,false)==403;
             assert call(client,origin,p+"logout","POST","{}",admin,access,origin).status==200;
             assert call(client,origin,p+"status","GET",null,admin,null,null).status==401;
             enabled.set(false);
             assert call(client,origin,p+"status","GET",null,reader,null,null).status==403;
-            System.out.println("Panel real HTTPS: trusted fixture, unauthorized denial, role/CSRF/origin, command allowlist, logout and disabled listener");
-        }finally{http.stop();}
+            System.out.println("Panel real HTTPS: trusted fixture, unauthorized denial, role/CSRF/origin, command allowlist, Drop streaming + role/CSRF/origin/one-time consent, logout and disabled listener");
+        }finally{http.stop();drop.cancel();if(drop.receipt()!=null)drop.deleteReceipt();inbox.delete();}
     }
 }

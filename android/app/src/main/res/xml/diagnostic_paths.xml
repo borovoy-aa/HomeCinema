@@ -1,4 +1,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
   <cache-path name="diagnostics" path="diagnostics/"/>
   <cache-path name="panel-cert" path="panel-cert/"/>
+  <files-path name="node-drop" path="node-drop/"/>
 </paths>

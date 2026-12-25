@@ -36,3 +36,5 @@ node test/addon_status_test.js
 node test/hls_policy_test.js
 node test/panel_lan_client_test.js
 
+
+node test/panel_drop_client_test.js
