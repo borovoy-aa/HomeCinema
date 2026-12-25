@@ -129,7 +129,10 @@ class _NetworkDetailsScreenState extends State<_NetworkDetailsScreen> with Widge
         nodeButton('Сравнить DNS через HTTPS',Icons.lock_outline,canRun?()=>measure('doh$provider','dohDoctor',{'provider':provider}):null),
         observation('doh$provider'),
       ]),
-      nodeCard([
+      ExpansionTile(
+        title:const Text('Свой локальный прокси'),
+        subtitle:const Text('Необязательно · для опытных пользователей'),
+        children:[nodeCard([
         nodeSection(Icons.lan_outlined,'Локальный SOCKS5'),
         nodeNote('Необязательно. Только если вы уже запустили свой доверенный прокси на этом телефоне. Если его нет, пропустите этот блок.'),
         const Text('Введите его порт. Проверяются два подключения к контрольному сайту, а не поиск.'),
@@ -142,11 +145,11 @@ class _NetworkDetailsScreenState extends State<_NetworkDetailsScreen> with Widge
           MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,initialPort:port))):null),
         nodeNote('Только ваш доверенный локальный прокси. Пропустите настройку, если его нет.'),
         observation('proxy'),
-      ]),
+      ])]),
       ExpansionTile(
         title:const Text('Контрольный тест ByeDPI'),
         subtitle:const Text('Только для технической диагностики'),
-        children:[EmbeddedByeDpiCard(native:widget.native,canRun:canRun)],
+        children:[EmbeddedByeDpiCard(native:widget.native,canRun:canRun,showSourceEntry:false)],
       ),
       ExpansionTile(
         title:const Text('Проверка устройств с root'),

@@ -1,7 +1,7 @@
 name: homecinema
 description: "HomeCinema Android manager."
 publish_to: 'none'
-version: 0.2.0-alpha.13+20
+version: 0.2.0-alpha.14+21
 
 environment:
   sdk: ^3.14.4
@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
+  qr: 4.0.1
 
 dev_dependencies:
   flutter_test:

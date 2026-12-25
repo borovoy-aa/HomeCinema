@@ -218,11 +218,13 @@ final class ScopedProxyRoute {
             for(int i=0;i<fields.length();i++){
                 JSONObject f=fields.getJSONObject(i);
                 if(!"baseUrl".equals(f.optString("name")))continue;
-                if(found||!f.has("value"))return null;found=true;
+                if(found)return null;found=true;
                 Object value=f.opt("value");
                 if(value==null||JSONObject.NULL.equals(value)){
                     // Pinned CardigannBase.ResolveSiteLink uses Links.First only
-                    // when BaseUrl is null. IndexerUrls is that ordered list.
+                    // when BaseUrl is null. Pinned STJson omits null Field.Value;
+                    // an existing baseUrl field without value is the same null.
+                    // IndexerUrls is that ordered list.
                     // Do not assume this fallback for other implementations.
                     if(!"Cardigann".equals(row.optString("implementation")))return null;
                     Object first=urls.get(0);if(!(first instanceof String))return null;
@@ -358,10 +360,18 @@ final class ScopedProxyRoute {
     private Map<String,Object> off(Snapshot s)throws Exception{
         if(s.hasMarker())throw new Conflict(); // orphan metadata is never adopted or removed
         List<Map<String,Object>> choices=new ArrayList<>();
+        Map<Integer,Long> pauses=null;
+        try{pauses=searchPauses();}catch(Exception ignored){ } // Optional local status, not a search or retry.
         for(JSONObject row:s.indexers.values())if(eligible(row)){
             Map<String,Object> choice=new LinkedHashMap<>();choice.put("id",id(row));choice.put("name",name(row));
             boolean free=!s.conflictingProxy(row,0);choice.put("eligible",free);choice.put("selection",selection(row));
+            if(pauses!=null){
+                choice.put("pauseChecked",true);
+                Long pause=pauses.get(id(row));
+                if(pause!=null)choice.put("retryAfterSeconds",pause);
+            }
             String host=embeddedHost(row);choice.put("embeddedEligible",engine!=null&&free&&host!=null);
+            choice.put("embeddedReason",engine==null?"engine_unavailable":!free?"route_conflict":host==null?"origin_unconfirmed":"ready");
             if(engine!=null&&free&&host!=null)choice.put("embeddedSelection",embeddedSelection(row,host));choices.add(choice);}
         Map<String,Object> out=report("off","Профиль NODE01 не назначен. Другие настройки сети не изменяются.",null,false);
         out.put("embeddedAvailable",engine!=null);out.put("sources",choices);
@@ -450,21 +460,33 @@ final class ScopedProxyRoute {
         if(!owned.complete()||snap.conflictingProxy(row,owned.proxyId)||j.embedded()&&!embeddedLive(j,row))throw new Conflict();
         return j.embedded()?j.profile:-1;
     }
-    /** -1 = not blocked; zero = blocked but remaining time not parsed. */
-    private long searchBackoff(int source)throws Exception{
+    /** Read the local indexer status once, never send an external query here.
+     * An expired timestamp is historical; malformed future status stays unknown/paused. */
+    private Map<Integer,Long> searchPauses()throws Exception{
         JSONArray rows=new JSONArray(api.request("GET",V+"indexerstatus",null));
         if(rows.length()>1024)throw new IOException("Status limit");
+        Map<Integer,Long> pauses=new HashMap<>();
+        java.time.Instant now=java.time.Instant.now();
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
             int indexer=positive(row.opt("indexerId"),Integer.MAX_VALUE);
-            if(indexer==0||!row.has("disabledTill"))throw new IOException("Status shape");
-            if(indexer==source&&!row.isNull("disabledTill")){
-                try{return Math.max(1,Math.min(604800,java.time.Duration.between(java.time.Instant.now(),
-                    java.time.Instant.parse(row.getString("disabledTill"))).getSeconds()));}
-                catch(Exception invalidTime){return 0;}
+            if(indexer==0)throw new IOException("Status shape");
+            // Pinned API omits nullable DisabledTill when it has no value.
+            if(!row.isNull("disabledTill")){
+                long seconds;
+                try{
+                    java.time.Instant until=java.time.Instant.parse(row.getString("disabledTill"));
+                    if(!until.isAfter(now))continue;
+                    seconds=Math.max(1,Math.min(604800,java.time.Duration.between(now,until).getSeconds()));
+                }catch(Exception invalidTime){seconds=0;}
+                pauses.merge(indexer,seconds,Math::max);
             }
         }
-        return -1;
+        return pauses;
+    }
+    /** -1 = not blocked; zero = blocked but remaining time not parsed. */
+    private long searchBackoff(int source)throws Exception{
+        return searchPauses().getOrDefault(source,-1L);
     }
     private static Map<String,Object> backoffResult(String detail,String scope,int source,int profile,long retry,long start){
         Map<String,Object> result=searchResult("backoff",detail,scope,source,profile,-1,start);

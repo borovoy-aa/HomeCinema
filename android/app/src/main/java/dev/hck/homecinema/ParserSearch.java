@@ -102,7 +102,8 @@ final class ParserSearch {
         }finally{SEARCHES.release();}
     }
     // Prowlarr v3.1.0.5799 GET /api/v1/indexerstatus returns blocked
-    // providers; IndexerFactory excludes entries with non-null DisabledTill.
+    // providers; pinned status service filters IsDisabled() before mapping.
+    // The API omits null fields; timestamps can expire during the HTTP request.
     // Respect that state. Do not modify source config, retest, or retry.
     private static Set<Integer> blocked(String base,String key,Sources sources,int stage){
         Set<Integer> result=null;
@@ -116,10 +117,15 @@ final class ParserSearch {
             Set<Integer> found=new HashSet<>();
             for(int i=0;i<rows.length();i++){
                 JSONObject row=rows.optJSONObject(i);
-                if(row==null||!row.has("indexerId")||!row.has("disabledTill"))throw new IOException();
+                if(row==null||!row.has("indexerId"))throw new IOException();
                 int id=row.optInt("indexerId",-1);
                 if(id<=0)throw new IOException();
-                if(!row.isNull("disabledTill")&&sources.ids.contains(id))found.add(id);
+                if(!row.isNull("disabledTill")&&sources.ids.contains(id)){
+                    boolean active=true;
+                    try{active=java.time.Instant.parse(row.getString("disabledTill")).isAfter(java.time.Instant.now());}
+                    catch(Exception invalid){ /* Unknown expiry, respect pause. */ }
+                    if(active)found.add(id);
+                }
             }
             result=found;
         }catch(Exception unavailable){/* Unknown is not zero blocked. */}

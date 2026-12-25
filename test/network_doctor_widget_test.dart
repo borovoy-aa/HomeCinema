@@ -79,6 +79,7 @@ void main() {
     final details=find.text('Подробная диагностика');await visible(tester,details);await tester.tap(details);await tester.pumpAndSettle();
     final doh=find.text('Сравнить DNS через HTTPS');await visible(tester,doh);await tester.tap(doh);await tester.pumpAndSettle();
     expect(providers,[1]);expect(find.text('DoH получил A-ответ'),findsOneWidget);
+    final advanced=find.text('Свой локальный прокси');await visible(tester,advanced);await tester.tap(advanced);await tester.pumpAndSettle();
     final input=find.byKey(const Key('route-proxy-port'));await visible(tester,input);
     final action=find.widgetWithText(FilledButton,'Сравнить соединения SOCKS5');
     await visible(tester,action);expect(tester.widget<FilledButton>(action).onPressed,isNull);

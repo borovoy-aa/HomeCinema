@@ -787,7 +787,8 @@ public class MainActivity extends FlutterActivity {
                         report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed):
                             "scopedProxyEmbeddedApply".equals(method)?route.applyEmbedded(source,profile,selection,confirmed):
                             "scopedProxyRevert".equals(method)?route.revert(confirmed):route.status();
-                    }catch(Exception e){report=EmbeddedRouteBridge.unavailable(this);}
+                     }catch(Exception e){report=EmbeddedRouteBridge.unavailable(this);}
+                    PhoneTrace.scopedRoute(report);
                     final Map<String,Object> value=report;ui.post(()->result.success(value));
                 });}catch(RejectedExecutionException e){result.error("proxy","Экран закрыт. Проверьте состояние после открытия.",null);}return;
             }

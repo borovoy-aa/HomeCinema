@@ -241,12 +241,18 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             row=next(x for x in schema if x.get('name')==name)
             row['name']=name;row['enable']=True;row['tags']=[];row['appProfileId']=profiles[0]['id']
             for field in row['fields']:
-                if field['name']=='baseUrl':field['value']='https://'+host+'/'
+                if field['name']=='baseUrl':
+                    if host==SOURCE:field.pop('value',None) # Fresh default: nullable value omitted by pinned serializer.
+                    else:field['value']='https://'+host+'/'
             return api('POST','indexer',row)
         selected=add('NODE01 Fixture',SOURCE);other=add('NODE01 Other',OTHER)
         i=selected['id'];j=other['id']
         assert selected['implementation']=='Cardigann' and selected['privacy']=='public'
         assert 'https://'+SOURCE+'/' in selected['indexerUrls']
+        saved_selected=next(row for row in api('GET','indexer') if row['id']==i)
+        default_field=next(field for field in saved_selected['fields'] if field['name']=='baseUrl')
+        assert default_field.get('value') is None, 'Synthetic fresh source must exercise Prowlarr null-default field'
+        print('Pinned API fresh Cardigann default source: baseUrl null/omitted',flush=True)
         assert result_ok(search(i)) and result_ok(search(j))
         assert count(SOURCE,443)>0 and count(OTHER,443)>0
         print('Pinned real Prowlarr direct synthetic search: selected and independent indexes return one legal fixture item',flush=True)

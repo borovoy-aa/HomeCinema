@@ -15,6 +15,7 @@ import 'ui/pulse.dart';
 import 'ui/oled_monitor.dart';
 import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
+import 'ui/panel_qr.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
 import 'ui/network_routes.dart';
@@ -2961,6 +2962,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
       for (final row in serviceRows(state, config)) serviceStatus(row),
       if (running) ...[
+        if (config['managedParser'] == true) ...[
+          nodeNote(state['parserReady'] != true ? 'Поиск: сервис ещё не готов.' :
+            (state['indexersEnabled'] as int? ?? -1) == 0 ? 'Поиск: добавьте источник.' :
+            'Поиск: готовность сервиса проверена. Проверьте ответ источника.'),
+          TextButton.icon(
+            onPressed: operation.isEmpty ? () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings))) : null,
+            icon: const Icon(Icons.search), label: const Text('Проверить поиск и подключение')),
+        ],
         if (state['onlineProbeBusy'] != true && state['onlineReady'] != true)
           TextButton.icon(
             onPressed: operation.isEmpty ? () => run('Запускаем онлайн…', startOnline) : null,
@@ -3084,14 +3094,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             icon: const Icon(Icons.settings_outlined),
             label: const Text('Полные настройки Prowlarr'),
           ),
-          TextButton.icon(
-            onPressed: operation.isEmpty
-                ? () => run('Открываем источники…', () => openSources(proxy: true))
-                : null,
-            icon: const Icon(Icons.network_check),
-            label: const Text('Прокси источников (Prowlarr)'),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Расширенные настройки поиска'),
+            children: [
+              TextButton.icon(
+                onPressed: operation.isEmpty
+                    ? () => run('Открываем источники…', () => openSources(proxy: true))
+                    : null,
+                icon: const Icon(Icons.network_check),
+                label: const Text('Прокси источников (Prowlarr)')),
+              nodeNote('Только для уже настроенного доверенного прокси. Необязательно.'),
+            ],
           ),
-          nodeNote('Необязательно. Только ваш доверенный прокси для разрешённых источников; локальная сеть ТВ не меняется. NODE01 не предоставляет и не подбирает прокси.'),
         ],
       ]),
       nodeCard([
@@ -3196,14 +3211,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   ];
 
   Widget connectionShortcut() {
-    final ready = stateFresh && state['panelReady'] == true;
-    final url = state['panelUrl'];
+    final ready = stateFresh && running && state['panelReady'] == true;
+    final url = ready ? lanPanelAddress(state['panelUrl']) : null;
     return nodeCard([
       nodeSection(Icons.language_rounded, 'Подключение к станции'),
-      nodeNote(!stateFresh ? 'Состояние не проверено.' : ready
-          ? 'Веб-панель доступна. Откройте её на своём iPhone или ПК в домашней сети.'
+      nodeNote(!stateFresh ? 'Состояние не проверено.' : url != null
+          ? 'Веб-панель доступна. Откройте её в домашней сети.'
+          : ready ? 'Адрес панели не подтверждён. Проверьте подключение браузера.'
           : 'Для файлов и трансляций нужна локальная HTTPS-панель. Настройте её один раз.'),
-      if (ready && url is String) ...[
+      if (url != null) ...[
         SelectableText(url,
           style: const TextStyle(color: accent, fontWeight: FontWeight.w600)),
         TextButton.icon(
@@ -3213,6 +3229,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           },
           icon: const Icon(Icons.copy), label: const Text('Копировать адрес'),
         ),
+        PanelQr(url: url),
       ],
       TextButton.icon(
         onPressed: () => openPage(OmniPage.browser, rememberOrigin: true),

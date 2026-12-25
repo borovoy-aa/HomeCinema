@@ -30,7 +30,7 @@ public final class ScopedProxyRouteTest {
         int foreignNotification=0;
         FakeEngine embedded;
         boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch;
-        int searchCalls;
+        int searchCalls; String expiryOverride; boolean omittedPause;
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
             tags.put(5,new JSONObject().put("id",5).put("label","existing-one"));tags.put(6,new JSONObject().put("id",6).put("label","existing-two"));
@@ -76,8 +76,8 @@ public final class ScopedProxyRouteTest {
                 switch(path){
                     case V+"system/status":return new JSONObject().put("appName","Prowlarr").put("version",version).toString();
                     case V+"indexer":return new JSONArray(indexers.values()).toString();
-                    case V+"indexerstatus":return searchBlocked?new JSONArray().put(new JSONObject().put("indexerId",1)
-                        .put("disabledTill",java.time.Instant.now().plusSeconds(120).toString())).toString():"[]";
+                    case V+"indexerstatus":return omittedPause?"[{\"indexerId\":1}]":searchBlocked||expiryOverride!=null?new JSONArray().put(new JSONObject().put("indexerId",1)
+                        .put("disabledTill",expiryOverride!=null?expiryOverride:java.time.Instant.now().plusSeconds(120).toString())).toString():"[]";
                     case V+"tag":return new JSONArray(tags.values()).toString();
                     case V+"indexerproxy":return new JSONArray(proxies.values()).toString();
                     case V+"tag/detail":
@@ -305,6 +305,8 @@ public final class ScopedProxyRouteTest {
             // Cardigann's pinned first default path is equivalent when baseUrl is null.
             base.put("value",JSONObject.NULL);
             assert embeddedSelection(route,1).equals(consent);
+            base.remove("value"); // Pinned serializer WhenWritingNull.
+            assert embeddedSelection(route,1).equals(consent);
             base.put("value","https://authorized.example.org/");
             assertState(route.applyEmbedded(1,1,consent,true),"active");
             assert e.auth==1&&e.starts==1&&e.current()!=null;
@@ -399,6 +401,15 @@ public final class ScopedProxyRouteTest {
         assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("stale");
         assert route.checkSearch(1,"external",scoped,"NODE01 synthetic",true).get("status").equals("ok");
         assert f.searchCalls==5;clean(f,route);
+        f.expiryOverride=java.time.Instant.now().minusSeconds(30).toString();
+        assert route.checkSearch(1,"direct",selection(route,1),"NODE01 synthetic",true).get("status").equals("ok");
+        assert f.searchCalls==6;
+        f.expiryOverride="invalid";
+        assert route.checkSearch(1,"direct",selection(route,1),"NODE01 synthetic",true).get("status").equals("backoff");
+        assert f.searchCalls==6;
+        f.expiryOverride=null;f.omittedPause=true;
+        assert route.checkSearch(1,"direct",selection(route,1),"NODE01 synthetic",true).get("status").equals("ok");
+        assert f.searchCalls==7;
     }
     static void readinessChecks()throws Exception{
         Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);

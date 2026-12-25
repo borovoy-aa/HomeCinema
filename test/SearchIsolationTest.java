@@ -39,6 +39,7 @@ public final class SearchIsolationTest {
             if(current==8){respond(x,503,"{}");return;}
             String blocked=current==5||(current==7||current==9)&&call>1?"[{\"indexerId\":1,\"disabledTill\":\"2030-01-01T00:00:00Z\"},{\"indexerId\":2,\"disabledTill\":\"2030-01-01T00:00:00Z\"},{\"indexerId\":3,\"disabledTill\":\"2030-01-01T00:00:00Z\"}]":
                 current==6?"[{\"indexerId\":2,\"disabledTill\":\"2030-01-01T00:00:00Z\"}]":"[]";
+            if(current==10)blocked="[{\"indexerId\":1,\"disabledTill\":\"2000-01-01T00:00:00Z\"},{\"indexerId\":2}]";
             respond(x,200,blocked);
         });
         server.createContext("/api/v1/search",x->{
@@ -98,6 +99,8 @@ public final class SearchIsolationTest {
             try{search(base,1000);throw new AssertionError("Empty response masked known backoff");}
             catch(ParserSearch.SourceBackoff expected){assert expected.blocked==3;}
             seen.clear();mode.set(8);
+            assert search(base,1000).rows.length()==3&&seen.size()==3;
+            seen.clear();mode.set(10);
             assert search(base,1000).rows.length()==3&&seen.size()==3;
             System.out.println("Search isolation: partial results, typed errors, source backoff before/after, unknown health, no extra sources");
         }finally{server.stop(0);http.shutdownNow();}
