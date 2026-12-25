@@ -23,6 +23,7 @@ import java.util.function.BooleanSupplier;
  * exit bridge, without exposing test intents, bridges or permissions in release. */
 public final class HubInstrumentation extends Instrumentation {
     private boolean tvImage=true;
+    private String stage="setup";
     @Override public void onCreate(Bundle args){
         super.onCreate(args);tvImage=args==null||!"aosp".equals(args.getString("node01Kind"));start();
     }
@@ -115,10 +116,8 @@ public final class HubInstrumentation extends Instrumentation {
         waitForIdleSync();
     }
     private void directReopen(){
-        Context context=getTargetContext();
-        Intent direct=new Intent().setClassName(context.getPackageName(),"dev.hck.tv.Cinema");
-        direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(direct);
+        String result=shell("am start -W --user current -n dev.hck.tv/.Cinema");
+        require(!result.contains("Error:")&&!result.contains("Exception"),"explicit ADB Cinema launch failed: "+result);
         waitForIdleSync();
     }
     private String androidHomePackage(){
@@ -131,31 +130,34 @@ public final class HubInstrumentation extends Instrumentation {
     }
     private void checkRoutes(){
         String systemHome=androidHomePackage();
-        Activity hub=openHub();
+        stage="launcher initial focus";Activity hub=openHub();
+        stage="D-pad down/up";
         // Explicit D-pad edges: reach the real exit, then return to Cinema.
         for(int i=0;i<6&&!focus(hub).startsWith("На главный экран ТВ");i++)key(KeyEvent.KEYCODE_DPAD_DOWN);
         require(focus(hub).startsWith("На главный экран ТВ"),"exit is unreachable by D-pad");
         for(int i=0;i<6&&!focus(hub).startsWith("Кинотеатр");i++)key(KeyEvent.KEYCODE_DPAD_UP);
         require(focus(hub).startsWith("Кинотеатр"),"Cinema focus did not restore");
-        Activity cinema=enterCinema(hub);
+        stage="hub Cinema entry";Activity cinema=enterCinema(hub);
         require("HUB".equals(exitTarget(cinema)),"hub-origin navigation not retained");
-        confirmedExit(cinema);
+        stage="hub-origin native exit";confirmedExit(cinema);
         await(()->windowFocused(hub),"confirmed Lampa native exit did not return to hub");
         require(focus(hub).startsWith("Кинотеатр"),"return focus is incorrect");
         // Phone/ADB direct reopen while in hub-origin Cinema must reset only the exit hint.
-        Activity reopened=enterCinema(hub);
+        stage="second Cinema entry";Activity reopened=enterCinema(hub);
         require("HUB".equals(exitTarget(reopened)),"second hub launch lost origin");
-        directReopen();
+        stage="direct ADB reopen";directReopen();
         await(()->"ANDROID_HOME".equals(exitTarget(reopened)),"explicit direct reopen did not reset origin");
-        confirmedExit(reopened);
+        stage="direct-origin native exit";confirmedExit(reopened);
         await(()->topActivity().contains(systemHome+"/"),"direct Cinema exit did not restore Android Home");
         // Return via launcher and check remote Back itself, not a replacement launcher.
-        Context context=getTargetContext();
-        Intent again=new Intent(Intent.ACTION_MAIN).addCategory(launcherCategory())
-            .setPackage(context.getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        context.startActivity(again);
-        await(()->windowFocused(hub),"hub did not return through its launcher icon");
-        key(KeyEvent.KEYCODE_BACK);
+        stage="launcher explicit relaunch";
+        // Android app launchers first resolve MAIN+LAUNCHER, then start an
+        // explicit Activity. There is intentionally no CATEGORY_DEFAULT in
+        // the manifest's launcher filter, so don't call an implicit MAIN.
+        String again=shell("am start -W --user current -n dev.hck.tv/.TvHome");
+        require(!again.contains("Error:")&&!again.contains("Exception"),"launcher relaunch failed: "+again);
+        await(()->windowFocused(hub),"hub did not return through its launcher component");
+        stage="hub remote Back";key(KeyEvent.KEYCODE_BACK);
         await(()->topActivity().contains(systemHome+"/"),"hub Back did not restore Android Home");
         require(!windowFocused(hub),"hub still focused after Back");
         SystemClock.sleep(2300); // test only: let the existing bounded journal flush.
@@ -167,7 +169,7 @@ public final class HubInstrumentation extends Instrumentation {
             result.putString("stream","\nNODE01 TV hub real Activity/D-pad/exit tests PASSED\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable failure){
-            result.putString("stream","\nNODE01 TV hub test FAILED: "+failure+"\n");
+            result.putString("stream","\nNODE01 TV hub test FAILED at "+stage+": "+failure+"\n");
             finish(Activity.RESULT_CANCELED,result);
         }
     }
