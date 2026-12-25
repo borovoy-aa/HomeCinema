@@ -17,6 +17,7 @@ command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || { echo "FFmpeg 
 python3 tools/prepare.py
 python3 tools/diagnostic_media.py android/binaries/assets/diagnostic-media
 bash tools/build-native-metrics.sh
+bash tools/build-byedpi.sh
 bash tools/build-online-probe.sh
 bash tools/lampac-compat.sh --package-only
 aarch64-linux-gnu-strip --strip-unneeded android/binaries/native/arm64-v8a/libflutter.so
