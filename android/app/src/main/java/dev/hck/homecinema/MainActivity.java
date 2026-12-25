@@ -383,9 +383,11 @@ public class MainActivity extends FlutterActivity {
             case "panelRevoke":
                 worker.execute(()->{boolean ok=Hub.panelRevoke(this);ui.post(()->{if(ok)result.success(true);else result.error("panel","Не удалось сохранить отзыв доступа",null);});});return;
             case "dropIssue":{
+                Object requested=call.argument("limit");
+                long limit=requested instanceof Number?((Number)requested).longValue():0;
                 worker.execute(()->{
-                    String code=Hub.dropIssue();
-                    ui.post(()->{if(code==null)result.error("drop","Панель, свободное место или приём недоступны. Проверьте состояние.",null);else result.success(code);});
+                    NodeDrop.Consent consent=Hub.dropIssue(limit);
+                    ui.post(()->{if(consent==null)result.error("drop","Панель, свободное место или приём недоступны. Проверьте состояние.",null);else result.success(consent.values());});
                 });return;
             }
             case "dropCancel":

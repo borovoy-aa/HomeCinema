@@ -35,7 +35,7 @@ final class PanelManager {
         if(sharedDrop==null)sharedDrop=new NodeDrop(new File(c.getApplicationContext().getFilesDir(),"node-drop"));
         return sharedDrop;
     }
-    String issueDrop(){return ready()?drop.issue():null;}
+    NodeDrop.Consent issueDrop(long limit){return ready()?drop.issue(limit):null;}
     static PanelSessions.Store store(SharedPreferences prefs){
         return new PanelSessions.Store(){
             public String load(){return prefs.getString("panel.sessions","");}
@@ -66,6 +66,9 @@ final class PanelManager {
         if(local.isEmpty()){status="Ожидаем домашнюю сеть";return;}
         long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
         boolean alive=ready();
+        // Keep a valid TLS listener stable during an explicitly authorized large upload.
+        // Expiry, network change, disabling or revocation still closes/cancels as before.
+        if(alive&&certExpires>wall&&drop.transferActive())return;
         if(!PanelRenewal.needsRenewal(alive,certExpires,wall,issuedMono,now))return;
         // Never discard a still-valid listener merely because a renewal attempt
         // is deferred or the CA cannot issue a new leaf.

@@ -24,7 +24,7 @@ final class BoundedHttpRunner implements NanoHTTPD.AsyncRunner {
     }
 
     private static final ThreadLocal<Socket> CURRENT_SOCKET=new ThreadLocal<>();
-    /** Only the fixed LAN test uses this on-demand abort; no periodic timer per client. */
+    /** The LAN test and authenticated Drop use on-demand abort; no periodic timer per client. */
     static NanoHTTPD.ClientHandler socketHandler(NanoHTTPD server,Socket socket,InputStream input){
         return server.new ClientHandler(input,socket){
             @Override public void run(){
@@ -32,6 +32,12 @@ final class BoundedHttpRunner implements NanoHTTPD.AsyncRunner {
                 try{super.run();}finally{CURRENT_SOCKET.remove();}
             }
         };
+    }
+    /** The authenticated upload alone gets a longer idle read timeout. */
+    static boolean currentSocketReadTimeout(int millis){
+        Socket socket=CURRENT_SOCKET.get();
+        if(socket==null)return false;
+        try{socket.setSoTimeout(millis);return true;}catch(IOException failure){return false;}
     }
     static Runnable currentSocketAbort(){
         Socket socket=CURRENT_SOCKET.get();

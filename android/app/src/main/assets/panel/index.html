@@ -39,11 +39,13 @@
     <p id="lan-result" role="status" aria-live="polite">Результат появится после полного получения данных.</p>
   </section>
   <section id="drop-card" class="card" hidden><h2>NODE Drop</h2>
-    <p>Передать один файл на телефон по локальному HTTPS. Сначала откройте NODE Drop на телефоне и разрешите приём. Нужен отдельный одноразовый код (до 2 минут). Не отправляйте неизвестные файлы. Не сворачивайте вкладку во время передачи.</p>
+    <p>Передать один файл на телефон по локальному HTTPS. Сначала откройте NODE Drop на телефоне и разрешите приём. Выберите лимит на телефоне и получите одноразовый код (2 минуты). Для больших файлов время передачи отдельное, до 2 часов. Не закрывайте вкладку; в фоне мобильный браузер может приостановить передачу.</p>
+    <p id="drop-capacity">Размер будет проверен на телефоне перед отправкой.</p>
     <form id="drop-form"><label for="drop-code">Код приёма</label><input id="drop-code" type="text" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" required placeholder="00000000">
-      <label for="drop-file">Фото, PDF или видео до 64 МиБ</label><input id="drop-file" type="file" accept=".png,.jpg,.jpeg,.pdf,.mp4,.mov,.mkv,.webm" required>
+      <label for="drop-file">Фото, PDF или видео до 8 ГиБ по доступному месту</label><input id="drop-file" type="file" accept=".png,.jpg,.jpeg,.pdf,.mp4,.mov,.mkv,.webm" required>
       <button id="drop-send" type="submit" class="secondary">Передать файл</button></form>
     <button id="drop-cancel" class="secondary" hidden>Отменить передачу</button>
+    <progress id="drop-progress" max="1" value="0" hidden aria-label="Отправлено браузером"></progress>
     <p id="drop-result" role="status" aria-live="polite">Файл сохраняется только после полного приёма. Потребуется удалить предыдущий файл на телефоне, чтобы принять новый.</p>
   </section>
   <div class="card foot"><button class="secondary" id="refresh">Обновить состояние</button><button class="secondary admin" id="logs" hidden>Выгрузить журнал</button><button class="secondary" id="logout">Выйти</button></div>

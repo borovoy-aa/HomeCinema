@@ -35,19 +35,47 @@ public final class PanelHttpTest {
             return new Answer(status,text,c.getHeaderField("Set-Cookie"),c.getHeaderField("Content-Security-Policy"));
         }finally{c.disconnect();}
     }
-    static int drop(SSLSocketFactory client,String origin,String cookie,String csrf,String requestOrigin,String code,String name,int size,boolean chunked)throws Exception{
-        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/panel/api/drop").openConnection(Proxy.NO_PROXY);
+    static Answer prepareDrop(SSLSocketFactory client,String origin,String cookie,String csrf,String requestOrigin,String code,String name,long size)throws Exception{
+        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/panel/api/drop/prepare").openConnection(Proxy.NO_PROXY);
         c.setSSLSocketFactory(client);c.setConnectTimeout(2000);c.setReadTimeout(5000);c.setRequestMethod("POST");
         c.setRequestProperty("Connection","close");if(cookie!=null)c.setRequestProperty("Cookie",cookie);
         if(csrf!=null)c.setRequestProperty("X-Node01-CSRF",csrf);
         if(requestOrigin!=null)c.setRequestProperty("Origin",requestOrigin);
         c.setRequestProperty("X-Node01-Drop",code);c.setRequestProperty("X-Node01-Name",name);
-        c.setRequestProperty("Content-Type","application/octet-stream");c.setDoOutput(true);
+        c.setRequestProperty("X-Node01-Size",Long.toString(size));
+        c.setRequestProperty("Content-Type","application/json");c.setDoOutput(true);c.setFixedLengthStreamingMode(2);
+        try{try(OutputStream out=c.getOutputStream()){out.write(new byte[]{'{','}'});}
+            int status=c.getResponseCode();InputStream stream=status>=400?c.getErrorStream():c.getInputStream();
+            String text=stream==null?"":new String(stream.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+            if(stream!=null)stream.close();return new Answer(status,text,null,null);
+        }finally{c.disconnect();}
+    }
+    static int drop(SSLSocketFactory client,String origin,String cookie,String csrf,String requestOrigin,String ticket,long size,boolean chunked)throws Exception{
+        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/panel/api/drop").openConnection(Proxy.NO_PROXY);
+        c.setSSLSocketFactory(client);c.setConnectTimeout(2000);c.setReadTimeout(15000);c.setRequestMethod("POST");
+        c.setRequestProperty("Connection","close");if(cookie!=null)c.setRequestProperty("Cookie",cookie);
+        if(csrf!=null)c.setRequestProperty("X-Node01-CSRF",csrf);
+        if(requestOrigin!=null)c.setRequestProperty("Origin",requestOrigin);
+        c.setRequestProperty("X-Node01-Drop",ticket);c.setRequestProperty("Content-Type","application/octet-stream");c.setDoOutput(true);
         if(chunked)c.setChunkedStreamingMode(1024);else c.setFixedLengthStreamingMode(size);
         byte[] chunk=new byte[16384];
         System.arraycopy(new byte[]{(byte)137,80,78,71,13,10,26,10},0,chunk,0,8);
-        try{try(OutputStream out=c.getOutputStream()){for(int left=size;left>0;left-=Math.min(left,chunk.length))out.write(chunk,0,Math.min(left,chunk.length));}
+        try{try(OutputStream out=c.getOutputStream()){for(long left=size;left>0;){int n=(int)Math.min(left,chunk.length);out.write(chunk,0,n);left-=n;}}
             return c.getResponseCode();}finally{c.disconnect();}
+    }
+    // No huge allocation or upload: prove the real HTTPS parser accepts a >2 GiB
+    // Content-Length and reaches ticket validation (403, not integer parse error).
+    static int declaredDrop(SSLSocketFactory client,String origin,String cookie,String csrf,long size)throws Exception{
+        URI target=URI.create(origin);
+        try(SSLSocket socket=(SSLSocket)client.createSocket(target.getHost(),target.getPort())){
+            SSLParameters tls=socket.getSSLParameters();tls.setEndpointIdentificationAlgorithm("HTTPS");socket.setSSLParameters(tls);
+            socket.setSoTimeout(5000);socket.startHandshake();
+            String request="POST /panel/api/drop HTTP/1.1\r\nHost: "+target.getAuthority()+"\r\nOrigin: "+origin+
+                "\r\nCookie: "+cookie+"\r\nX-Node01-CSRF: "+csrf+"\r\nX-Node01-Drop: invalid\r\nContent-Type: application/octet-stream\r\nContent-Length: "+size+"\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.US_ASCII));socket.getOutputStream().flush();
+            String line=new BufferedReader(new InputStreamReader(socket.getInputStream(),java.nio.charset.StandardCharsets.US_ASCII)).readLine();
+            return Integer.parseInt(line.split(" ")[1]);
+        }
     }
     static String cookie(Answer answer){
         assert answer.status==200&&answer.cookie.contains("Secure")&&answer.cookie.contains("HttpOnly")&&answer.cookie.contains("SameSite=Strict");
@@ -71,7 +99,7 @@ public final class PanelHttpTest {
         SSLContext clientTls=SSLContext.getInstance("TLS");clientTls.init(null,tm.getTrustManagers(),null);
         PanelSessions sessions=new PanelSessions(new PanelSessions.Store(){String value="";public String load(){return value;}public boolean save(String s){value=s;return true;}});
         AtomicInteger commands=new AtomicInteger();java.util.concurrent.atomic.AtomicBoolean enabled=new java.util.concurrent.atomic.AtomicBoolean(true);
-        File inbox=java.nio.file.Files.createTempDirectory("node-drop-https").toFile();NodeDrop drop=new NodeDrop(inbox);
+        File inbox=java.nio.file.Files.createTempDirectory("node-drop-https").toFile();NodeDrop drop=new NodeDrop(inbox,System::nanoTime,()->16L*1024*1024*1024);
         PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
             public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5,Map.of("host","192.168.1.22","key","fixture-secret"),new Presence.TvEvidence(true,10,15,8,8,"ok",20)),new PanelStatus.Tv("Other",false,false,-1)),new org.json.JSONArray(),"ready","off","off",true,true,true,Collections.singletonMap("severity","ok"));}
             public boolean command(PanelHttp.Command cmd){commands.incrementAndGet();return cmd==PanelHttp.Command.START_ONLINE;}
@@ -143,26 +171,37 @@ public final class PanelHttpTest {
             assert call(client,origin,p+"command","POST","{\"command\":\"SHELL\"}",admin,access,origin).status==400;
             assert commands.get()==0;
             assert call(client,origin,p+"command","POST",command,admin,access,origin).status==200&&commands.get()==1;
-            assert drop(client,origin,null,null,origin,"00000000","fixture.png",64,false)==401;
-            String receiveCode=drop.issue();assert receiveCode!=null;
-            assert drop(client,origin,reader,csrf,origin,receiveCode,"fixture.png",64,false)==403;
-            assert drop(client,origin,admin,null,origin,receiveCode,"fixture.png",64,false)==403;
-            assert drop(client,origin,admin,access,"https://outside.example",receiveCode,"fixture.png",64,false)==403;
-            assert drop(client,origin,admin,access,origin,receiveCode,"../fixture.png",64,false)==400;
-            assert drop(client,origin,admin,access,origin,receiveCode,"fixture.png",64,true)==400;
-            int filesize=2*1024*1024+16;
-            assert drop(client,origin,admin,access,origin,receiveCode,"fixture.png",filesize,false)==200;
+            assert prepareDrop(client,origin,null,null,origin,"00000000","fixture.png",64).status==401;
+            NodeDrop.Consent consent=drop.issue(2L*1024*1024*1024);assert consent!=null;
+            String receiveCode=consent.code;
+            assert prepareDrop(client,origin,reader,csrf,origin,receiveCode,"fixture.png",64).status==403;
+            assert prepareDrop(client,origin,admin,null,origin,receiveCode,"fixture.png",64).status==403;
+            assert prepareDrop(client,origin,admin,access,"https://outside.example",receiveCode,"fixture.png",64).status==403;
+            assert prepareDrop(client,origin,admin,access,origin,receiveCode,"../fixture.png",64).status==400;
+            assert prepareDrop(client,origin,admin,access,origin,receiveCode,"fixture.png",3L*1024*1024*1024).status==400;
+            assert declaredDrop(client,origin,admin,access,3L*1024*1024*1024)==403;
+            assert declaredDrop(client,origin,admin,access,8L*1024*1024*1024+1)==400;
+            long filesize=70L*1024*1024+16;
+            Answer plan=prepareDrop(client,origin,admin,access,origin,receiveCode,"fixture.png",filesize);
+            assert plan.status==200;
+            String ticket=new JSONObject(plan.body).getString("ticket");
+            assert prepareDrop(client,origin,admin,access,origin,receiveCode,"fixture.png",filesize).status==403;
+            assert drop(client,origin,reader,csrf,origin,ticket,64,false)==403;
+            assert drop(client,origin,admin,access,origin,ticket,64,true)==400;
+            assert drop(client,origin,admin,access,origin,ticket,64,false)==403;
+            assert drop(client,origin,admin,access,origin,ticket,filesize,false)==200;
             assert drop.receipt()!=null&&drop.receipt().length()==filesize;
-            assert drop(client,origin,admin,access,origin,receiveCode,"another.png",64,false)==403;
+            assert drop(client,origin,admin,access,origin,ticket,64,false)==403;
             String panelStatus=call(client,origin,p+"status","GET",null,admin,null,null).body;
-            assert !panelStatus.contains("fixture.png")&&!panelStatus.contains(receiveCode)&&!panelStatus.contains("dropName");
+            assert !panelStatus.contains("fixture.png")&&!panelStatus.contains(receiveCode)&&!panelStatus.contains(ticket)&&!panelStatus.contains("dropName");
+            assert !new JSONObject(call(client,origin,p+"status","GET",null,reader,null,null).body).has("dropCapacity");
             assert drop.deleteReceipt();
-            assert drop(client,origin,admin,access,origin,receiveCode,"another.png",64,false)==403;
+            assert drop(client,origin,admin,access,origin,ticket,64,false)==403;
             assert call(client,origin,p+"logout","POST","{}",admin,access,origin).status==200;
             assert call(client,origin,p+"status","GET",null,admin,null,null).status==401;
             enabled.set(false);
             assert call(client,origin,p+"status","GET",null,reader,null,null).status==403;
-            System.out.println("Panel real HTTPS: trusted fixture, unauthorized denial, role/CSRF/origin, command allowlist, Drop streaming + role/CSRF/origin/one-time consent, logout and disabled listener");
+            System.out.println("Panel real HTTPS: trusted fixture, unauthorized denial, role/CSRF/origin, command allowlist, Drop >64 MiB streaming + >2 GiB Content-Length + preflight role/CSRF/origin/ticket, logout and disabled listener");
         }finally{http.stop();drop.cancel();if(drop.receipt()!=null)drop.deleteReceipt();inbox.delete();}
     }
 }
