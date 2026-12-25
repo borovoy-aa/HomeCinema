@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Actual offline emulator UI smoke; never sends content or uses a physical device."""
+import pathlib
+import os
+import re
+import struct
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+
+kind=os.environ.get("NODE01_EMULATOR_KIND","tv")
+assert kind in ("tv","aosp")
+print("TV image proof" if kind=="tv" else "Generic AOSP Activity/D-pad proof; not actual Leanback hardware")
+launcher_category="android.intent.category.LEANBACK_LAUNCHER" if kind=="tv" else "android.intent.category.LAUNCHER"
+root=pathlib.Path(__file__).resolve().parents[1]
+out=root/"build/tv-hub-emulator"
+out.mkdir(parents=True,exist_ok=True)
+has_files=any(a.get("{http://schemas.android.com/apk/res/android}name")==".TvFiles"
+    for a in ET.parse(root/"tv/src/main/AndroidManifest.xml").findall("./application/activity"))
+def adb(*args,timeout=30):
+    return subprocess.check_output(["adb",*args],timeout=timeout).decode("utf-8",errors="replace").strip()
+def wait(check,description,seconds=20):
+    deadline=time.monotonic()+seconds
+    while time.monotonic()<deadline:
+        try:
+            if check():return
+        except (subprocess.SubprocessError,OSError,ET.ParseError):pass
+        time.sleep(.4)
+    raise AssertionError(description)
+def top():
+    text=adb("shell","dumpsys","activity","activities")
+    return next((line for line in text.splitlines()
+        if ("mResumedActivity" in line or "topResumedActivity" in line) and "ActivityRecord{" in line),"")
+def focused():
+    adb("shell","uiautomator","dump","--compressed","/sdcard/node01-hub.xml",timeout=20)
+    xml=ET.fromstring(adb("shell","cat","/sdcard/node01-hub.xml"))
+    return next((v.attrib for v in xml.iter("node") if v.get("focused")=="true" and v.get("package")=="dev.hck.tv"),{})
+def focus_name():
+    node=focused()
+    return node.get("content-desc") or node.get("text") or ""
+def verify_focus(prefix,w,h):
+    wait(lambda:focus_name().startswith(prefix),"D-pad focus not "+prefix)
+    node=focused()
+    coords=list(map(int,re.findall(r"\d+",node["bounds"])))
+    assert len(coords)==4
+    x,y,r,b=coords
+    assert x>=w*.03 and r<=w*.97 and y>=h*.02 and b<=h*.98,("focus outside TV safe zone",coords,w,h)
+def png(name,w,h):
+    data=subprocess.check_output(["adb","exec-out","screencap","-p"],timeout=20)
+    assert data[:8]==b"\x89PNG\r\n\x1a\n"
+    assert struct.unpack(">II",data[16:24])==(w,h)
+    (out/(name+".png")).write_bytes(data)
+def launch_hub():
+    resolved=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c",launcher_category,"-p","dev.hck.tv")
+    match=re.search(r"dev\.hck\.tv/(?:dev\.hck\.tv\.)?\.?TvHome",resolved)
+    assert match,("launcher resolution",resolved)
+    adb("shell","am","start","-W","-n",match.group())
+    wait(lambda:"TvHome" in top(),"hub not foreground")
+def exercise(w,h,density):
+    adb("shell","am","force-stop","dev.hck.tv")
+    adb("shell","wm","size",f"{w}x{h}")
+    adb("shell","wm","density",str(density))
+    time.sleep(1)
+    launch_hub()
+    verify_focus("Кинотеатр",w,h)
+    png(f"hub-{h}p-cinema",w,h)
+    for _ in range(6):
+        name=focus_name()
+        if name.startswith("На главный экран ТВ"):break
+        if has_files and name.startswith("Файлы"):
+            verify_focus("Файлы",w,h);png(f"hub-{h}p-files",w,h)
+        adb("shell","input","keyevent","20")
+        time.sleep(.35)
+    verify_focus("На главный экран ТВ",w,h)
+    png(f"hub-{h}p-exit",w,h)
+    for _ in range(6):
+        if focus_name().startswith("Кинотеатр"):break
+        adb("shell","input","keyevent","19")
+        time.sleep(.35)
+    verify_focus("Кинотеатр",w,h)
+    adb("shell","input","keyevent","23")
+    wait(lambda:"dev.hck.tv/" in top() and "Cinema" in top(),"D-pad center did not open actual Cinema")
+    # Give the existing journal its normal buffered flush window.
+    time.sleep(2.4)
+    adb("shell","am","force-stop","dev.hck.tv")
+    result=adb("shell","am","instrument","-r","-w","-e","node01Kind",kind,"dev.hck.tv.test/dev.hck.tv.test.HubInstrumentation",timeout=100)
+    assert "NODE01 TV hub real Activity/D-pad/exit tests PASSED" in result,result
+    assert re.search(r"INSTRUMENTATION_CODE:\s*-1",result),result
+    if has_files:assert "NODE01 TV Files offline + PNG + D-pad Back tests PASSED" in result,result
+    print(f"Actual {kind} emulator Activity + D-pad and exit: {w}x{h}, {density}dpi OK")
+wait(lambda:adb("shell","getprop","sys.boot_completed")=="1","TV emulator boot timeout",180)
+adb("shell","input","keyevent","82")
+adb("install","-r","-t",str(root/"tv/build/outputs/apk/debug/tv-debug.apk"),timeout=60)
+adb("install","-r","-t",str(root/"tv/build/outputs/apk/androidTest/debug/tv-debug-androidTest.apk"),timeout=60)
+exercise(1280,720,213)
+exercise(1920,1080,320)
+journal=adb("shell","run-as","dev.hck.tv","cat","files/node01-diagnostics/events.tsv")
+starts={}
+ends=set()
+for row in journal.splitlines():
+    f=row.split("\t")
+    if len(f)==6 and all(re.fullmatch(r"-?\d+",f[i]) for i in [0,1,3,4,5]):
+        if f[2]=="tv.action_begin":starts[f[3]]=int(f[4])
+        if f[2]=="tv.action_end":ends.add(f[3])
+for kind in [310,311,312]+([314] if has_files else []):
+    assert any(op==kind and event in ends for event,op in starts.items()),("missing terminal trace",kind)
+print("Automatic TV journal: native Hub open, Cinema launch and exit each have a terminal numeric action trace")
+adb("shell","wm","size","reset")
+adb("shell","wm","density","reset")

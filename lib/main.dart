@@ -2679,6 +2679,37 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
   }
 
+  List<Json> get pairedFileTvs => tvs.where((tv) => state['linked.${tv['id']}'] == true).toList();
+
+  bool tvReceivableFile(String name) => RegExp(r'\.(png|jpe?g|mp4|mov|mkv|webm)$', caseSensitive: false).hasMatch(name);
+  Future<void> offerDropToTv() async {
+    final choices=pairedFileTvs;
+    if (!stateFresh || state['ready'] != true || choices.isEmpty) {
+      message('Запустите NODE01 и подключите телевизор.'); return;
+    }
+    final currentName=state['dropName'] as String? ?? '';
+    if (!tvReceivableFile(currentName)) return;
+    final chosen=await showDialog<Json>(context:context,builder:(ctx)=>SimpleDialog(
+      title:const Text('Куда отправить файл?'),
+      children:[
+        Padding(padding:const EdgeInsets.fromLTRB(24,4,24,12),
+          child:Text('$currentName\nТолько выбранный телевизор получит предложение. Подтвердите приём на самом ТВ.')),
+        for(final tv in choices) SimpleDialogOption(
+          onPressed:()=>Navigator.pop(ctx,tv),child:ListTile(
+            contentPadding:EdgeInsets.zero,leading:const Icon(Icons.tv_rounded),title:Text(tv['name'].toString()),
+            trailing:const Icon(Icons.chevron_right_rounded))),
+      ],
+    ));
+    if(!mounted||chosen==null)return;
+    if(!stateFresh||state['dropName']!=currentName||!pairedFileTvs.any((tv)=>tv['id']==chosen['id'])){
+      message('Файл или телевизор изменился. Выберите повторно.');return;
+    }
+    await run('Предлагаем файл телевизору…',() async {
+      await native.invokeMethod('dropOfferToTv',{'id':chosen['id']});
+      await refresh();message('Откройте раздел «Файлы» в NODE01 на выбранном ТВ.');
+    });
+  }
+
   Widget dropCard() {
     final dropState = state['dropState'] as String? ?? '';
     final ready = state['panelReady'] == true;
@@ -2686,6 +2717,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final receiving = dropState == 'receiving';
     final received = dropState == 'received';
     final bytes = state['dropBytes'];
+    final tvFileState=state['tvFileState'] as String? ?? 'idle';
+    final tvFileBusy=['offered','sending','verifying'].contains(tvFileState);
+    final targets=tvs.where((tv)=>tv['id']==state['tvFileTarget']).toList();
+    final targetName=targets.isEmpty?'выбранный ТВ':targets.first['name'].toString();
     final rawCapacity=state['dropCapacity'];
     final capacity=rawCapacity is num&&rawCapacity.isFinite&&rawCapacity>=0?rawCapacity.toInt():null;
     final limit = (state['dropLimit'] as num?)?.toInt() ?? 0;
@@ -2704,6 +2739,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if (bytes is num) Text(dropSize(bytes.toInt()), style: const TextStyle(color: dim)),
         nodeNote('Выберите передачу, чтобы сохранить или отправить файл через системное меню. Проверьте содержимое перед открытием.'),
         button('Передать файл', Icons.share_outlined, () => run('Готовим передачу…', () async { await native.invokeMethod('dropShare'); })),
+        if(tvReceivableFile(state['dropName'] as String? ?? '')) ...[
+          if(tvFileBusy) ...[
+            nodeNote(tvFileState=='offered'?'Предложение ждёт подтверждения: $targetName (до 5 минут). Откройте «Файлы» на ТВ.'
+              :tvFileState=='sending'?'Телевизор принимает файл. Не выключайте NODE01.':'Телевизор проверяет целостность файла.'),
+            button('Отменить передачу на ТВ',Icons.close,()=>run('Отменяем…',() async{
+              await native.invokeMethod('dropCancelTv');await refresh();
+            })),
+          ] else ...[
+            if(tvFileState=='verified')nodeNote('Переданные байты подтверждены телевизором. Сохранение и открытие показаны на самом ТВ.'),
+            if(tvFileState=='expired'||tvFileState=='failed')nodeNote('Предыдущая передача не подтверждена. Предложите файл заново.'),
+            if(state['ready']==true&&pairedFileTvs.isNotEmpty)
+              button('Отправить на телевизор',Icons.tv_rounded,offerDropToTv)
+            else nodeNote('Для передачи на ТВ запустите NODE01 и подключите телевизор.'),
+          ],
+        ],
         TextButton.icon(
           onPressed: operation.isEmpty ? () async {
             if (!await confirm('Удалить принятый файл?', 'Удаляется только файл из закрытого хранилища NODE01.', 'Удалить')) return;

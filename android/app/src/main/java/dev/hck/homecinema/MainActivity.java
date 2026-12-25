@@ -224,7 +224,7 @@ public class MainActivity extends FlutterActivity {
         Hub.Snapshot hub=Hub.snapshot();
         s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
         s.put("testStartedAt",p.getLong("testStartedAt",0));
-        s.putAll(Hub.panelInfo(this));s.putAll(PhoneTrace.traceSyncStatus());s.put("castSupported",true);
+        s.putAll(Hub.panelInfo(this));s.putAll(Hub.tvFileInfo());s.putAll(PhoneTrace.traceSyncStatus());s.put("castSupported",true);
         s.put("health",Hub.healthInfo(this));
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
@@ -452,8 +452,14 @@ public class MainActivity extends FlutterActivity {
             }
             case "dropCancel":
                 worker.execute(()->{PanelManager.drop(this).cancel();ui.post(()->result.success(true));});return;
+            case "dropOfferToTv":{
+                String tvId=call.argument("id");
+                worker.execute(()->{boolean ok=Hub.offerFile(this,tvId);ui.post(()->{if(ok)result.success(true);else result.error("tv_file","Не удалось предложить файл. Проверьте связь с выбранным ТВ, формат файла и предыдущую передачу.",null);});});return;
+            }
+            case "dropCancelTv":
+                Hub.cancelFile();result.success(true);return;
             case "dropDelete":
-                worker.execute(()->{boolean ok=PanelManager.drop(this).deleteReceipt();ui.post(()->{if(ok)result.success(true);else result.error("drop","Не удалось удалить принятый файл.",null);});});return;
+                worker.execute(()->{Hub.cancelFile();boolean ok=PanelManager.drop(this).deleteReceipt();ui.post(()->{if(ok)result.success(true);else result.error("drop","Не удалось удалить принятый файл.",null);});});return;
             case "dropShare":
                 try{
                     File f=PanelManager.drop(this).receipt();

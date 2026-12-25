@@ -150,6 +150,69 @@ final class Link {
         if(!dev.hck.diag.DiagnosticMedia.allowed(name))throw new IOException();
         return requestBytes(cfg,"/diagnostic-media/"+name,-1,"",null,dev.hck.diag.DiagnosticMedia.MAX_BYTES);
     }
+    static final class TvFileOffer {
+        final String name,mime,ticket;final long size;
+        private final String id,key,pin,host;
+        TvFileOffer(JSONObject cfg,JSONObject value)throws Exception{
+            id=cfg.getString("id");key=cfg.getString("key");pin=cfg.getString("pin");host=cfg.getString("host");
+            name=value.getString("name");mime=value.getString("mime");ticket=value.getString("ticket");size=value.getLong("size");
+            if(!dev.hck.diag.TvFileFormat.token(ticket)||!dev.hck.diag.TvFileFormat.size(size)||
+                !mime.equals(dev.hck.diag.TvFileFormat.mime(name)))throw new IOException("Invalid TV file offer");
+        }
+        boolean matches(JSONObject cfg){return id.equals(cfg.optString("id"))&&key.equals(cfg.optString("key"))&&pin.equals(cfg.optString("pin"))&&host.equals(cfg.optString("host"));}
+    }
+    /** One activity-owned, cancellable request; cancellation closes the current pinned socket. */
+    static final class TvFileTransfer {
+        private volatile boolean cancelled;
+        private HttpsURLConnection connection;
+        boolean alive(){return !cancelled;}
+        synchronized void attach(HttpsURLConnection next)throws IOException{
+            if(cancelled){next.disconnect();throw new InterruptedIOException();}
+            connection=next;
+        }
+        synchronized void clear(HttpsURLConnection expected){if(connection==expected)connection=null;}
+        synchronized void cancel(){cancelled=true;if(connection!=null)try{connection.disconnect();}catch(RuntimeException ignored){}}
+    }
+    TvFileOffer fileOffer(TvFileTransfer transfer)throws Exception{
+        if(p.contains("request"))throw new RepairRequired();
+        return fileOffer(home(),transfer);
+    }
+    static TvFileOffer fileOffer(JSONObject cfg,TvFileTransfer transfer)throws Exception{
+        if(!validHome(cfg))throw new RepairRequired();
+        HttpsURLConnection con=connect(cfg,"/tv-file/offer",-1,"",6500);
+        try{
+            transfer.attach(con);
+            int status=con.getResponseCode();if(status==403)throw new Forbidden();
+            if(status!=200)throw new IOException("TV file offer unavailable");
+            JSONObject value=new JSONObject(ReadBudget.text(con.getInputStream(),1024,ReadBudget.deadline(6500)));
+            return value.length()==0?null:new TvFileOffer(cfg,value);
+        }finally{transfer.clear(con);con.disconnect();}
+    }
+    File receiveFile(TvFileOffer offer,TvFileInbox inbox,TvFileTransfer transfer,java.util.function.LongConsumer progress)throws Exception{
+        String binding=p.getString("home","{}");JSONObject cfg=new JSONObject(binding);
+        return receiveFile(cfg,offer,inbox,transfer,progress,()->!p.contains("request")&&binding.equals(p.getString("home","{}")));
+    }
+    static File receiveFile(JSONObject cfg,TvFileOffer offer,TvFileInbox inbox,TvFileTransfer transfer,
+        java.util.function.LongConsumer progress,java.util.function.BooleanSupplier authorized)throws Exception{
+        if(!validHome(cfg)||offer==null||!offer.matches(cfg)||!authorized.getAsBoolean())throw new RepairRequired();
+        if(offer.size>inbox.capacity())throw new TvFileInbox.NoSpace();
+        HttpsURLConnection con=connect(cfg,"/tv-file/body",-1,"",20000);
+        try{
+            transfer.attach(con);con.setRequestProperty("Accept-Encoding","identity");con.setRequestProperty("X-File-Ticket",offer.ticket);
+            if(con.getResponseCode()!=200||con.getContentLengthLong()!=offer.size||!offer.mime.equals(con.getContentType()))throw new IOException("Invalid TV file response");
+            try(InputStream body=con.getInputStream()){
+                return inbox.receive(offer.name,offer.size,body,digest->{
+                    con.disconnect();transfer.clear(con);
+                    if(!transfer.alive()||!authorized.getAsBoolean())return false;
+                    HttpsURLConnection verify=connect(cfg,"/tv-file/verify",-1,"",6500);
+                    try{
+                        transfer.attach(verify);verify.setRequestProperty("X-File-Ticket",offer.ticket);verify.setRequestProperty("X-File-Digest",digest);
+                        return verify.getResponseCode()==200&&"{}".equals(ReadBudget.text(verify.getInputStream(),16,ReadBudget.deadline(6500)));
+                    }finally{transfer.clear(verify);verify.disconnect();}
+                },()->transfer.alive()&&authorized.getAsBoolean(),progress);
+            }
+        }finally{transfer.clear(con);con.disconnect();}
+    }
     JSONObject home()throws Exception{return new JSONObject(p.getString("home","{}"));}
     JSONObject current(){
         try{return new JSONObject(p.getString("profile","{}"));}catch(Exception e){return new JSONObject();}

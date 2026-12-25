@@ -711,6 +711,44 @@ void main() {
     expect(serviceCalls,0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('TV file offer requires selecting a paired TV and can be revoked', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    const a='0123456789abcdef0123456789abcdef', b='11111111111111111111111111111111', c='22222222222222222222222222222222';
+    final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
+      {'id':a,'name':'Гостиная','host':'192.168.1.20','port':5555,'installed':true},
+      {'id':b,'name':'Спальня','host':'192.168.1.21','port':5555,'installed':true},
+      {'id':c,'name':'Не привязан','host':'192.168.1.22','port':5555,'installed':false},
+    ])};
+    final calls=<String>[];String offered='idle';int services=0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async {
+      switch(call.method){
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':return {'ready':true,'active':true,'panelReady':true,'dropState':'received','dropName':'fixture.mp4','dropBytes':73400320,
+          'linked.$a':true,'linked.$b':true,'linked.$c':false,'tvFileState':offered};
+        case 'metrics':return {'ramFreeMb':1800,'ramTotalMb':4096};
+        case 'dropOfferToTv':calls.add(call.arguments['id'] as String);offered='offered';return true;
+        case 'dropCancelTv':calls.add('cancel');offered='idle';return true;
+        case 'start':case 'stop':services++;return true;
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();await goServerSection(tester,'Файлы');
+    Future<void> tapVisible(String title) async {
+      final f=find.text(title);await tester.scrollUntilVisible(f,250,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(f);await tester.pumpAndSettle();expect(f.hitTestable(),findsOneWidget);
+      await tester.tap(f);await tester.pumpAndSettle();
+    }
+    await tapVisible('Отправить на телевизор');expect(calls,isEmpty);
+    expect(find.text('Куда отправить файл?'),findsOneWidget);
+    expect(find.text('Не привязан'),findsNothing);
+    await tester.binding.handlePopRoute();await tester.pumpAndSettle();expect(calls,isEmpty);
+    await tapVisible('Отправить на телевизор');
+    await tester.tap(find.text('Спальня'));await tester.pumpAndSettle();expect(calls,[b]);
+    expect(find.textContaining('Предложение ждёт подтверждения'),findsOneWidget);
+    expect(find.text('Отправить на телевизор'),findsNothing);
+    await tapVisible('Отменить передачу на ТВ');expect(calls,[b,'cancel']);
+    expect(services,0);await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('An in-flight metrics result is ignored after dashboard disposal', (tester) async {
     final pending = Completer<Map<String, Object>>();
     final storage = <String, String>{'config': jsonEncode(defaults())};

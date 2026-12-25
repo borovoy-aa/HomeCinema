@@ -1,5 +1,6 @@
 android {
     namespace 'dev.hck.tv'
+    defaultConfig { testInstrumentationRunner 'dev.hck.tv.test.HubInstrumentation' }
     sourceSets.main.assets.srcDir 'generated/assets'
     sourceSets.main.java.srcDir '../shared/src/main/java'
 }
