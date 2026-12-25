@@ -26,7 +26,7 @@ try:
         subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=size=640x360:rate=24','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','10','-c:v','libvpx-vp9','-b:v','1M','-c:a','libopus',video_path],check=True)
         browser=playwright.chromium.launch()
         contexts=[]
-        for role,width,height in [('pc',1000,750),('phone',390,844),('reader',390,844)]:
+        for role,width,height in [('pc',1000,750),('phone',360,740),('reader',390,844)]:
             context=browser.new_context(ignore_https_errors=True,viewport={'width':width,'height':height})
             context.add_cookies([{'name':'node01_panel','value':info[role],'url':origin+'/panel/','httpOnly':True,'secure':True,'sameSite':'Strict'}])
             page=context.new_page();page.goto(origin+'/panel/')
@@ -42,7 +42,7 @@ try:
         phone.locator('#remote-open').click()
         phone.locator('#remote-pad').wait_for(state='visible')
         assert phone.locator('#remote-tv').inner_text()=='Гостиная'
-        assert phone.locator('[data-key=VOLUME_UP]').bounding_box()['y']+phone.locator('[data-key=VOLUME_UP]').bounding_box()['height']<=844
+        assert phone.locator('[data-key=VOLUME_UP]').bounding_box()['y']+phone.locator('[data-key=VOLUME_UP]').bounding_box()['height']<=740
         old_scroll=phone.evaluate('scrollY')
         phone.locator('[data-key=OK]').click()
         phone.get_by_text('Команда принята ТВ',exact=False).wait_for()
@@ -51,7 +51,8 @@ try:
         # transport link is a synthetic ADB fixture, not a physical television.
         assert phone.evaluate("""async()=> (await fetch('/panel/api/remote-key',{method:'POST',headers:{'content-type':'application/json','x-node01-csrf':csrf},body:JSON.stringify({session:remoteLease.session,seq:1,key:'OK'})})).status""")==409
         phone.locator('[data-key=DOWN]').click()
-        phone.wait_for_function('remoteLease && remoteLease.next===3')
+        phone.get_by_text('Команда принята ТВ',exact=False).wait_for()
+        assert phone.evaluate('remoteLease && remoteLease.next===3'), 'second key did not receive the next sequence'
         phone.evaluate('refresh()')
         assert phone.locator('#remote-pad').is_visible() and phone.evaluate('scrollY')==old_scroll
         phone.screenshot(path='build/panel-remote.png')

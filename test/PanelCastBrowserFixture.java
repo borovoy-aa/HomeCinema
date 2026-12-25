@@ -38,7 +38,7 @@ public final class PanelCastBrowserFixture {
         PanelRemoteTest.Fixture remoteFixture=new PanelRemoteTest.Fixture();
         PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
             public PanelRemote remote(){return remoteFixture.remote;}
-            public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5,Map.of("host","192.168.1.22","key","fixture-secret"),new Presence.TvEvidence(true,10,15,8,8,"ok",20)),new PanelStatus.Tv("Other",false,false,-1)),new org.json.JSONArray(),"ready","off","off",true,true,true,Collections.singletonMap("severity","ok"));}
+            public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("Гостиная",true,true,45.5,Map.of("host","192.168.1.22","key","fixture-secret"),new Presence.TvEvidence(true,10,15,8,8,"ok",20)),new PanelStatus.Tv("Other",false,false,-1)),new org.json.JSONArray(),"ready","off","off",true,true,true,Collections.singletonMap("severity","ok"));}
             public boolean command(PanelHttp.Command cmd){commands.incrementAndGet();return cmd==PanelHttp.Command.START_ONLINE;}
             public boolean available(){return enabled.get();}
             public byte[] logs(){return "redacted fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8);}
