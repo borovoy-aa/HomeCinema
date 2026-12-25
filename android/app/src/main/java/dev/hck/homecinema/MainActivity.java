@@ -594,6 +594,40 @@ public class MainActivity extends FlutterActivity {
                         else result.error("probe",Hub.healthDeferred()?"Health Guard отложил запуск: проверьте ресурсы телефона":"Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);
                     });
                 });return;
+            case "scopedProxyStatus":case "scopedProxyApply":case "scopedProxyRevert":{
+                final String method=call.method;
+                final int port=ScopedProxyRoute.positive(call.argument("port"),65535);
+                final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final Object token=call.argument("selection");
+                final String selection=token instanceof String?(String)token:"";
+                final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                if(("scopedProxyApply".equals(method)&&(port==0||source==0||!confirmed||!selection.matches("[0-9a-f]{64}")))||
+                    ("scopedProxyRevert".equals(method)&&!confirmed)){
+                    result.error("proxy","Подтвердите выбранное действие и допустимый порт.",null);return;
+                }
+                final SharedPreferences journal=getSharedPreferences("node01_scoped_proxy",Context.MODE_PRIVATE);
+                try{worker.execute(()->{
+                    Map<String,Object> report;
+                    try{
+                        if(!Hub.parserReady())report=ScopedProxyRoute.unavailable(!journal.getString("journal","").isEmpty());
+                        else{
+                            String apiKey=p.getString("managedParserKey","");
+                            ScopedProxyRoute route=new ScopedProxyRoute(new ScopedProxyRoute.HttpApi(ManagedRuntime.BASE,apiKey),
+                                new ScopedProxyRoute.Store(){
+                                    public String read(){return journal.getString("journal","");}
+                                    public void write(String value)throws IOException{
+                                        SharedPreferences.Editor editor=journal.edit();
+                                        if(value.isEmpty())editor.remove("journal");else editor.putString("journal",value);
+                                        if(!editor.commit())throw new IOException("Journal not saved");
+                                    }
+                                },apiKey);
+                            report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed):
+                                "scopedProxyRevert".equals(method)?route.revert(confirmed):route.status();
+                        }
+                    }catch(Exception e){report=ScopedProxyRoute.unavailable(!journal.getString("journal","").isEmpty());}
+                    final Map<String,Object> value=report;ui.post(()->result.success(value));
+                });}catch(RejectedExecutionException e){result.error("proxy","Экран закрыт. Проверьте состояние после открытия.",null);}return;
+            }
             case "sourceCatalog":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 worker.execute(()->{

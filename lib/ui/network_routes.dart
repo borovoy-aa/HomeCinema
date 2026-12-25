@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../palette.dart';
 import 'components.dart';
+import 'scoped_proxy.dart';
 
 class _Observation {
   const _Observation(this.report,this.stamp,this.at,this.elapsed);
@@ -147,7 +148,9 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
           enabled:canRun,decoration:const InputDecoration(labelText:'Порт SOCKS5',hintText:'1–65535'),
           onChanged:(value){final n=int.tryParse(value);setState(()=>port=n!=null&&n>=1&&n<=65535?n:null);}),
         nodeButton('Сравнить соединения SOCKS5',Icons.network_check,canRun&&port!=null?()=>measure('proxy','localProxyDoctor',{'port':port}):null),
-        nodeNote('После успешной проверки: Сервер → Источники → Прокси источников (Prowlarr). Укажите только отдельный разрешённый источник и его уникальный тег. Откат — удалить только свой тег/прокси. P2P-маршрут не меняется.'),
+        nodeButton('Профиль SOCKS5 для источника',Icons.tune,canRun?()=>Navigator.of(context).push(
+          MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,initialPort:port))):null),
+        nodeNote('Отдельное назначение выбранному разрешённому источнику с подтверждением и откатом. P2P-маршрут не меняется.'),
         observation('proxy'),
       ]),
       nodeCard([

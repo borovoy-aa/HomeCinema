@@ -17,6 +17,7 @@ import 'ui/oled_monitor.dart';
 import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
 import 'ui/network_routes.dart';
+import 'ui/scoped_proxy.dart';
 
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
@@ -2815,6 +2816,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 : null,
             icon: const Icon(Icons.settings_outlined),
             label: const Text('Полные настройки Prowlarr'),
+          ),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const ScopedProxyScreen(native:native)))
+                : null,
+            icon: const Icon(Icons.lan_outlined),
+            label: const Text('Профиль SOCKS5 для источника'),
           ),
           TextButton.icon(
             onPressed: operation.isEmpty
