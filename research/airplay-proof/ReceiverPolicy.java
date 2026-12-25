@@ -19,6 +19,12 @@ public final class ReceiverPolicy {
         return now>=pinAt&&now-pinAt<PIN_MS;
     }
     public synchronized boolean canRegister(long now){return !expired(now)&&pinAt>=0&&!pinUsed;}
+    /** Claim at the verified SETUP authorization instant before durable write.
+     * A slow disk commit cannot extend/reissue a PIN or authorize after expiry. */
+    public synchronized boolean claimRegistration(long now){
+        if(!canRegister(now))return false;
+        pinAt=-1;pinUsed=true;return true;
+    }
     public synchronized boolean completePin(long now){
         if(expired(now))return false;
         if(pinAt>=0){pinAt=-1;pinUsed=true;}

@@ -278,6 +278,10 @@
       [
         "        val effectiveName = name.ifBlank { Prefs.DEF_SERVER_NAME }",
         "        val effectiveName=name.filter{!it.isISOControl()}.take(48).trim().ifBlank{Prefs.DEF_SERVER_NAME}"
+      ],
+      [
+        "return trustedKeys.trusted(publicKey)||receiverLease.canRegister(now)&&trustedKeys.remember(publicKey)",
+        "return trustedKeys.trusted(publicKey)||receiverLease.claimRegistration(now)&&trustedKeys.remember(publicKey)"
       ]
     ]
   },
@@ -784,6 +788,10 @@
       [
         "    // Process stream setup requests\n    plist_t req_streams_node = plist_dict_get_item(req_root_node, \"streams\");\n    if (PLIST_IS_ARRAY(req_streams_node)) {",
         "    // Process stream setup requests only after complete initial verified setup.\n    plist_t req_streams_node=plist_dict_get_item(req_root_node,\"streams\");\n    if(PLIST_IS_ARRAY(req_streams_node)&&\n        ((conn->node01_pin_path&&!conn->node01_pin_setup_accepted)||!conn->raop_ntp||!conn->raop_rtp||!conn->raop_rtp_mirror||\n          plist_array_get_size(req_streams_node)>4)){\n        plist_free(res_root_node);plist_free(req_root_node);\n        http_response_init(response,\"RTSP/1.0\",400,\"Bad Request\");http_response_set_disconnect(response,1);return;\n    }\n    if (PLIST_IS_ARRAY(req_streams_node)) {"
+      ],
+      [
+        "                raop->callbacks.register_client(raop->callbacks.cls,client_device_id,client_pk,name);\n                if(conn->node01_pin_path&&!conn->node01_pin_setup_accepted)\n                    trust_committed=node01_pin_gate_live(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now())&&\n                        raop->callbacks.check_register&&raop->callbacks.check_register(raop->callbacks.cls,client_pk);",
+        "                if(conn->node01_pin_path&&!conn->node01_pin_setup_accepted){\n                    // Claim the verified challenge BEFORE the durable write, once.\n                    // Disk latency does not turn a timely accepted proof into a failed\n                    // setup with an already-persisted key.\n                    if(node01_pin_gate_claim(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now())){\n                        raop->callbacks.register_client(raop->callbacks.cls,client_device_id,client_pk,name);\n                        trust_committed=raop->callbacks.check_register&&raop->callbacks.check_register(raop->callbacks.cls,client_pk);\n                    }\n                }else raop->callbacks.register_client(raop->callbacks.cls,client_device_id,client_pk,name);"
       ]
     ]
   },

@@ -29,6 +29,11 @@ static inline bool node01_pin_gate_live(const node01_pin_gate_t *g,uintptr_t own
     return g&&owner&&now&&__atomic_load_n(&g->state,__ATOMIC_ACQUIRE)==2&&
         g->owner==owner&&now<g->deadline&&g->deadline-now<=NODE01_PIN_TTL_MS;
 }
+static inline bool node01_pin_gate_claim(node01_pin_gate_t *g,uintptr_t owner,uint64_t now){
+    if(!node01_pin_gate_live(g,owner,now))return false;
+    unsigned int expected=2;
+    return __atomic_compare_exchange_n(&g->state,&expected,3,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+}
 static inline void node01_pin_gate_consume(node01_pin_gate_t *g,uintptr_t owner){
     if(g&&owner&&__atomic_load_n(&g->state,__ATOMIC_ACQUIRE)==2&&g->owner==owner){
         unsigned int expected=2;

@@ -89,7 +89,7 @@ raop = (ROOT / "app/src/main/cpp/third_party/UxPlay/lib/raop_handlers.h").read_t
 assert "val requirePin = true" in service and "receiverLease.media(SystemClock.elapsedRealtime())" in service
 assert "newWakeLock(" not in service and "setFullScreenIntent(" not in service and "notification_pin_text" not in service
 assert "pin = 1234" not in native and "pin_4 = 1234" not in raop
-assert "node01_pair_verified(conn->session)" in raop and "node01_pin_key_matches(conn->session, pk)" in raop
+assert "node01_pair_verified(conn->session)" in raop and "node01_pin_key_matches(conn->session,pk)" in raop
 assert "hlsVideoPlayer.play(location" not in service
 callbacks = (ROOT / "app/src/main/cpp/android_raop_callbacks.c").read_text()
 assert "onTrustedKeyRegistered" in callbacks and "onTrustedKeyCheck" in callbacks
@@ -104,7 +104,7 @@ for lib in ("raop_rtp.c","raop_rtp_mirror.c","raop_ntp.c"):
     assert "node01_lan_same_peer" in (ROOT / "app/src/main/cpp/third_party/UxPlay/lib" / lib).read_text()
 assert "node01_lan_control_peer" in (ROOT / "app/src/main/cpp/third_party/UxPlay/lib/httpd.c").read_text()
 assert "node01_pin_gate_issue" in raop and "node01_pin_gate_live" in raop
-assert "trust_committed" in raop
+assert "trust_committed" in raop and "node01_pin_gate_claim" in raop
 assert "controlPhase=ControlProtocol.LISTENING" in service and "confirmedMedia()" in service
 assert "ContextCompat.startForegroundService(this" not in service
 print(f"Patched and verified {len(result)} exact upstream blobs; companion candidate not deployable without signing/physical gates")

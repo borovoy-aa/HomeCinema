@@ -13,7 +13,7 @@ public final class ReceiverPolicyTest {
         require(p.expired(599999)); p.stop();
         p.begin(1000);require(!p.recentMedia(1000));require(!p.canRegister(1000));require(p.pin(1001));require(p.canRegister(1001));
         require(p.pin(61000));require(p.expired(61001));require(!p.canRegister(61001));require(!p.media(61001));require(!p.completePin(61001));
-        p.stop();p.begin(70000);require(p.pin(70001));require(p.completePin(70002));require(!p.pin(70003));
+        p.stop();p.begin(70000);require(p.pin(70001));require(p.claimRegistration(70002));require(!p.claimRegistration(70003));require(p.completePin(70002));require(!p.pin(70003));
         require(!p.recentMedia(70004));require(p.media(70005));require(p.recentMedia(70005));
         require(!p.recentMedia(73005));require(!p.pin(73006));
         p.stop();require(!p.recentMedia(73006));
