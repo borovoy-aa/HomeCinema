@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 
 /// Hand-off for owners who already manage an external rooted network module.
-/// No auto-detection, root grant, process execution, configuration or install.
+/// Explicit compatibility preflight only. No network mutation or module install.
 class RootCompatibilityCard extends StatefulWidget {
   const RootCompatibilityCard({
     super.key, required this.native, required this.canRun,
@@ -17,7 +17,7 @@ class RootCompatibilityCard extends StatefulWidget {
   State<RootCompatibilityCard> createState()=>_RootCompatibilityCardState();
 }
 class _RootCompatibilityCardState extends State<RootCompatibilityCard> {
-  Map<String,dynamic>? _report;
+  Map<String,dynamic>? _report,_preflight;
   DateTime? _checked;
   bool _busy=false,_showGuide=false,_failed=false;
 
@@ -36,6 +36,40 @@ class _RootCompatibilityCardState extends State<RootCompatibilityCard> {
     }
   }
 
+  Future<void> _checkRoot() async {
+    if(_busy||!widget.canRun)return;
+    final consent=await showDialog<bool>(context:context,builder:(context)=>AlertDialog(
+      title:const Text('Проверка существующего root'),
+      content:const Text('Root-менеджер может запросить разрешение на один диагностический запрос. По возможности выберите разовый доступ. Проверяются только UID, capabilities и признаки ядра. Сетевые правила, конфигурация и процессы модуля не изменяются.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('Отмена')),
+      TextButton(onPressed:()=>Navigator.pop(context,true),child:const Text('Проверить'))]));
+    if(consent!=true||!mounted||_busy)return;
+    setState((){_busy=true;_preflight=null;});
+    try{
+      final value=await widget.native.invokeMapMethod<String,dynamic>('rootPreflight',{'consent':true})
+        .timeout(const Duration(seconds:20));
+      if(mounted)setState(()=>_preflight=value??{'status':'unavailable'});
+    }catch(_){if(mounted)setState(()=>_preflight={'status':'unavailable'});}
+    finally{if(mounted)setState(()=>_busy=false);}
+  }
+  Widget _preflightEvidence(){
+    final r=_preflight;
+    if(r==null)return const SizedBox.shrink();
+    String hint(Object? v)=>switch(v){'yes'=>'Подтверждено','no'=>'Нет',_=>'Не подтверждено'};
+    final status=switch(r['status']){
+      'checked'=>'Ответ root получен',
+      'denied'=>'Root не предоставлен',
+      'not_visible'=>'su не виден приложению',
+      'timeout'=>'Нет ответа за 15 секунд',
+      _=>'Проверка не завершилась',
+    };
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Text(status),
+      for(final entry in const {'root':'Действительный UID 0','netAdmin':'CAP_NET_ADMIN','queue':'Интерфейс очередей','iptables':'iptables','ip6tables':'ip6tables','nfqueue':'NFQUEUE в конфигурации ядра','owner':'Фильтр владельца в конфигурации ядра'}.entries)
+        ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text(entry.value),subtitle:Text(hint(r[entry.key]))),
+      nodeNote('Это предварительная проверка. Не доказывает работу очереди, изоляцию трафика, безопасность отката или доступ к источникам. Встроенный запуск Zapret2 пока недоступен; остальные маршруты не меняются.'),
+    ]);
+  }
   String _hint(Object? value)=>switch(value){
     'visible'=>'Признак виден',
     'not_visible'=>'Не виден приложению',
@@ -76,6 +110,9 @@ class _RootCompatibilityCardState extends State<RootCompatibilityCard> {
     if(_busy)const LinearProgressIndicator(),
     if(_failed)nodeNote('Проверка недоступна или не завершилась. Root и состояние модуля не подтверждены.'),
     _evidence(),
+    nodeButton('Проверить root и ядро (разрешение)',Icons.admin_panel_settings_outlined,
+      widget.canRun&&!_busy?_checkRoot:null),
+    _preflightEvidence(),
     TextButton.icon(onPressed:()=>setState(()=>_showGuide=!_showGuide),
       icon:Icon(_showGuide?Icons.expand_less:Icons.expand_more),
       label:Text(_showGuide?'Скрыть подсказку':'Как проверить внешний модуль')),
@@ -85,7 +122,7 @@ class _RootCompatibilityCardState extends State<RootCompatibilityCard> {
       const Text('2. Убедитесь, что вы знаете текущий режим, его влияние на другие приложения и способ вернуть исходное состояние. Управляйте модулем только там, не меняйте настройки вслепую.'),
       const SizedBox(height:8),
       const Text('3. Вернитесь сюда после вашего ручного изменения. Сравните проверку обычной сети и ручные замеры P2P A/B на одинаковом разрешённом материале.'),
-      nodeNote('Откат выполняется в вашем root-менеджере. NODE01 не выдаёт разрешения, не запускает су-команды, не меняет firewall и не управляет чужим модулем.'),
+      nodeNote('Откат выполняется в вашем root-менеджере. NODE01 не меняет firewall и не управляет чужим модулем. Проверка root выше выполняет только фиксированный диагностический запрос после подтверждения.'),
     ],
     nodeButton('Проверить текущую сеть после ручной настройки',Icons.network_check,
       widget.canRun&&!_busy?widget.onNetworkTest:null),

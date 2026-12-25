@@ -493,6 +493,17 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("network","Другая проверка сети уже выполняется",null);}
                 return;
             }
+            case "rootPreflight":{
+                if(!Boolean.TRUE.equals(call.argument("consent"))){
+                    result.error("root","Для проверки root нужно явное подтверждение.",null);return;
+                }
+                try{networkDoctorWorker.execute(()->{
+                    Map<String,Object> report=RootPreflight.check();
+                    ui.post(()->result.success(report));
+                });}catch(RejectedExecutionException e){
+                    result.error("network","Другая проверка сети уже выполняется",null);
+                }return;
+            }
             case "byeDpiStatus":result.success(EmbeddedByeDpi.status(getApplicationContext()));return;
             case "byeDpiStart":case "byeDpiTest":case "byeDpiStop":{
                 final String method=call.method;
