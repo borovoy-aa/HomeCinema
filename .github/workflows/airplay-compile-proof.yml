@@ -1,0 +1,41 @@
+name: AirPlay upstream compile proof (research only)
+on:
+  push:
+    branches: [docs/airplay-tv-hub-feasibility]
+permissions: {}
+jobs:
+  compile:
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '21'
+      - name: Fetch fixed public source
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/airplayer"
+          cd "$RUNNER_TEMP/airplayer"
+          git remote add origin https://github.com/seancheung/airplayer.git
+          git fetch --depth=1 origin 374f2545fbb0927c566921e76a03c68827dc93a1
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 374f2545fbb0927c566921e76a03c68827dc93a1
+          git -c protocol.file.allow=never submodule update --init --recursive --depth=1
+          git submodule status --recursive
+      - name: Compile debug in isolated public source directory
+        run: |
+          set -eo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+          cd "$RUNNER_TEMP/airplayer"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          bash gradlew --no-daemon assembleDebug
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          "$SDK/build-tools/35.0.0/aapt" dump badging "$APK" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)'
+          unzip -l "$APK" | grep -E 'lib/(arm64-v8a|armeabi-v7a)/libairplay_native.so'
+          unzip -Z1 "$APK" | grep -q '^lib/arm64-v8a/libairplay_native.so$'
+          unzip -Z1 "$APK" | grep -q '^lib/armeabi-v7a/libairplay_native.so$'
+          sha256sum "$APK"
+          rm "$APK"
