@@ -1,7 +1,7 @@
 name: Real Prowlarr local fixture
 on:
   push:
-    branches: [fix/prowlarr-real-fixture-review, fix/network-readiness-alpha12, fix/homecinema-0.2-batch, fix/all-profile-native-pipeline-proof, fix/alpha12-search-acceptance]
+    branches: [fix/prowlarr-real-fixture-review, fix/network-readiness-alpha12, fix/homecinema-0.2-batch, fix/all-profile-native-pipeline-proof, fix/alpha12-search-acceptance, fix/omni-alpha13]
   workflow_dispatch:
 permissions:
   contents: read
