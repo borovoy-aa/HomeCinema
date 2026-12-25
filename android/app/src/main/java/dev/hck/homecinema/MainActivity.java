@@ -42,6 +42,47 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
     private final ExecutorService reportWorker=Executors.newSingleThreadExecutor();
+    private final ExecutorService mediaWorker=new ThreadPoolExecutor(0,1,5,TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>());
+    private PersonalMediaLibrary personalMedia;
+    private MethodChannel.Result mediaPicker;
+    private boolean mediaBusy;
+    private volatile CancellationSignal mediaCancel;
+    private static final int MEDIA_TREE=4203;
+    private PersonalMediaLibrary mediaLibrary(){
+        if(personalMedia==null)personalMedia=new PersonalMediaLibrary(this);
+        return personalMedia;
+    }
+    interface MediaTask {Object run(PersonalMediaLibrary library)throws Exception;}
+    private void mediaTask(MethodChannel.Result result,MediaTask task){
+        if(mediaBusy||mediaPicker!=null){result.error("media","Другая операция с папкой выполняется",null);return;}
+        mediaBusy=true;
+        try{mediaWorker.execute(()->{
+            try{
+                Object value=task.run(mediaLibrary());
+                ui.post(()->{
+                    mediaBusy=false;
+                    if(value instanceof Intent){
+                        try{if(isFinishing()||isDestroyed())throw new IOException();startActivity((Intent)value);result.success(true);}
+                        catch(Exception e){result.error("media","Нет доступного приложения просмотра или экран закрыт.",null);}
+                    }else result.success(value);
+                });
+            }catch(Exception e){ui.post(()->{mediaBusy=false;result.error("media","Не удалось прочитать выбранную папку или файл. Проверьте доступ и повторите.",null);});}
+        });}catch(RejectedExecutionException closed){mediaBusy=false;result.error("media","Экран закрыт",null);}
+    }
+    @SuppressWarnings("deprecation") private void chooseMedia(MethodChannel.Result result){
+        if(mediaPicker!=null||mediaBusy||backupJob!=null){result.error("media","Закончите текущую операцию",null);return;}
+        try{
+            Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            mediaPicker=result;startActivityForResult(picker,MEDIA_TREE);
+        }catch(Exception e){mediaPicker=null;result.error("media","Системный выбор папки недоступен",null);}
+    }
+    private Object scanMedia(PersonalMediaLibrary library)throws Exception{
+        CancellationSignal signal=new CancellationSignal();mediaCancel=signal;
+        ScheduledFuture<?> deadline=null;
+        try{deadline=timers.schedule(signal::cancel,5,TimeUnit.SECONDS);return library.scan(signal);}
+        finally{if(deadline!=null)deadline.cancel(false);mediaCancel=null;}
+    }
     private ProfileHistory history(){return new ProfileHistory(new File(getFilesDir(),"profile-history"));}
     private final AppUpdater updater=new AppUpdater(this);
     private final DeviceMetrics deviceMetrics=new DeviceMetrics();
@@ -59,7 +100,7 @@ public class MainActivity extends FlutterActivity {
         void clear(){Arrays.fill(password,'\0');}
     }
     @SuppressWarnings("deprecation") private void chooseBackup(int request,String pass,MethodChannel.Result result){
-        if(backupJob!=null){result.error("backup","Другая операция с копией уже выполняется",null);return;}
+        if(backupJob!=null||mediaPicker!=null){result.error("backup","Другая операция с копией уже выполняется",null);return;}
         if(pass==null||pass.length()<12||pass.length()>256){result.error("backup","Пароль должен содержать от 12 до 256 символов",null);return;}
         BackupJob job=new BackupJob(request,pass.toCharArray(),result);
         try{
@@ -72,6 +113,15 @@ public class MainActivity extends FlutterActivity {
     }
     @Override @SuppressWarnings("deprecation") protected void onActivityResult(int request,int outcome,Intent data){
         super.onActivityResult(request,outcome,data);
+        if(request==MEDIA_TREE){
+            MethodChannel.Result pending=mediaPicker;mediaPicker=null;
+            if(pending==null)return;
+            if(outcome!=RESULT_OK||data==null||data.getData()==null){pending.success(null);return;}
+            final android.net.Uri folder=data.getData();final int flags=data.getFlags();
+            if(!PersonalMediaLibrary.localTree(folder)){pending.error("media","Выберите обычную локальную папку на телефоне/карте памяти, не облачное хранилище.",null);return;}
+            mediaTask(pending,library->{library.select(folder,flags);return library.status();});
+            return;
+        }
         BackupJob job=backupJob;
         if(job==null||job.request!=request)return;
         backupJob=null;
@@ -210,6 +260,16 @@ public class MainActivity extends FlutterActivity {
             case "tracePage":{
                 Number n=call.argument("page");if(n!=null&&n.intValue()>=0&&n.intValue()<5)PhoneTrace.log("phone.page",n.intValue(),0,0);
                 result.success(true);return;
+            }
+            case "personalMediaStatus":mediaTask(result,PersonalMediaLibrary::status);return;
+            case "personalMediaChoose":chooseMedia(result);return;
+            case "personalMediaScan":mediaTask(result,this::scanMedia);return;
+            case "personalMediaForget":mediaTask(result,library->{library.forget();return library.status();});return;
+            case "personalMediaOpen":{
+                String revision=call.argument("revision");Number id=call.argument("id");
+                if(revision==null||id==null||id.longValue()<0||id.longValue()>=PersonalMediaIndex.MAX_SCAN||
+                    id.doubleValue()!=id.longValue()){result.error("media","Сначала обновите список файлов",null);return;}
+                mediaTask(result,library->library.viewer(revision,id.intValue()));return;
             }
             case "githubReportStatus":case "githubReportSetup":case "githubReportForget":
             case "githubReportPreview":case "githubReportSend":{
@@ -725,5 +785,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){setOledScreen(false,false);if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }
