@@ -323,7 +323,7 @@ void main() {
                 'linked.$previewTv':true,'seen.$previewTv':0,'ack.$previewTv':'2:ok',
                 'version':'0.2.0-alpha.9','ip':'192.168.0.6',
                 'castSupported':true,'panelEnabled':true,'panelReady':true,
-                'panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':'idle',
+                'panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':'idle','dropCapacity':3221225472,
               };
             case 'metrics':
               sample++;
@@ -642,6 +642,7 @@ void main() {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
     final storage=<String,String>{'config':jsonEncode(defaults())};
     String drop='idle';
+    var capacityKnown=false;
     final dropCalls=<String>[];
     final dropLimits=<int>[];
     int serviceCalls=0;
@@ -651,7 +652,7 @@ void main() {
         case 'load':return storage[call.arguments['key']]??'';
         case 'state':return {'ready':true,'active':true,'panelEnabled':true,'panelReady':true,
           'panelStatus':'Доступна по HTTPS','panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':drop,
-          'dropCapacity':3221225472, if(drop=='waiting') 'dropLimit':2147483648,
+          if(capacityKnown) 'dropCapacity':3221225472, if(drop=='waiting') 'dropLimit':2147483648,
           if(drop=='received') 'dropName':'fixture.png',
           if(drop=='received') 'dropBytes':2097152};
         case 'metrics':return {'ramFreeMb':1800,'ramTotalMb':4096};
@@ -672,6 +673,11 @@ void main() {
       await tester.ensureVisible(f);await tester.pumpAndSettle();
       expect(f.hitTestable(),findsOneWidget);await tester.tap(f);await tester.pumpAndSettle();
     }
+    expect(find.textContaining('Доступный объём не проверен'),findsOneWidget);
+    expect(find.text('Разрешить приём файла'),findsNothing);
+    expect(find.textContaining('Недостаточно свободного места'),findsNothing);
+    capacityKnown=true;
+    await tapVisible('Обновить состояние');
     await tapVisible('Разрешить приём файла');
     expect(dropCalls,isEmpty);
     await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
@@ -1134,6 +1140,7 @@ void main() {
       await selectOmniTab(tester,'settings');
       expect(find.text('Проверить обновление').hitTestable(), findsOneWidget);
     }
+    expect(tester.getSize(find.byKey(const ValueKey('station-monitor-entry'))).height,greaterThanOrEqualTo(48));
     await goServerSection(tester, 'Нагрузка');
     expect(find.text('Назад к настройкам').hitTestable(), findsOneWidget);
     expect(find.text('Графики').hitTestable(),findsOneWidget);

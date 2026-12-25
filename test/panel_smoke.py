@@ -144,7 +144,8 @@ with sync_playwright() as pw:
         state["admin"]=False
         page.locator("#code").fill("12345678")
         page.get_by_role("button",name="Подключиться").click()
-        page.get_by_text("Только просмотр",exact=True).wait_for()
+        page.locator("#role").wait_for()
+        assert page.locator("#role").inner_text()=="Только просмотр"
         assert page.get_by_role("button",name="Запустить онлайн").count()==0
         page.locator("[data-panel-view=television]").click()
         assert page.get_by_text("Подтверждён",exact=True).is_visible()

@@ -4,7 +4,7 @@ Baseline: combined staging `0244b2b5e282392913d004954994a25b2d9b5be7`. This audi
 
 | Before | After |
 |---|---|
-| Monitor hidden in Settings, one long card mixes values, graphs, process lists and toggles | Permanent Monitor action in header, overview with CPU/RAM/temp/network and graph/module/OLED actions; separate graph and module pages |
+| Monitor hidden in Settings, one long card mixes values, graphs, process lists and toggles | Permanent ≥48 dp Monitor action in header and a visible Cinema shortcut, overview with CPU/RAM/temp/network and graph/module/OLED actions; separate graph and module pages |
 | Wi-Fi link speed and disk under Diagnostics | Monitor shows device resources and separately labels the Wi-Fi link estimate; actual network check reachable directly; network configuration is in Settings → Сеть и доступ |
 | Resource values could remain labelled current during stale state | Unknown values shown as —; a coalesced trailing check resolves a race entering the monitor, no new periodic timer |
 | Remote lived in a scrollable list with variable-height feedback | Bounded one-screen controller; stable key geometry, status-only notifier, large directional/volume/playback buttons and explicitly labelled extra TV actions |
@@ -14,7 +14,7 @@ Baseline: combined staging `0244b2b5e282392913d004954994a25b2d9b5be7`. This audi
 ## Semantic rules
 CPU is the share of all cores for NODE01 visible processes, not total phone CPU. Phone RAM free and RSS are different measurements. Battery temperature is never described as CPU temperature. Network throughput is for the phone; Wi-Fi link speed is an association estimate, not actual transfer speed. Web shows only measurements provided by the existing panel sample; its LAN probe is not internet speed or TV speed. Missing data is not zero. Stale values are hidden from current-readout fields; historical charts use actual points and break across gaps.
 
-The OLED screen stays black, uses no continuous graph or timer, and changes only when the existing sample arrives. Holding the screen awake is opt-in; it is not Android system AOD, does not bypass lockscreen and does not guarantee immunity from OLED burn-in.
+The OLED screen stays black, uses two dim sparklines from existing bounded CPU/network history on sufficiently tall screens, no continuous graph timer or extra sampling, and changes only when the existing sample arrives. Missing history is labelled and gaps are not connected. Holding the screen awake is opt-in; it is not Android system AOD, does not bypass lockscreen and does not guarantee immunity from OLED burn-in.
 
 The Android remote does not replay an uncertain command, and keeps the existing bounded ordered session queue. Stable remote controls are not rebuilt for each queue update. Extra actions explicitly say they open on TV. Web does not implement TV key control; it directs users to the Android TV remote. Cast and Drop retain their existing role and session protections.
 

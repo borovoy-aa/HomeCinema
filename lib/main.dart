@@ -1591,7 +1591,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           appBar: AppBar(
             leading: IconButton(onPressed: () => Navigator.pop(ctx),
               icon: const Icon(Icons.arrow_back), tooltip: 'Закрыть'),
-            title: Text('Управление ТВ · ${tv['name'] ?? 'Телевизор'}', overflow: TextOverflow.ellipsis),
+            title: Text('${section==3?'Пульт':'Управление ТВ'} · ${tv['name'] ?? 'Телевизор'}', overflow: TextOverflow.ellipsis),
           ),
           body: SafeArea(
             top: false,
@@ -1966,8 +1966,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           return actionSpec('Настроить источники', Icons.movie_filter_outlined,
             openSourceSettings);
         }
-        return actionSpec('Управлять расширениями', Icons.extension_outlined,
-          () => openTvExtensions(tv));
+        return actionSpec('Как начать просмотр на ТВ', Icons.play_circle_outline,
+          () => promptOpenLampa(tv));
       }
       if (state['ack.$id'] == '${config['rev']}:error') {
         return actionSpec('Проверить расширения', Icons.extension_outlined,
@@ -2049,7 +2049,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Widget setupGuideButton() => TextButton.icon(
     key:const ValueKey('viewing-journey'),
     onPressed:operation.isEmpty?openSetupJourney:null,
-    icon:const Icon(Icons.route_outlined),label:const Text('Путь к просмотру'));
+    icon:const Icon(Icons.route_outlined),label:const Text('Проверить готовность просмотра'));
 
   Widget firstSetupCard() {
     final journey=journeyFor(null), action=nextSetupAction(journey,null);
@@ -2405,6 +2405,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           valueListenable: monitorRevision,
           builder: (ctx, _, child) => NodeOledMonitor(
             metrics: metrics,
+            history: loadHistory.points,
             fresh: metricsFresh,
             status: stateFresh ? headline : 'Нет свежих данных',
             dimmed: oledDimmed,
@@ -2604,7 +2605,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       : '${(bytes / 1048576).toStringAsFixed(1)} МиБ';
 
   Future<void> issueDrop() async {
-    final capacity = (state['dropCapacity'] as num?)?.toInt() ?? 0;
+    final rawCapacity = state['dropCapacity'];
+    final capacity = rawCapacity is num && rawCapacity.isFinite && rawCapacity>=0 ? rawCapacity.toInt() : null;
+    if (capacity==null) { message('Доступный объём не проверен. Обновите состояние.'); return; }
     if (capacity < 16) { message('Недостаточно места для приёма с учётом резерва.'); return; }
     final limits = <int>[268435456, 1073741824, 2147483648, 4294967296, 8589934592]
       .where((n) => n <= capacity).toSet()..add(capacity);
@@ -2659,7 +2662,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final receiving = dropState == 'receiving';
     final received = dropState == 'received';
     final bytes = state['dropBytes'];
-    final capacity = (state['dropCapacity'] as num?)?.toInt() ?? 0;
+    final rawCapacity=state['dropCapacity'];
+    final capacity=rawCapacity is num&&rawCapacity.isFinite&&rawCapacity>=0?rawCapacity.toInt():null;
     final limit = (state['dropLimit'] as num?)?.toInt() ?? 0;
     final total = (state['dropTotalBytes'] as num?)?.toInt() ?? 0;
     final progress = (state['dropProgressBytes'] as num?)?.toInt() ?? 0;
@@ -2667,7 +2671,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeSection(Icons.folder_outlined, 'NODE Drop'),
       nodeNote('Приём с iPhone или ПК через HTTPS-панель. Один файл до 8 ГиБ по свободному месту: фото, PDF или видео. Не открывается автоматически.'),
       if (!received && !receiving && dropState != 'unavailable')
-        nodeNote('Доступно: ${dropSize(capacity)} ($capacity байт) · резерв 512 МиБ.'),
+        nodeNote(capacity==null?'Доступный объём не проверен. Обновите состояние.':
+          'Доступно: ${dropSize(capacity)} ($capacity байт) · резерв 512 МиБ.'),
       if (dropState == 'unavailable')
         nodeNote('Хранилище приёма недоступно.'),
       if (received) ...[
@@ -2690,9 +2695,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           nodeNote('${dropSize(progress)} / ${dropSize(total)} записано.'),
         ],
         button('Отменить приём', Icons.close, () => run('Отменяем приём…', () async { await native.invokeMethod('dropCancel'); await refresh(); })),
-      ] else if (ready && dropState == 'idle' && capacity >= 16)
+      ] else if (ready && dropState == 'idle' && capacity != null && capacity >= 16)
         button('Разрешить приём файла', Icons.download_outlined, () => run('Разрешаем приём…', issueDrop)),
-      if (dropState == 'idle' && capacity < 16) nodeNote('Недостаточно свободного места с учётом резерва.'),
+      if (dropState == 'idle' && capacity != null && capacity < 16) nodeNote('Недостаточно свободного места с учётом резерва.'),
+      if (dropState == 'idle' && capacity == null) button('Обновить состояние',Icons.refresh,refresh),
       if (!ready && !received) nodeNote('Сначала включите веб-панель и подключите браузер в режиме управления.'),
     ]);
   }
@@ -2802,6 +2808,25 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     OmniPage.advanced => advancedSettings(),
   };
 
+  DashboardAction cinemaAction() {
+    final tv=selectedTv;
+    if(tv==null)return actionSpec('Подключить телевизор',Icons.tv,
+      ()=>openPage(OmniPage.televisions));
+    final journey=journeyFor(tv);
+    switch(journey.next){
+      case SetupNext.television:
+      case SetupNext.profile:
+        return actionSpec('Проверить подключение ТВ',Icons.tv,()=>openPage(OmniPage.televisions));
+      case SetupNext.sources:
+        return actionSpec('Настроить просмотр',Icons.movie_filter_outlined,openSourceSettings);
+      case SetupNext.playback:
+        return actionSpec('Как начать просмотр на ТВ',Icons.play_circle_outline,()=>promptOpenLampa(tv));
+      case SetupNext.refresh:
+      case SetupNext.server:
+        return actionSpec('Обновить состояние',Icons.refresh,refresh);
+    }
+  }
+
   List<Widget> serverOverview() => [
     nodeCard([
       nodeSection(Icons.hub_outlined, headline),
@@ -2822,7 +2847,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       else if (!running)
         button('Обновить состояние', Icons.refresh, refresh)
       else
-        button('Управление источниками', Icons.tune, openSourceSettings),
+        button(cinemaAction().label,cinemaAction().icon,cinemaAction().press),
+      TextButton.icon(onPressed:()=>openPage(OmniPage.phoneResources,rememberOrigin:true),
+        icon:const Icon(Icons.monitor_heart_outlined),label:const Text('Монитор станции')),
       if (stateFresh && serverActive)
         TextButton.icon(onPressed: operation.isEmpty ? () => run('Останавливаем сервисы…', stopServer) : null,
           icon: const Icon(Icons.stop_circle_outlined), label: const Text('Остановить сервер')),
@@ -2847,11 +2874,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         'Онлайн, поиск и воспроизведение', OmniPage.sources),
       toolLink(Icons.extension_outlined, 'Расширения',
         'Общий профиль или профиль выбранного ТВ', OmniPage.extensions),
-      setupGuideButton(),
-    ]),
-    nodeCard([
-      toolLink(Icons.monitor_heart_outlined,'Монитор станции',
-        'CPU, память, температура, сеть и графики',OmniPage.phoneResources),
     ]),
     if (stateFresh) nodeCard([
       nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
@@ -3648,18 +3670,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         borderRadius:BorderRadius.circular(12),
                         onTap: () => openPage(OmniPage.phoneResources,
                           rememberOrigin: ![OmniPage.phoneResources,OmniPage.resourceCharts,OmniPage.resourceModules].contains(currentPage)),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            Icon(Icons.circle,
-                              color: !stateFresh ? Colors.amber : running ? successColor : serverActive ? Colors.amber : dim,
-                              size: 8),
-                            const SizedBox(width: 6),
-                            Flexible(child: Column(crossAxisAlignment:CrossAxisAlignment.end,mainAxisSize:MainAxisSize.min,children:[
-                              Text(headline,textAlign:TextAlign.end,style:const TextStyle(color:dim,fontSize:11)),
-                              const Text('Монитор',style:TextStyle(color:accent,fontWeight:FontWeight.w700,fontSize:12)),
-                            ])),
-                          ],
+                        child: Semantics(
+                          button:true,excludeSemantics:true,label:'Открыть монитор станции. $headline',
+                          child:ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
+                            child:Row(mainAxisAlignment:MainAxisAlignment.end,children:[
+                              Icon(Icons.monitor_heart_outlined,color:accent,size:20),
+                              const SizedBox(width:6),
+                              Flexible(child:Column(crossAxisAlignment:CrossAxisAlignment.end,
+                                mainAxisSize:MainAxisSize.min,children:[
+                                  const Text('Монитор',style:TextStyle(color:accent,fontWeight:FontWeight.w700,fontSize:14)),
+                                  Text(headline,textAlign:TextAlign.end,maxLines:2,overflow:TextOverflow.ellipsis,
+                                    style:const TextStyle(color:dim,fontSize:11)),
+                                ])),
+                            ]),
+                          ),
                         ),
                       ),
                     ),

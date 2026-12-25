@@ -19,6 +19,7 @@ class NodeOledMonitor extends StatelessWidget {
     required this.onKeepAwake,
     required this.onClose,
     required this.shift,
+    this.history=const [],
   });
 
   final Map metrics;
@@ -27,6 +28,7 @@ class NodeOledMonitor extends StatelessWidget {
   final ValueChanged<bool> onKeepAwake;
   final VoidCallback onClose;
   final int shift;
+  final List<LoadPoint> history;
 
   static const _muted = Color(0xff9aa5b6);
   static const _line = Color(0xff282e3b);
@@ -98,10 +100,33 @@ class NodeOledMonitor extends StatelessWidget {
             SizedBox(height: spacing),
             _pair(battery, network),
           ],
+          if(!short) ...[
+            SizedBox(height: spacing),
+            _pair(_spark('CPU · до 6 мин', false), _spark('Сеть ↓ / ↑', true)),
+          ],
           SizedBox(height: spacing),
           const Divider(height: 1, color: _line),
         ],
       ),
+    );
+  }
+
+  Widget _spark(String label,bool network) {
+    final valid=history.where((p)=>network?(p.rx!=null||p.tx!=null):p.cpu!=null).length;
+    return Semantics(
+      label:network?'История приёма и передачи телефона. Замеров: $valid.'
+          :'История CPU NODE01. Замеров: $valid.',
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Text(label,style:const TextStyle(color:_muted,fontSize:11)),
+        const SizedBox(height:3),
+        SizedBox(height:27,child:valid<2
+          ? const Align(alignment:Alignment.centerLeft,child:Text('Нет истории',
+            style:TextStyle(color:_muted,fontSize:11)))
+          :RepaintBoundary(child:CustomPaint(
+            key:ValueKey(network?'oled-net-history':'oled-cpu-history'),
+            painter:_OledSparkPainter(history,network))),
+        ),
+      ]),
     );
   }
 
@@ -169,4 +194,35 @@ class NodeOledMonitor extends StatelessWidget {
       ),
     ))),
   );
+}
+
+/// Only previously collected points. No animation, fills or new timer.
+class _OledSparkPainter extends CustomPainter {
+  const _OledSparkPainter(this.points,this.network);
+  final List<LoadPoint> points;
+  final bool network;
+  @override void paint(Canvas canvas,Size size){
+    if(points.length<2||size.isEmpty)return;
+    final start=points.first.ms,end=points.last.ms;
+    final span=math.max(15000,end-start);
+    final maxValue=network
+      ? points.fold<double>(1.0,(m,p)=>math.max(m,math.max(p.rx??0.0,p.tx??0.0)))
+      : 100.0;
+    void line(double? Function(LoadPoint) value,Color color){
+      final path=Path();var active=false;int? last;
+      for(final p in points){
+        final v=value(p);
+        if(v==null){active=false;last=null;continue;}
+        final x=(p.ms-start)/span*size.width;
+        final y=size.height-1-(v/maxValue).clamp(0.0,1.0).toDouble()*(size.height-2);
+        if(active&&last!=null&&p.ms-last<=45000){path.lineTo(x,y);}
+        else{path.moveTo(x,y);canvas.drawCircle(Offset(x,y),1.2,Paint()..color=color);}
+        active=true;last=p.ms;
+      }
+      canvas.drawPath(path,Paint()..style=PaintingStyle.stroke..strokeWidth=1.2..color=color);
+    }
+    if(network){line((p)=>p.rx,const Color(0xff508299));line((p)=>p.tx,const Color(0xff8b739c));}
+    else{line((p)=>p.cpu,const Color(0xff737fa8));}
+  }
+  @override bool shouldRepaint(covariant _OledSparkPainter old)=>old.points!=points||old.network!=network;
 }

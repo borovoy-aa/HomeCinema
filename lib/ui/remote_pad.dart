@@ -226,7 +226,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
           constraints:const BoxConstraints(maxWidth:780),
           child:Column(mainAxisSize:MainAxisSize.min,children:[
             Row(children:[
-              const Expanded(child:Text('Управление ТВ',style:TextStyle(
+              const Expanded(child:Text('Клавиши',style:TextStyle(
                 fontSize:16,fontWeight:FontWeight.w700,color:ink))),
               _more(),
             ]),
