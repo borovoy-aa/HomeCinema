@@ -1,7 +1,7 @@
 name: AirPlay upstream compile proof (research only)
 on:
   push:
-    branches: [docs/airplay-tv-hub-feasibility]
+    branches: [fix/airplay-upstream-proof]
 permissions: {}
 jobs:
   compile:
