@@ -182,10 +182,8 @@ final class Link {
         }finally{transfer.clear(con);con.disconnect();}
     }
     File receiveFile(TvFileOffer offer,TvFileInbox inbox,TvFileTransfer transfer,java.util.function.LongConsumer progress)throws Exception{
-        JSONObject cfg=home();
-        return receiveFile(cfg,offer,inbox,transfer,progress,()->{
-            try{return !p.contains("request")&&cfg.toString().equals(home().toString());}catch(Exception e){return false;}
-        });
+        String binding=p.getString("home","{}");JSONObject cfg=new JSONObject(binding);
+        return receiveFile(cfg,offer,inbox,transfer,progress,()->!p.contains("request")&&binding.equals(p.getString("home","{}")));
     }
     static File receiveFile(JSONObject cfg,TvFileOffer offer,TvFileInbox inbox,TvFileTransfer transfer,
         java.util.function.LongConsumer progress,java.util.function.BooleanSupplier authorized)throws Exception{

@@ -2719,6 +2719,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final bytes = state['dropBytes'];
     final tvFileState=state['tvFileState'] as String? ?? 'idle';
     final tvFileBusy=['offered','sending','verifying'].contains(tvFileState);
+    final targets=tvs.where((tv)=>tv['id']==state['tvFileTarget']).toList();
+    final targetName=targets.isEmpty?'выбранный ТВ':targets.first['name'].toString();
     final rawCapacity=state['dropCapacity'];
     final capacity=rawCapacity is num&&rawCapacity.isFinite&&rawCapacity>=0?rawCapacity.toInt():null;
     final limit = (state['dropLimit'] as num?)?.toInt() ?? 0;
@@ -2739,7 +2741,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         button('Передать файл', Icons.share_outlined, () => run('Готовим передачу…', () async { await native.invokeMethod('dropShare'); })),
         if(tvReceivableFile(state['dropName'] as String? ?? '')) ...[
           if(tvFileBusy) ...[
-            nodeNote(tvFileState=='offered'?'Предложение ждёт подтверждения на выбранном ТВ (до 5 минут). Откройте «Файлы» на ТВ.'
+            nodeNote(tvFileState=='offered'?'Предложение ждёт подтверждения: $targetName (до 5 минут). Откройте «Файлы» на ТВ.'
               :tvFileState=='sending'?'Телевизор принимает файл. Не выключайте NODE01.':'Телевизор проверяет целостность файла.'),
             button('Отменить передачу на ТВ',Icons.close,()=>run('Отменяем…',() async{
               await native.invokeMethod('dropCancelTv');await refresh();

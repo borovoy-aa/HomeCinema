@@ -39,6 +39,8 @@ public final class TvFiles extends Activity {
     private LinearLayout actions;
     private ProgressBar progress;
     private VideoView video;
+    private MediaController videoControls;
+    private ImageView photoView;
     private Bitmap photo;
     private boolean viewing,paused;
 
@@ -85,6 +87,9 @@ public final class TvFiles extends Activity {
         Button first;
         if(!files.available()){
             description.setText("Хранилище недоступно. Перезапустите приложение; ваши файлы не будут удалены.");first=add("Назад",this::finish);
+        }else if(task!=null){
+            description.setText(note==null?"Подождите…":note);progress.setVisibility(View.VISIBLE);
+            first=add("Отменить",this::cancel);
         }else if(saved!=null){
             status.setText(saved.getName());description.setText(size(saved.length())+" · Сохранён на телевизоре\n"+(note==null?"Откройте вручную.":note));
             first=add("Открыть",()->open(saved));add("Удалить",()->confirmDelete(saved));add("Назад",this::finish);
@@ -93,11 +98,8 @@ public final class TvFiles extends Activity {
             if(offered.size<=files.capacity())first=add("Принять файл",this::receive);
             else first=add("Обновить",this::check);
             add("Назад",this::finish);
-        }else if(task!=null){
-            description.setText(note==null?"Подождите…":note);progress.setVisibility(View.VISIBLE);
-            first=add("Отменить",this::cancel);
         }else{
-            description.setText(note==null?"На телефоне откройте «Файлы», выберите сохранённый файл и «Отправить на телевизор».":note);
+            description.setText(note==null?(files.capacity()<16?"Для новой копии недостаточно места на ТВ. Освободите место, затем проверьте предложение.":"На телефоне откройте «Файлы», выберите сохранённый файл и «Отправить на телевизор»."):note);
             first=add("Проверить предложение",this::check);add("Назад",this::finish);
         }
         first.requestFocus();
@@ -165,35 +167,51 @@ public final class TvFiles extends Activity {
         offered=null;String mime=TvFileFormat.mime(f.getName());log(6,0,0);
         if(mime==null)return;
         if(mime.startsWith("image/")){
-            // Bound decoded pixel count, never load an original large bitmap into RAM.
-            BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
-            try{
-                if(f.length()>64L*1024*1024)throw new IllegalArgumentException();
-                BitmapFactory.decodeFile(f.getAbsolutePath(),options);
-                if(options.outWidth<=0||options.outHeight<=0)throw new IllegalArgumentException();
-                int sample=1;while(((long)options.outWidth/sample)*((long)options.outHeight/sample)>2304000L&&sample<65536)sample*=2;
-                options.inJustDecodeBounds=false;options.inSampleSize=sample;
-                photo=BitmapFactory.decodeFile(f.getAbsolutePath(),options);
-                if(photo==null)throw new IllegalArgumentException();
-                ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(Color.BLACK);
-                image.setImageBitmap(photo);viewing=true;setContentView(image);log(6,1,1);
-            }catch(RuntimeException|OutOfMemoryError unsupported){stopViewer();render("Ваши файлы","Фото не удалось открыть: формат или размер не поддерживается.");log(6,3,1);}
+            // Decode only on the existing screen worker. Canceled or stale
+            // decodes cannot display content after the screen is closed.
+            Link.TvFileTransfer request=new Link.TvFileTransfer();task=request;
+            render("Открываем фото","Подготавливаем изображение для экрана.");progress.setIndeterminate(true);
+            work.execute(()->{
+                Bitmap decoded=null;
+                try{
+                    BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
+                    if(f.length()>64L*1024*1024||!request.alive())throw new IllegalArgumentException();
+                    BitmapFactory.decodeFile(f.getAbsolutePath(),options);
+                    if(options.outWidth<=0||options.outHeight<=0)throw new IllegalArgumentException();
+                    int sample=1;while(((long)options.outWidth/sample)*((long)options.outHeight/sample)>2304000L&&sample<65536)sample*=2;
+                    if(!request.alive())throw new IllegalArgumentException();
+                    options.inJustDecodeBounds=false;options.inSampleSize=sample;
+                    decoded=BitmapFactory.decodeFile(f.getAbsolutePath(),options);
+                }catch(RuntimeException|OutOfMemoryError unsupported){}
+                final Bitmap image=decoded;
+                runOnUiThread(()->{
+                    if(!current(request)){if(image!=null)image.recycle();return;}
+                    task=null;
+                    if(image==null){render("Ваши файлы","Фото не удалось открыть: формат или размер не поддерживается.");log(6,3,1);return;}
+                    photo=image;photoView=new ImageView(this);photoView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    photoView.setBackgroundColor(Color.BLACK);photoView.setImageBitmap(photo);
+                    viewing=true;setContentView(photoView);log(6,1,1);
+                });
+            });
             return;
         }
         FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
         video=new VideoView(this);FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);root.addView(video,lp);
-        MediaController controls=new MediaController(this);controls.setAnchorView(video);video.setMediaController(controls);
+        videoControls=new MediaController(this);videoControls.setAnchorView(video);video.setMediaController(videoControls);
         viewing=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);setContentView(root);
         video.setOnPreparedListener(mp->{if(viewing&&video!=null){log(6,1,2);video.start();}});
         video.setOnCompletionListener(mp->{stopViewer();render("Ваши файлы","Воспроизведение завершено.");});
         video.setOnErrorListener((mp,what,extra)->{
             stopViewer();log(6,3,2);render("Ваши файлы","Видеоформат не поддерживается этим телевизором. Локальная копия сохранена.");return true;
         });
-        video.setVideoURI(Uri.fromFile(f));video.requestFocus();
+        try{video.setVideoURI(Uri.fromFile(f));video.requestFocus();}
+        catch(RuntimeException unavailable){stopViewer();render("Ваши файлы","Файл не удалось открыть на этом телевизоре.");log(6,3,2);}
     }
     private void stopViewer(){
         viewing=false;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if(videoControls!=null){videoControls.hide();videoControls=null;}
         if(video!=null){video.stopPlayback();video=null;}
+        if(photoView!=null){photoView.setImageDrawable(null);photoView=null;}
         if(photo!=null){photo.recycle();photo=null;}
     }
     @Override public void onBackPressed(){
@@ -202,7 +220,7 @@ public final class TvFiles extends Activity {
     }
     @Override protected void onResume(){super.onResume();paused=false;}
     @Override protected void onPause(){
-        paused=true;if(task!=null){cancel();render("Ваши файлы","Передача остановлена при выходе с экрана.");}
+        paused=true;if(task!=null){cancel();render("Ваши файлы","Операция остановлена при выходе с экрана.");}
         if(viewing){stopViewer();render("Ваши файлы","Просмотр остановлен.");}
         super.onPause();
     }
