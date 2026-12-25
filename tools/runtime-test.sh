@@ -83,3 +83,7 @@ java -ea -cp "$d" dev.hck.homecinema.RootCompatibilityTest
 # Foreground remote session / no replay / bounded lifetime and command allow-list
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/TvRemoteSession.java android/app/src/main/java/dev/hck/homecinema/RemoteInput.java test/TvRemoteSessionTest.java
 java -ea -cp "$d" dev.hck.homecinema.TvRemoteSessionTest
+
+# Native foreground notification: pure status projection, no Android runtime needed.
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/ServerNotice.java test/ServerNoticeTest.java
+java -ea -cp "$d" dev.hck.homecinema.ServerNoticeTest

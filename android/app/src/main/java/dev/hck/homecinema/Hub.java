@@ -222,35 +222,46 @@ public class Hub extends Service {
         long age=android.os.SystemClock.elapsedRealtime()-lastTraceMetrics;
         return lastMetricSummary.isEmpty()||age>=96000?"Ожидаем замер":lastMetricSummary;
     }
-    private Notification notification(String title,String detail,String publicSummary){
+    /** Standard system layout, no custom views/extra polling. The existing ID and
+     * low-priority channel remain stable. Only the approved public metrics are
+     * exposed on a locked device; service/search/TV details remain private. */
+    private Notification notification(ServerNotice notice,String publicSummary){
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
+        Notification.InboxStyle expanded=new Notification.InboxStyle().setBigContentTitle(notice.title);
+        for(String row:notice.rows)expanded.addLine(row);
+        if(!notice.footer.isEmpty())expanded.setSummaryText(notice.footer);
         Notification.Builder builder=new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc_status)
-            .setContentTitle(title).setContentText(detail).setStyle(new Notification.BigTextStyle().bigText(detail))
-            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE);
-        if(!publicSummary.isEmpty()){
-            Notification safe=new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc_status)
-                .setContentTitle("NODE01 · Нагрузка").setContentText(publicSummary)
-                .setStyle(new Notification.BigTextStyle().bigText(publicSummary))
-                .setOngoing(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PUBLIC).build();
-            builder.setPublicVersion(safe);
-        }
+            .setContentTitle(notice.title).setContentText(notice.collapsed).setStyle(expanded)
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
+            .addAction(new Notification.Action.Builder(R.drawable.hc_status,"Открыть NODE01",open).build());
+        // Public version is always explicitly redacted, even with no opt-in metrics.
+        Notification.Builder safe=new Notification.Builder(this,"sync").setSmallIcon(R.drawable.hc_status)
+            .setContentTitle(publicSummary.isEmpty()?"NODE01 · Фоновая работа":"NODE01 · Нагрузка")
+            .setContentText(publicSummary.isEmpty()?"Откройте приложение для подробностей":publicSummary)
+            .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false).setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC);
+        if(!publicSummary.isEmpty())safe.setStyle(new Notification.BigTextStyle().bigText(publicSummary));
+        builder.setPublicVersion(safe.build());
         return builder.build();
     }
     private void updateNotification(){
         if(!active||destroyed||current!=this)return;
-        int[] tv=tvCounts(prefs(this));
-        String title=ready?"NODE01 · ТВ "+tv[0]+"/"+tv[1]+" недавно ответили":"NODE01 · "+status;
-        String detail="TorrServer: "+(torrReady()?"готов":"не готов")+" · Prowlarr: "+
-            (!parserRequested?"выкл.":parserReady()?indexers().label():"не готов")+
-            "\nLampac: "+(onlineReady()?"API отвечает":!prefs(this).getBoolean("wantedOnline",false)?"выкл.":onlineProbeStatus())+
-            (lastSearch.isEmpty()?"":"\nПоиск: "+lastSearch);
-        String summary=publicMetricSummary();
-        if(healthDefers())detail+="\nHealth Guard: новые запуски отложены";
-        if(!summary.isEmpty())detail+="\n"+summary;
-        String sig=title+"|"+detail+"|"+summary;
+        SharedPreferences p=prefs(this);
+        int[] tv=tvCounts(p);
+        boolean network=!observedIp.isEmpty(),guard=healthDefers(),parserReadyNow=parserReady();
+        int enabledSources=parserReadyNow?indexers().enabled:-1;
+        boolean panelWanted=PanelManager.enabled(this),panelReadyNow=panel!=null&&panel.ready();
+        String panelStatus=panelWanted&&!panelReadyNow&&panel!=null?String.valueOf(panel.info().get("panelStatus")):"";
+        ServerNotice notice=ServerNotice.project(ServerNotice.gateway(ready,status),
+            ServerNotice.torrent(network,torrReady(),isRunning(),guard,torrStatus),
+            ServerNotice.parser(parserRequested,network,parserReadyNow,enabledSources,parserBusy(),parserPending,guard,parserDiagnostic()),enabledSources,
+            ServerNotice.online(p.getBoolean("wantedOnline",false),network,onlineReady(),onlineProbeBusy(),guard,onlineProbeStatus()),
+            ServerNotice.panel(panelWanted,network,panelReadyNow,panelStatus),tv[0],tv[1],guard);
+        String summary=publicMetricSummary(),sig=notice.signature(summary);
         if(!sig.equals(notificationText)){
             notificationText=sig;
-            getSystemService(NotificationManager.class).notify(29,notification(title,detail,summary));
+            getSystemService(NotificationManager.class).notify(29,notification(notice,summary));
         }
     }
 
@@ -468,7 +479,7 @@ public class Hub extends Service {
         NotificationManager m=getSystemService(NotificationManager.class);
         m.createNotificationChannel(new NotificationChannel("sync","Домашняя сеть",2));
         notificationText="";
-        startForeground(29,notification("NODE01 · запуск","Проверяем сеть и серверные модули",publicMetricSummary()));
+        startForeground(29,notification(ServerNotice.startup(),publicMetricSummary()));
         if(!prefs(this).getBoolean("wanted",false)){stopSelf();return START_NOT_STICKY;}
         active=true;
         if(applyQueued.compareAndSet(false,true))MONITOR.execute(()->{
