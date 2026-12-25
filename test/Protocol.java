@@ -92,6 +92,11 @@ public class Protocol {
             byte[] data=(hasSources.get()?"[{\"id\":1,\"protocol\":\"torrent\",\"enable\":true},{\"id\":2,\"protocol\":\"torrent\",\"enable\":false},{\"id\":3,\"protocol\":\"usenet\",\"enable\":true}]":"[]").getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
+        parser.createContext("/api/v1/indexerstatus",x->{
+            if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){x.sendResponseHeaders(401,-1);x.close();return;}
+            byte[] data="[]".getBytes("UTF-8");
+            x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
+        });
         String base="http://127.0.0.1:"+parser.getAddress().getPort();
         byte[] torrent="d8:announce17:udp://example.org4:infod4:name4:testee".getBytes("UTF-8");
         parser.createContext("/1/download",x->{

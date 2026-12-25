@@ -40,4 +40,23 @@ def patch_hls(js):
     replace("callbacks.error('details [' + data.details + '] fatal [' + data.fatal + ']', data.fatal);", "callbacks.error(window.hcHlsErrorMessage ? window.hcHlsErrorMessage(data) : 'HLS playback error', data.fatal);", 2)
     replace("    if (/\\.mpd/.test(src) && typeof dashjs !== 'undefined') {", "    var node01Format = window.hcMediaFormat ? window.hcMediaFormat(src) : '';\n    if ((node01Format === 'dash' || (!node01Format && /\\.mpd/i.test(src))) && typeof dashjs !== 'undefined') {")
     replace("    } else if (/\\.m3u8/.test(src)) {", "    } else if (node01Format === 'hls' || (!node01Format && /\\.m3u8/i.test(src))) {")
+    # Keep provider-declared format only when URL does not already signal a
+    # specific container. Observe the actual route after preroll, not ad media.
+    replace("    var node01Format = window.hcMediaFormat ? window.hcMediaFormat(src) : '';",
+            "    var node01Data = Player.playdata() || {};\n    var node01Format = window.hcMediaFormat ? window.hcMediaFormat(src, node01Data.node01_media_format) : '';\n    function node01Route(engine) { if (window.hcPlaybackRoute) window.hcPlaybackRoute(engine, src, node01Format, node01Data); }")
+    replace("      DashStream.create(src, _video, {", "      node01Format = 'dash'; node01Route(4);\n      DashStream.create(src, _video, {")
+    replace("      if (navigator.userAgent.toLowerCase().indexOf('maple') > -1) src += '|COMPONENT=HLS';", "      node01Format = 'hls';\n      if (navigator.userAgent.toLowerCase().indexOf('maple') > -1) src += '|COMPONENT=HLS';")
+    replace("        if (use_program) {\n          HlsStream.createProgram", "        if (use_program) {\n          node01Route(2);\n          HlsStream.createProgram")
+    replace("        } else if (!change_quality && !PlayerIPTV.playning()) {\n          HlsStream.createParser", "        } else if (!change_quality && !PlayerIPTV.playning()) {\n          node01Route(3);\n          HlsStream.createParser")
+    replace("        } else load$4(src);\n      } else load$4(src);\n    } else if (TsStream.supported()", "        } else { node01Route(1); load$4(src); }\n      } else { node01Route(1); load$4(src); }\n    } else if (TsStream.supported()")
+    replace("      console.log('Player', 'use mpegts.js for:', src);", "      node01Route(5);")
+    replace("      probeTs(src);\n    } else load$4(src);", "      node01Route(5); probeTs(src);\n    } else { node01Route(1); load$4(src); }")
+    # Actual media element error path. Do not dump raw browser error messages.
+    replace("      var msg = (error.message || '').toUpperCase();\n\n      if (msg.indexOf('EMPTY SRC') == -1) {",
+            "      var msg = (error.message || '').toUpperCase();\n\n      if (msg.indexOf('EMPTY SRC') == -1) {\n        var node01Error = window.hcVideoError ? window.hcVideoError(error) : '';")
+    replace("error: Lang.translate('player_error_one'),", "error: node01Error || Lang.translate('player_error_one'),", 1)
+    replace("          if (tryTsFallback()) return;\n          listener$9.send('error', {\n            error: Lang.translate('player_error_two'),", "          if (tryTsFallback()) return;\n          listener$9.send('error', {\n            error: node01Error || Lang.translate('player_error_two'),")
+    replace("error: 'code [' + error.code + '] details [' + msg + ']',", "error: node01Error || 'Video error',")
+    # Avoid direct fallback after known HLS returned an invalid manifest.
+    replace('window.hcMediaFormat(src) !== "hls"', 'window.hcMediaFormat(src, playdata.node01_media_format) !== "hls"')
     return js

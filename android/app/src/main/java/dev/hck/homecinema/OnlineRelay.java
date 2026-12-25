@@ -65,6 +65,17 @@ final class OnlineRelay {
                     ||msg.equals("Войдите в аккаунт - настройки, синхронизация")))
                     throw new IOException("Online local session unavailable");
             }
+            // Pinned Rutube /play returns video_balancer.m3u8. Preserve that
+            // known format for extensionless links; never infer provider access,
+            // rewrite their URL or relay binary media.
+            if ("/lite/rutubemovie/play".equals(path)&&body.trim().startsWith("{")){
+                JSONObject response=new JSONObject(body);
+                Object url=response.opt("url");
+                if(url instanceof String&&!((String)url).isEmpty()){
+                    response.put("node01_media_format","hls");
+                    body=response.toString();
+                }
+            }
             // Redirect only the server's own explicit origin; external source links
             // remain external and are subject to the TV player's ordinary policy.
             for(String origin:new String[]{base,"http://127.0.0.1:19118","http://localhost:19118"}){

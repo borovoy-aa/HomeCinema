@@ -52,10 +52,16 @@ def label(r, legends):
     if group and 0<a<=len(legends.get(group,[])):
         return legends[group][a-1]
     if r["code"]=="phone.search_result":
-        outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error"]
+        outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked"]
         return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
     if r["code"]=="phone.search_groups":
         return f'API groups {r["b"]}/{a}; timed out={r["c"]}; failed/busy={a-r["b"]-r["c"]}'
+    if r["code"] in ("phone.search_trace","tv.search_trace"):
+        return f'Search trace {a}; phase={r["b"]}; {r["c"]}ms'
+    if r["code"]=="phone.search_http":
+        return f'API group {a}; HTTP {r["b"] or "no response"}; {r["c"]}ms'
+    if r["code"]=="phone.search_health":
+        return f'Indexer health: enabled={a}, blocked={r["b"] if r["b"]>=0 else "unknown"}, stage={r["c"]}'
     if r["code"] in ("phone.online_request","tv.request"):
         routes=["search","online.js","events","lifeevents","externalids","withsearch","VK Video","Rutube","Rutube play","unknown","LAN test"]
         return f'{routes[a-1]} {r["b"]}ms status={r["c"]}' if 0<a<=len(routes) else ""
@@ -86,6 +92,19 @@ def label(r, legends):
         flags=r["c"]
         stage=({1:"manifest load",2:"manifest timeout",3:"manifest parse/codec",4:"playlist load",5:"playlist timeout",6:"fragment load",7:"fragment timeout",8:"key/protection",9:"buffer",10:"media decode",11:"other"} if r["code"]=="tv.hls_error" else {1:"manifest loaded",2:"playlist loaded",3:"fragment loaded"}).get(a,"unknown")
         return f'HLS {stage}; HTTP {r["b"] or "unreported"}; fatal={bool(flags&1)}, cross-origin={bool(flags&2)}, parser={bool(flags&4)}'
+    if r["code"]=="tv.play_route":
+        engine={1:"HTML media",2:"HLS.js",3:"HLS parser/native",4:"DASH",5:"MPEG TS",6:"embedded"}.get(a,"unknown")
+        fmt={0:"unknown",1:"direct",2:"HLS",3:"DASH"}.get(r["b"],"unknown")
+        flags=r["c"]
+        return f'{engine}, format={fmt}, cross-origin={bool(flags&1)}, HTTPS={bool(flags&2)}, headers supplied={bool(flags&4)}, online={bool(flags&8)}, format hint={bool(flags&16)}, invalid URL={bool(flags&32)}'
+    if r["code"]=="tv.media_error":
+        reason={0:"unreported",1:"CORS/access",2:"TLS/security",3:"network",4:"codec/decode",5:"unsupported format"}.get(r["b"],"unknown")
+        return f'HTML media error {a}, browser reason={reason}'
+    if r["code"]=="tv.media_console":
+        return f'WebView media console: '+{1:"CORS/access",2:"TLS/security",3:"network",4:"unsupported/decoder"}.get(a,"unknown")
+    if r["code"]=="tv.media_http":
+        flags=r["c"]
+        return f'media {"network error" if flags&4 else "HTTP"} {a}, request kind={r["b"]}, cross-origin={bool(flags&1)}, HTTPS={bool(flags&2)}'
     if r["code"]=="tv.playquality":
         return f'{a}x{r["b"]}'
     if r["code"]=="tv.media":

@@ -31,6 +31,7 @@ final class PulseReport {
     private static String http(long c){
         if(c==206)return "частичный ответ";
         if(c==408)return "ТВ не получил ответ NODE01 (408)";
+        if(c==424)return "источники приостановлены Prowlarr (424)";
         if(c==502)return "ошибка поискового API (502)";
         if(c==429)return "занято (429)";
         if(c==504)return "тайм-аут (504)";
@@ -58,7 +59,7 @@ final class PulseReport {
             case 3:title="Локальная скорость";detail=String.format(Locale.ROOT,"%.1f Мбит/с · setup %s · тест 8 МиБ",(a*8.0)/(b*1000.0),time(c));break;
             case 4:title="Запрос ТВ · "+route(a);detail=http(c)+" · "+time(b);break;
             case 5:
-                String[] labels={"Поиск завершён","Парсер не готов","Нет доступных индексеров","Поиск занят","Поисковый API: тайм-аут всех групп","Ошибка поискового API Prowlarr","Частичный поиск","Локальный API: тайм-аут списка источников","Локальный API: ошибка списка источников"};
+                String[] labels={"Поиск завершён","Парсер не готов","Нет доступных индексеров","Поиск занят","Поисковый API: тайм-аут всех групп","Ошибка поискового API Prowlarr","Частичный поиск","Локальный API: тайм-аут списка источников","Локальный API: ошибка списка источников","Источники приостановлены Prowlarr"};
                 if(a<0||a>=labels.length)return null;
                 title=a==0&&b==0?"Поиск пустой":labels[(int)a];
                 detail=(a==0||a==6?"Получено "+b+" результатов · ":"")+time(c);break;
@@ -77,6 +78,19 @@ final class PulseReport {
             case 14:title="Синтетический видеотест";detail=a+"p · "+http(c)+" · "+time(b);break;
             case 15:title="Пропуски журнала";detail="Потеряно событий: "+a;break;
             case 16:title="Ответы поискового API";detail="Групп "+b+"/"+a+" · тайм-ауты "+c+" · ошибки/занято "+(a-b-c);break;
+            case 17:title="Ответ Prowlarr · группа "+a;detail=http(b)+" · "+time(c);break;
+            case 18:title="Состояние источников Prowlarr";detail=b<0?"Статус не получен":"Приостановлено "+b+" из "+a;break;
+            case 19:
+                String[] engines={"","HTML video","HLS.js","HLS parser/native","DASH","MPEG TS","Встроенный"};
+                String[] formats={"Не определён","Прямой поток","HLS","DASH"};
+                if(a<1||a>=engines.length||b<0||b>=formats.length)return null;
+                title="Маршрут воспроизведения";detail=engines[(int)a]+" · "+formats[(int)b]+((c&1)!=0?" · внешний origin":"");break;
+            case 20:
+                String[] reasons={"Причина не определена","CORS / доступ","TLS / безопасность","Сеть","Кодек / декодирование","Неподдерживаемый формат"};
+                if(b<0||b>=reasons.length)return null;
+                title="Ошибка HTML video";detail="Код "+a+" · "+reasons[(int)b];break;
+            case 21:title="Запрос медиаданных";detail=a<0?"Сетевая ошибка "+a:http(a);break;
+            case 22:title="Ошибка WebView при воспроизведении";detail=a==1?"CORS / доступ":a==2?"TLS / безопасность":a==3?"Сеть":"Декодирование / формат";break;
             default:return null;
         }
         Map<String,Object> e=new LinkedHashMap<>();e.put("at",at);e.put("slot",slot);e.put("category",CATS[(int)cat]);e.put("level",level);e.put("title",title);e.put("detail",detail);return e;

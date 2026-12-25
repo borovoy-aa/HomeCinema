@@ -17,10 +17,16 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
         "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
         "tv.request" if !phone&&(1..=11).contains(&a)&&valid_ms(b)&&(c==0||c==1||(100..=599).contains(&c))=>
             (4,if a==1{2}else if a==11{1}else{3},http_level(c)),
-        "phone.search_result" if phone&&(0..=8).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
+        "phone.search_result" if phone&&(0..=9).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
             (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3||a==6{1}else{2}),
         "phone.search_groups" if phone&&(1..=4).contains(&a)&&(0..=a).contains(&b)&&(0..=a-b).contains(&c)=>
             (16,2,if a==b{0}else{1}),
+        "phone.search_http" if phone&&(1..=4).contains(&a)&&(b==0||(100..=599).contains(&b))&&valid_ms(c)=>(17,2,http_level(b)),
+        "phone.search_health" if phone&&(1..=128).contains(&a)&&(-1..=a).contains(&b)&&(1..=2).contains(&c)=>(18,2,if b==a{2}else if b!=0{1}else{0}),
+        "tv.play_route" if !phone&&(1..=6).contains(&a)&&(0..=3).contains(&b)&&(0..=63).contains(&c)=>(19,4,0),
+        "tv.media_error" if !phone&&(0..=4).contains(&a)&&(0..=5).contains(&b)&&c==0=>(20,4,2),
+        "tv.media_http" if !phone&&((-1000..=-1).contains(&a)||(100..=599).contains(&a))&&(1..=3).contains(&b)&&(0..=7).contains(&c)=>(21,4,http_level(a)),
+        "tv.media_console" if !phone&&(1..=4).contains(&a)&&b==0&&c==0=>(22,4,2),
         "phone.online_request" if phone&&(2..=10).contains(&a)&&valid_ms(b)&&(100..=599).contains(&c)=>(6,3,http_level(c)),
         "tv.buffer" if !phone&&(1..=3).contains(&a)&&valid_ms(b)&&(1..=3).contains(&c)=>
             (7,4,if c==2&&((a==1&&b>=5000)||(a==2&&b>=2000)||(a==3&&b>=3000)){1}else{0}),

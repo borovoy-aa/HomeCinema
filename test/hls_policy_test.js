@@ -53,4 +53,17 @@ for(const marker of ['function createProgram(','function createParser(']){
   assert(!constructor.includes('xhrSetup:'));
   assert(constructor.includes('window.hcHlsObserve'));
 }
+assert.equal(hcMediaFormat('https://example.invalid/signed?opaque=abc','hls'),'hls');
+assert.equal(hcMediaFormat('https://example.invalid/movie.mp4?opaque=abc','hls'),'direct');
+assert.equal(hcMediaFormat('https://example.invalid/signed','bogus'),'');
+context.hcPlaybackRoute(2,'https://example.invalid/signed?secret=x','hls',{isonline:true,node01_media_format:'hls',headers:{Origin:'secret'}});
+assert.deepStrictEqual(traces.at(-1),[11,2,2,31]);
+context.hcPlaybackRoute(1,'https://example.invalid/movie.mp4','direct',{isonline:true});
+assert.deepStrictEqual(traces.at(-1),[11,1,1,11]);
+assert(context.hcVideoError({code:4,message:'CORS policy; https://example.invalid/?token=secret'}).includes('код 4'));
+assert.deepStrictEqual(traces.at(-1),[12,4,1,0]);
+assert(!JSON.stringify(traces).includes('secret'));
+assert(app.includes("window.hcMediaFormat(src, node01Data.node01_media_format)"));
+assert(app.includes("window.hcMediaFormat(src, playdata.node01_media_format)"));
+assert(app.includes("node01Route(2)"));
 console.log('HLS player policy, URL path, sanitized messages, stage/status/fatal/origin flags and duplicate suppression passed');

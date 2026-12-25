@@ -37,13 +37,13 @@
     var url=(data.response&&data.response.url)||(data.context&&data.context.url)||(data.frag&&data.frag.url)||data.url||src;
     try{return new URL(url,location.href).origin!==location.origin?2:0;}catch(e){return 0;}
   }
-  window.hcMediaFormat=function(src){
+  window.hcMediaFormat=function(src,hint){
     var path;
     try{path=decodeURIComponent(new URL(src,location.href).pathname);}catch(e){return '';}
     if(/\.m3u8$/i.test(path))return 'hls';
     if(/\.mpd$/i.test(path))return 'dash';
     if(/\.(mp4|m4v|mkv|webm|avi|mov|flv|wmv|ts|mpeg|mpg)$/i.test(path))return 'direct';
-    return '';
+    return hint==='hls'?'hls':'';
   };
   window.hcHlsErrorMessage=function(data){
     var stage=hlsFailure(data),status=hlsStatus(data);
@@ -79,6 +79,35 @@
         trace(10,item[1],hlsStatus(data),hlsCrossOrigin(data,src)|(parser?4:0));
       });
     });
+  };
+  // Playback content path (preroll does not use this entrypoint).
+  // enum engine: 1 HTML, 2 hls.js, 3 HLS parser, 4 DASH, 5 TS, 6 embedded.
+  // format: 0 unknown, 1 direct, 2 HLS, 3 DASH. Flags: cross-origin=1,
+  // HTTPS=2, headers supplied=4, online=8, format hint=16, invalid URL=32.
+  window.hcPlaybackRoute=function(engine,src,format,data){
+    var flags=0;
+    try{
+      var u=new URL(src,location.href);
+      if(u.origin!==location.origin)flags|=1;
+      if(u.protocol==='https:')flags|=2;
+    }catch(e){flags|=32;}
+    if(data&&data.headers&&typeof data.headers==='object'&&Object.keys(data.headers).length)flags|=4;
+    if(data&&data.isonline)flags|=8;
+    if(data&&data.node01_media_format==='hls')flags|=16;
+    trace(11,engine,({direct:1,hls:2,dash:3})[format]||0,flags);
+  };
+  window.hcVideoError=function(error){
+    var code=Number(error&&error.code)||0,msg=String(error&&error.message||'').toLowerCase(),kind=0;
+    if(/cors|cross.origin|access.control|not allowed/.test(msg))kind=1;
+    else if(/certificate|ssl|tls|mixed.content|secure/.test(msg))kind=2;
+    else if(/network|connection|dns|http|status/.test(msg))kind=3;
+    else if(/decode|decoder|codec|demux/.test(msg))kind=4;
+    else if(/unsupported|not supported|no supported|format/.test(msg))kind=5;
+    trace(12,Math.max(0,Math.min(4,Math.round(code))),kind,0);
+    if(code===4)return 'Источник не предоставил воспроизводимое видео (код 4). Возможна ошибка доступа, сети или неподдерживаемый формат.';
+    if(code===3)return 'Телевизор не смог декодировать видео (код 3).';
+    if(code===2)return 'Соединение с источником прервано (код 2).';
+    return 'Ошибка воспроизведения.';
   };
   var actions=['main','movie','tv','search','favorite','history','settings','play','online','torrent','book','like','back'];
   document.addEventListener('click',function(e){

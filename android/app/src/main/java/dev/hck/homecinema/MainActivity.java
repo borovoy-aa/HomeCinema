@@ -41,6 +41,7 @@ public class MainActivity extends FlutterActivity {
     }
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
+    private final ExecutorService reportWorker=Executors.newSingleThreadExecutor();
     private ProfileHistory history(){return new ProfileHistory(new File(getFilesDir(),"profile-history"));}
     private final AppUpdater updater=new AppUpdater(this);
     private final DeviceMetrics deviceMetrics=new DeviceMetrics();
@@ -209,6 +210,44 @@ public class MainActivity extends FlutterActivity {
             case "tracePage":{
                 Number n=call.argument("page");if(n!=null&&n.intValue()>=0&&n.intValue()<5)PhoneTrace.log("phone.page",n.intValue(),0,0);
                 result.success(true);return;
+            }
+            case "githubReportStatus":case "githubReportSetup":case "githubReportForget":
+            case "githubReportPreview":case "githubReportSend":{
+                final String method=call.method;
+                final String token=call.argument("token");
+                final boolean consent=Boolean.TRUE.equals(call.argument("publicConsent"));
+                reportWorker.execute(()->{
+                    try{
+                        GithubReportStore store=new GithubReportStore(this);
+                        GithubReportClient client=new GithubReportClient();
+                        Object output;
+                        switch(method){
+                            case "githubReportStatus":output=store.configured();break;
+                            case "githubReportForget":store.clear();output=true;break;
+                            case "githubReportSetup":
+                                if(!consent||!GithubReport.tokenFormat(token))throw new IOException();
+                                client.verify(token);store.save(token);output=true;break;
+                            case "githubReportPreview":case "githubReportSend":{
+                                if(method.equals("githubReportSend")&&(!consent||!store.configured()))throw new IOException();
+                                String version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
+                                GithubReport report=GithubReport.project(PhoneTrace.report(this),version);
+                                if(method.equals("githubReportPreview")){
+                                    Map<String,Object> preview=new HashMap<>();preview.put("summary",report.summary());
+                                    preview.put("first",String.join("\n",report.rows.subList(0,Math.min(12,report.rows.size()))));
+                                    output=preview;
+                                }else output=client.upload(store.read(),report);
+                                break;
+                            }
+                            default:throw new IOException();
+                        }
+                        final Object value=output;ui.post(()->result.success(value));
+                    }catch(GithubReportClient.Failure e){
+                        final int code=e.status;
+                        ui.post(()->result.error("github","GitHub HTTP "+code+". Проверьте токен, разрешения и доступность issue #1.",null));
+                    }catch(Exception e){
+                        ui.post(()->result.error("github","Операция с GitHub не выполнена. Проверьте сеть, токен и настройки; ничего автоматически не повторяется.",null));
+                    }
+                });return;
             }
             case "exportLogs":
                 worker.execute(()->{
@@ -442,6 +481,7 @@ public class MainActivity extends FlutterActivity {
                         message=found.status;
                         PhoneTrace.log("phone.search_groups",found.groups,found.responded,found.timedOut);
                     }catch(ParserSearch.NoSources e){message=e.sources.label();}
+                    catch(ParserSearch.SourceBackoff e){message=e.label();PhoneTrace.log("phone.search_result",9,-1,0);}
                     catch(ParserSearch.Busy e){message="Поиск занят другими запросами · повторите позже";}
                     catch(ParserSearch.ApiTimeout e){message="Локальный API Prowlarr не ответил на проверку источников";}
                     catch(ParserSearch.ApiError e){message="Локальный API Prowlarr не вернул корректный список источников";}
@@ -535,7 +575,7 @@ public class MainActivity extends FlutterActivity {
                 catch(Exception e){result.error("adb","Журнал не прочитан; изменения заблокированы",null);}
                 return;
             }
-            case "deploy":case "pair":case "checkTvClient":case "tvInspect":case "tvKey":case "tvSettings":
+            case "deploy":case "pair":case "checkTvClient":case "tvInspect":case "tvKey":case "tvSettings":case "tvAppInfo":case "tvAppOpen":
             case "tvChangePrepare":case "tvChangeApply":case "tvChangeRestore":break;
             default:result.notImplemented();return;
         }
@@ -546,12 +586,14 @@ public class MainActivity extends FlutterActivity {
             result.error("adb","Сначала проверьте состояние клиента",null);return;
         }
         final boolean change=TvChange.method(call.method);
-        final boolean toolbox=change||call.method.equals("tvInspect")||call.method.equals("tvKey")||call.method.equals("tvSettings");
+        final boolean appDetail=call.method.equals("tvAppInfo")||call.method.equals("tvAppOpen");
+        final boolean toolbox=change||appDetail||call.method.equals("tvInspect")||call.method.equals("tvKey")||call.method.equals("tvSettings");
         final String toolboxId=toolbox?call.argument("id"):null;
         final TvToolbox.Key toolboxKey=call.method.equals("tvKey")?TvToolbox.key(call.argument("key")):null;
         if(call.method.equals("tvKey")&&toolboxKey==null){result.error("adb","Кнопка недоступна",null);return;}
         final TvToolbox.Settings toolboxSetting=call.method.equals("tvSettings")?TvToolbox.setting(call.argument("setting")):null;
-        final String toolboxPackage=call.method.equals("tvSettings")||change?call.argument("pkg"):null;
+        final String toolboxPackage=call.method.equals("tvSettings")||change||appDetail?call.argument("pkg"):null;
+        if(appDetail&&!TvToolbox.packageName(toolboxPackage)){result.error("adb","Некорректное приложение",null);return;}
         if(call.method.equals("tvSettings")&&(toolboxSetting==null||toolboxSetting==TvToolbox.Settings.APP&&!TvToolbox.packageName(toolboxPackage))){result.error("adb","Действие недоступно",null);return;}
         final Hub.ToolboxTarget target=toolbox?Hub.toolboxTarget(this,toolboxId):null;
         if(toolbox&&target==null){result.error("adb","Требуется сохранённый привязанный ТВ. Если его IP изменился, сначала обновите адрес.",null);return;}
@@ -569,7 +611,7 @@ public class MainActivity extends FlutterActivity {
             j.thread=Thread.currentThread();
             ScheduledFuture<?> timer=timers.schedule(()->{
                 j.interrupt("Истекло время операции");j.disconnect();
-            },change?45:(toolbox||clientCheck)?25:180,TimeUnit.SECONDS);
+            },change?45:appDetail?35:(toolbox||clientCheck)?25:180,TimeUnit.SECONDS);
             try(Installer installer=new Installer(getApplicationContext())){
                 j.installer=installer;
                 if(j.stop.get()!=null)throw new InterruptedException();
@@ -588,6 +630,8 @@ public class MainActivity extends FlutterActivity {
                                 throw new CancellationException("Привязка или связь изменилась");
                             stage.accept(step);
                         });
+                    }else if(appDetail){
+                        payload=installer.appDetail(target,toolboxPackage,call.method.equals("tvAppOpen"),stage);
                     }else{
                         payload=installer.toolbox(target.host,target.port,toolboxKey,toolboxSetting,toolboxPackage,p.getBoolean("nativeMetrics",true),stage);
                         if(j.stop.get()==null&&payload instanceof Map)Hub.cacheToolbox(toolboxId,target.key,(Map<String,Object>)payload);
@@ -676,5 +720,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){setOledScreen(false,false);if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){setOledScreen(false,false);if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

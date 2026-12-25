@@ -4,6 +4,7 @@ import mimetypes
 import os
 from pathlib import Path
 import tempfile
+import subprocess
 from urllib.parse import urlparse
 import zipfile
 from contextlib import contextmanager
@@ -32,6 +33,11 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
             for name in phone.namelist():
                 if name.startswith("assets/diagnostic-media/") and not name.endswith("/"):
                     (fixture/Path(name).name).write_bytes(phone.read(name))
+    # Silent locally generated advertising fixture; no commercial ad/media.
+    subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-nostdin","-y",
+                    "-f","lavfi","-i","smptebars=size=320x180:rate=10",
+                    "-t","2","-an","-c:v","libx264","-preset","ultrafast",
+                    "-pix_fmt","yuv420p","-movflags","+faststart",str(fixture/"ad.mp4")],check=True)
     profile=dict(rev=99,parser="",torr="",plugins=[],online=False,diagnosticMedia=True)
     counts={}
     app_origin=""
@@ -47,7 +53,24 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
             counts[name]=counts.get(name,0)+1
             status=200
             mime="application/vnd.apple.mpegurl" if name.endswith(".m3u8") else "video/mp2t"
-            if name=="denied.m3u8":
+            if name=="vast.xml":
+                mime="application/xml"
+                origin=f"http://127.0.0.1:{self.server.server_port}/hc-diag/"
+                body=(f'<VAST version="2.0"><Ad id="local"><InLine><AdSystem>NODE01</AdSystem>'
+                      f'<AdTitle>Silent test</AdTitle><Impression>{origin}impression</Impression>'
+                      '<Creatives><Creative><Linear><Duration>00:00:02</Duration><MediaFiles>'
+                      '<MediaFile delivery="progressive" type="video/mp4" width="320" height="180" bitrate="100">'
+                      f'{origin}ad.mp4</MediaFile></MediaFiles></Linear></Creative></Creatives>'
+                      '</InLine></Ad></VAST>').encode()
+            elif name=="impression":
+                mime,body="text/plain",b"ok"
+            elif name=="ad.mp4":
+                mime,body="video/mp4",(fixture/name).read_bytes()
+            elif name=="signed-stream":
+                mime,body="application/vnd.apple.mpegurl",(fixture/"360.m3u8").read_bytes()
+            elif name=="native-denied.mp4":
+                mime,status,body="video/mp4",403,b"access refused"
+            elif name=="denied.m3u8":
                 status,body=403,b"denied"
             elif name=="invalid.m3u8":
                 body=b"<html>not a playlist</html>"
@@ -164,4 +187,40 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                 print(name,"classified as expected; numeric trace only")
             assert page.evaluate("hcHlsErrorMessage({details:'manifestLoadError',response:{code:403,url:'https://example.invalid/?token=secret'}}).includes('403')")
             assert page.evaluate("!hcHlsErrorMessage({details:'manifestLoadError',response:{code:403,url:'https://example.invalid/?token=secret'}}).includes('secret')")
+            # Authentic bundled VAST SDK + real ad video + actual Lampa
+            # Preroll.show callback into extensionless authorized HLS.
+            adpage=browser.new_page()
+            adpage.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}}")
+            adpage.route("**/*",intercept)
+            adpage.goto(app_origin+"/index.html")
+            adpage.wait_for_function("window.hcResult==='ok' && window.Lampa",timeout=20000)
+            adpage.wait_for_function("window.appready && Lampa.Player.render()",timeout=30000)
+            adpage.wait_for_timeout(7000)
+            if not adpage.evaluate("typeof Hls!=='undefined'"):
+                adpage.add_script_tag(url=app_origin+"/vender/hls/hls.js")
+            if not adpage.evaluate("typeof VASTPlayer!=='undefined'"):
+                adpage.add_script_tag(url=app_origin+"/vender/vast/vast.js")
+            adpage.evaluate("""base=>{
+                const render=Lampa.Player.render();
+                if(render&&render[0]&&!document.contains(render[0]))document.body.appendChild(render[0]);
+                Lampa.Storage.set('player_hls_method','hlsjs');
+                window.lampa_settings.developer.ads=true;
+                Lampa.Player.play({title:'Silent content',url:base+'signed-stream?opaque=test',
+                  launch_player:'lampa',hls_type:'hlsjs',isonline:true,node01_media_format:'hls',
+                  vast_url:base+'vast.xml'});
+            }""",media_base)
+            try:
+                # Advertisement is real, distinct resolution, not a fake event.
+                adpage.wait_for_function("traceEvents.some(v=>v[0]===4&&v[1]===320&&v[2]===180)",timeout=30000)
+                adpage.wait_for_function("traceEvents.some(v=>v[0]===11&&v[1]===2&&v[2]===2&&(v[3]&24)===24)",timeout=30000)
+                adpage.wait_for_function("()=>{const v=Lampa.PlayerVideo.video();return v&&v.videoHeight===360&&v.currentTime>0.2&&!v.paused}",timeout=30000)
+            except Exception:
+                print("Ad transition fixture requests",counts,"numeric trace",adpage.evaluate("traceEvents.slice(-80)"),flush=True)
+                raise
+            assert counts.get("ad.mp4",0)>0 and counts.get("signed-stream",0)>0
+            print("Bundled VAST ad decoded and transitioned to extensionless HLS content.")
+            adpage.evaluate("url=>{traceEvents.length=0;Lampa.PlayerPanel.listener.send('quality',{name:'360p',url});}",media_base+"native-denied.mp4")
+            adpage.wait_for_function("traceEvents.some(v=>v[0]===11&&v[1]===1&&v[2]===1)&&traceEvents.some(v=>v[0]===12&&v[1]===4)",timeout=30000)
+            assert adpage.evaluate("traceEvents.every(row=>row.every(Number.isInteger))")
+            print("Native MP4 access failure distinguished from HLS; no URLs in journal.")
             print("HLS transport smoke passed without external network.")

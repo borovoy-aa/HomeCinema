@@ -12,6 +12,7 @@ import dev.hck.diag.LanProbe;
 final class Link {
     static final class NoSources extends IOException {}
     static final class Busy extends IOException {}
+    static final class SourceBackoff extends IOException {}
     static final class SearchUpstreamTimeout extends SocketTimeoutException {}
     static final class SearchApiTimeout extends SocketTimeoutException {}
     static final class SearchApiError extends IOException {}
@@ -49,12 +50,13 @@ final class Link {
         return con;
     }
     private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{
-        return requestBytes(cfg,path,rev,status,body,limit,null);
+        return requestBytes(cfg,path,rev,status,body,limit,null,0);
     }
-    private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit,int[] counts)throws Exception{
+    private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit,int[] counts,int trace)throws Exception{
         int timeout=(path.startsWith("/search")||path.startsWith("/online/"))?28000:6500;
         long deadline=ReadBudget.deadline(timeout);
         HttpsURLConnection con=connect(cfg,path,rev,status,timeout);
+        if(trace>0&&path.startsWith("/search?"))con.setRequestProperty("X-Node01-Search-Trace",Integer.toString(trace));
         try{
             if(body!=null){
                 byte[] bytes=body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -69,6 +71,7 @@ final class Link {
                     if(error!=null){
                         String code=ReadBudget.text(error,64,deadline);
                         if("NO_SOURCES".equals(code))throw new NoSources();
+                        if("SOURCE_BACKOFF".equals(code))throw new SourceBackoff();
                         if("SEARCH_BUSY".equals(code)||"ONLINE_BUSY".equals(code))throw new Busy();
                         if("SEARCH_TIMEOUT".equals(code)||"Search timeout".equals(code))throw new SearchUpstreamTimeout();
                         if("SEARCH_API_TIMEOUT".equals(code))throw new SearchApiTimeout();
@@ -138,10 +141,10 @@ final class Link {
     JSONObject current(){
         try{return new JSONObject(p.getString("profile","{}"));}catch(Exception e){return new JSONObject();}
     }
-    SearchReply search(String query)throws Exception{return search(home(),query);}
-    private static SearchReply search(JSONObject cfg,String query)throws Exception{
+    SearchReply search(String query,int trace)throws Exception{return search(home(),query,trace);}
+    private static SearchReply search(JSONObject cfg,String query,int trace)throws Exception{
         int[] counts=new int[2];
-        String body=new String(requestBytes(cfg,"/search?"+query,-1,"",null,6291456,counts),java.nio.charset.StandardCharsets.UTF_8);
+        String body=new String(requestBytes(cfg,"/search?"+query,-1,"",null,6291456,counts,trace),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts);
     }
     JSONObject online(String path,String query)throws Exception{return new JSONObject(get(home(),"/online"+path+(query==null?"":"?"+query),-1,""));}

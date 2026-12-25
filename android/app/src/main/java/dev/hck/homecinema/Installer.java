@@ -110,6 +110,57 @@ final class Installer extends AbsAdbConnectionManager {
         if(key!=null){shell(TvToolbox.command(key,nativeEnabled));return true;}
         return TvToolbox.parse(shell(TvToolbox.script()),nativeEnabled);
     }
+    private void checkInstalledPackage(String pkg)throws Exception{
+        if(!TvToolbox.packageName(pkg)||!TvAppInfo.containsPackage(shell("pm list packages --user 0 "+pkg),pkg))
+            throw new IOException("Приложение больше не найдено на выбранном ТВ");
+    }
+    private String launcherComponent(String pkg)throws Exception{
+        for(String category:new String[]{"android.intent.category.LEANBACK_LAUNCHER","android.intent.category.LAUNCHER"}){
+            try{
+                String launcher=TvAppInfo.launcher(shell("cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c "+category+" -p "+pkg),pkg);
+                if(!launcher.isEmpty())return launcher;
+            }catch(IOException unavailable){}
+        }
+        return "";
+    }
+    Object appDetail(Hub.ToolboxTarget target,String pkg,boolean open,Consumer<String> stage)throws Exception{
+        setTimeout(10,TimeUnit.SECONDS);
+        connectClient(target.host,target.port,stage);
+        stage.accept("Проверяем приложение на ТВ");
+        checkInstalledPackage(pkg);
+        String enabled="unknown";
+        try{
+            if(TvAppInfo.containsPackage(shell("pm list packages -e --user 0 "+pkg),pkg))enabled="enabled";
+            else if(TvAppInfo.containsPackage(shell("pm list packages -d --user 0 "+pkg),pkg))enabled="disabled";
+        }catch(IOException ignored){}
+        boolean userApp=false;
+        try{userApp=TvAppInfo.containsPackage(shell("pm list packages -3 --user 0 "+pkg),pkg);}catch(IOException ignored){}
+        String launcher=userApp&&"enabled".equals(enabled)?launcherComponent(pkg):"";
+        if(open){
+            if(launcher.isEmpty())throw new IOException("Не найден допустимый экран запуска приложения");
+            stage.accept("Открываем приложение на ТВ");
+            String result=shell("am start --user 0 -n '"+launcher+"'");
+            if(result.contains("Error")||result.contains("Exception")||result.contains("unable to resolve"))
+                throw new IOException("ТВ не подтвердил открытие приложения");
+            return true;
+        }
+        Map<String,Object> result=new LinkedHashMap<>();
+        result.put("package",pkg);result.put("enabledState",enabled);result.put("canOpen",!launcher.isEmpty());result.put("userApp",userApp);
+        stage.accept("Читаем версию и объём APK");
+        try{result.putAll(TvAppInfo.version(shell("dumpsys package "+pkg+" | grep -E '^[[:space:]]*(versionCode=|versionName=)' | head -n 8")));}catch(Exception ignored){}
+        try{
+            List<String> paths=TvAppInfo.apkPaths(shell("pm path --user 0 "+pkg));
+            if(!paths.isEmpty()){
+                long bytes=TvAppInfo.apkBytes(shell("stat -c %s "+String.join(" ",paths)),paths.size());
+                if(bytes>=0)result.put("apkBytes",bytes);
+            }
+        }catch(Exception ignored){}
+        // Optional last-known system report, not a live scan of private app data.
+        stage.accept("Проверяем доступные сведения о данных");
+        try{result.putAll(TvAppInfo.cachedStorage(shell("dumpsys diskstats | grep -E '^[[:space:]]*(Package Names:|App Data Sizes:|Cache Sizes:)'"),pkg));}
+        catch(Exception ignored){}
+        return result;
+    }
     private TvClientVersion clientVersion() throws Exception{
         long target=AppUpdater.version(app.getPackageManager().getPackageInfo(app.getPackageName(),0));
         boolean installed=TvClientVersion.installed(shell("pm list packages --user current "+TvClientVersion.PACKAGE));

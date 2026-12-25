@@ -14,6 +14,7 @@ import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
 import 'ui/oled_monitor.dart';
+import 'ui/github_report.dart';
 
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
@@ -1073,11 +1074,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       'com.google.android.play.games': 'Google Play Игры',
       'com.google.android.videos': 'Google TV / Play Фильмы',
       'com.netflix.ninja': 'Netflix',
+      'com.apple.atve.androidtv.appletv': 'Apple TV',
       'com.amazon.amazonvideo.livingroom': 'Prime Video',
       'org.xbmc.kodi': 'Kodi',
       'org.videolan.vlc': 'VLC',
     };
-    String appName(Object? pkg) => knownApps[pkg] ?? 'Имя не определено';
+    String appName(Object? pkg) => knownApps[pkg] ?? (pkg is String && pkg.isNotEmpty ? pkg : 'Неизвестный пакет');
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
       builder: (_) => StatefulBuilder(builder: (ctx, update) {
         Future<void> perform(String method, [String? key, String? pkg]) async {
@@ -1120,6 +1122,93 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           } finally {
             if (ctx.mounted) update(() { busy = false; });
           }
+        }
+        Future<void> showAppInfo(String pkg) async {
+          if (busy) return;
+          // The first tap fetches mobile diagnostics only, never opens a TV screen.
+          Future<dynamic> read() async {
+            try {return await native.invokeMethod('tvAppInfo', {'id':id,'pkg':pkg});}
+            catch(e){return e;}
+          }
+          final future = read();
+          bool actionBusy = false;
+          String actionStatus = '';
+          String bytes(Object? v) {
+            if (v is! num || !v.isFinite || v < 0) return 'Нет данных';
+            if (v >= 1024 * 1024 * 1024) return '${(v / (1024 * 1024 * 1024)).toStringAsFixed(1)} ГБ';
+            if (v >= 1024 * 1024) return '${(v / (1024 * 1024)).toStringAsFixed(1)} МБ';
+            if (v >= 1024) return '${(v / 1024).toStringAsFixed(1)} КБ';
+            return '${v.toInt()} Б';
+          }
+          await showModalBottomSheet<void>(
+            context:ctx, isScrollControlled:true, useSafeArea:true,
+            builder:(sheet)=>StatefulBuilder(builder:(sheet, redraw) {
+              Future<void> openOnTv(String method) async {
+                if (actionBusy) return;
+                final yes = await showDialog<bool>(context:sheet,builder:(dialog)=>AlertDialog(
+                  title: Text(method == 'tvAppOpen' ? 'Открыть приложение на ТВ?' : 'Открыть настройки на ТВ?'),
+                  content: Text('${appName(pkg)} · ${tv['name']}\nТекущий экран телевизора может измениться.'),
+                  actions:[TextButton(onPressed:()=>Navigator.pop(dialog,false),child:const Text('Отмена')),
+                    FilledButton(onPressed:()=>Navigator.pop(dialog,true),child:const Text('Открыть'))]));
+                if (yes != true || !sheet.mounted) return;
+                redraw(() {actionBusy=true;actionStatus='Отправляем команду выбранному ТВ…';});
+                try {
+                  final ok=await native.invokeMethod(method, {'id':id,'pkg':pkg,if(method=='tvSettings')'setting':'APP'});
+                  if(sheet.mounted)redraw(() {actionStatus=ok==true?'Команда подтверждена ТВ':'ТВ не подтвердил команду';});
+                } on PlatformException catch(e) {
+                  if(sheet.mounted)redraw(() {actionStatus=e.message??'Не удалось связаться с ТВ';});
+                } catch(_) {
+                  if(sheet.mounted)redraw(() {actionStatus='Команда не подтверждена';});
+                } finally {
+                  if(sheet.mounted)redraw(() {actionBusy=false;});
+                }
+              }
+              Widget row(String title,String value)=>Padding(
+                padding:const EdgeInsets.symmetric(vertical:5),
+                child:Row(children:[Expanded(child:Text(title,style:const TextStyle(color:dim))),
+                  Expanded(child:Text(value,textAlign:TextAlign.end))]));
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(20,12,20,24),
+                child:SingleChildScrollView(child:FutureBuilder<dynamic>(future:future,builder:(sheet,snap){
+                  final value=snap.data;
+                  final info=value is Map && value['package']==pkg?value:null;
+                  final error=value is PlatformException?value:snap.error;
+                  final loading=snap.connectionState!=ConnectionState.done;
+                  final failed=info==null&&!loading;
+                  return Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                    Row(children:[Expanded(child:Text(appName(pkg),style:const TextStyle(fontSize:21,fontWeight:FontWeight.w700))),
+                      IconButton(onPressed:()=>Navigator.pop(sheet),icon:const Icon(Icons.close),tooltip:'Закрыть карточку')]),
+                    nodeNote(knownApps.containsKey(pkg)?pkg:'Название не получено · идентификатор пакета'),
+                    nodeNote('На телефоне · данные приложения выбранного ТВ'),
+                    if(loading)...[const SizedBox(height:12),const LinearProgressIndicator(),nodeNote('Читаем сведения через ADB…')],
+                    if(failed)nodeNote(error is PlatformException ? error.message??'Данные приложения недоступны' : 'Не удалось получить данные приложения'),
+                    if(info!=null)...[
+                      const Divider(),
+                      row('Версия',info['versionName'] is String?info['versionName'] as String:'Нет данных'),
+                      row('Код версии',info['versionCode'] is num?'${info['versionCode']}':'Нет данных'),
+                      row('Состояние',info['enabledState']=='enabled'?'Включено':info['enabledState']=='disabled'?'Отключено':'Не подтверждено'),
+                      row('Размер APK',bytes(info['apkBytes'])),
+                      nodeNote('Размер установочных файлов, без пользовательских данных.'),
+                      row('Данные',bytes(info['dataBytes'])),
+                      row('Кэш',bytes(info['cacheBytes'])),
+                      nodeNote(info['storageSource']=='cached_diskstats'
+                        ?'Последний системный отчёт Android: время обновления неизвестно, размеры не складываются.'
+                        :'Android не предоставил размеры данных и кэша без дополнительных прав.'),
+                      if(info['canOpen']==true)...[
+                        const SizedBox(height:12),
+                        FilledButton.icon(onPressed:actionBusy?null:()=>openOnTv('tvAppOpen'),
+                          icon:const Icon(Icons.play_arrow),label:const Text('Открыть приложение на ТВ')),
+                      ],
+                    ],
+                    if(!loading)TextButton.icon(onPressed:actionBusy?null:()=>openOnTv('tvSettings'),
+                      icon:const Icon(Icons.open_in_new),label:const Text('Открыть штатные настройки на ТВ')),
+                    if(actionStatus.isNotEmpty)nodeNote(actionStatus),
+                    nodeNote('NODE01 не останавливает, не удаляет приложения и не очищает их данные из этой карточки.'),
+                  ]);
+                })),
+              );
+            }),
+          );
         }
         const pilotPackages = {
           'com.google.android.youtube.tvmusic','com.google.android.play.games',
@@ -1176,10 +1265,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           final v = report?[key];
           return v is num && v.isFinite && v >= 0 ? v : null;
         }
-        String metric(String key) {
-          final v = value(key);
-          return v == null ? 'Нет данных' : '${(v / 1024).toStringAsFixed(0)} МБ';
-        }
         String? delta(String key) {
           if (baselineNumber == sampleNumber) return null;
           final first = baseline?[key], last = value(key);
@@ -1202,8 +1287,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           String two(int n) => n.toString().padLeft(2, '0');
           return '${two(t.day)}.${two(t.month)} · ${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
         }
-        Widget resource(String title, IconData icon, String available, String total) {
+        Widget resource(String title, IconData icon, String available, String total, {bool storage = false}) {
           final a = value(available), t = value(total);
+          String formatted(num? v) => v==null?'Нет данных':storage&&v>=1024*1024
+            ?'${(v/(1024*1024)).toStringAsFixed(1)} ГБ':'${(v/1024).toStringAsFixed(0)} МБ';
           return Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -1216,10 +1303,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 Expanded(child: Text(title, style: const TextStyle(color: dim, fontWeight: FontWeight.w600))),
               ]),
               const SizedBox(height: 10),
-              Text(metric(available), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+              Text(formatted(a), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
               if (a != null) Padding(padding: const EdgeInsets.only(top: 3),
-                child: Text(t == null ? 'Доступно · общий объём неизвестен' : 'Доступно из ${metric(total)}',
+                child: Text(t == null ? 'Доступно · общий объём неизвестен' : '${storage?'Свободно':'Доступно'} из ${formatted(t)}',
                   style: const TextStyle(color: dim))),
+              if(storage&&a!=null&&t!=null&&a<=t)
+                Padding(padding:const EdgeInsets.only(top:3),child:Text('Занято и резерв: ${formatted(t-a)}',style:const TextStyle(color:dim))),
+              if(storage)const Padding(padding:EdgeInsets.only(top:3),child:Text('Раздел данных /data, без разбивки по категориям',style:TextStyle(color:dim))),
               if (a == null) const Padding(padding: EdgeInsets.only(top: 3),
                 child: Text('ТВ не вернул показатель', style: TextStyle(color: dim))),
               if (a != null && t != null && t > 0 && a <= t) ...[
@@ -1295,8 +1385,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               subtitle: Text('${pkg ?? 'Нет данных'}\n${reasons[entry['reason']] ?? 'Недостаточно данных'}'),
               leading: Icon(review ? Icons.info_outline : Icons.lock_outline, size: 20),
               trailing: review && pkg is String ? IconButton(
-                onPressed: busy ? null : () => perform('tvSettings','APP',pkg),
-                icon: const Icon(Icons.settings_outlined), tooltip: 'Открыть штатные настройки') : null),
+                onPressed: busy ? null : () => showAppInfo(pkg),
+                icon: const Icon(Icons.settings_outlined), tooltip: 'Сведения в телефоне') : null),
             if (review && pkg is String && pilotPackages.contains(pkg))
               TextButton.icon(onPressed: busy || historyUnavailable || !snapshotFresh || changeHistory['active'] == true
                 ? null : () => changePackage(pkg), icon: const Icon(Icons.verified_user_outlined),
@@ -1343,16 +1433,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               const SizedBox(height: 16),
               resource('Оперативная память', Icons.memory, 'ramAvailableKb', 'ramTotalKb'),
               const SizedBox(height: 10),
-              resource('Внутреннее хранилище', Icons.storage, 'diskAvailableKb', 'diskTotalKb'),
+              resource('Внутреннее хранилище', Icons.storage, 'diskAvailableKb', 'diskTotalKb', storage:true),
               const SizedBox(height: 12),
               Wrap(spacing: 12, runSpacing: 8, children: [
                 Text('Сторонних: ${count('userCount')}'),
                 Text('Системных: ${count('systemCount')}'),
               ]),
             ],
-            const SizedBox(height: 8),
-            OutlinedButton.icon(onPressed: busy ? null : () => perform('tvSettings', 'STORAGE'),
-              icon: const Icon(Icons.storage), label: const Text('Хранилище на ТВ')),
           ], focus: true),
           if (changeHistory['active'] == true || historyUnavailable) historyCard(),
           nodeCard([
@@ -1368,7 +1455,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   nodeNote('Плата: ${field('device')} · сборка: ${field('build')}'),
                   nodeNote('Разбор: ${field('backend') == 'rust' ? 'Rust' : field('backend') == 'java' ? 'Java' : 'нет данных'}'),
                   if (value('diskAvailableKb') == null)
-                    nodeNote('Команда диагностики /data не вернула распознаваемое свободное место. Посмотрите хранилище в штатных настройках ТВ.'),
+                    nodeNote('Команды df/stat не вернули распознаваемые данные раздела /data. Повторите мобильную диагностику; штатные настройки ТВ доступны в разделе «Пульт».'),
                   if (report?['truncated'] == true) nodeNote('Инвентаризация ограничена 256 записями в категории.'),
                 ],
               ],
@@ -1446,9 +1533,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 ListTile(dense: true, contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.apps_outlined),
                   title: Text(appName(app), style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(app, style: const TextStyle(color: dim, fontSize: 12)),
-                  trailing: IconButton(onPressed: busy ? null : () => perform('tvSettings','APP',app),
-                    icon: const Icon(Icons.settings_outlined), tooltip: 'Открыть настройки приложения на ТВ')),
+                  subtitle: Text(knownApps.containsKey(app)?app:'Названия нет · идентификатор пакета', style: const TextStyle(color: dim, fontSize: 12)),
+                  trailing: IconButton(onPressed: busy ? null : () => showAppInfo(app),
+                    icon: const Icon(Icons.settings_outlined), tooltip: 'Сведения в телефоне')),
               if (apps.length > appLimit) TextButton(
                 onPressed: () => update(() { appLimit += 20; }),
                 child: Text('Показать ещё · ${apps.length - appLimit}')),
@@ -1480,6 +1567,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               remote('Без звука', Icons.volume_off, 'MUTE'), remote('Пауза', Icons.play_arrow, 'PLAY_PAUSE'),
             ]),
             nodeNote('Команды отправляются только сохранённому телевизору через ADB.'),
+            TextButton.icon(onPressed:busy?null:()=>perform('tvSettings','STORAGE'),
+              icon:const Icon(Icons.open_in_new),label:const Text('Открыть настройки хранилища на ТВ')),
+
           ]),
         ];
         const tabs = ['Обзор', 'Оптимизация', 'Приложения', 'Пульт'];
@@ -2735,6 +2825,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         }) : null,
         icon: const Icon(Icons.download_outlined),
         label: const Text('Выгрузить журнал телефона и ТВ'),
+      ),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const GithubReportScreen(native: native)),
+        ) : null,
+        icon: const Icon(Icons.cloud_upload_outlined),
+        label: const Text('Отправить диагностику в GitHub'),
       ),
       nodeNote('Проверка служб не запускает видео. Тест декодера и скорости доступны в меню NODE01 на ТВ.'),
     ]),

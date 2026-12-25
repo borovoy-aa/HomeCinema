@@ -21,7 +21,8 @@ final class TvToolbox {
         "printf 'NODE01_ABI\\n'; getprop ro.product.cpu.abilist; "+
         "printf 'NODE01_SIZE\\n'; wm size; printf 'NODE01_DENSITY\\n'; wm density; "+
         "printf 'NODE01_RAM\\n'; cat /proc/meminfo; "+
-        "printf 'NODE01_DISK\\n'; df -k /data; "+
+        "printf 'NODE01_DISK\\n'; df -kP /data 2>/dev/null || df -k /data 2>/dev/null; "+
+        "printf 'NODE01_DISK_STAT\\n'; stat -f -c '%S %b %a' /data 2>/dev/null; "+
         "printf 'NODE01_USER\\n'; pm list packages -3 --user 0 && printf 'NODE01_USER_OK\\n'; "+
         "printf 'NODE01_SYSTEM\\n'; pm list packages -s --user 0 && printf 'NODE01_SYSTEM_OK\\n'; "+
         "printf 'NODE01_DEVICE\\n'; getprop ro.product.device; "+
@@ -81,11 +82,30 @@ final class TvToolbox {
         }
         return data;
     }
+    private static long[] dfRow(String[] fields){
+        // The filesystem column can wrap onto the previous line. Match the
+        // POSIX numeric tail, not the number of preceding columns.
+        int n=fields.length;
+        if(n<5||!fields[n-2].matches("[0-9]+%"))return null;
+        long total=numeric(fields[n-5]),used=numeric(fields[n-4]),free=numeric(fields[n-3]);
+        return total>0&&used>=0&&used<=total&&free>=0&&free<=total?new long[]{total,free}:null;
+    }
+    private static long[] statRow(String[] fields){
+        if(fields.length!=3)return null;
+        long size=numeric(fields[0]),blocks=numeric(fields[1]),available=numeric(fields[2]);
+        if(size<1||size>1048576||blocks<=0||available<0||available>blocks)return null;
+        try{
+            long total=Math.multiplyExact(size,blocks)/1024,free=Math.multiplyExact(size,available)/1024;
+            return total>0?new long[]{total,free}:null;
+        }catch(ArithmeticException overflow){return null;}
+    }
     static String parseJava(String raw){
         TreeSet<String> user=new TreeSet<>(),system=new TreeSet<>();
         boolean userOk=false,systemOk=false,truncated=false;
         long ram=-1,available=-1,disk=-1,diskAvailable=-1;
         String section="";
+        long[] dataRow=null,rootRow=null,stat=null;
+        int validRows=0;boolean ambiguousData=false;
         for(String line:raw.split("\\R")){
             line=line.trim();
             if(line.startsWith("NODE01_")){
@@ -96,14 +116,26 @@ final class TvToolbox {
             if(section.equals("NODE01_RAM")&&fields.length>=3&&fields[2].equals("kB")){
                 if(fields[0].equals("MemTotal:"))ram=numeric(fields[1]);
                 if(fields[0].equals("MemAvailable:"))available=numeric(fields[1]);
-            }else if(section.equals("NODE01_DISK")&&fields.length>=6&&fields[fields.length-1].equals("/data")){
-                disk=numeric(fields[1]);diskAvailable=numeric(fields[3]);
+            }else if(section.equals("NODE01_DISK")){
+                long[] row=dfRow(fields);
+                if(row!=null){
+                    validRows++;
+                    String mount=fields[fields.length-1];
+                    if("/data".equals(mount)){
+                        if(dataRow!=null&&!Arrays.equals(dataRow,row))ambiguousData=true;
+                        dataRow=row;
+                    }else if("/".equals(mount))rootRow=row;
+                }
+            }else if(section.equals("NODE01_DISK_STAT")){
+                long[] row=statRow(fields);if(row!=null)stat=row;
             }else if((section.equals("NODE01_USER")||section.equals("NODE01_SYSTEM"))&&line.startsWith("package:")){
                 String name=line.substring(8);if(!packageName(name))continue;
                 Set<String> set=section.equals("NODE01_USER")?user:system;
                 if(set.size()<LIMIT||set.contains(name))set.add(name);else truncated=true;
             }
         }
+        long[] selected=!ambiguousData&&dataRow!=null?dataRow:stat!=null?stat:validRows==1?rootRow:null;
+        if(selected!=null){disk=selected[0];diskAvailable=selected[1];}
         if(ram<0||available>ram)available=-1;if(disk<0||diskAvailable>disk)diskAvailable=-1;
         StringBuilder out=new StringBuilder().append(ram).append('\n').append(available).append('\n')
             .append(disk).append('\n').append(diskAvailable).append('\n').append(userOk?user.size():-1).append('\n')

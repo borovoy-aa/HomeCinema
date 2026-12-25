@@ -68,6 +68,12 @@ final class ParserSearch {
         final int groups,timedOut;
         SourcesTimeout(int groups,int timedOut){this.groups=groups;this.timedOut=timedOut;}
     }
+    static final class SourceBackoff extends IOException {
+        final int enabled,blocked;
+        SourceBackoff(int enabled,int blocked){this.enabled=enabled;this.blocked=blocked;}
+        String label(){return "Prowlarr временно приостановил "+blocked+" из "+enabled+
+            " источников после ошибок. Проверьте их состояние в Prowlarr.";}
+    }
     static final class SearchError extends IOException {
         final int groups;
         SearchError(int groups){this.groups=groups;}
@@ -85,8 +91,41 @@ final class ParserSearch {
             catch(Exception e){throw new ApiError();}
             if(sources.enabled==0)throw new NoSources(sources);
             if(sources.ids.size()!=sources.enabled||sources.enabled>MAX_SOURCES)throw new ApiError();
-            return perform(base,key,query,type,cats,sources.ids,queryMs);
+            // Match the exact health predicate used by pinned Prowlarr's
+            // IndexerFactory.Enabled(): enabled does not mean available.
+            Set<Integer> blocked=blocked(base,key,sources,1);
+            if(blocked!=null&&blocked.size()==sources.enabled)
+                throw new SourceBackoff(sources.enabled,blocked.size());
+            List<Integer> usable=new ArrayList<>(sources.ids);
+            if(blocked!=null)usable.removeAll(blocked);
+            return perform(base,key,query,type,cats,sources,usable,blocked,queryMs);
         }finally{SEARCHES.release();}
+    }
+    // Prowlarr v3.1.0.5799 GET /api/v1/indexerstatus returns blocked
+    // providers; IndexerFactory excludes entries with non-null DisabledTill.
+    // Respect that state. Do not modify source config, retest, or retry.
+    private static Set<Integer> blocked(String base,String key,Sources sources,int stage){
+        Set<Integer> result=null;
+        HttpURLConnection c=null;
+        try{
+            long deadline=ReadBudget.deadline(900);
+            c=open(base+"/api/v1/indexerstatus",key,900);
+            if(c.getResponseCode()!=200)throw new IOException();
+            JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),128*1024,deadline));
+            if(rows.length()>1024)throw new IOException();
+            Set<Integer> found=new HashSet<>();
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row==null||!row.has("indexerId")||!row.has("disabledTill"))throw new IOException();
+                int id=row.optInt("indexerId",-1);
+                if(id<=0)throw new IOException();
+                if(!row.isNull("disabledTill")&&sources.ids.contains(id))found.add(id);
+            }
+            result=found;
+        }catch(Exception unavailable){/* Unknown is not zero blocked. */}
+        finally{if(c!=null)c.disconnect();}
+        PhoneTrace.log("phone.search_health",sources.enabled,result==null?-1:result.size(),stage);
+        return result;
     }
     static List<List<Integer>> groups(List<Integer> ids){
         List<List<Integer>> groups=new ArrayList<>();
@@ -100,16 +139,23 @@ final class ParserSearch {
         final JSONArray rows;
         Batch(int index,JSONArray rows){this.index=index;this.rows=rows;}
     }
-    private static JSONArray request(String url,String key,long deadline,int size)throws Exception{
+    private static JSONArray request(String url,String key,long deadline,int size,int ordinal)throws Exception{
         int remaining=(int)TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
         if(remaining<=0)throw new SocketTimeoutException();
-        HttpURLConnection c=open(url,key,remaining);
+        long started=System.nanoTime();
+        int status=0;HttpURLConnection c=null;
         try{
-            if(c.getResponseCode()!=200)throw new IOException("Search API rejected request");
+            c=open(url,key,remaining);status=c.getResponseCode();
+            if(status!=200)throw new IOException("Search API rejected request");
             return new JSONArray(ReadBudget.text(c.getInputStream(),size,deadline));
-        }finally{c.disconnect();}
+        }finally{
+            if(c!=null)c.disconnect();
+            PhoneTrace.log("phone.search_http",ordinal,status>=100&&status<=599?status:0,
+                Math.min(100000,TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)));
+        }
     }
-    private static Result perform(String base,String key,String query,String type,List<String> cats,List<Integer> ids,int queryMs)throws Exception{
+    private static Result perform(String base,String key,String query,String type,List<String> cats,
+        Sources sources,List<Integer> ids,Set<Integer> before,int queryMs)throws Exception{
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
         for(String group:cats)for(String cat:group.split(","))if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
@@ -125,7 +171,7 @@ final class ParserSearch {
                 StringBuilder address=new StringBuilder(url);
                 for(int id:groups.get(i))address.append("&indexerIds=").append(id);
                 final int index=i;final String endpoint=address.toString();
-                try{futures.add(results.submit(()->new Batch(index,request(endpoint,key,requestDeadline,size))));}
+                try{futures.add(results.submit(()->new Batch(index,request(endpoint,key,requestDeadline,size,index+1))));}
                 catch(RejectedExecutionException e){/* no queue: report a partial response, or Busy if none started */}
             }
             if(futures.isEmpty())throw new Busy();
@@ -145,6 +191,8 @@ final class ParserSearch {
             for(Future<Batch> future:futures)if(!future.isDone())future.cancel(true);
         }
         if(responded==0){
+            Set<Integer> after=blocked(base,key,sources,2);
+            if(after!=null&&after.size()==sources.enabled)throw new SourceBackoff(sources.enabled,after.size());
             if(timedOut>0)throw new SourcesTimeout(n,timedOut);
             throw new SearchError(n);
         }
@@ -173,8 +221,15 @@ final class ParserSearch {
             distinct.add(result);
         }
         JSONArray safe=distinct.rows();
+        Set<Integer> after=before;
+        if(torrents==0){
+            after=blocked(base,key,sources,2);
+            if(after!=null&&after.size()==sources.enabled)throw new SourceBackoff(sources.enabled,after.size());
+        }
         String status=torrents==0?"Ответ API: результатов нет":
             "Найдено "+torrents+" · передано "+safe.length()+(distinct.duplicates()>0?" · дублей "+distinct.duplicates():"")+(unresolved>0?" · без доступной magnet-ссылки "+unresolved:"");
+        if(after!=null&&!after.isEmpty())status+=" · временно приостановлено "+after.size()+" из "+sources.enabled+" источников";
+        if(torrents==0&&after==null)status+=" · состояние источников не проверено";
         if(n>1)status+=" · ответ API от "+responded+" из "+n+" групп";
         if(responded<n)status+=" · тайм-ауты "+timedOut+" · ошибки/занято "+(n-responded-timedOut);
         return new Result(safe,status,n,responded,timedOut);

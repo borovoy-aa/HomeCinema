@@ -235,7 +235,19 @@ public class Cinema extends Activity {
         web.addJavascriptInterface(new DiagnosticsBridge(),"Node01Diagnostics");
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onConsoleMessage(ConsoleMessage msg){
-                if(msg.messageLevel()==ConsoleMessage.MessageLevel.ERROR)log("tv.js_error",1,0,0);
+                if(msg.messageLevel()==ConsoleMessage.MessageLevel.ERROR){
+                    log("tv.js_error",1,0,0);
+                    // Chromium may expose CORS/TLS/media errors only in the console.
+                    // Classify, never persist source URL, error text or credentials.
+                    if(playbackBusy){
+                        String m=msg.message().toLowerCase(java.util.Locale.ROOT);
+                        int kind=m.contains("cors policy")||m.contains("access-control-allow-origin")?1:
+                            m.contains("err_cert")||m.contains("err_ssl")||m.contains("mixed content")?2:
+                            m.contains("err_connection")||m.contains("err_name_not_resolved")||m.contains("err_timed_out")?3:
+                            m.contains("media_err_src_not_supported")||m.contains("demuxer_error")?4:0;
+                        if(kind!=0)mediaEvent("tv.media_console",kind,0,0);
+                    }
+                }
                 return true;
             }
         });
@@ -249,9 +261,11 @@ public class Cinema extends Activity {
             }
             @Override public void onReceivedError(WebView w,WebResourceRequest req,WebResourceError error){
                 log("tv.web_error",error.getErrorCode(),req.isForMainFrame()?1:0,0);
+                int kind=mediaRequestKind(req);if(kind!=0)mediaEvent("tv.media_http",error.getErrorCode(),kind,mediaRequestFlags(req)|4);
             }
             @Override public void onReceivedHttpError(WebView w,WebResourceRequest req,WebResourceResponse res){
                 if(req.isForMainFrame()||res.getStatusCode()>=500)log("tv.web_error",res.getStatusCode(),req.isForMainFrame()?1:0,1);
+                int kind=mediaRequestKind(req);if(kind!=0)mediaEvent("tv.media_http",res.getStatusCode(),kind,mediaRequestFlags(req));
             }
             public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest request){
                 Uri u=request.getUrl();
@@ -267,16 +281,19 @@ public class Cinema extends Activity {
                         String origin=request.getRequestHeaders().get("Origin");
                         if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
                         long started=System.nanoTime();
+                        int trace=java.util.concurrent.ThreadLocalRandom.current().nextInt(1,1000000000);
+                        log("tv.search_trace",trace,1,0);
                         try{
-                            Link.SearchReply result=link.search(u.getEncodedQuery());
+                            Link.SearchReply result=link.search(u.getEncodedQuery(),trace);
                             log("tv.request",1,(System.nanoTime()-started)/1000000,result.partial()?206:200);
                             if(result.partial())searchNotice("Поиск частичный: ответ API от "+result.answered+" из "+result.total+" групп. Остальные не ответили или вернули ошибку.");
                             return text("application/json",result.body);
                         }
                         catch(Exception ex){
-                            log("tv.request",1,(System.nanoTime()-started)/1000000,ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503);
+                            log("tv.request",1,(System.nanoTime()-started)/1000000,ex instanceof Link.SourceBackoff?424:ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503);
                             final String reason=ex instanceof Link.NoSources
                                 ?"Нет включённых источников. На телефоне: NODE01 → Сервер → Выбрать источники поиска."
+                                 :ex instanceof Link.SourceBackoff?"Prowlarr приостановил недоступные источники после ошибок. На телефоне откройте «Сервер → Источники → Полные настройки Prowlarr», чтобы проверить их состояние."
                                 :ex instanceof Link.Busy?"Поиск занят. Повторите чуть позже."
                                 :ex instanceof Link.SearchUpstreamTimeout?"NODE01 получил тайм-аут поиска от Prowlarr. Ни одна группа результатов не получена вовремя."
                                 :ex instanceof Link.SearchApiTimeout?"Телефон не получил ответ локального Prowlarr при проверке источников."
@@ -286,6 +303,8 @@ public class Cinema extends Activity {
                                 :"Локальный шлюз NODE01 не получил ответ. Проверьте «Сервер → Подготовка кинотеатра» на телефоне.";
                             searchNotice(reason);
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
+                        }finally{
+                            log("tv.search_trace",trace,2,Math.min(100000,(System.nanoTime()-started)/1000000));
                         }
                     }
                     if(path.startsWith("/hc-diag/")){
@@ -348,6 +367,27 @@ public class Cinema extends Activity {
             if(!ok)Toast.makeText(this,"Проверьте расширения в NODE01",Toast.LENGTH_LONG).show();
         });
     }
+    private long mediaEventWindow;private int mediaEventCount;
+    private synchronized void mediaEvent(String event,int a,int b,int c){
+        long now=SystemClock.elapsedRealtime();
+        if(now-mediaEventWindow>=1000){mediaEventWindow=now;mediaEventCount=0;}
+        if(++mediaEventCount<=8)log(event,a,b,c);
+    }
+    private static int mediaRequestKind(WebResourceRequest req){
+        String path=req.getUrl().getPath();
+        if(path!=null){
+            path=path.toLowerCase(java.util.Locale.ROOT);
+            if(path.matches(".*\\.(mp4|m4v|mkv|webm|mov|avi|flv|wmv|mpeg|mpg)$"))return 1;
+            if(path.endsWith(".m3u8")||path.endsWith(".mpd")||path.endsWith(".ts")||path.endsWith(".m4s"))return 2;
+        }
+        for(java.util.Map.Entry<String,String> h:req.getRequestHeaders().entrySet())
+            if("sec-fetch-dest".equalsIgnoreCase(h.getKey())&&"video".equalsIgnoreCase(h.getValue()))return 3;
+        return 0;
+    }
+    private static int mediaRequestFlags(WebResourceRequest req){
+        Uri u=req.getUrl();
+        return ("https".equals(u.getScheme())?2:0)|(!"localhost".equals(u.getHost())||u.getPort()!=-1?1:0);
+    }
     public final class TraceBridge{
         private long window;private int count;
         @JavascriptInterface public synchronized void event(int type,int a,int b,int c){
@@ -358,8 +398,9 @@ public class Cinema extends Activity {
                type==5&&(a>2||b!=0||c!=0)||type==6&&(a<1||a>3||c<1||c>3)||
                type==7&&(a>4320||b!=0||c!=0)||type==8&&(a<1||a>5||b!=0||c!=0)||
                type==9&&(a<1||a>11||b!=0&&(b<100||b>599)||c>7)||
-               type==10&&(a<1||a>3||b!=0&&(b<100||b>599)||c>6||(c&1)!=0))return;
-            String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":type==6?"tv.buffer":type==7?"tv.quality_requested":type==8?"tv.player_phase":type==9?"tv.hls_error":type==10?"tv.hls_stage":null;
+               type==10&&(a<1||a>3||b!=0&&(b<100||b>599)||c>6||(c&1)!=0)||
+               type==11&&(a<1||a>6||b>3||c>63)||type==12&&(a>4||b>5||c!=0))return;
+            String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":type==6?"tv.buffer":type==7?"tv.quality_requested":type==8?"tv.player_phase":type==9?"tv.hls_error":type==10?"tv.hls_stage":type==11?"tv.play_route":type==12?"tv.media_error":null;
             if(type==8){
                 if(a==4)playbackBusy=false;
                 else playbackBusy=true;

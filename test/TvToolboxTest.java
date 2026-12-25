@@ -18,6 +18,27 @@ public final class TvToolboxTest {
         assert m.get("userCount").equals(1L)&&m.get("systemCount").equals(1L);
         assert m.get("apps").equals(List.of("com.example.app"));
         parity("NODE01_RAM\nMemTotal: 100 kB\nMemAvailable: 120 kB\nNODE01_DISK\nerror\nNODE01_USER\npackage:com.a.b\nNODE01_END\n",rust);
+        String[] diskFixtures={
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/block/dm-0 8000000 3000000 4900000 38% /data\n",
+            "Filesystem 1K-blocks Used Available Use% Mounted on\n/dev/block/very-long-device-name\n8000000 3000000 4900000 38% /data\n",
+            "/dev/root 8000000 3000000 4900000 38% /\n",
+            "df: unsupported option\nNODE01_DISK_STAT\n4096 2000000 1225000\n",
+            "/dev/block 8000000 2000000 10000000 10% /data\nNODE01_DISK_STAT\n4096 2000000 1225000\n"
+        };
+        for(String fixture:diskFixtures){
+            String raw="NODE01_DISK\n"+fixture+"NODE01_END\n";
+            parity(raw,rust);Map<String,Object> disk=TvToolbox.parse(raw,true);
+            assert disk.get("diskTotalKb").equals(8000000L)&&disk.get("diskAvailableKb").equals(4900000L):disk;
+        }
+        for(String rawDisk:new String[]{
+            "NODE01_DISK\n/dev/root 8000000 3000000 4900000 38% /\n/dev/block/sd 999999 1 999998 1% /storage\nNODE01_END\n",
+            "NODE01_DISK\n/dev/block/sd 999999 1 999998 1% /storage\nNODE01_END\n",
+            "NODE01_DISK_STAT\n4096 9223372036854775807 1\nNODE01_END\n",
+            "NODE01_DISK_STAT\n4096 2000000 3000000\nNODE01_END\n"
+        }){
+            parity(rawDisk,rust);Map<String,Object> disk=TvToolbox.parse(rawDisk,true);
+            assert disk.get("diskTotalKb").equals(-1L)&&disk.get("diskAvailableKb").equals(-1L):disk;
+        }
         Map<String,Object> missing=TvToolbox.parse("NODE01_USER\npackage:com.a.b\nNODE01_END\n",true);
         assert missing.get("userCount").equals(-1L)&&missing.get("apps").equals(Collections.emptyList());
         StringBuilder many=new StringBuilder("NODE01_USER\n");

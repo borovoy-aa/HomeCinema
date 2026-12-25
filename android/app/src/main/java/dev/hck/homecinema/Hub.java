@@ -731,6 +731,11 @@ public class Hub extends Service {
                     for(String row:rows)presence.recordLan(id,key,row);
                     return json(new JSONObject().put("accepted",batch.length()).toString());
                 }
+                final boolean searchRequest=req.getUri().equals("/search");
+                String searchTraceHeader=searchRequest?req.getHeaders().getOrDefault("x-node01-search-trace",""):"";
+                int searchTrace=searchTraceHeader.matches("[1-9][0-9]{0,8}")?Integer.parseInt(searchTraceHeader):0;
+                long searchArrived=System.nanoTime();
+                if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,1,0);
                 if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
                     presence.record(id,key,req.getRemoteIpAddress());
                 JSONObject profile=new JSONObject(p.getString("config","{}"));
@@ -750,7 +755,11 @@ public class Hub extends Service {
                 profile.put("parser",profile.optBoolean("managedParser")?managedBase:"");
                 profile.put("embedded",true);profile.remove("torr");
                 int rev=profile.optInt("rev",0);
-                if(req.getUri().equals("/search")){long ts=System.nanoTime();Response response=search(profile,apiKey,req);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
+                if(searchRequest){
+                    long ts=System.nanoTime();
+                    try{Response response=search(profile,apiKey,req);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
+                    finally{if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,2,Math.min(100000,(System.nanoTime()-searchArrived)/1000000));}
+                }
                 if(req.getUri().equals("/ack")){
                     int n=Integer.parseInt(req.getHeaders().get("x-rev"));
                     String result=req.getHeaders().get("x-result");
@@ -795,6 +804,10 @@ public class Hub extends Service {
                 lastSearch=e.sources.label();
                 PhoneTrace.log("phone.search_result",2,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","NO_SOURCES");
+            }catch(ParserSearch.SourceBackoff e){
+                lastSearch=e.label();
+                PhoneTrace.log("phone.search_result",9,-1,(System.nanoTime()-started)/1000000);
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SOURCE_BACKOFF");
             }catch(ParserSearch.Busy e){
                 lastSearch="Поиск занят другими запросами · повторите позже";
                 PhoneTrace.log("phone.search_result",3,-1,(System.nanoTime()-started)/1000000);

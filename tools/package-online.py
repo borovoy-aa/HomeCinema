@@ -23,6 +23,13 @@ for name in paths:
     target.parent.mkdir(parents=True,exist_ok=True)
     if p.is_dir(): shutil.copytree(p,target,ignore=shutil.ignore_patterns('tests','bin','obj'))
     else: shutil.copy2(p,target)
+# Preserve the local relay's format hint in the exact pinned Online plugin.
+# It is only a format; no headers, credentials, access policy or URL changes.
+plugin=dest/'module/Online/plugin.js'
+plugin_js=plugin.read_text()
+marker='                first.hls_manifest_timeout = json_call.hls_manifest_timeout || json.hls_manifest_timeout;'
+assert plugin_js.count(marker)==1
+plugin.write_text(plugin_js.replace(marker, marker+'\n                first.node01_media_format = json_call.node01_media_format || json.node01_media_format;'))
 config={
     'listen':{'ip':'127.0.0.1','port':19118,'version':True},
     'accsdb':{'enable':True}, # NODE01 authenticates local protected requests with the owned runtime passwd

@@ -637,6 +637,9 @@ void main() {
             commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':2,'systemCount':20,'apps':['com.example.app','com.netflix.ninja'],'backend':'rust','device':'BeyondTV4','build':'fixture','optimizationProfile':'tcl_beyondtv4_30','optimization':[{'package':'com.tcl.bi','reason':'telemetry','action':'REVIEW'},{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
           case 'tvKey':
             expect(call.arguments['id'],id);commands.add(call.arguments['key'] as String);return true;
+          case 'tvAppInfo':
+            expect(call.arguments['id'],id);expect(call.arguments['pkg'],'com.netflix.ninja');
+            commands.add('info');return {'package':'com.netflix.ninja','versionName':'14.3.1','enabledState':'enabled','canOpen':true,'apkBytes':1048576};
           case 'tvSettings':
             expect(call.arguments['id'],id);commands.add(call.arguments['setting'] as String);return true;
           default:return null;
@@ -655,9 +658,11 @@ void main() {
     expect(find.text('1000 МБ'),findsOneWidget);
     expect(find.text('Оперативная память'),findsOneWidget);
     expect(find.textContaining('Последний успешный замер:'),findsOneWidget);
-    final storageButton=find.text('Хранилище на ТВ');await tester.ensureVisible(storageButton);
-    await tester.pumpAndSettle();await tester.tap(storageButton);await tester.pumpAndSettle();
-    expect(commands,['inspect','STORAGE']);
+    expect(find.text('Хранилище на ТВ'),findsNothing);
+    expect(find.text('Открыть настройки хранилища на ТВ'),findsNothing);
+    expect(find.text('Внутреннее хранилище'),findsOneWidget);
+    expect(find.text('2.0 ГБ'),findsOneWidget);
+    expect(commands,['inspect']);
     await tester.tap(find.widgetWithText(ChoiceChip,'Оптимизация'));await tester.pumpAndSettle();
     expect(find.text('На проверку: 1'),findsOneWidget);
     expect(find.textContaining('com.tcl.bi'),findsOneWidget);
@@ -666,19 +671,32 @@ void main() {
     await tester.tap(protected);await tester.pumpAndSettle();
     expect(find.textContaining('com.tcl.channelplus'),findsOneWidget);
     expect(find.text('Проверить отключение'),findsNothing);
-    expect(commands,['inspect','STORAGE']);
+    expect(commands,['inspect']);
     await tester.tap(find.widgetWithText(ChoiceChip,'Приложения'));await tester.pumpAndSettle();
     expect(find.text('Netflix'),findsOneWidget);
     expect(find.text('com.netflix.ninja'),findsOneWidget);
-    expect(find.text('Имя не определено'),findsOneWidget);
+    expect(find.text('Названия нет · идентификатор пакета'),findsOneWidget);
     expect(find.text('com.example.app'),findsOneWidget);
     await tester.enterText(find.byType(TextFormField),'netflix');await tester.pumpAndSettle();
     expect(find.text('Netflix'),findsOneWidget);
     expect(find.text('com.example.app'),findsNothing);
+    final gear=find.byTooltip('Сведения в телефоне');
+    await tester.ensureVisible(gear);await tester.pumpAndSettle();
+    await tester.tap(gear);await tester.pumpAndSettle();
+    expect(commands,['inspect','info']);
+    expect(find.text('14.3.1'),findsOneWidget);
+    expect(find.text('1.0 МБ'),findsOneWidget);
+    expect(find.textContaining('На телефоне'),findsOneWidget);
+    await tester.tap(find.byTooltip('Закрыть карточку'));await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ChoiceChip,'Пульт'));await tester.pumpAndSettle();
     final up=find.text('Вверх');await tester.ensureVisible(up);await tester.pumpAndSettle();
     await tester.tap(up);await tester.pumpAndSettle();
-    expect(commands,['inspect','STORAGE','UP']);
+    expect(commands,['inspect','info','UP']);
+    final storageButton=find.text('Открыть настройки хранилища на ТВ');
+    await tester.scrollUntilVisible(storageButton,180,scrollable:find.byType(Scrollable).last);
+    await tester.ensureVisible(storageButton);await tester.pumpAndSettle();
+    await tester.tap(storageButton);await tester.pumpAndSettle();
+    expect(commands,['inspect','info','UP','STORAGE']);
     expect(tester.takeException(),isNull);
     await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());

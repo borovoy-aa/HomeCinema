@@ -15,9 +15,32 @@ pub(super) fn package(s: &str) -> bool {
         segment.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
 }
+// Android df variants can wrap the filesystem label; POSIX numeric tail is stable.
+fn df_row(fields: &[&str]) -> Option<(i64,i64)> {
+    let n=fields.len();
+    if n<5 {return None}
+    let percent=fields[n-2].strip_suffix('%')?;
+    if percent.is_empty()||!percent.bytes().all(|b|b.is_ascii_digit()){return None}
+    let total=nonnegative(fields.get(n-5).copied());
+    let used=nonnegative(fields.get(n-4).copied());
+    let free=nonnegative(fields.get(n-3).copied());
+    if total>0&&used>=0&&used<=total&&free>=0&&free<=total{Some((total,free))}else{None}
+}
+fn stat_row(fields: &[&str]) -> Option<(i64,i64)> {
+    if fields.len()!=3{return None}
+    let size=nonnegative(fields.first().copied());
+    let blocks=nonnegative(fields.get(1).copied());
+    let available=nonnegative(fields.get(2).copied());
+    if size<1||size>1_048_576||blocks<=0||available<0||available>blocks{return None}
+    let total=size.checked_mul(blocks)?/1024;
+    let free=size.checked_mul(available)?/1024;
+    if total>0{Some((total,free))}else{None}
+}
 fn parse(input: &str) -> String {
     let (mut total,mut available,mut disk,mut disk_free)=(-1,-1,-1,-1);
     let mut section="";
+    let (mut data_row,mut root_row,mut stat)=(None,None,None);
+    let (mut valid_rows,mut ambiguous_data)=(0,false);
     let mut user = BTreeSet::new();
     let mut system = BTreeSet::new();
     let mut truncated=false;
@@ -36,9 +59,17 @@ fn parse(input: &str) -> String {
             }
             "NODE01_DISK" => {
                 let fields:Vec<_> = line.split_ascii_whitespace().collect();
-                if fields.len()>=6 && fields.last()==Some(&"/data") {
-                    disk=nonnegative(fields.get(1).copied());disk_free=nonnegative(fields.get(3).copied());
+                if let Some(row)=df_row(&fields){
+                    valid_rows+=1;
+                    if fields.last()==Some(&"/data"){
+                        if data_row.is_some()&&data_row!=Some(row){ambiguous_data=true}
+                        data_row=Some(row);
+                    }else if fields.last()==Some(&"/"){root_row=Some(row)}
                 }
+            }
+            "NODE01_DISK_STAT"=>{
+                let fields:Vec<_>=line.split_ascii_whitespace().collect();
+                if let Some(row)=stat_row(&fields){stat=Some(row)}
             }
             "NODE01_USER" | "NODE01_SYSTEM" => {
                 if let Some(p) = line.strip_prefix("package:").filter(|p|package(p)) {
@@ -51,6 +82,10 @@ fn parse(input: &str) -> String {
         }
     }
     if total<0 || available>total {available=-1;}
+    let selected=if !ambiguous_data&&data_row.is_some(){data_row}
+        else if stat.is_some(){stat}
+        else if valid_rows==1{root_row}else{None};
+    if let Some((size,free))=selected{disk=size;disk_free=free}
     if disk<0 || disk_free>disk {disk_free=-1;}
     let mut out=format!("{total}\n{available}\n{disk}\n{disk_free}\n{}\n{}\n{}\n",if user_ok{user.len() as i64}else{-1},if system_ok{system.len() as i64}else{-1},if truncated {1}else{0});
     if user_ok {for p in user {out.push_str(p);out.push('\n');}}
@@ -84,6 +119,22 @@ mod tests{
         assert_eq!(p,"4000000\n800000\n3000000\n2000000\n1\n1\n0\ncom.example.app\n");
         assert_eq!(parse("NODE01_RAM\nMemTotal: 12 kB\nMemAvailable: 99 kB"),"12\n-1\n-1\n-1\n-1\n-1\n0\n");
         assert!(!package("a..b"));assert!(!package("com.example;bad"));assert!(package("org.a_B.c"));
+    }
+    #[test] fn disk_variants(){
+        for raw in [
+            "NODE01_DISK\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/block/dm-0 8000000 3000000 4900000 38% /data\n",
+            "NODE01_DISK\n/dev/block/very-long-name\n8000000 3000000 4900000 38% /data\n",
+            "NODE01_DISK\n/dev/root 8000000 3000000 4900000 38% /\n",
+            "NODE01_DISK_STAT\n4096 2000000 1225000\n",
+        ]{
+            let value=parse(raw);assert_eq!(value.lines().nth(2),Some("8000000"));assert_eq!(value.lines().nth(3),Some("4900000"));
+        }
+        for raw in [
+            "NODE01_DISK\n/dev/root 8000000 3000000 4900000 38% /\n/dev/sd 99999 1 99998 1% /storage\n",
+            "NODE01_DISK\n/dev/sd 99999 1 99998 1% /storage\n",
+            "NODE01_DISK_STAT\n4096 9223372036854775807 1\n",
+            "NODE01_DISK_STAT\n4096 2000000 3000000\n",
+        ]{let value=parse(raw);assert_eq!(value.lines().nth(2),Some("-1"));assert_eq!(value.lines().nth(3),Some("-1"));}
     }
     #[test] fn fixed_key_codes(){assert_eq!(node01_tv_key(0),19);assert_eq!(node01_tv_key(10),85);assert_eq!(node01_tv_key(-1),-1);assert_eq!(node01_tv_key(11),-1);}
     #[test] fn bounded_unique_inventory(){
