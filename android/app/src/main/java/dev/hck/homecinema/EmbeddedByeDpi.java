@@ -30,7 +30,8 @@ final class EmbeddedByeDpi {
             this.password=password;this.host=host;this.deadline=deadline;
         }
     }
-    private static Lease current;
+    private static volatile Lease current;
+    private static volatile Process unconfirmed;
     private EmbeddedByeDpi(){}
     static boolean validProfile(Object value){
         return value instanceof Number&&(((Number)value).doubleValue()==0||((Number)value).doubleValue()==1);
@@ -59,13 +60,18 @@ final class EmbeddedByeDpi {
     }
     static synchronized Lease lease(){
         if(current!=null&&(!current.process.isAlive()||SystemClock.elapsedRealtime()>=current.deadline)){
-            terminate(current.process);current=null;
+            if(!terminate(current.process))throw new IllegalStateException("Engine cleanup pending");
+            current=null;
         }
         return current;
     }
     static synchronized Lease start(Context context,int profile,String host)throws IOException {
         if(profile<0||profile>1)throw new IOException("Invalid profile");
         String approved=approvedHost(host);
+        if(unconfirmed!=null){
+            if(!terminate(unconfirmed))throw new IOException("Engine cleanup pending");
+            unconfirmed=null;
+        }
         Lease existing=lease();
         if(existing!=null){
             if(existing.profile==profile&&existing.host.equals(approved))return existing;
@@ -95,24 +101,54 @@ final class EmbeddedByeDpi {
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Cancelled");}
         catch(ExecutionException|TimeoutException|RuntimeException e){throw new IOException("Engine startup");}
         finally{
-            if(current==null&&process!=null){if(ready!=null)ready.cancel(true);terminate(process);}
+            if(current==null&&process!=null){
+                if(ready!=null)ready.cancel(true);
+                if(!terminate(process))unconfirmed=process;
+            }
         }
     }
-    private static void terminate(Process p){
-        if(p==null)return;
-        try{p.destroy();if(!p.waitFor(300,TimeUnit.MILLISECONDS))p.destroyForcibly();}
-        catch(InterruptedException e){p.destroyForcibly();Thread.currentThread().interrupt();}
-        catch(RuntimeException ignored){p.destroyForcibly();}
+    private static boolean terminate(Process p){
+        if(p==null)return true;
+        try{
+            if(p.isAlive()){
+                p.destroy();
+                if(!p.waitFor(300,TimeUnit.MILLISECONDS)){
+                    p.destroyForcibly();
+                    p.waitFor(300,TimeUnit.MILLISECONDS);
+                }
+            }
+        }catch(InterruptedException e){
+            try{p.destroyForcibly();}catch(RuntimeException ignored){}
+            Thread.currentThread().interrupt();
+        }catch(RuntimeException ignored){try{p.destroyForcibly();}catch(RuntimeException denied){}}
         finally{try{p.getInputStream().close();}catch(IOException ignored){}}
+        return !p.isAlive();
     }
-    static synchronized void stop(){Lease l=current;current=null;if(l!=null)terminate(l.process);}
-    static synchronized Map<String,Object> status(Context context){
-        Lease l=lease();Map<String,Object> out=new LinkedHashMap<>();
-        File f=binary(context);out.put("available",f.isFile()&&f.canExecute());
-        out.put("running",l!=null);out.put("profile",l==null?1:l.profile);
-        out.put("scoped",l!=null&&!l.host.isEmpty());
-        out.put("remainingSeconds",l==null?0:Math.max(0,(l.deadline-SystemClock.elapsedRealtime())/1000));
+    static synchronized void stop(){
+        if(current!=null){
+            if(!terminate(current.process))throw new IllegalStateException("Engine stop pending");
+            current=null;
+        }
+        if(unconfirmed!=null){
+            if(!terminate(unconfirmed))throw new IllegalStateException("Engine cleanup pending");
+            unconfirmed=null;
+        }
+    }
+    /** Read-only, monitor-free snapshot: never waits for start/stop or closes
+     * a process on the Flutter platform thread. Cleanup stays on worker paths. */
+    static Map<String,Object> snapshot(boolean available,long now){
+        Lease l=current;Process pending=unconfirmed;
+        boolean running=l!=null&&l.process.isAlive();
+        Map<String,Object> out=new LinkedHashMap<>();
+        out.put("available",available);out.put("running",running);
+        out.put("profile",running?l.profile:1);out.put("scoped",running&&!l.host.isEmpty());
+        out.put("cleanupPending",pending!=null&&pending.isAlive());
+        out.put("remainingSeconds",running?Math.max(1,(l.deadline-now+999)/1000):0);
         return out;
+    }
+    static Map<String,Object> status(Context context){
+        File f=binary(context);
+        return snapshot(f.isFile()&&f.canExecute(),SystemClock.elapsedRealtime());
     }
     static final class Check {
         final String stage;final int code;final long ms;

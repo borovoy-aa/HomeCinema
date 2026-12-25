@@ -29,6 +29,7 @@ public final class ScopedProxyRouteTest {
         String version=ScopedProxyRoute.VERSION,failAfter="",failBefore="";
         int foreignNotification=0;
         FakeEngine embedded;
+        boolean stopBeforeRollback;
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
             tags.put(5,new JSONObject().put("id",5).put("label","existing-one"));tags.put(6,new JSONObject().put("id",6).put("label","existing-two"));
@@ -53,7 +54,10 @@ public final class ScopedProxyRouteTest {
             }
             if(step.equals("proxy"))assert record.getInt("tag")==100;
             if(step.equals("add")||step.equals("remove"))assert record.getInt("tag")==100&&record.getInt("proxy")==200;
-            if(step.startsWith("delete")||step.equals("remove"))assert record.getString("phase").equals("revert");
+            if(step.startsWith("delete")||step.equals("remove")){
+                assert record.getString("phase").equals("revert");
+                if(stopBeforeRollback)assert embedded!=null&&embedded.current()==null:"Listener must close before rollback I/O";
+            }
             if(failBefore.equals(step)){failBefore="";throw new IOException("simulated pre-mutation timeout");}
         }
         void mutated(String step)throws Exception{
@@ -316,6 +320,15 @@ public final class ScopedProxyRouteTest {
             Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
             assertState(route.applyEmbedded(1,0,embeddedSelection(route,1),true),"active");
             clean(f,route);assert e.current()==null&&e.stops==1;
+        }
+        // Explicit stop closes the process before any API rollback mutation.
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+            assertState(route.applyEmbedded(1,1,embeddedSelection(route,1),true),"active");
+            f.stopBeforeRollback=true;
+            Map<String,Object> result=route.stopEmbedded(true);
+            assertState(result,"off");assert Boolean.TRUE.equals(result.get("engineStopped"))&&e.current()==null;
+            clean(f,route);
         }
         // Ambiguous mutation after tag creation leaves journal for recovery, stops listener.
         try(FakeEngine e=new FakeEngine()){

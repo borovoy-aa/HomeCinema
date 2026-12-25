@@ -102,6 +102,7 @@ public class MainActivity extends FlutterActivity {
     }
     private final ScheduledExecutorService timers=timerPool();
     private volatile AdbJob adbJob;
+    private final ExecutorService byeStopWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1));
     private final ExecutorService remoteWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1));
     private final ExecutorService remoteCleanup=new ThreadPoolExecutor(0,2,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8));
     private ScheduledFuture<?> remoteExpiry;
@@ -499,7 +500,7 @@ public class MainActivity extends FlutterActivity {
                 if("byeDpiStart".equals(method)&&!EmbeddedByeDpi.validProfile(value)){
                     result.error("byedpi","Выберите доступный профиль.",null);return;
                 }
-                ExecutorService target="byeDpiStop".equals(method)?worker:networkDoctorWorker;
+                ExecutorService target="byeDpiStop".equals(method)?byeStopWorker:networkDoctorWorker;
                 try{target.execute(()->{
                     try{
                         Map<String,Object> response;
@@ -507,16 +508,20 @@ public class MainActivity extends FlutterActivity {
                             EmbeddedByeDpi.start(getApplicationContext(),((Number)value).intValue(),"");
                             response=EmbeddedByeDpi.status(getApplicationContext());
                         }else if("byeDpiStop".equals(method)){
-                            boolean pending=true;
-                            try{pending=!EmbeddedRouteBridge.journal(getApplicationContext()).getString("journal","").isEmpty();}catch(Exception ignored){}
+                            // Close the actual listener first, independently of
+                            // source API/lock delays. Then recover owned metadata.
+                            try{EmbeddedByeDpi.stop();}catch(RuntimeException pendingStop){}
                             Map<String,Object> rollback=null;
-                            if(pending)rollback=EmbeddedRouteBridge.stop(getApplicationContext(),p);
-                            else EmbeddedByeDpi.stop();
-                            response=EmbeddedByeDpi.status(getApplicationContext());
-                            if(rollback!=null){
-                                response.put("engineStopped",rollback.get("engineStopped"));
-                                if(rollback.get("notice") instanceof String)response.put("notice",rollback.get("notice"));
+                            synchronized(SourceSetup.MUTATION){
+                                boolean pending=true;
+                                try{pending=!EmbeddedRouteBridge.journal(getApplicationContext()).getString("journal","").isEmpty();}catch(Exception ignored){}
+                                if(pending)rollback=EmbeddedRouteBridge.stop(getApplicationContext(),p);
                             }
+                            response=EmbeddedByeDpi.status(getApplicationContext());
+                            boolean stopped=!Boolean.TRUE.equals(response.get("running"))&&!Boolean.TRUE.equals(response.get("cleanupPending"));
+                            response.put("engineStopped",stopped);
+                            if(!stopped)response.put("notice","Остановка процесса не подтверждена. Повторите остановку.");
+                            else if(rollback!=null&&rollback.get("notice") instanceof String)response.put("notice",rollback.get("notice"));
                         }else response=EmbeddedByeDpi.test(getApplicationContext());
                         ui.post(()->result.success(response));
                     }catch(Exception e){ui.post(()->result.error("byedpi","Сессия не запущена или уже завершена. Проверьте состояние.",null));}
@@ -1028,5 +1033,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();EmbeddedByeDpi.stop();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();try{EmbeddedByeDpi.stop();}catch(RuntimeException ignored){}timers.shutdown();super.onDestroy();}
 }
