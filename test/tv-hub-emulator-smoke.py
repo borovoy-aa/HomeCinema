@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Actual offline emulator UI smoke; never sends content or uses a physical device."""
 import pathlib
+import os
 import re
 import struct
 import subprocess
 import time
 import xml.etree.ElementTree as ET
 
+kind=os.environ.get("NODE01_EMULATOR_KIND","tv")
+assert kind in ("tv","aosp")
+print("TV image proof" if kind=="tv" else "Generic AOSP Activity/D-pad proof; not actual Leanback hardware")
+launcher_category="android.intent.category.LEANBACK_LAUNCHER" if kind=="tv" else "android.intent.category.LAUNCHER"
 root=pathlib.Path(__file__).resolve().parents[1]
 out=root/"build/tv-hub-emulator"
 out.mkdir(parents=True,exist_ok=True)
@@ -44,7 +49,7 @@ def png(name,w,h):
     assert struct.unpack(">II",data[16:24])==(w,h)
     (out/(name+".png")).write_bytes(data)
 def launch_hub():
-    resolved=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c","android.intent.category.LEANBACK_LAUNCHER","-p","dev.hck.tv")
+    resolved=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN","-c",launcher_category,"-p","dev.hck.tv")
     match=re.search(r"dev\.hck\.tv/(?:dev\.hck\.tv\.)?\.?TvHome",resolved)
     assert match,("launcher resolution",resolved)
     adb("shell","am","start","-W","-n",match.group())
@@ -73,10 +78,10 @@ def exercise(w,h,density):
     # Give the existing journal its normal buffered flush window.
     time.sleep(2.4)
     adb("shell","am","force-stop","dev.hck.tv")
-    result=adb("shell","am","instrument","-w","dev.hck.tv.test/dev.hck.tv.test.HubInstrumentation",timeout=100)
+    result=adb("shell","am","instrument","-w","-e","node01Kind",kind,"dev.hck.tv.test/dev.hck.tv.test.HubInstrumentation",timeout=100)
     assert "NODE01 TV hub real Activity/D-pad/exit tests PASSED" in result,result
     assert "INSTRUMENTATION_CODE: -1" in result,result
-    print(f"Actual TV Activity + D-pad and exit: {w}x{h}, {density}dpi OK")
+    print(f"Actual {kind} emulator Activity + D-pad and exit: {w}x{h}, {density}dpi OK")
 wait(lambda:adb("shell","getprop","sys.boot_completed")=="1","TV emulator boot timeout",180)
 adb("shell","input","keyevent","82")
 adb("install","-r","-t",str(root/"tv/build/outputs/apk/debug/tv-debug.apk"),timeout=60)

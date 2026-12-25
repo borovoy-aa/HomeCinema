@@ -11,7 +11,7 @@ The existing `dev.hck.tv` package gets a native D-pad front door. It is not a re
 
 ## Proof and limits
 
-The standard Android CI checks the packaged launcher, explicit legacy ADB component, separate tasks, navigation/geometry unit test, existing protocol and media tests. The isolated TV-emulator workflow additionally tries the shipped native Activity on an official Android TV image, with the emulator in a host network namespace without external access. It exercises app entry, D-pad focus, Cinema launch and native exit/task transitions; 720p/1080p screenshots are test artifacts. If the runner lacks the TV image/KVM this is an explicit test failure, not a claim of a device test. An emulator does not establish vendor-specific TCL behavior, Wi-Fi, video decoding or real remote latency.
+The standard Android CI checks the packaged launcher, explicit legacy ADB component, separate tasks, navigation/geometry unit test, existing protocol and media tests. The isolated TV-emulator workflow additionally tries the shipped native Activity on an official Android TV image, with the emulator in a host network namespace without external access. It exercises app entry, D-pad focus, Cinema launch and native exit/task transitions; 720p/1080p screenshots are test artifacts. If the runner lacks a TV image under its existing SDK terms, it tries a generic AOSP emulator and labels the result as Activity/D-pad proof only, not Android TV launcher proof. Missing KVM is an explicit test blocker. The workflow never auto-accepts an additional SDK license. An emulator does not establish vendor-specific TCL behavior, Wi-Fi, video decoding or real remote latency.
 
 ## Physical acceptance
 

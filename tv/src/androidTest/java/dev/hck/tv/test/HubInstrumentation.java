@@ -22,7 +22,11 @@ import java.util.function.BooleanSupplier;
 /** Test APK only. Calls the same native exit path used by the confirmed Lampa
  * exit bridge, without exposing test intents, bridges or permissions in release. */
 public final class HubInstrumentation extends Instrumentation {
-    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    private boolean tvImage=true;
+    @Override public void onCreate(Bundle args){
+        super.onCreate(args);tvImage=args==null||!"aosp".equals(args.getString("node01Kind"));start();
+    }
+    private String launcherCategory(){return tvImage?Intent.CATEGORY_LEANBACK_LAUNCHER:Intent.CATEGORY_LAUNCHER;}
     private static void require(boolean value,String message){if(!value)throw new AssertionError(message);}
     private void await(BooleanSupplier condition,String message) {
         long deadline=SystemClock.elapsedRealtime()+12000;
@@ -66,9 +70,9 @@ public final class HubInstrumentation extends Instrumentation {
     private void key(int code){sendKeyDownUpSync(code);waitForIdleSync();}
     private Activity openHub() {
         Context context=getTargetContext();
-        Intent launch=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER).setPackage(context.getPackageName());
+        Intent launch=new Intent(Intent.ACTION_MAIN).addCategory(launcherCategory()).setPackage(context.getPackageName());
         ResolveInfo resolved=context.getPackageManager().resolveActivity(launch,0);
-        require(resolved!=null&&"dev.hck.tv.TvHome".equals(resolved.activityInfo.name),"Leanback launcher target must be TvHome");
+        require(resolved!=null&&"dev.hck.tv.TvHome".equals(resolved.activityInfo.name),"launcher target must be TvHome");
         launch.setClassName(resolved.activityInfo.packageName,resolved.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity hub=startActivitySync(launch);waitForIdleSync();
         await(()->windowFocused(hub),"hub window did not gain focus");
@@ -147,7 +151,7 @@ public final class HubInstrumentation extends Instrumentation {
         await(()->topActivity().contains(systemHome+"/"),"direct Cinema exit did not restore Android Home");
         // Return via launcher and check remote Back itself, not a replacement launcher.
         Context context=getTargetContext();
-        Intent again=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+        Intent again=new Intent(Intent.ACTION_MAIN).addCategory(launcherCategory())
             .setPackage(context.getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         context.startActivity(again);
         await(()->windowFocused(hub),"hub did not return through its launcher icon");
