@@ -157,7 +157,7 @@ public class Hub extends Service {
         Hub h=current;ManagedRuntime r=currentRuntime(h);
         return new OwnedProcess[]{h==null||h.destroyed?null:h.torrent,r==null?null:r.parserProcess(),r==null?null:r.onlineProcess()};
     }
-    private NanoHTTPD http;
+    private volatile NanoHTTPD http;
     private volatile Presence session;
     private volatile String notificationText="";
     private int traceState=-1,traceParser=-1,traceOnline=-1,traceBackend=-1;
@@ -339,6 +339,25 @@ public class Hub extends Service {
     static NodeDrop.Consent dropIssue(long limit){
         Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.issueDrop(limit);
     }
+    private static API fileGateway(){
+        Hub h=current;NanoHTTPD gateway=h==null?null:h.http;
+        return live(h)&&h.ready&&gateway instanceof API?(API)gateway:null;
+    }
+    static Map<String,Object> tvFileInfo(){
+        API gateway=fileGateway();
+        return gateway==null?Collections.singletonMap("tvFileState","idle"):gateway.tvFiles.info();
+    }
+    static boolean offerFile(Context c,String id){
+        API gateway=fileGateway();
+        if(gateway==null||id==null||!id.matches("[0-9a-f]{32}"))return false;
+        SharedPreferences bindings=prefs(c.getApplicationContext());
+        String key=bindings.getString("key."+id,"");
+        NodeDrop inbox=PanelManager.drop(c.getApplicationContext());
+        File receipt=inbox.receipt();
+        boolean ok=gateway.tvFiles.issue(id,key,receipt,()->fileGateway()==gateway&&receipt!=null&&inbox.receipt()==receipt&&key.equals(bindings.getString("key."+id,"")));
+        PhoneTrace.log("phone.tv_file",1,ok?1:0,0);return ok;
+    }
+    static void cancelFile(){API gateway=fileGateway();if(gateway!=null)gateway.tvFiles.cancel();PhoneTrace.log("phone.tv_file",2,0,0);}
     static File panelCertificate(){
         Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.certificate();
     }
@@ -564,7 +583,7 @@ public class Hub extends Service {
     }
     private void closeGateway(){
         ready=false;session=null;
-        if(http!=null){http.stop();http=null;}
+        if(http!=null){if(http instanceof API)((API)http).tvFiles.cancel();http.stop();http=null;}
         if(advertisement!=null){
             try{getSystemService(NsdManager.class).unregisterService(advertisement);}catch(Exception ignored){}
             advertisement=null;
@@ -741,6 +760,7 @@ public class Hub extends Service {
     static final class API extends NanoHTTPD{
         final SharedPreferences p;
         final Presence presence=new Presence();
+        final TvFileShare tvFiles=new TvFileShare();
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile dev.hck.diag.DiagnosticMedia.Source diagnosticMedia;
@@ -794,6 +814,25 @@ public class Hub extends Service {
                 int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
                 if(authority==0)return deny();
                 if(authority==2)presence.forget(id);
+                if(req.getUri().startsWith("/tv-file/")){
+                    if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||(req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())||!key.equals(p.getString("key."+id,"")))return deny();
+                    switch(req.getUri()){
+                        case "/tv-file/offer":return json(new JSONObject(tvFiles.offer(id,key)).toString());
+                        case "/tv-file/body":{
+                            if(req.getHeaders().containsKey("range"))return deny();
+                            TvFileShare.Open opened=tvFiles.open(id,key,req.getHeaders().get("x-file-ticket"),BoundedHttpRunner.currentSocketAbort());
+                            PhoneTrace.log("phone.tv_file",3,opened==null?0:1,0);
+                            if(opened==null)return deny();
+                            Response response=newFixedLengthResponse(OK,opened.mime,opened.body,opened.size);
+                            response.addHeader("Cache-Control","no-store");return response;
+                        }
+                        case "/tv-file/verify":{
+                            boolean match=tvFiles.verify(id,key,req.getHeaders().get("x-file-ticket"),req.getHeaders().get("x-file-digest"));
+                            PhoneTrace.log("phone.tv_file",4,match?1:0,0);return match?json("{}"):deny();
+                        }
+                        default:return deny();
+                    }
+                }
                 if(req.getUri().equals("/diagnostic-lan")){
                     if(!req.getParms().isEmpty())return deny();
                     Runnable abort=BoundedHttpRunner.currentSocketAbort();
