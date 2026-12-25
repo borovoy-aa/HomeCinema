@@ -108,6 +108,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
 
   Future<bool> confirm(String title,String detail,String action) async{
+    FocusManager.instance.primaryFocus?.unfocus();
     return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(title),content:SingleChildScrollView(child:Text(detail)),actions:[
         TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
@@ -232,18 +233,26 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     'error'=>'Ошибка',
     _=>'Не проверен',
   };
-  Widget serviceRow(String label,Map value)=>ListTile(
-    contentPadding:EdgeInsets.zero,dense:true,
-    leading:Icon(value['status']=='ready'?Icons.check_circle_outline:Icons.info_outline),
-    title:Text('$label · ${statusLabel(value)}'),
-    subtitle:value['detail'] is String?Text(value['detail'] as String):null,
+  Widget serviceRow(String label,Map value,{String? extra,bool showReadyDetail=true})=>Padding(
+    padding:const EdgeInsets.symmetric(vertical:7),
+    child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Icon(value['status']=='ready'?Icons.check_circle_outline:Icons.info_outline,size:19),
+      const SizedBox(width:10),
+      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('$label · ${statusLabel(value)}',style:const TextStyle(fontSize:14,fontWeight:FontWeight.w600)),
+        if(value['detail'] is String&&(showReadyDetail||value['status']!='ready'))
+          Text(value['detail'] as String,style:TextStyle(fontSize:12.5,color:Theme.of(context).colorScheme.onSurfaceVariant)),
+        if(extra!=null)Text(extra,style:TextStyle(fontSize:12.5,color:Theme.of(context).colorScheme.onSurfaceVariant)),
+      ])),
+    ]),
   );
   Widget readinessCard()=>nodeCard([
     nodeSection(Icons.dns_outlined,'Готовность'),
     if(busy)const LinearProgressIndicator(),
-    serviceRow('Сервис поиска',parser),
-    if(sourceCount>=0)nodeNote(report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Последнее известное число источников: $sourceCount'),
-    serviceRow('Сервис передачи',torrent),
+    const SizedBox(height:6),
+    serviceRow('Сервис поиска',parser,showReadyDetail:false,extra:sourceCount>=0?
+      report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Источников: $sourceCount (последние данные)':null),
+    serviceRow('Сервис передачи',torrent,showReadyDetail:false),
     if(!parserReady)nodeNote(parser['status']=='ready'?
       'Нет включённых источников. Добавьте источник в настройках кинотеатра.':
       readiness.isEmpty?'Готовность сервера не подтверждена. Обновите экран.':
@@ -252,7 +261,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(!parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
     ExpansionTile(
       title:const Text('Состояние компонентов'),
-      tilePadding:EdgeInsets.zero,
+      dense:true,visualDensity:VisualDensity.compact,tilePadding:EdgeInsets.zero,
       children:[serviceRow('Сервер',readiness['hub'] is Map?readiness['hub'] as Map:{}),
         serviceRow('Среда Linux',readiness['guest'] is Map?readiness['guest'] as Map:{})],
     ),
@@ -302,7 +311,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     return KeyedSubtree(key:searchKey,child:nodeCard([
       nodeSection(Icons.search,'Проверка поиска'),
       if(active)Text('$sourceName · $activeMethod'),
-      if(direct)nodeNote('Сейчас: обычное подключение, без профиля NODE01.'),
+      if(direct)...[nodeNote('Сейчас: обычное подключение'),const SizedBox(height:8)],
       if(direct)DropdownButtonFormField<int>(
         key:ValueKey('scoped-source-${chosen??0}'),initialValue:chosen,
         isExpanded:true,decoration:const InputDecoration(labelText:'Источник'),
@@ -322,7 +331,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         TextField(key:const ValueKey('scoped-query'),controller:queryText,maxLength:120,
           enabled:!locked,decoration:const InputDecoration(labelText:'Тестовый запрос',hintText:'Название разрешённого материала',counterText:''),
           onChanged:(_)=>setState(clearChecks)),
-        nodeNote('Можно оставить бесплатный тестовый фильм или ввести другой разрешённый запрос.'),
+        nodeNote('Готовый тестовый запрос можно заменить.'),
         nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>checkSearch(direct):null),
         if(checking)const LinearProgressIndicator(),
         if(checks.isEmpty&&!checking)nodeNote('Поиск ещё не проверяли.'),
@@ -363,7 +372,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(report['canRevert']==true)
       nodeButton('Вернуть обычное подключение',Icons.undo,locked?null:revert),
     if(status=='off'&&chosenRow!=null)...[
-      nodeNote('Обычный способ используется сейчас. Если результаты не найдены, выберите один из других способов и проверьте тот же запрос.'),
+      nodeNote('Если поиск не дал результатов, выберите другой способ и повторите запрос.'),
+      const SizedBox(height:8),
       DropdownButtonFormField<int>(
         key:ValueKey('scoped-method-$method'),initialValue:method,isExpanded:true,
         decoration:const InputDecoration(labelText:'Выбранный способ'),

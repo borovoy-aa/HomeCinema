@@ -176,12 +176,21 @@ void main(){
   });
 
   testWidgets('Network search screen review', (tester)async{
-    setupSize(tester,800);final messenger=tester.binding.defaultBinaryMessenger;
+    setupSize(tester,740);final messenger=tester.binding.defaultBinaryMessenger;
+    String fixture='ready';
     messenger.setMockMethodCallHandler(native,(call)async{
       switch(call.method){
-        case 'networkReadiness':return ready();
+        case 'networkReadiness':
+          if(fixture=='no-sources')return {...ready(),'sourcesEnabled':0};
+          if(fixture=='disabled')return {'hub':{'status':'ready'},'guest':{'status':'missing'},
+            'parser':{'status':'disabled','detail':'Выключен в профиле'},'torrent':{'status':'ready'}};
+          if(fixture=='unavailable')return null;
+          return ready();
         case 'networkRouteStamp':return 1;
-        case 'scopedProxyStatus':return off();
+        case 'scopedProxyStatus':
+          if(fixture=='no-sources')return {...off(),'sources':[],'sourcesEnabled':0,'searchState':'no_sources'};
+          if(fixture=='disabled'||fixture=='unavailable')return {'status':'unavailable'};
+          return off();
         case 'scopedProxySearchCheck':return {'status':'empty','count':0,'elapsedMs':180,'detail':'Ответ получен'};
       }
       return null;
@@ -200,7 +209,7 @@ void main(){
       final label=style.textStyle!.resolve({})!;
       return MaterialApp(debugShowCheckedModeBanner:false,theme:base.copyWith(
         filledButtonTheme:FilledButtonThemeData(style:style.copyWith(textStyle:WidgetStatePropertyAll(label.copyWith(fontFamily:'Onest')))),
-      ),home:const NetworkRoutesScreen(native:native));
+      ),home:NetworkRoutesScreen(native:native,onOpenSources:(){}));
     })));
     await tester.pumpAndSettle();
     Future<void> capture(String name)async{
@@ -217,6 +226,17 @@ void main(){
     await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     expect(find.textContaining('Найдено: 0'),findsOneWidget);
     await capture('network-search-result');
+    for(final scenario in ['no-sources','disabled','unavailable']){
+      fixture=scenario;
+      await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
+      tester.widget<ListView>(find.byType(ListView)).controller!.jumpTo(0);await tester.pumpAndSettle();
+      expect(find.text('Настройки поиска'),findsOneWidget);
+      expect(find.text('Проверить поиск'),findsNothing);
+      if(scenario=='no-sources')expect(find.textContaining('Нет включённых источников'),findsOneWidget);
+      if(scenario=='disabled')expect(find.text('Сервис поиска · Выключен'),findsOneWidget);
+      if(scenario=='unavailable')expect(find.textContaining('Готовность сервера не подтверждена'),findsOneWidget);
+      await capture('network-search-$scenario');
+    }
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
