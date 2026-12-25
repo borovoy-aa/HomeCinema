@@ -113,8 +113,9 @@ void main() {
     await tester.tap(find.text('Вариант B (ручная метка)').last);await tester.pumpAndSettle();
     await visible(tester,action);await tester.tap(action);await tester.pumpAndSettle();
     expect(labels,[1,2]);expect(find.text('Ручное сравнение A / B'),findsOneWidget);
-    final root=find.text('Устройства с root / NFQWS2');await visible(tester,root);
+    final http=find.text('Локальный HTTP-прокси');await visible(tester,http);
     expect(find.text('Ещё не встроено / не подтверждено'),findsWidgets);
+    final root=find.text('Устройства с root / NFQWS2');await visible(tester,root);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
 }

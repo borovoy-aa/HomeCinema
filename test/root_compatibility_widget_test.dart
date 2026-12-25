@@ -18,6 +18,7 @@ void main(){
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
       switch(call.method){
         case 'networkRouteStamp':return 1;
+        case 'byeDpiStatus':return {'available':false,'running':false};
         case 'rootCompatibilityCheck':
           root++;expect(call.arguments,isNull);
           return {'sdk':33,'abi':'arm64-v8a','controller':'visible','su':'unknown','queue':'not_visible'};
@@ -54,7 +55,8 @@ void main(){
     final check=find.text('Проверить признаки совместимости');await _visible(tester,check);
     await tester.tap(check);await tester.pumpAndSettle();
     expect(find.textContaining('Root и состояние модуля не подтверждены'),findsOneWidget);
-    expect(calls,['networkRouteStamp','rootCompatibilityCheck']);
+    expect(calls.where((c)=>c!='byeDpiStatus').toList(),['networkRouteStamp','rootCompatibilityCheck']);
+    expect(calls.where((c)=>c=='byeDpiStatus').length,1);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
 }
