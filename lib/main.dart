@@ -3228,6 +3228,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final applied = id != null && tvRecentlyConnected(id) && ack == '${config['rev']}:ok';
     final pending = id != null && ack == '${config['rev']}:pending';
     return [
+      if (!catalogOpen) ...[
+        button('Открыть каталог', Icons.extension_outlined,
+          () => setState(() => catalogOpen = true)),
+        const SizedBox(height: 12),
+      ],
       extensionScopePicker(),
       if (!catalogOpen) nodeCard([
         nodeSection(Icons.extension_outlined, id==null ? 'Общие настройки' : 'Профиль выбранного ТВ'),
@@ -3249,7 +3254,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             () => installWithChoice(selectedTv!, 'profile')),
         if (plugins.isEmpty && id==null)
           nodeNote('Откройте каталог, чтобы добавить расширения.'),
-        button('Открыть каталог', Icons.extension_outlined, () => setState(() => catalogOpen = true)),
         TextButton.icon(onPressed: operation.isEmpty ? () => run('Загружаем расширение…', addUrl) : null,
           icon: const Icon(Icons.add_link), label: const Text('Добавить по ссылке')),
         ExpansionTile(
