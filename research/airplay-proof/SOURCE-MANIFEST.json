@@ -1,0 +1,58 @@
+{
+  "name": "NODE01 native AirPlay companion source candidate (not for distribution yet)",
+  "license": "GPL-3.0-or-later for new files; original source notices retained",
+  "primary": [
+    {
+      "name": "AirPlayer",
+      "source": "https://github.com/seancheung/airplayer",
+      "commit": "374f2545fbb0927c566921e76a03c68827dc93a1",
+      "license": "GPL-3.0, upstream LICENSE"
+    },
+    {
+      "name": "UxPlay Android fork",
+      "source": "https://github.com/seancheung/UxPlay",
+      "commit": "5f5f9357e4bf5d1c972fc2546ee247a231c6bc31",
+      "license": "GPL-3.0, upstream LICENSE"
+    },
+    {
+      "name": "libplist library",
+      "source": "https://github.com/libimobiledevice/libplist",
+      "commit": "f41b1ea67045e0c09339974d83e389972d84f166",
+      "license": "LGPL-2.1-or-later library source; GPL tool license retained"
+    },
+    {
+      "name": "ALAC reference codec",
+      "source": "https://github.com/macosforge/alac",
+      "commit": "c38887c5c5e64a4b31108733bd79ca9b2496d987",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "openssl-cmake",
+      "source": "https://github.com/viaduck/openssl-cmake",
+      "commit": "4edd36a8dab5f85a8f92650b5bdf6e0cab13aab8",
+      "license": "MIT"
+    },
+    {
+      "name": "OpenSSL",
+      "source": "https://github.com/openssl/openssl/releases/tag/openssl-3.4.4",
+      "version": "3.4.4",
+      "archiveSha256": "7bdf55ac20f2779e99e5eca306f824fad2b37dee5a06cc35ed5a8b85a6060010",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "llhttp",
+      "source": "vendored in pinned UxPlay/lib/llhttp",
+      "license": "MIT, LICENSE-MIT"
+    }
+  ],
+  "toolchain": {
+    "gradle": "8.11.1",
+    "gradleSha256": "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6",
+    "sdk": "35",
+    "ndk": "27.0.12077973",
+    "cmake": "3.22.1",
+    "jdk": "21"
+  },
+  "androidDependencies": "Pinned upstream Gradle version catalog; review full resolved transitive components, notices and checksums before production distribution.",
+  "licenseGate": "No APK release until corresponding patched sources, build dependencies, notices, LGPL relink/source obligations and full third-party audit verified; test-only package, no DRM access or protected-media support."
+}

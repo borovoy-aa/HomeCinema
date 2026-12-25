@@ -1,0 +1,1078 @@
+{
+  "app/src/main/kotlin/io/github/seancheung/airplayer/Prefs.kt": {
+    "blob": "9b051f17e76f6cf7ec3bb88de8a7af3c59600e88",
+    "changes": [
+      [
+        "DEF_AUTO_START = true",
+        "DEF_AUTO_START = false"
+      ],
+      [
+        "DEF_BOOT_AUTO_START = true",
+        "DEF_BOOT_AUTO_START = false"
+      ],
+      [
+        "DEF_HLS_VIDEO_ENABLED = true",
+        "DEF_HLS_VIDEO_ENABLED = false"
+      ],
+      [
+        "DEF_REQUIRE_PIN = false",
+        "DEF_REQUIRE_PIN = true"
+      ],
+      [
+        "DEF_LAUNCH_ON_CONNECT = true",
+        "DEF_LAUNCH_ON_CONNECT = false"
+      ],
+      [
+        "DEF_MAX_FPS = 60",
+        "DEF_MAX_FPS = 30"
+      ],
+      [
+        "DEF_RESOLUTION = \"auto\"",
+        "DEF_RESOLUTION = \"1920x1080\""
+      ],
+      [
+        "DEF_VIDEO_DECODER = \"auto\"",
+        "DEF_VIDEO_DECODER = \"hardware\""
+      ],
+      [
+        "const val DEF_SERVER_NAME = \"AirPlayer\"",
+        "const val DEF_SERVER_NAME = \"NODE01 AirPlay\""
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/service/AirPlayService.kt": {
+    "blob": "6ad81b51bf53b346329da4ca349364c515160994",
+    "changes": [
+      [
+        "    private var wakeLock: PowerManager.WakeLock? = null",
+        "    private val receiverLease = ReceiverPolicy()\n    private val leaseHandler = Handler(Looper.getMainLooper())\n    private val expiryCheck = object : Runnable {\n        override fun run() {\n            if (_serverState.value != ServerState.RUNNING) return\n            if (receiverLease.expired(SystemClock.elapsedRealtime())) stopServer()\n            else leaseHandler.postDelayed(this, 10_000)\n        }\n    }"
+      ],
+      [
+        "    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {\n        if (intent?.action == ACTION_START_SERVER) {\n            promoteToForeground()\n            val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n            val name = prefs.getString(Prefs.SERVER_NAME, Prefs.DEF_SERVER_NAME) ?: Prefs.DEF_SERVER_NAME\n            startServer(name, ensureServiceStarted = false)\n            if (_serverState.value != ServerState.RUNNING) stopSelf(startId)\n        }\n        return START_NOT_STICKY\n    }\n\n",
+        "    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {\n        // A started service never authorizes receiving. Only the visible TV UI calls startServer.\n        return START_NOT_STICKY\n    }\n\n"
+      ],
+      [
+        "        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager\n        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, \"airplay:server\").apply { acquire() }\n\n        nsdManager = NsdServiceManager(this).apply { acquireMulticastLock() }\n\n        val hwAddr = getHwAddr()",
+        "        val hwAddr = getHwAddr() ?: run {\n            _failStart()\n            return\n        }\n        nsdManager = NsdServiceManager(this).apply { acquireMulticastLock() }"
+      ],
+      [
+        "        val nohold = prefs.getBoolean(Prefs.ALLOW_NEW_CONN, Prefs.DEF_ALLOW_NEW_CONN)\n        val requirePin = prefs.getBoolean(Prefs.REQUIRE_PIN, Prefs.DEF_REQUIRE_PIN)",
+        "        val nohold = false // do not displace the current sender\n        val requirePin = true // mandatory even if old preferences contain false"
+      ],
+      [
+        "        val hlsEnabled = prefs.getBoolean(Prefs.HLS_VIDEO_ENABLED, Prefs.DEF_HLS_VIDEO_ENABLED)",
+        "        val hlsEnabled = false // research mirror-only: no sender URLs"
+      ],
+      [
+        "        val port = NativeBridge.nativeStart(nativeHandle, requestedPort)",
+        "        receiverLease.begin(SystemClock.elapsedRealtime())\n        val port = NativeBridge.nativeStart(nativeHandle, requestedPort)"
+      ],
+      [
+        "        _serverState.value = ServerState.RUNNING\n        if (ensureServiceStarted)",
+        "        _serverState.value = ServerState.RUNNING\n        leaseHandler.removeCallbacks(expiryCheck)\n        leaseHandler.postDelayed(expiryCheck, 10_000)\n        if (ensureServiceStarted)"
+      ],
+      [
+        "        wakeLock?.release()\n        wakeLock = null\n        _serverState.value = ServerState.ERROR",
+        "        receiverLease.stop()\n        leaseHandler.removeCallbacks(expiryCheck)\n        _serverState.value = ServerState.ERROR"
+      ],
+      [
+        "        wakeLock?.release()\n        wakeLock = null\n        videoRenderer.release()",
+        "        videoRenderer.release()"
+      ],
+      [
+        "    private fun _teardownSession() {\n        musicReceiver?.close()",
+        "    private fun _teardownSession() {\n        receiverLease.stop()\n        leaseHandler.removeCallbacks(expiryCheck)\n        clearPin()\n        musicReceiver?.close()"
+      ],
+      [
+        "        videoRenderer.feedFrame(data, ntpTimeNs, isH265)",
+        "        if (receiverLease.media(SystemClock.elapsedRealtime())) videoRenderer.feedFrame(data, ntpTimeNs, isH265)"
+      ],
+      [
+        "        lastAudioDataAt = SystemClock.elapsedRealtime()\n        audioRenderer.feedAudio(data, ct, ntpTimeNs)",
+        "        val now = SystemClock.elapsedRealtime()\n        if (!receiverLease.media(now)) return\n        lastAudioDataAt = now\n        audioRenderer.feedAudio(data, ct, ntpTimeNs)"
+      ],
+      [
+        "    override fun onMetadata(data: ByteArray) {\n        val map = DmapParser.parse(data)\n        val info = TrackInfo.fromDmap(map, _trackInfo.value.coverArt)\n        _trackInfo.value = info\n        _durationMs.value = info.durationMs\n        _updateMediaMetadata()\n        log(\"Track: ${info.artist} - ${info.title}\")\n    }\n\n    override fun onCoverArt(data: ByteArray) {\n        val bmp = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return\n        _trackInfo.value = _trackInfo.value.copy(coverArt = bmp)\n        _updateMediaMetadata()\n    }\n\n",
+        "    override fun onMetadata(data: ByteArray) { /* no personal metadata in mirror proof */ }\n\n    override fun onCoverArt(data: ByteArray) { /* no unbounded image decode in mirror proof */ }\n\n"
+      ],
+      [
+        "        dacpController?.update(dacpId, activeRemote)\n        log(\"DACP: $dacpId\")",
+        "        // No outbound media-control endpoint in the mirror-only proof."
+      ],
+      [
+        "        clearPin()\n        hlsVideoPlayer.play(location, startPosition)",
+        "        // No direct-URL playback until the sender URL policy is audited."
+      ],
+      [
+        "    override fun onPhoto(data: ByteArray, assetKey: String, action: String, transition: String) {\n        val bmp = if (data.isNotEmpty()) BitmapFactory.decodeByteArray(data, 0, data.size) else null\n        when {\n            action.equals(\"cacheOnly\", ignoreCase = true) -> {\n                if (bmp != null && assetKey.isNotEmpty()) synchronized(photoCache) { photoCache[assetKey] = bmp }\n            }\n            action.equals(\"displayCached\", ignoreCase = true) -> {\n                val cached = synchronized(photoCache) { photoCache[assetKey] }\n                if (cached != null) showPhoto(cached)\n            }\n            else -> {\n                if (bmp != null) {\n                    if (assetKey.isNotEmpty()) synchronized(photoCache) { photoCache[assetKey] = bmp }\n                    showPhoto(bmp)\n                }\n            }\n        }\n    }\n\n",
+        "    override fun onPhoto(data: ByteArray, assetKey: String, action: String, transition: String) {\n        // Direct photo push is deferred; screen-mirroring personal photos is supported by the decode path.\n    }\n\n"
+      ],
+      [
+        "    private fun getHwAddr(): ByteArray {\n        try {\n            val interfaces = NetworkInterface.getNetworkInterfaces()\n            for (iface in interfaces) {\n                if (iface.name.startsWith(\"wlan\") || iface.name.startsWith(\"eth\")) {\n                    val mac = iface.hardwareAddress\n                    if (mac != null && mac.size == 6) return mac\n                }\n            }\n        } catch (e: Exception) {\n            Log.w(TAG, \"Failed to get hardware address\", e)\n        }\n        // fallback: random-ish address\n        return byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte())\n    }\n\n",
+        "    private fun getHwAddr(): ByteArray? {\n        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val stored = prefs.getString(\"node01_receiver_identity\", null)\n        if (stored != null) return ReceiverPolicy.decodeIdentity(stored) // corrupt identity fails closed\n        return try {\n            val id = ReceiverPolicy.newIdentity(java.security.SecureRandom())\n            if (prefs.edit().putString(\"node01_receiver_identity\", ReceiverPolicy.encodeIdentity(id)).commit()) id else null\n        } catch (_: Exception) { null }\n    }\n\n"
+      ],
+      [
+        "    private fun requiresPin(): Boolean {\n        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        return prefs.getBoolean(Prefs.REQUIRE_PIN, Prefs.DEF_REQUIRE_PIN)\n    }\n\n    private fun shouldLaunchOnConnect(): Boolean {\n        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        return prefs.getBoolean(Prefs.LAUNCH_ON_CONNECT, Prefs.DEF_LAUNCH_ON_CONNECT)\n    }\n\n    private fun _buildMediaNotification(): Notification {\n        val intent = Intent(this, MainActivity::class.java)\n        val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)\n        val info = _trackInfo.value\n        val isAudio = _audioOnly.value && info.title.isNotEmpty()\n\n        val builder = NotificationCompat.Builder(this, CHANNEL_ID)\n            .setSmallIcon(android.R.drawable.ic_media_play)\n            .setContentIntent(pi)\n            .setOngoing(true)\n\n        if (isAudio) {\n            builder.setContentTitle(info.title).setContentText(info.artist).setSubText(info.album)\n            info.coverArt?.let { builder.setLargeIcon(it) }\n            mediaSession?.sessionToken?.let { token ->\n                builder.setStyle(\n                    MediaNotificationCompat.MediaStyle()\n                        .setMediaSession(token)\n                        .setShowActionsInCompactView(0, 1, 2)\n                )\n                // transport action buttons\n                builder.addAction(android.R.drawable.ic_media_previous, getString(R.string.cd_previous), _mediaAction(ACTION_PREV))\n                builder.addAction(android.R.drawable.ic_media_pause, getString(R.string.cd_play_pause), _mediaAction(ACTION_PLAY_PAUSE))\n                builder.addAction(android.R.drawable.ic_media_next, getString(R.string.cd_next), _mediaAction(ACTION_NEXT))\n            }\n        } else {\n            if (_lastPin != null) {\n                // passive handoff only: do not launch/reorder the activity during pin auth\n                builder.setContentTitle(getString(R.string.notification_pin_title))\n                    .setContentText(getString(R.string.notification_pin_text, _lastPin))\n            } else {\n                builder.setContentTitle(getString(R.string.notification_title))\n                    .setContentText(getString(R.string.notification_text))\n            }\n        }\n        return builder.build()\n    }\n\n    private fun launchMainActivity() {\n        Handler(Looper.getMainLooper()).post {\n            val launchIntent = Intent(this, MainActivity::class.java)\n                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)\n            // Best-effort direct launch first — succeeds when the app is already foreground\n            // or recently visible; on Android 10+ the system silently blocks it when the\n            // service is fully backgrounded.\n            try { startActivity(launchIntent) } catch (e: Exception) { Log.w(TAG, \"startActivity failed\", e) }\n            // Reliable fallback: fire a full-screen-intent notification. The system promotes\n            // it to a full-screen activity launch when the device is locked / the app is\n            // backgrounded, otherwise degrades to a silent heads-up. Auto-dismissed quickly\n            // so it doesn't linger next to the persistent foreground notification.\n            val pi = PendingIntent.getActivity(\n                this, 0, launchIntent,\n                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT\n            )\n            val n = NotificationCompat.Builder(this, LAUNCH_CHANNEL_ID)\n                .setSmallIcon(android.R.drawable.ic_media_play)\n                .setContentTitle(getString(R.string.notification_title))\n                .setContentText(getString(R.string.notification_text))\n                .setPriority(NotificationCompat.PRIORITY_HIGH)\n                .setCategory(NotificationCompat.CATEGORY_CALL)\n                .setContentIntent(pi)\n                .setFullScreenIntent(pi, true)\n                .setAutoCancel(true)\n                .setSilent(true)\n                .setTimeoutAfter(3000)\n                .build()\n            try {\n                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)\n                    .notify(LAUNCH_NOTIFICATION_ID, n)\n            } catch (e: SecurityException) {\n                Log.w(TAG, \"Full-screen-intent denied\", e)\n            }\n        }\n    }\n\n",
+        "    private fun requiresPin(): Boolean = true\n\n    private fun shouldLaunchOnConnect(): Boolean = false\n\n    private fun _buildMediaNotification(): Notification {\n        val intent = Intent(this, MainActivity::class.java)\n        val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)\n        return NotificationCompat.Builder(this, CHANNEL_ID)\n            .setSmallIcon(android.R.drawable.ic_media_play)\n            .setContentIntent(pi)\n            .setOngoing(true)\n            .setContentTitle(getString(R.string.notification_title))\n            .setContentText(getString(R.string.notification_text))\n            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)\n            .build()\n    }\n\n    private fun launchMainActivity() {\n        // No background wake, full-screen-intent or overlay path.\n    }\n\n"
+      ],
+      [
+        "        hlsVideoPlayer.logCallback = { msg -> log(msg) }",
+        "        hlsVideoPlayer.logCallback = { _ -> }"
+      ],
+      [
+        "        videoRenderer.benchmarkLogCallback = { msg -> logCallback?.invoke(msg) }",
+        "        videoRenderer.benchmarkLogCallback = { _ -> }"
+      ],
+      [
+        "        videoRenderer.benchmarkLog = prefs.getBoolean(Prefs.BENCHMARK_LOG, Prefs.DEF_BENCHMARK_LOG)",
+        "        videoRenderer.benchmarkLog = false"
+      ],
+      [
+        "        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val stored = prefs.getString(\"node01_receiver_identity\", null)\n        if (stored != null) return ReceiverPolicy.decodeIdentity(stored) // corrupt identity fails closed\n        return try {\n            val id = ReceiverPolicy.newIdentity(java.security.SecureRandom())",
+        "        return try {\n            val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n            val stored = prefs.getString(\"node01_receiver_identity\", null)\n            if (stored != null) return ReceiverPolicy.decodeIdentity(stored) // corrupt identity fails closed\n            val id = ReceiverPolicy.newIdentity(java.security.SecureRandom())"
+      ],
+      [
+        "    private val receiverLease = ReceiverPolicy()",
+        "    private val trustedKeys by lazy {\n        TrustedKeyStore(object : TrustedKeyStore.Backend {\n            private val prefs = this@AirPlayService.getSharedPreferences(\"node01_trust\", Context.MODE_PRIVATE)\n            override fun load(): String? = prefs.getString(\"public_keys_v1\", null)\n            override fun save(record: String): Boolean = prefs.edit().putString(\"public_keys_v1\", record).commit()\n        })\n    }\n    private val receiverLease = ReceiverPolicy()"
+      ],
+      [
+        "        if (_serverState.value == ServerState.RUNNING) return\n        val effectiveName = name.ifBlank { Prefs.DEF_SERVER_NAME }",
+        "        if (_serverState.value == ServerState.RUNNING) return\n        if (!trustedKeys.healthy()) { _failStart(); return }\n        val effectiveName = name.ifBlank { Prefs.DEF_SERVER_NAME }"
+      ],
+      [
+        "    override fun onDisplayPin(pin: String) {",
+        "    override fun onTrustedKeyRegistered(publicKey: String): Boolean = trustedKeys.remember(publicKey)\n    override fun onTrustedKeyCheck(publicKey: String): Boolean = trustedKeys.trusted(publicKey)\n    fun trustedDeviceCount(): Int = trustedKeys.count()\n    fun forgetTrustedDevices(): Boolean {\n        // Stop native callbacks before changing authorization. No existing stream survives revocation.\n        if (_serverState.value == ServerState.RUNNING) stopServer()\n        return trustedKeys.forgetAll()\n    }\n\n    override fun onDisplayPin(pin: String) {"
+      ],
+      [
+        "import android.content.pm.ServiceInfo",
+        "import android.content.pm.ServiceInfo\nimport android.net.ConnectivityManager\nimport android.net.LinkProperties\nimport android.net.Network\nimport android.net.NetworkCapabilities\nimport android.net.NetworkRequest"
+      ],
+      [
+        "    private val receiverLease = ReceiverPolicy()",
+        "    private var lanManager: ConnectivityManager? = null\n    private var lanNetworkWatcher: ConnectivityManager.NetworkCallback? = null\n    private var lanDefaultWatcher: ConnectivityManager.NetworkCallback? = null\n    private var lanGuard: Any? = null\n\n    private fun failLan(guard: Any?,reason: String) {\n        if(guard==null||lanGuard!==guard)return\n        log(reason) // bounded fixed status; no network identifiers.\n        if(_serverState.value==ServerState.RUNNING) {\n            stopServer()\n            _serverState.value=ServerState.ERROR\n        } else {\n            _failStart()\n        }\n    }\n\n    private fun beginLan(): ReceiverLan? {\n        val manager=getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null\n        val selected=ReceiverLan.select(manager) ?: return null\n        val guard=Any()\n        lanGuard=guard\n        lanManager=manager\n        fun watch()=object : ConnectivityManager.NetworkCallback(){\n            private fun change()=failLan(guard,\"LAN changed or became ambiguous; receiver stopped\")\n            override fun onAvailable(network:Network){if(network!=selected.network)change()}\n            override fun onLost(network:Network){if(network==selected.network)change()}\n            override fun onCapabilitiesChanged(network:Network,caps:NetworkCapabilities){\n                if(network!=selected.network||!selected.matches(caps))change()\n            }\n            override fun onLinkPropertiesChanged(network:Network,props:LinkProperties){\n                if(network!=selected.network||!selected.matches(props))change()\n            }\n            override fun onBlockedStatusChanged(network:Network,blocked:Boolean){\n                if(network==selected.network&&blocked)change()\n            }\n        }\n        return try {\n            lanNetworkWatcher=watch()\n            lanDefaultWatcher=watch()\n            val request=NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()\n            manager.registerNetworkCallback(request,lanNetworkWatcher!!,leaseHandler)\n            manager.registerDefaultNetworkCallback(lanDefaultWatcher!!,leaseHandler)\n            if(!selected.same(ReceiverLan.select(manager))){endLan();null}else selected\n        }catch(_:Exception){endLan();null}\n    }\n\n    private fun endLan() {\n        lanGuard=null // invalidate any previously queued callback\n        val manager=lanManager\n        lanNetworkWatcher?.let{try{manager?.unregisterNetworkCallback(it)}catch(_:Exception){}}\n        lanDefaultWatcher?.let{try{manager?.unregisterNetworkCallback(it)}catch(_:Exception){}}\n        lanNetworkWatcher=null;lanDefaultWatcher=null;lanManager=null\n    }\n\n    private val receiverLease = ReceiverPolicy()"
+      ],
+      [
+        "        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val hwAddr = getHwAddr() ?: run {",
+        "        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val selected = beginLan() ?: run {\n            log(\"Receiver requires one active private IPv4 Wi-Fi/Ethernet LAN\")\n            _failStart();return\n        }\n        val guard=lanGuard\n        val hwAddr = getHwAddr() ?: run {"
+      ],
+      [
+        "        nsdManager = NsdServiceManager(this).apply { acquireMulticastLock() }",
+        "        try {\n            nsdManager=NsdServiceManager(this,selected.network){leaseHandler.post{failLan(guard,\"LAN discovery registration failed\")}}\n                .apply{if(selected.wifi)acquireMulticastLock()}\n        }catch(_:Exception){_failStart();return}"
+      ],
+      [
+        "        receiverLease.begin(SystemClock.elapsedRealtime())\n        val port = NativeBridge.nativeStart(nativeHandle, requestedPort)",
+        "        // Re-check immediately before opening the exact bound sockets.\n        if(!selected.same(lanManager?.let{ReceiverLan.select(it)})||\n            !NativeBridge.nativeConfigureLan(selected.ipv4,selected.prefix4,selected.ipv6,selected.prefix6,selected.scope,selected.network.networkHandle)){\n            _failStart();return\n        }\n        receiverLease.begin(SystemClock.elapsedRealtime())\n        val port = NativeBridge.nativeStart(nativeHandle, requestedPort)"
+      ],
+      [
+        "        nsdManager?.registerRaop(raopName, port, raopTxt)\n        nsdManager?.registerAirplay(resolvedName, port, airplayTxt)",
+        "        if(!selected.same(lanManager?.let{ReceiverLan.select(it)})){_failStart();return}\n        try {\n            nsdManager?.registerRaop(raopName,port,raopTxt)\n            nsdManager?.registerAirplay(resolvedName,port,airplayTxt)\n        }catch(_:Exception){_failStart();return}"
+      ],
+      [
+        "    private fun _failStart() {\n        if (nativeHandle != 0L) {",
+        "    private fun _failStart() {\n        endLan()\n        if (nativeHandle != 0L) {"
+      ],
+      [
+        "    private fun _teardownSession() {\n        receiverLease.stop()",
+        "    private fun _teardownSession() {\n        endLan()\n        receiverLease.stop()"
+      ],
+      [
+        "            nsdManager=NsdServiceManager(this,selected.network){leaseHandler.post{failLan(guard,\"LAN discovery registration failed\")}}\n                .apply{if(selected.wifi)acquireMulticastLock()}",
+        "            nsdManager=NsdServiceManager(this,selected.network){leaseHandler.post{failLan(guard,\"LAN discovery registration failed\")}}\n            if(selected.wifi)nsdManager?.acquireMulticastLock()"
+      ],
+      [
+        "    private var nsdManager: NsdServiceManager? = null",
+        "    @Volatile private var nsdManager: NsdServiceManager? = null"
+      ],
+      [
+        "    private var foregroundStarted = false",
+        "    private var foregroundStarted = false // visible-only candidate does not start a foreground service\n    private var visibleToken: Any? = null\n    @Volatile private var controlPhase=ControlProtocol.STOPPED\n    @Volatile private var controlGeneration=0L\n    private val mediaFailure=java.util.concurrent.atomic.AtomicBoolean(false)\n\n    fun visibleOwner(token:Any,visible:Boolean){\n        if(visible){\n            if(visibleToken!=null&&visibleToken!==token&&controlPhase!=ControlProtocol.STOPPED)stopServer()\n            visibleToken=token\n        }else if(visibleToken===token){\n            visibleToken=null\n            if(controlPhase!=ControlProtocol.STOPPED)stopServer()\n        }\n    }\n    private fun controlSnapshot():IntArray{\n        val now=SystemClock.elapsedRealtime()\n        val phase=if(controlPhase==ControlProtocol.LISTENING&&receiverLease.expired(now))ControlProtocol.STOPPING else controlPhase\n        val state=ControlProtocol.state(phase,_lastPin!=null,receiverLease.recentMedia(now))\n        return intArrayOf(state,ControlProtocol.discovery(state,nsdManager?.registeredMask()?:0))\n    }\n    private fun failMedia(){\n        if(!mediaFailure.compareAndSet(false,true))return\n        val generation=controlGeneration\n        leaseHandler.post{\n            if(controlInstance===this&&generation==controlGeneration&&controlPhase!=ControlProtocol.STOPPED){\n                stopServer()\n                controlPhase=ControlProtocol.ERROR\n                _serverState.value=ServerState.ERROR\n                log(\"Receiver stopped: media/authorization requirement not satisfied\")\n            }\n        }\n    }"
+      ],
+      [
+        "        super.onCreate()\n        createNotificationChannel()",
+        "        super.onCreate()\n        controlInstance=this"
+      ],
+      [
+        "    fun startServer(name: String) {\n        startServer(name, ensureServiceStarted = true)\n    }",
+        "    fun startServer(name: String) {\n        if(visibleToken==null||controlPhase==ControlProtocol.STARTING||controlPhase==ControlProtocol.STOPPING||\n            controlPhase==ControlProtocol.LISTENING)return\n        controlGeneration++\n        controlPhase=ControlProtocol.STARTING\n        mediaFailure.set(false)\n        try{\n            if(!videoRenderer.supportsBaseline()){_failStart();return}\n            startServer(name, ensureServiceStarted = false)\n        }catch(_:Exception){_failStart()}\n    }"
+      ],
+      [
+        "        val maxFps = prefs.getInt(Prefs.MAX_FPS, Prefs.DEF_MAX_FPS)",
+        "        val maxFps = MediaLimits.FPS"
+      ],
+      [
+        "        videoRenderer.decoderMode = prefs.getString(Prefs.VIDEO_DECODER, Prefs.DEF_VIDEO_DECODER)!!",
+        "        videoRenderer.decoderMode = \"hardware\" // no hidden software fallback in this candidate"
+      ],
+      [
+        "        val dm = resources.displayMetrics\n        val res = prefs.getString(Prefs.RESOLUTION, Prefs.DEF_RESOLUTION)!!\n        val (w, h) = if (res != \"auto\" && res.contains(\"x\")) {\n            val parts = res.split(\"x\")\n            parts[0].toInt() to parts[1].toInt()\n        } else {\n            dm.widthPixels to dm.heightPixels\n        }\n",
+        "        val w=1920;val h=1080 // fixed initial hardware profile, not 4K\n"
+      ],
+      [
+        "        if (ensureServiceStarted) {\n            ContextCompat.startForegroundService(this, Intent(this, AirPlayService::class.java))\n        }\n        promoteToForeground()\n        log(\"Server started on port $port\")",
+        "        controlPhase=ControlProtocol.LISTENING\n        // Visible Activity owns the bound service. No autonomous FGS, boot launch or wake.\n        log(\"Receiver listener started\")"
+      ],
+      [
+        "        _serverState.value = ServerState.ERROR\n        if (foregroundStarted)",
+        "        controlPhase=ControlProtocol.ERROR\n        _serverState.value = ServerState.ERROR\n        if (foregroundStarted)"
+      ],
+      [
+        "    fun stopServer() {\n        _teardownSession()",
+        "    fun stopServer() {\n        controlPhase=ControlProtocol.STOPPING\n        controlGeneration++\n        _teardownSession()"
+      ],
+      [
+        "        _serverState.value = ServerState.STOPPED\n        stopForeground",
+        "        _serverState.value = ServerState.STOPPED\n        controlPhase=ControlProtocol.STOPPED\n        stopForeground"
+      ],
+      [
+        "    fun restartServer() {\n        if (_serverState.value != ServerState.RUNNING) return\n        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val name = prefs.getString(Prefs.SERVER_NAME, Prefs.DEF_SERVER_NAME) ?: Prefs.DEF_SERVER_NAME\n        _teardownSession()\n        mediaSession?.isActive = false\n        // startServer() bails out unless state is non-RUNNING; flip to STOPPED so it proceeds,\n        // then it will promote us back to RUNNING + foreground.\n        _serverState.value = ServerState.STOPPED\n        log(\"Restarting server (ending current session)\")\n        startServer(name, ensureServiceStarted = false)\n    }\n\n",
+        "    fun restartServer() { stopServer() /* explicit Start required again */ }\n\n"
+      ],
+      [
+        "        stopServer()\n        mediaReceiver?.let",
+        "        stopServer()\n        visibleToken=null\n        if(controlInstance===this)controlInstance=null\n        mediaReceiver?.let"
+      ],
+      [
+        "        if (receiverLease.media(SystemClock.elapsedRealtime())) videoRenderer.feedFrame(data, ntpTimeNs, isH265)",
+        "        if(mediaFailure.get())return\n        if(!MediaLimits.video(data.size)||!receiverLease.media(SystemClock.elapsedRealtime())){failMedia();return}\n        try{videoRenderer.feedFrame(data,ntpTimeNs,isH265)}catch(_:Exception){failMedia()}"
+      ],
+      [
+        "        if (!receiverLease.media(now)) return\n        lastAudioDataAt = now\n        audioRenderer.feedAudio(data, ct, ntpTimeNs)",
+        "        if(mediaFailure.get())return\n        if(!MediaLimits.audio(data.size)||!receiverLease.media(now)){failMedia();return}\n        lastAudioDataAt=now\n        try{audioRenderer.feedAudio(data,ct,ntpTimeNs)}catch(_:Exception){failMedia()}"
+      ],
+      [
+        "    override fun onAudioFormat(ct: Int, spf: Int, usingScreen: Boolean) {\n        clearPin()",
+        "    override fun onAudioFormat(ct: Int, spf: Int, usingScreen: Boolean) {\n        if(!receiverLease.completePin(SystemClock.elapsedRealtime())){failMedia();return}\n        clearPin()"
+      ],
+      [
+        "    override fun onVideoSize(srcW: Float, srcH: Float, w: Float, h: Float) {\n        clearPin()",
+        "    override fun onVideoSize(srcW: Float, srcH: Float, w: Float, h: Float) {\n        if(!MediaLimits.dimensions(w,h)||!receiverLease.completePin(SystemClock.elapsedRealtime())){failMedia();return}\n        clearPin()"
+      ],
+      [
+        "    override fun onTrustedKeyRegistered(publicKey: String): Boolean = trustedKeys.remember(publicKey)\n    override fun onTrustedKeyCheck(publicKey: String): Boolean = trustedKeys.trusted(publicKey)",
+        "    override fun onTrustedKeyRegistered(publicKey: String): Boolean {\n        val now=SystemClock.elapsedRealtime()\n        if(receiverLease.expired(now))return false\n        return trustedKeys.trusted(publicKey)||receiverLease.canRegister(now)&&trustedKeys.remember(publicKey)\n    }\n    override fun onTrustedKeyCheck(publicKey: String): Boolean =\n        !receiverLease.expired(SystemClock.elapsedRealtime())&&trustedKeys.trusted(publicKey)"
+      ],
+      [
+        "        // a new pin is the sync point with the client prompt: show every new value immediately\n        if (_lastPin == pin) return",
+        "        if(!pin.matches(Regex(\"[0-9]{4}\"))||!receiverLease.pin(SystemClock.elapsedRealtime())){failMedia();return}\n        // A duplicate callback never extends the one visible challenge.\n        if (_lastPin == pin) return"
+      ],
+      [
+        "        if (_serverState.value != ServerState.RUNNING) return\n        val nm = getSystemService(NOTIFICATION_SERVICE)",
+        "        if (!foregroundStarted||_serverState.value != ServerState.RUNNING) return\n        val nm = getSystemService(NOTIFICATION_SERVICE)"
+      ],
+      [
+        "    companion object {\n        private const val TAG",
+        "    companion object {\n        @Volatile private var controlInstance:AirPlayService?=null\n        @JvmStatic fun managementSnapshot():IntArray=controlInstance?.controlSnapshot()?:intArrayOf(ControlProtocol.STOPPED,0)\n        @JvmStatic fun managementStop():Int{\n            val receiver=controlInstance?:return ControlProtocol.ACK_ALREADY_STOPPED\n            if(receiver.controlPhase==ControlProtocol.STOPPED)return ControlProtocol.ACK_ALREADY_STOPPED\n            if(receiver.controlPhase==ControlProtocol.ERROR)return ControlProtocol.ACK_UNAVAILABLE\n            val generation=receiver.controlGeneration\n            val accepted=receiver.leaseHandler.post{\n                if(ControlProtocol.sameStop(receiver,controlInstance,generation,receiver.controlGeneration))receiver.stopServer()\n            }\n            return if(accepted)ControlProtocol.ACK_ACCEPTED else ControlProtocol.ACK_UNAVAILABLE\n        }\n        private const val TAG"
+      ],
+      [
+        "            _serverState.value=ServerState.ERROR\n        } else {",
+        "            controlPhase=ControlProtocol.ERROR\n            _serverState.value=ServerState.ERROR\n        } else {"
+      ],
+      [
+        "    private fun controlSnapshot():IntArray{",
+        "    fun confirmedMedia():Boolean=receiverLease.recentMedia(SystemClock.elapsedRealtime())\n    private fun controlSnapshot():IntArray{"
+      ],
+      [
+        "        val h265 = prefs.getBoolean(Prefs.H265_ENABLED, Prefs.DEF_H265_ENABLED)",
+        "        val h265 = false // initial hardware AVC-only profile; HEVC pending device validation"
+      ],
+      [
+        "        val effectiveName = name.ifBlank { Prefs.DEF_SERVER_NAME }",
+        "        val effectiveName=name.filter{!it.isISOControl()}.take(48).trim().ifBlank{Prefs.DEF_SERVER_NAME}"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/MainActivity.kt": {
+    "blob": "6be8ee9705783e5548b2c0bad297b04f5cf70542",
+    "changes": [
+      [
+        "            if (viewModel.autoStart.value && svc.serverState.value == AirPlayService.ServerState.STOPPED) {\n                viewModel.startServer()\n            }",
+        "            // Only explicit Start from the visible receiver screen."
+      ],
+      [
+        "    override fun onUserLeaveHint() {\n        super.onUserLeaveHint()\n        if (viewModel.serverState.value == AirPlayService.ServerState.RUNNING &&\n            viewModel.connectionCount.value > 0) {\n            enterPip()\n        }\n    }",
+        "    override fun onStop() {\n        service?.let { if (it.serverState.value == AirPlayService.ServerState.RUNNING) it.stopServer() }\n        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n        super.onStop()\n    }"
+      ],
+      [
+        "import io.github.seancheung.airplayer.service.AirPlayService",
+        "import io.github.seancheung.airplayer.service.AirPlayService\nimport io.github.seancheung.airplayer.service.CompanionControl"
+      ],
+      [
+        "    private var service: AirPlayService? = null",
+        "    private var service: AirPlayService? = null\n    private val visibleToken=Any()\n    private var visible=false\n    private var bound=false"
+      ],
+      [
+        "            service = svc\n            svc.logCallback",
+        "            service = svc\n            if(visible)svc.visibleOwner(visibleToken,true)\n            svc.logCallback"
+      ],
+      [
+        "        super.onCreate(savedInstanceState)\n        enableEdgeToEdge()",
+        "        super.onCreate(savedInstanceState)\n        if(!CompanionControl.allowOpen(this)){finish();return}\n        enableEdgeToEdge()"
+      ],
+      [
+        "        bindService(Intent(this, AirPlayService::class.java), connection, BIND_AUTO_CREATE)",
+        "        bound=bindService(Intent(this, AirPlayService::class.java), connection, BIND_AUTO_CREATE)"
+      ],
+      [
+        "                        delay(200)",
+        "                        delay(if(service?.serverState?.value==AirPlayService.ServerState.RUNNING) 300L else 1000L)"
+      ],
+      [
+        "    fun enterPip() {\n        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return\n        val aspect = viewModel.videoAspect.value\n        val rational = Rational(\n            (aspect * 1000).toInt().coerceIn(1, 2390),\n            1000.coerceIn(1, 2390)\n        )\n        val params = PictureInPictureParams.Builder()\n            .setAspectRatio(rational)\n            .build()\n        enterPictureInPictureMode(params)\n    }\n\n",
+        "    fun enterPip() { /* companion requires one visible full-screen receiver */ }\n\n    override fun onStart(){\n        super.onStart()\n        if(bound){visible=true;service?.visibleOwner(visibleToken,true)}\n    }\n\n"
+      ],
+      [
+        "        service?.let { if (it.serverState.value == AirPlayService.ServerState.RUNNING) it.stopServer() }",
+        "        visible=false\n        service?.visibleOwner(visibleToken,false)"
+      ],
+      [
+        "        unbindService(connection)\n        super.onDestroy()",
+        "        visible=false\n        service?.visibleOwner(visibleToken,false)\n        if(bound){unbindService(connection);bound=false}\n        super.onDestroy()"
+      ],
+      [
+        "    private val notifPermission = registerForActivityResult(\n        ActivityResultContracts.RequestPermission()\n    ) { /* granted or not, service works either way */ }\n\n",
+        ""
+      ],
+      [
+        "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&\n            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {\n            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)\n        }\n\n",
+        ""
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/viewmodel/MainViewModel.kt": {
+    "blob": "70f203b6783181021430512df0f67cd7dc86358a",
+    "changes": [
+      [
+        "private val _autoStart = MutableStateFlow(prefs.getBoolean(Prefs.AUTO_START, Prefs.DEF_AUTO_START))",
+        "private val _autoStart = MutableStateFlow(false)"
+      ],
+      [
+        "private val _requirePin = MutableStateFlow(prefs.getBoolean(Prefs.REQUIRE_PIN, Prefs.DEF_REQUIRE_PIN))",
+        "private val _requirePin = MutableStateFlow(true)"
+      ],
+      [
+        "private val _launchOnConnect = MutableStateFlow(prefs.getBoolean(Prefs.LAUNCH_ON_CONNECT, Prefs.DEF_LAUNCH_ON_CONNECT))",
+        "private val _launchOnConnect = MutableStateFlow(false)"
+      ],
+      [
+        "fun setAutoStart(v: Boolean) { _autoStart.value = v; prefs.edit().putBoolean(Prefs.AUTO_START, v).apply() }",
+        "fun setAutoStart(v: Boolean) { _autoStart.value = false }"
+      ],
+      [
+        "fun setRequirePin(v: Boolean) { _requirePin.value = v; prefs.edit().putBoolean(Prefs.REQUIRE_PIN, v).apply() }",
+        "fun setRequirePin(v: Boolean) { _requirePin.value = true }"
+      ],
+      [
+        "fun setLaunchOnConnect(v: Boolean) { _launchOnConnect.value = v; prefs.edit().putBoolean(Prefs.LAUNCH_ON_CONNECT, v).apply() }",
+        "fun setLaunchOnConnect(v: Boolean) { _launchOnConnect.value = false }"
+      ],
+      [
+        "fun setHlsVideoEnabled(v: Boolean) { _hlsVideoEnabled.value = v; prefs.edit().putBoolean(Prefs.HLS_VIDEO_ENABLED, v).apply() }",
+        "fun setHlsVideoEnabled(v: Boolean) { _hlsVideoEnabled.value = false }"
+      ],
+      [
+        "private val _bootAutoStart = MutableStateFlow(prefs.getBoolean(Prefs.BOOT_AUTO_START, Prefs.DEF_BOOT_AUTO_START))",
+        "private val _bootAutoStart = MutableStateFlow(false)"
+      ],
+      [
+        "private val _hlsVideoEnabled = MutableStateFlow(prefs.getBoolean(Prefs.HLS_VIDEO_ENABLED, Prefs.DEF_HLS_VIDEO_ENABLED))",
+        "private val _hlsVideoEnabled = MutableStateFlow(false)"
+      ],
+      [
+        "fun setBootAutoStart(v: Boolean) { _bootAutoStart.value = v; prefs.edit().putBoolean(Prefs.BOOT_AUTO_START, v).apply() }",
+        "fun setBootAutoStart(v: Boolean) { _bootAutoStart.value = false }"
+      ],
+      [
+        "    private var service: AirPlayService? = null",
+        "    private var service: AirPlayService? = null\n    private val _trustedCount = MutableStateFlow<Int?>(null)\n    val trustedCount: StateFlow<Int?> = _trustedCount.asStateFlow()\n    private val _trustResult = MutableStateFlow<String?>(null)\n    val trustResult: StateFlow<String?> = _trustResult.asStateFlow()\n\n    fun forgetTrustedDevices() {\n        val svc = service\n        if (svc == null) {\n            _trustResult.value = \"Receiver not connected\"\n            return\n        }\n        val ok = svc.forgetTrustedDevices()\n        _trustedCount.value = svc.trustedDeviceCount()\n        _trustResult.value = if (ok) \"Trusted devices removed. Re-pair with a PIN.\"\n            else \"Could not remove saved trust. Receiver stopped; retry before starting.\"\n    }"
+      ],
+      [
+        "    fun unbindService() {\n        service = null\n    }",
+        "    fun unbindService() {\n        service = null\n        _trustedCount.value = null\n    }"
+      ],
+      [
+        "    fun updateFromService() {\n        service?.let {\n            _serverState.value",
+        "    fun updateFromService() {\n        service?.let {\n            _trustedCount.value = it.trustedDeviceCount()\n            _serverState.value"
+      ],
+      [
+        "    fun dismissPin() {\n        _pinCode.value = null\n    }",
+        "    fun dismissPin() {\n        // An invisible active PIN would no longer be local consent.\n        service?.stopServer()\n        _pinCode.value = null\n    }"
+      ],
+      [
+        "            _connectionCount.value = it.connectionCount.value",
+        "            _connectionCount.value = if(it.confirmedMedia())1 else 0 // pre-auth TCP is not playback"
+      ]
+    ]
+  },
+  "app/src/main/cpp/native_bridge.cpp": {
+    "blob": "5f633737561d09165dcadec727b8b9148cf9b67f",
+    "changes": [
+      [
+        "    int prio = ANDROID_LOG_DEBUG;\n    if (level >= 5) prio = ANDROID_LOG_ERROR;\n    else if (level >= 4) prio = ANDROID_LOG_WARN;\n    else if (level >= 3) prio = ANDROID_LOG_INFO;\n    __android_log_print(prio, TAG, \"%s\", msg);",
+        "    /* Upstream protocol logs can contain PIN, IP, device names, URL and tokens.\n       No raw protocol strings reach logcat or NODE01 reports in this proof. */\n    (void)cls; (void)level; (void)msg;"
+      ],
+      [
+        "    server_ctx_t *ctx = (server_ctx_t *)calloc(1, sizeof(server_ctx_t));",
+        "    if (!requirePin || !callback || !hwAddr || !name || !keyFile || env->GetArrayLength(hwAddr) != 6) return 0;\n    server_ctx_t *ctx = (server_ctx_t *)calloc(1, sizeof(server_ctx_t));"
+      ],
+      [
+        "    if (ret < 0) {\n        LOGE(\"raop_init2 failed: %d\", ret);\n    }\n\n    if (requirePin) {\n        /* avoid UxPlay's random-PIN retry path: use one random PIN for this server run */\n        int pin = random_pin();\n        if (pin < 0) {\n            LOGE(\"Failed to generate random pin\");\n            pin = 1234;\n        }\n        raop_set_plist(ctx->raop, \"pin\", pin + 10000);\n    }",
+        "    if (ret < 0) {\n        LOGE(\"raop_init2 failed: %d\", ret);\n        env->ReleaseStringUTFChars(keyFile, keyfile_c);\n        env->ReleaseStringUTFChars(name, name_c);\n        raop_destroy(ctx->raop);\n        android_callbacks_destroy(&ctx->cb_ctx, env);\n        free(ctx);\n        return 0;\n    }\n\n    /* One CSPRNG PIN per explicit foreground lease; fail closed on RNG failure. */\n    int pin = random_pin();\n    if (pin < 0 || pin > 9999) {\n        LOGE(\"PIN initialization failed\");\n        env->ReleaseStringUTFChars(keyFile, keyfile_c);\n        env->ReleaseStringUTFChars(name, name_c);\n        raop_destroy(ctx->raop);\n        android_callbacks_destroy(&ctx->cb_ctx, env);\n        free(ctx);\n        return 0;\n    }\n    raop_set_plist(ctx->raop, \"pin\", pin + 10000);"
+      ],
+      [
+        "    if (!ctx->dnssd) {\n        LOGE(\"dnssd_init failed: %d\", dns_err);\n    } else {\n        raop_set_dnssd(ctx->raop, ctx->dnssd);\n    }",
+        "    if (!ctx->dnssd) {\n        LOGE(\"dnssd_init failed: %d\", dns_err);\n        env->ReleaseStringUTFChars(keyFile, keyfile_c);\n        env->ReleaseStringUTFChars(name, name_c);\n        raop_destroy(ctx->raop);\n        android_callbacks_destroy(&ctx->cb_ctx, env);\n        free(ctx);\n        return 0;\n    }\n    raop_set_dnssd(ctx->raop, ctx->dnssd);"
+      ],
+      [
+        "#include \"pairing.h\"",
+        "#include \"pairing.h\"\n#include \"netutils.h\""
+      ],
+      [
+        "extern \"C\"\nJNIEXPORT jint JNICALL\nJava_io_github_seancheung_airplayer_bridge_NativeBridge_nativeStart(",
+        "extern \"C\"\nJNIEXPORT jboolean JNICALL\nJava_io_github_seancheung_airplayer_bridge_NativeBridge_nativeConfigureLan(\n        JNIEnv *env,jobject thiz,jbyteArray v4,jint p4,jbyteArray v6,jint p6,jint scope,jlong network) {\n    if(!v4||env->GetArrayLength(v4)!=4||scope<=0||network==0||\n        (v6&&env->GetArrayLength(v6)!=16))return JNI_FALSE;\n    unsigned char a4[4],a6[16];\n    env->GetByteArrayRegion(v4,0,4,(jbyte*)a4);\n    if(v6)env->GetByteArrayRegion(v6,0,16,(jbyte*)a6);\n    if(env->ExceptionCheck())return JNI_FALSE;\n    return node01_lan_configure(a4,p4,v6?a6:NULL,p6,(unsigned int)scope,(uint64_t)network)?JNI_TRUE:JNI_FALSE;\n}\n\nextern \"C\"\nJNIEXPORT jint JNICALL\nJava_io_github_seancheung_airplayer_bridge_NativeBridge_nativeStart("
+      ],
+      [
+        "    raop_stop_httpd(ctx->raop);\n    LOGI(\"AirPlay server stopped\");",
+        "    node01_lan_clear();\n    raop_stop_httpd(ctx->raop);\n    LOGI(\"AirPlay server stopped\");"
+      ],
+      [
+        "    if (ctx->raop) {\n        raop_destroy(ctx->raop);\n        ctx->raop = NULL;\n    }",
+        "    node01_lan_clear();\n    if (ctx->raop) {\n        raop_destroy(ctx->raop);\n        ctx->raop = NULL;\n    }"
+      ],
+      [
+        "    const char *keyfile_c = env->GetStringUTFChars(keyFile, NULL);\n    const char *name_c = env->GetStringUTFChars(name, NULL);",
+        "    const char *keyfile_c = env->GetStringUTFChars(keyFile, NULL);\n    const char *name_c = keyfile_c ? env->GetStringUTFChars(name, NULL) : NULL;\n    if(!keyfile_c||!name_c){\n        if(keyfile_c)env->ReleaseStringUTFChars(keyFile,keyfile_c);\n        if(name_c)env->ReleaseStringUTFChars(name,name_c);\n        raop_destroy(ctx->raop);\n        android_callbacks_destroy(&ctx->cb_ctx,env);\n        free(ctx);return 0;\n    }"
+      ],
+      [
+        "    raop_set_plist(ctx->raop, \"pin\", pin + 10000);",
+        "    raop_set_plist(ctx->raop, \"pin\", 0); // mandatory mode; create only a fresh visible connection-bound challenge"
+      ]
+    ]
+  },
+  "app/src/main/cpp/android_raop_callbacks.c": {
+    "blob": "364ef08873c51da9e9a506f69c9db1518f9a1dfd",
+    "changes": [
+      [
+        "    LOGI(\"on_video_play: %s @ %.2f\", location ? location : \"(null)\", start_position);",
+        "    /* Never emit sender supplied URL. */"
+      ],
+      [
+        "    ctx->registered_count = 0;\n    memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));",
+        "    ctx->registered_count = 0;\n    memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));\n    ctx->registry_ready = pthread_mutex_init(&ctx->registry_lock, NULL) == 0;"
+      ],
+      [
+        "    for (int i = 0; i < ctx->registered_count; i++) {\n        free(ctx->registered_keys[i]);\n        ctx->registered_keys[i] = NULL;\n    }\n    ctx->registered_count = 0;",
+        "    if (ctx->registry_ready) {\n        pthread_mutex_lock(&ctx->registry_lock);\n        memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));\n        ctx->registered_count = 0;\n        pthread_mutex_unlock(&ctx->registry_lock);\n        pthread_mutex_destroy(&ctx->registry_lock);\n        ctx->registry_ready = 0;\n    }"
+      ],
+      [
+        "    if (ctx->registered_count >= 16) return;\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (ctx->registered_keys[i] && strcmp(ctx->registered_keys[i], pk_str) == 0) return;\n    }\n    ctx->registered_keys[ctx->registered_count++] = strdup(pk_str);\n    LOGI(\"registered client pk (slot %d)\", ctx->registered_count);",
+        "    if (!ctx->registry_ready || !pk_str || strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return;\n    pthread_mutex_lock(&ctx->registry_lock);\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (strcmp(ctx->registered_keys[i], pk_str) == 0) {\n            pthread_mutex_unlock(&ctx->registry_lock);\n            return;\n        }\n    }\n    if (ctx->registered_count < 16) {\n        memcpy(ctx->registered_keys[ctx->registered_count++], pk_str, 44);\n    }\n    pthread_mutex_unlock(&ctx->registry_lock);"
+      ],
+      [
+        "    for (int i = 0; i < ctx->registered_count; i++) {\n        if (ctx->registered_keys[i] && strcmp(ctx->registered_keys[i], pk_str) == 0) return true;\n    }\n    return false;",
+        "    if (!ctx->registry_ready || !pk_str || strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return false;\n    bool found = false;\n    pthread_mutex_lock(&ctx->registry_lock);\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (strcmp(ctx->registered_keys[i], pk_str) == 0) { found = true; break; }\n    }\n    pthread_mutex_unlock(&ctx->registry_lock);\n    return found;"
+      ],
+      [
+        "    ctx->registered_count = 0;\n    memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));\n    ctx->registry_ready = pthread_mutex_init(&ctx->registry_lock, NULL) == 0;",
+        "    /* Trust registry belongs to the Java service's bounded private store. */"
+      ],
+      [
+        "    ctx->on_display_pin = (*env)->GetMethodID(env, cls, \"onDisplayPin\", \"(Ljava/lang/String;)V\");",
+        "    ctx->on_display_pin = (*env)->GetMethodID(env, cls, \"onDisplayPin\", \"(Ljava/lang/String;)V\");\n    ctx->on_trusted_key_registered = (*env)->GetMethodID(env, cls, \"onTrustedKeyRegistered\", \"(Ljava/lang/String;)Z\");\n    ctx->on_trusted_key_check = (*env)->GetMethodID(env, cls, \"onTrustedKeyCheck\", \"(Ljava/lang/String;)Z\");"
+      ],
+      [
+        "    if (ctx->registry_ready) {\n        pthread_mutex_lock(&ctx->registry_lock);\n        memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));\n        ctx->registered_count = 0;\n        pthread_mutex_unlock(&ctx->registry_lock);\n        pthread_mutex_destroy(&ctx->registry_lock);\n        ctx->registry_ready = 0;\n    }",
+        "    /* Do not clear durable trust on a normal server restart; user controls revocation. */"
+      ],
+      [
+        "static void _register_client(void *cls, const char *device_id, const char *pk_str, const char *name) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    (void)device_id; (void)name;\n    if (!ctx->registry_ready || !pk_str || strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return;\n    pthread_mutex_lock(&ctx->registry_lock);\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (strcmp(ctx->registered_keys[i], pk_str) == 0) {\n            pthread_mutex_unlock(&ctx->registry_lock);\n            return;\n        }\n    }\n    if (ctx->registered_count < 16) {\n        memcpy(ctx->registered_keys[ctx->registered_count++], pk_str, 44);\n    }\n    pthread_mutex_unlock(&ctx->registry_lock);\n}\n\nstatic bool _check_register(void *cls, const char *pk_str) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    if (!ctx->registry_ready || !pk_str || strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return false;\n    bool found = false;\n    pthread_mutex_lock(&ctx->registry_lock);\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (strcmp(ctx->registered_keys[i], pk_str) == 0) { found = true; break; }\n    }\n    pthread_mutex_unlock(&ctx->registry_lock);\n    return found;\n}\n\n",
+        "/* Never cache an allow decision in native memory: on every new signature handshake\n * the Java registry is queried. Only canonical 44-byte Base64 public keys cross JNI.\n * Device names and addresses are not passed or logged. */\nstatic bool _trust_call(android_callback_ctx_t *ctx, jmethodID method, const char *pk_str) {\n    if (!ctx || !method || !ctx->callback_obj || !pk_str ||\n        strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return false;\n    JNIEnv *env = _get_env(ctx);\n    if (!env) return false;\n    jstring key = (*env)->NewStringUTF(env, pk_str);\n    if (!key || (*env)->ExceptionCheck(env)) {\n        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);\n        if (key) (*env)->DeleteLocalRef(env,key);\n        return false;\n    }\n    jboolean ok = (*env)->CallBooleanMethod(env, ctx->callback_obj, method, key);\n    (*env)->DeleteLocalRef(env,key);\n    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return false; }\n    return ok == JNI_TRUE;\n}\n\nstatic void _register_client(void *cls, const char *device_id, const char *pk_str, const char *name) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    (void)device_id; (void)name;\n    if (ctx) (void)_trust_call(ctx,ctx->on_trusted_key_registered,pk_str);\n}\nstatic bool _check_register(void *cls, const char *pk_str) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    return ctx && _trust_call(ctx,ctx->on_trusted_key_check,pk_str);\n}\n\n"
+      ]
+    ]
+  },
+  "app/src/main/AndroidManifest.xml": {
+    "blob": "e1b3864d18f00a198b068c68f4d6d95f247908b8",
+    "changes": [
+      [
+        "    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" />\n",
+        ""
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.WAKE_LOCK\" />\n",
+        ""
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.USE_FULL_SCREEN_INTENT\" />\n",
+        ""
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.SYSTEM_ALERT_WINDOW\" />\n",
+        ""
+      ],
+      [
+        "        <receiver\n            android:name=\".BootReceiver\"\n            android:enabled=\"true\"\n            android:exported=\"true\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.BOOT_COMPLETED\" />\n            </intent-filter>\n        </receiver>\n\n",
+        ""
+      ],
+      [
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">",
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" xmlns:tools=\"http://schemas.android.com/tools\">\n    <!-- Research mirror: deny these even if a dependency manifest requests them. -->\n    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" tools:node=\"remove\" />\n    <uses-permission android:name=\"android.permission.WAKE_LOCK\" tools:node=\"remove\" />\n    <uses-permission android:name=\"android.permission.USE_FULL_SCREEN_INTENT\" tools:node=\"remove\" />\n    <uses-permission android:name=\"android.permission.SYSTEM_ALERT_WINDOW\" tools:node=\"remove\" />"
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.INTERNET\" />",
+        "    <permission android:name=\"dev.hck.airplay.permission.CONTROL\" android:protectionLevel=\"signature\" />\n    <queries><package android:name=\"dev.hck.tv\" /></queries>\n    <uses-permission android:name=\"android.permission.INTERNET\" />"
+      ],
+      [
+        "    <!-- SYSTEM_ALERT_WINDOW is the only reliable Background-Activity-Launch exemption on\n         Android TV (Sony BRAVIA etc.). The launcher keeps itself foregrounded and FSI\n         notifications are demoted by the TV notification stack, so we need the overlay\n         path to bring MainActivity to the front when a client connects. -->\n",
+        ""
+      ],
+      [
+        "        android:usesCleartextTraffic=\"true\"",
+        "        android:usesCleartextTraffic=\"false\""
+      ],
+      [
+        "            android:supportsPictureInPicture=\"true\"",
+        "            android:permission=\"dev.hck.airplay.permission.CONTROL\"\n            android:supportsPictureInPicture=\"false\""
+      ],
+      [
+        "            android:launchMode=\"singleTop\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\" />\n                <category android:name=\"android.intent.category.LAUNCHER\" />\n                <category android:name=\"android.intent.category.LEANBACK_LAUNCHER\" />\n            </intent-filter>\n        </activity>",
+        "            android:launchMode=\"standard\" />\n        <provider\n            android:name=\".service.CompanionControl\"\n            android:authorities=\"dev.hck.airplay.control.v1\"\n            android:exported=\"true\"\n            android:permission=\"dev.hck.airplay.permission.CONTROL\"\n            android:grantUriPermissions=\"false\" />"
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE\" />\n",
+        "    <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE\" tools:node=\"remove\" />\n"
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE\" />\n",
+        "    <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE\" tools:node=\"remove\" />\n"
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK\" />\n",
+        "    <uses-permission android:name=\"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK\" tools:node=\"remove\" />\n"
+      ],
+      [
+        "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n",
+        "    <uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" tools:node=\"remove\" />\n"
+      ],
+      [
+        "            android:foregroundServiceType=\"connectedDevice|mediaPlayback\"\n",
+        ""
+      ],
+      [
+        "        <provider\n            android:name=\"androidx.core.content.FileProvider\"",
+        "        <receiver android:name=\"androidx.profileinstaller.ProfileInstallReceiver\" tools:node=\"remove\" />\n        <provider\n            android:name=\"androidx.core.content.FileProvider\""
+      ]
+    ]
+  },
+  "app/build.gradle.kts": {
+    "blob": "814e78e2dd8929e3b645cb4b94d6f7d9f529f546",
+    "changes": [
+      [
+        "applicationId = \"io.github.seancheung.airplayer\"",
+        "applicationId = \"dev.hck.airplay.proof\""
+      ],
+      [
+        "applicationId = \"dev.hck.airplay.proof\"",
+        "applicationId = \"dev.hck.airplay\""
+      ],
+      [
+        "        versionCode = 8\n        versionName = \"0.0.8\"",
+        "        versionCode = 1\n        versionName = \"1.0.0-candidate.1\""
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/pairing.h": {
+    "blob": "cdb1374663ed5a01db2d9d5b17bfa27104a7e3ff",
+    "changes": [
+      [
+        "int pairing_session_check_handshake_status(pairing_session_t *session);",
+        "int pairing_session_check_handshake_status(pairing_session_t *session);\n/* NODE01: verify that PIN-authenticated public key matches this handshake. */\nbool node01_pin_key_matches(pairing_session_t *session, const unsigned char *key);\nbool node01_pair_verified(pairing_session_t *session);"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/pairing.c": {
+    "blob": "c83200ea28c4dc4627da1c5c3782f15876beae7d",
+    "changes": [
+      [
+        "    unsigned char private_key[SRP_PRIVATE_KEY_SIZE];",
+        "    unsigned char private_key[SRP_PRIVATE_KEY_SIZE];\n    bool proof_validated;"
+      ],
+      [
+        "void\npairing_session_set_setup_status(pairing_session_t *session)",
+        "bool node01_pin_key_matches(pairing_session_t *session, const unsigned char *key) {\n    return session && key && session->pair_setup && memcmp(session->client_pk, key, ED25519_KEY_SIZE) == 0;\n}\nbool node01_pair_verified(pairing_session_t *session) {\n    return session && session->status == STATUS_FINISHED;\n}\n\nvoid\npairing_session_set_setup_status(pairing_session_t *session)"
+      ],
+      [
+        "    int authenticated  = 0;\n    const unsigned char *B =  NULL;",
+        "    if (!session || !session->srp || session->srp->proof_validated ||\n        !A || len_A <= 0 || len_A > SRP_PK_SIZE || !proof ||\n        client_proof_len != 20 || proof_len != 20) return -1;\n    int authenticated  = 0;\n    const unsigned char *B =  NULL;"
+      ],
+      [
+        "    srp_verifier_verify_session(verifier, proof, &M2);",
+        "    if (!verifier) return -1;\n    srp_verifier_verify_session(verifier, proof, &M2);"
+      ],
+      [
+        "    if (len_K != SRP_SESSION_KEY_SIZE) {\n        return -2;\n    }",
+        "    if (len_K != SRP_SESSION_KEY_SIZE || !session_key || !M2) {\n        srp_verifier_delete(verifier);\n        return -2;\n    }"
+      ],
+      [
+        "    memcpy(proof, M2, proof_len);",
+        "    memcpy(proof, M2, proof_len);\n    session->srp->proof_validated = true;"
+      ],
+      [
+        "    unsigned char aesKey[16] = {0}, aesIV[16] = {0};\n    unsigned char hash[SHA512_DIGEST_LENGTH] = {0};\n    unsigned char pk[ED25519_KEY_SIZE] = {0};\n    /* decrypt client epk to get client pk, authenticate with auth_tag*/",
+        "    if (!session || !session->srp || !session->srp->proof_validated || !epk || !auth_tag) return -1;\n    unsigned char aesKey[16] = {0}, aesIV[16] = {0};\n    unsigned char hash[SHA512_DIGEST_LENGTH] = {0};\n    unsigned char pk[ED25519_KEY_SIZE] = {0};\n    /* decrypt client epk to get client pk, authenticate with auth_tag*/"
+      ],
+      [
+        "    if (strlen(device_id) > SRP_USERNAME_SIZE) {",
+        "    if (!session || !device_id || !pin || strlen(device_id) > SRP_USERNAME_SIZE) {"
+      ],
+      [
+        "    strncpy(session->username, device_id, SRP_USERNAME_SIZE);",
+        "    session->pair_setup = false;\n    memset(session->client_pk, 0, sizeof(session->client_pk));\n    memset(session->username, 0, sizeof(session->username));\n    strncpy(session->username, device_id, SRP_USERNAME_SIZE);"
+      ],
+      [
+        "    get_random_bytes(session->srp->private_key, SRP_PRIVATE_KEY_SIZE);",
+        "    if (get_random_bytes(session->srp->private_key, SRP_PRIVATE_KEY_SIZE) < 1) {\n        free(session->srp); session->srp = NULL;\n        return -2;\n    }"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop.c": {
+    "blob": "fdb2623d7b7f7b859ddd0e4f6af48a1bfb495150",
+    "changes": [
+      [
+        "    unsigned char auth_fail_count;",
+        "    unsigned char auth_fail_count;\n    unsigned int node01_pin_failures; /* bounded, atomic across protocol workers */"
+      ],
+      [
+        "        raop_destroy_airplay_video(raop, -1);\n        raop_stop_httpd(raop);\n        pairing_destroy(raop->pairing);\n        httpd_destroy(raop->httpd);",
+        "        raop_destroy_airplay_video(raop, -1);\n        if(raop->httpd)raop_stop_httpd(raop);\n        pairing_destroy(raop->pairing);\n        httpd_destroy(raop->httpd);"
+      ],
+      [
+        "struct raop_s {",
+        "#include \"node01_pin_gate.h\"\nstruct raop_s {"
+      ],
+      [
+        "    unsigned int node01_pin_failures; /* bounded, atomic across protocol workers */",
+        "    unsigned int node01_pin_failures; /* bounded, atomic across protocol workers */\n    node01_pin_gate_t node01_pin_gate;"
+      ],
+      [
+        "    bool have_active_remote;\n};",
+        "    bool have_active_remote;\n    unsigned short node01_pin;\n    bool node01_pin_issued;\n    bool node01_pin_path;\n    bool node01_pin_setup_accepted;\n};"
+      ],
+      [
+        "    logger_log(raop->logger, LOGGER_DEBUG, \"Destroying connection\");",
+        "    logger_log(raop->logger, LOGGER_DEBUG, \"Destroying connection\");\n    if(conn->node01_pin_issued)node01_pin_gate_consume(&raop->node01_pin_gate,(uintptr_t)conn);"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop_handlers.h": {
+    "blob": "1aeba28212bd5913fb92679f17568cc42518596f",
+    "changes": [
+      [
+        "    logger_log(raop->logger, LOGGER_INFO, \"client sent PAIR-PIN-START request\");\n    int pin_4 = 0;",
+        "    if (raop->use_pin && __atomic_load_n(&raop->node01_pin_failures, __ATOMIC_RELAXED) >= 5) {\n        http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");\n        return;\n    }\n    logger_log(raop->logger, LOGGER_INFO, \"client sent PAIR-PIN-START request\");\n    int pin_4 = 0;"
+      ],
+      [
+        "            logger_log(raop->logger, LOGGER_ERR, \"Failed to generate random pin\");\n        } else {\n            raop->pin = (unsigned short) pin_4 % 10000;",
+        "            logger_log(raop->logger, LOGGER_ERR, \"Failed to generate random pin\");\n            http_response_init(response, \"RTSP/1.0\", 503, \"Receiver unavailable\");\n            return;\n        } else {\n            raop->pin = (unsigned short) pin_4 % 10000;"
+      ],
+      [
+        "    logger_log(raop->logger, LOGGER_INFO, \"*** CLIENT MUST NOW ENTER PIN = \\\"%s\\\" AS AIRPLAY PASSWORD\", pin);",
+        "    logger_log(raop->logger, LOGGER_INFO, \"PIN challenge displayed\");"
+      ],
+      [
+        "    bool data_is_plist = false;\n    bool logger_debug = (logger_get_level(raop->logger) >= LOGGER_DEBUG);\n    request_data = http_request_get_data(request, &request_datalen);",
+        "    bool data_is_plist = false;\n    bool logger_debug = false; /* never log pairing payload */\n    if (raop->use_pin && __atomic_load_n(&raop->node01_pin_failures, __ATOMIC_RELAXED) >= 5) {\n        http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");\n        return;\n    }\n    request_data = http_request_get_data(request, &request_datalen);\n    if (!request_data || request_datalen <= 0 || request_datalen > 65536) goto authentication_failed;"
+      ],
+      [
+        "    plist_from_bin(request_data, request_datalen, &req_root_node);\n    plist_t req_method_node",
+        "    plist_from_bin(request_data, request_datalen, &req_root_node);\n    if (!req_root_node) goto authentication_failed;\n    plist_t req_method_node"
+      ],
+      [
+        "        if (strncmp(method, \"pin\", strlen (method))) {",
+        "        if (!method || strcmp(method, \"pin\") != 0) {"
+      ],
+      [
+        "        memcpy(proof, client_proof, (int) client_proof_len);\n        free (client_proof);",
+        "        if (!client_pk || client_pk_len == 0 || client_pk_len > SRP_PK_SIZE ||\n            !client_proof || client_proof_len != 20) {\n            free(client_pk); free(client_proof); plist_free(req_root_node);\n            goto authentication_failed;\n        }\n        memcpy(proof, client_proof, 20);\n        free (client_proof);"
+      ],
+      [
+        "(int) client_proof_len, (int) sizeof(proof));",
+        "(int) client_proof_len, 20);"
+      ],
+      [
+        "        memcpy(epk, client_epk, ED25519_KEY_SIZE);\n        memcpy(authtag, client_authtag, GCM_AUTHTAG_SIZE);",
+        "        if (!client_epk || client_epk_len != ED25519_KEY_SIZE ||\n            !client_authtag || client_authtag_len != GCM_AUTHTAG_SIZE) {\n            free(client_epk); free(client_authtag); plist_free(req_root_node);\n            goto authentication_failed;\n        }\n        memcpy(epk, client_epk, ED25519_KEY_SIZE);\n        memcpy(authtag, client_authtag, GCM_AUTHTAG_SIZE);"
+      ],
+      [
+        " authentication_failed:;\n    http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");",
+        " authentication_failed:;\n    if (raop->use_pin) __atomic_fetch_add(&raop->node01_pin_failures, 1, __ATOMIC_RELAXED);\n    http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");"
+      ],
+      [
+        "    bool register_check = false;  \n    if (pairing_session_check_handshake_status(conn->session)) {\n        if (raop->use_pin) {\n            pairing_session_set_setup_status(conn->session);\n            register_check = true;\n        } else {\n            return;\n        }\n    }",
+        "    if (pairing_session_check_handshake_status(conn->session)) {\n        if (raop->use_pin) pairing_session_set_setup_status(conn->session);\n        else return;\n    }"
+      ],
+      [
+        "        /* We can fall through these errors, the result will just be garbage... */\n        if (pairing_session_handshake(conn->session, data + 4, data + 4 + X25519_KEY_SIZE)) {\n            logger_log(raop->logger, LOGGER_ERR, \"Error initializing pair-verify handshake\");\n        }\n        if (pairing_session_get_public_key(conn->session, public_key)) {\n            logger_log(raop->logger, LOGGER_ERR, \"Error getting ECDH public key\");\n        }\n        if (pairing_session_get_signature(conn->session, signature)) {\n            logger_log(raop->logger, LOGGER_ERR, \"Error getting ED25519 signature\");\n        }\n        if (register_check) {\n            bool registered_client = true;\n            if (raop->callbacks.check_register) {\n                const unsigned char *pk = data + 4 + X25519_KEY_SIZE;\n                char *pk64 = NULL;\n                ed25519_pk_to_base64(pk, &pk64);\n                registered_client = raop->callbacks.check_register(raop->callbacks.cls, pk64);\n                free (pk64);\n            }\n\n            if (!registered_client) {\n                return;\n            }\n        }\n",
+        "        if (raop->use_pin) {\n            const unsigned char *pk = data + 4 + X25519_KEY_SIZE;\n            bool allowed = node01_pin_key_matches(conn->session, pk);\n            if (!allowed && raop->callbacks.check_register) {\n                char *pk64 = NULL;\n                ed25519_pk_to_base64(pk, &pk64);\n                allowed = pk64 && raop->callbacks.check_register(raop->callbacks.cls, pk64);\n                free(pk64);\n            }\n            if (!allowed) {\n                http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");\n                http_response_set_disconnect(response, 1);\n                return;\n            }\n        }\n        if (pairing_session_handshake(conn->session, data + 4, data + 4 + X25519_KEY_SIZE) ||\n            pairing_session_get_public_key(conn->session, public_key) ||\n            pairing_session_get_signature(conn->session, signature)) {\n            http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");\n            http_response_set_disconnect(response, 1);\n            return;\n        }\n"
+      ],
+      [
+        "    raop_t *raop = conn->raop;\n    const char *dacp_id = NULL;\n    const char *active_remote_header = NULL;",
+        "    raop_t *raop = conn->raop;\n    if (raop->use_pin && !node01_pair_verified(conn->session)) {\n        http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");\n        http_response_set_disconnect(response, 1);\n        return;\n    }\n    const char *dacp_id = NULL;\n    const char *active_remote_header = NULL;"
+      ],
+      [
+        "                    pin_4 = 1234;",
+        "                    plist_mem_free(deviceID);\n                    plist_free(req_root_node);\n                    plist_free(res_root_node);\n                    http_response_init(response, \"RTSP/1.0\", 503, \"Receiver unavailable\");\n                    return;"
+      ],
+      [
+        "    raop_t *raop = conn->raop;\n    if (raop->use_pin && __atomic_load_n(&raop->node01_pin_failures, __ATOMIC_RELAXED) >= 5) {\n        http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");\n        return;\n    }\n    logger_log(raop->logger, LOGGER_INFO, \"client sent PAIR-PIN-START request\");\n    int pin_4 = 0;\n    if (raop->pin > 9999) {\n        pin_4 = raop->pin % 10000;\n    } else {\n        pin_4 = random_pin();\n        if (pin_4 < 0) {\n            logger_log(raop->logger, LOGGER_ERR, \"Failed to generate random pin\");\n            http_response_init(response, \"RTSP/1.0\", 503, \"Receiver unavailable\");\n            return;\n        } else {\n            raop->pin = (unsigned short) pin_4 % 10000;\n        }\n    }\n    char pin[6] = { '\\0' };\n    snprintf(pin, 5, \"%04u\", pin_4);\n    if (raop->callbacks.display_pin) {\n         raop->callbacks.display_pin(raop->callbacks.cls, pin);\n    }\n    logger_log(raop->logger, LOGGER_INFO, \"PIN challenge displayed\");",
+        "    raop_t *raop = conn->raop;\n    if(!raop->use_pin||!raop->callbacks.display_pin||\n       __atomic_load_n(&raop->node01_pin_failures,__ATOMIC_RELAXED)>=5){\n        http_response_init(response,\"RTSP/1.0\",470,\"Client Authentication Failure\");return;\n    }\n    const int pin_4=random_pin();\n    if(pin_4<0||pin_4>9999){http_response_init(response,\"RTSP/1.0\",503,\"Receiver unavailable\");return;}\n    if(!node01_pin_gate_issue(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now())){\n        http_response_init(response,\"RTSP/1.0\",470,\"Client Authentication Failure\");return;\n    }\n    conn->node01_pin=(unsigned short)pin_4;\n    conn->node01_pin_issued=true;\n    char pin[6]={0};\n    snprintf(pin,5,\"%04u\",(unsigned int)conn->node01_pin);\n    raop->callbacks.display_pin(raop->callbacks.cls,pin);\n    memset(pin,0,sizeof(pin));\n    logger_log(raop->logger,LOGGER_INFO,\"Visible PIN challenge displayed\");"
+      ],
+      [
+        "    bool logger_debug = false; /* never log pairing payload */",
+        "    bool logger_debug = false; /* never log pairing payload */\n    if(!conn->node01_pin_issued||!node01_pin_gate_live(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now()))goto authentication_failed;"
+      ],
+      [
+        "        snprintf(pin, 6, \"%04u\", raop->pin % 10000);\n        if (raop->pin < 10000) {\n            raop->pin = 0;\n        }",
+        "        snprintf(pin,6,\"%04u\",(unsigned int)conn->node01_pin);"
+      ],
+      [
+        "        plist_mem_free(user);\n        user = NULL;",
+        "        memset(pin,0,sizeof(pin));\n        plist_mem_free(user);\n        user = NULL;"
+      ],
+      [
+        " authentication_failed:;\n    if (raop->use_pin) __atomic_fetch_add(&raop->node01_pin_failures, 1, __ATOMIC_RELAXED);\n    http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");",
+        " authentication_failed:;\n    if(conn->node01_pin_issued)node01_pin_gate_consume(&raop->node01_pin_gate,(uintptr_t)conn);\n    conn->node01_pin=0;\n    if (raop->use_pin) __atomic_fetch_add(&raop->node01_pin_failures, 1, __ATOMIC_RELAXED);\n    http_response_init(response, \"RTSP/1.0\", 470, \"Client Authentication Failure\");\n    http_response_set_disconnect(response,1);"
+      ],
+      [
+        "            bool allowed = node01_pin_key_matches(conn->session, pk);",
+        "            const bool via_pin=conn->node01_pin_issued&&\n                node01_pin_gate_live(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now())&&\n                node01_pin_key_matches(conn->session,pk);\n            conn->node01_pin_path=via_pin;\n            bool allowed=via_pin;"
+      ],
+      [
+        "        if (pairing_session_finish(conn->session, data + 4)) {",
+        "        if(conn->node01_pin_path&&!node01_pin_gate_live(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now())){\n            http_response_init(response,\"RTSP/1.0\",470,\"Client Authentication Failure\");\n            http_response_set_disconnect(response,1);return;\n        }\n        if (pairing_session_finish(conn->session, data + 4)) {"
+      ],
+      [
+        "    if (raop->use_pin && !node01_pair_verified(conn->session)) {",
+        "    if (raop->use_pin && (!node01_pair_verified(conn->session)||\n        (conn->node01_pin_path&&!conn->node01_pin_setup_accepted&&\n         !node01_pin_gate_live(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now())))) {"
+      ],
+      [
+        "        if (admit_client && deviceID && name && raop->callbacks.register_client) {\n            char *client_device_id = NULL;\n            char *client_pk = NULL;   /* encoded as null-terminated  base64 string, must be freed*/\n            get_pairing_session_client_data(conn->session, &client_device_id, &client_pk);\n            if (client_pk && !strcmp(deviceID, client_device_id)) { \n                raop->callbacks.register_client(raop->callbacks.cls, client_device_id, client_pk, name); \n                free (client_pk);\n            }\n        }",
+        "        bool trust_committed=!conn->node01_pin_path||conn->node01_pin_setup_accepted;\n        if (admit_client && deviceID && name && raop->callbacks.register_client) {\n            char *client_device_id=NULL;\n            char *client_pk=NULL;\n            get_pairing_session_client_data(conn->session,&client_device_id,&client_pk);\n            if(client_pk&&client_device_id&&!strcmp(deviceID,client_device_id)){\n                raop->callbacks.register_client(raop->callbacks.cls,client_device_id,client_pk,name);\n                if(conn->node01_pin_path&&!conn->node01_pin_setup_accepted)\n                    trust_committed=node01_pin_gate_live(&raop->node01_pin_gate,(uintptr_t)conn,node01_pin_now())&&\n                        raop->callbacks.check_register&&raop->callbacks.check_register(raop->callbacks.cls,client_pk);\n            }\n            free(client_pk);\n        }\n        admit_client=admit_client&&trust_committed;"
+      ],
+      [
+        "        if (admit_client == false) {\n            /* client is not authorized to connect */\n            plist_free(res_root_node);\n            plist_free(req_root_node);\n            return;\n        }",
+        "        if (!admit_client) {\n            if(conn->node01_pin_issued)node01_pin_gate_consume(&raop->node01_pin_gate,(uintptr_t)conn);\n            plist_free(res_root_node);plist_free(req_root_node);\n            http_response_init(response,\"RTSP/1.0\",470,\"Client Authentication Failure\");\n            http_response_set_disconnect(response,1);return;\n        }\n        // Verified setup commits trust before allowing a new PIN sender's media.\n        if(conn->node01_pin_path){conn->node01_pin_setup_accepted=true;conn->node01_pin=0;}\n        node01_pin_gate_close(&raop->node01_pin_gate);"
+      ],
+      [
+        "    data = http_request_get_data(request, &data_len);\n\n    dacp_id = http_request_get_header(request, \"DACP-ID\");",
+        "    data = http_request_get_data(request,&data_len);\n    if(!data||data_len<=0||data_len>65536){http_response_init(response,\"RTSP/1.0\",400,\"Bad Request\");return;}\n\n    dacp_id = http_request_get_header(request, \"DACP-ID\");"
+      ],
+      [
+        "    plist_from_bin(data, data_len, &req_root_node);\n    plist_t req_ekey_node",
+        "    plist_from_bin(data,data_len,&req_root_node);\n    if(!req_root_node||!PLIST_IS_DICT(req_root_node)){\n        if(req_root_node)plist_free(req_root_node);\n        http_response_init(response,\"RTSP/1.0\",400,\"Bad Request\");return;\n    }\n    plist_t req_ekey_node"
+      ],
+      [
+        "    if (PLIST_IS_DATA(req_eiv_node) && PLIST_IS_DATA(req_ekey_node)) {\n        // The first SETUP call that initializes keys and timing",
+        "    if (PLIST_IS_DATA(req_eiv_node) && PLIST_IS_DATA(req_ekey_node)) {\n        // The first SETUP call that initializes keys and timing\n        char *checked_iv=NULL,*checked_key=NULL;\n        uint64_t iv_length=0,key_length=0;\n        plist_get_data_val(req_eiv_node,&checked_iv,&iv_length);\n        plist_get_data_val(req_ekey_node,&checked_key,&key_length);\n        bool key_shape=checked_iv&&checked_key&&iv_length==16&&key_length==72;\n        free(checked_iv);free(checked_key);\n        if(!key_shape||conn->raop_ntp||conn->raop_rtp||conn->raop_rtp_mirror){\n            plist_free(res_root_node);plist_free(req_root_node);\n            http_response_init(response,\"RTSP/1.0\",400,\"Bad Request\");http_response_set_disconnect(response,1);return;\n        }"
+      ],
+      [
+        "        plist_get_data_val(req_eiv_node, &eiv, &eiv_len);\n        memcpy(aesiv, eiv, 16);",
+        "        plist_get_data_val(req_eiv_node,&eiv,&eiv_len);\n        if(!eiv||eiv_len!=16){free(eiv);plist_free(res_root_node);plist_free(req_root_node);http_response_init(response,\"RTSP/1.0\",400,\"Bad Request\");return;}\n        memcpy(aesiv, eiv, 16);"
+      ],
+      [
+        "        plist_get_data_val(req_ekey_node, &ekey, &ekey_len);\n        memcpy(eaeskey,ekey,72);",
+        "        plist_get_data_val(req_ekey_node,&ekey,&ekey_len);\n        if(!ekey||ekey_len!=72){free(ekey);plist_free(res_root_node);plist_free(req_root_node);http_response_init(response,\"RTSP/1.0\",400,\"Bad Request\");return;}\n        memcpy(eaeskey,ekey,72);"
+      ],
+      [
+        "    // Process stream setup requests\n    plist_t req_streams_node = plist_dict_get_item(req_root_node, \"streams\");\n    if (PLIST_IS_ARRAY(req_streams_node)) {",
+        "    // Process stream setup requests only after complete initial verified setup.\n    plist_t req_streams_node=plist_dict_get_item(req_root_node,\"streams\");\n    if(PLIST_IS_ARRAY(req_streams_node)&&\n        ((conn->node01_pin_path&&!conn->node01_pin_setup_accepted)||!conn->raop_ntp||!conn->raop_rtp||!conn->raop_rtp_mirror||\n          plist_array_get_size(req_streams_node)>4)){\n        plist_free(res_root_node);plist_free(req_root_node);\n        http_response_init(response,\"RTSP/1.0\",400,\"Bad Request\");http_response_set_disconnect(response,1);return;\n    }\n    if (PLIST_IS_ARRAY(req_streams_node)) {"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/ui/MainScreen.kt": {
+    "blob": "30ab26d40d66ce2ff8845a4068f611a47f1fd9f2",
+    "changes": [
+      [
+        "    // First-launch one-shot: nudge the user to grant the overlay permission so that the\n    // service can lift the activity to the foreground when a client connects (the only\n    // BAL exemption that works on Android TV, where FSI notifications get demoted).\n    val ctx = LocalContext.current\n    LaunchedEffect(Unit) {\n        if (launchOnConnect && !launchPermPrompted && !canAutoLaunch(ctx)) {\n            showLaunchPermPrompt = true\n        }\n    }\n\n",
+        ""
+      ],
+      [
+        "    // first-launch overlay-permission nudge\n    if (showLaunchPermPrompt) {\n        AlertDialog(\n            onDismissRequest = {\n                showLaunchPermPrompt = false\n                viewModel.markLaunchPermPrompted()\n            },\n            title = { Text(stringResource(R.string.dialog_launch_perm_title)) },\n            text = { Text(stringResource(R.string.dialog_launch_perm_text)) },\n            confirmButton = {\n                TextButton(onClick = {\n                    showLaunchPermPrompt = false\n                    viewModel.markLaunchPermPrompted()\n                    runCatching { ctx.startActivity(_launchPermIntent(ctx)) }\n                }) { Text(stringResource(R.string.btn_open_settings)) }\n            },\n            dismissButton = {\n                TextButton(onClick = {\n                    showLaunchPermPrompt = false\n                    viewModel.markLaunchPermPrompted()\n                }) { Text(stringResource(R.string.btn_not_now)) }\n            }\n        )\n    }\n\n",
+        ""
+      ],
+      [
+        "TextButton(onClick = { viewModel.dismissPin() }) { Text(stringResource(R.string.btn_ok)) }",
+        "TextButton(onClick = { viewModel.dismissPin() }) { Text(stringResource(R.string.btn_cancel)) }"
+      ],
+      [
+        "                    viewModel.restartServer()",
+        "                    viewModel.stopServer()"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/ui/SettingsScreen.kt": {
+    "blob": "cf3a6a2d80583a2cf89456c1bfe67ebefb84f963",
+    "changes": [
+      [
+        "        SettingSwitch(\n            title = stringResource(R.string.setting_auto_start),\n            description = stringResource(R.string.setting_auto_start_desc),\n            checked = autoStart,\n            onCheckedChange = { viewModel.setAutoStart(it) }\n        )\n\n        SettingSwitch(\n            title = stringResource(R.string.setting_boot_auto_start),\n            description = stringResource(R.string.setting_boot_auto_start_desc),\n            checked = bootAutoStart,\n            onCheckedChange = { viewModel.setBootAutoStart(it) }\n        )\n\n        SectionHeader(stringResource(R.string.section_connection))\n\n        SettingSwitch(\n            title = stringResource(R.string.setting_require_pin),\n            description = stringResource(R.string.setting_require_pin_desc),\n            checked = requirePin,\n            onCheckedChange = { viewModel.setRequirePin(it) }\n        )\n\n        SettingSwitch(\n            title = stringResource(R.string.setting_allow_new_conn),\n            description = stringResource(R.string.setting_allow_new_conn_desc),\n            checked = allowNewConn,\n            onCheckedChange = { viewModel.setAllowNewConn(it) }\n        )\n\n",
+        "        SectionHeader(stringResource(R.string.section_connection))\n        Text(\"Research receiver: PIN required. Start explicitly; stops when screen closes or idle for five minutes.\", style = MaterialTheme.typography.bodyMedium)\n\n"
+      ],
+      [
+        "        val ctx = LocalContext.current\n        val lifecycleOwner = LocalLifecycleOwner.current\n        var hasOverlayPermission by remember { mutableStateOf(canAutoLaunch(ctx)) }\n        DisposableEffect(lifecycleOwner) {\n            val observer = LifecycleEventObserver { _, event ->\n                if (event == Lifecycle.Event.ON_RESUME) hasOverlayPermission = canAutoLaunch(ctx)\n            }\n            lifecycleOwner.lifecycle.addObserver(observer)\n            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }\n        }\n        val needsOverlayPermission = launchOnConnect && !hasOverlayPermission\n        TvClickableRow(onClick = {\n            if (needsOverlayPermission) {\n                ctx.startActivity(_launchPermIntent(ctx))\n            } else {\n                val newVal = !launchOnConnect\n                viewModel.setLaunchOnConnect(newVal)\n                if (newVal && !canAutoLaunch(ctx)) ctx.startActivity(_launchPermIntent(ctx))\n            }\n        }) {\n            Column(modifier = Modifier.weight(1f)) {\n                Text(stringResource(R.string.setting_launch_on_connect), style = MaterialTheme.typography.titleMedium)\n                Text(\n                    stringResource(\n                        if (needsOverlayPermission) R.string.setting_launch_on_connect_no_permission\n                        else R.string.setting_launch_on_connect_desc\n                    ),\n                    style = MaterialTheme.typography.bodySmall,\n                    color = LocalContentColor.current.copy(alpha = 0.7f)\n                )\n            }\n            Spacer(Modifier.width(16.dp))\n            Switch(checked = launchOnConnect, onCheckedChange = null)\n        }\n\n",
+        ""
+      ],
+      [
+        "        SettingSwitch(\n            title = stringResource(R.string.setting_hls_video),\n            description = stringResource(R.string.setting_hls_video_desc),\n            checked = hlsVideoEnabled,\n            onCheckedChange = { viewModel.setHlsVideoEnabled(it) }\n        )\n\n        if (hlsVideoEnabled) {\n            SettingChoice(\n                title = stringResource(R.string.setting_max_cast_resolution),\n                description = stringResource(R.string.setting_max_cast_resolution_desc),\n                options = listOf(\n                    \"1080\" to stringResource(R.string.res_1080p),\n                    \"1440\" to stringResource(R.string.res_1440p),\n                    \"2160\" to stringResource(R.string.res_4k),\n                    \"auto\" to stringResource(R.string.res_auto)\n                ),\n                value = maxCastResolution,\n                onValueChange = { viewModel.setMaxCastResolution(it) }\n            )\n        }\n\n        SettingSwitch(\n            title = stringResource(R.string.setting_proxy),\n            description = stringResource(R.string.setting_proxy_desc),\n            checked = proxyEnabled,\n            onCheckedChange = { viewModel.setProxyEnabled(it) }\n        )\n\n        if (proxyEnabled) {\n            SettingChoice(\n                title = stringResource(R.string.setting_proxy_type),\n                description = stringResource(R.string.setting_proxy_type_desc),\n                options = listOf(\n                    \"http\" to stringResource(R.string.proxy_http),\n                    \"socks\" to stringResource(R.string.proxy_socks)\n                ),\n                value = proxyType,\n                onValueChange = { viewModel.setProxyType(it) }\n            )\n            TvTextSettingRow(\n                title = stringResource(R.string.setting_proxy_host),\n                description = stringResource(R.string.setting_proxy_host_desc),\n                value = proxyHost,\n                onSave = { viewModel.setProxyHost(it.trim()) }\n            )\n            TvTextSettingRow(\n                title = stringResource(R.string.setting_proxy_port),\n                description = stringResource(R.string.setting_proxy_port_desc),\n                value = proxyPort.toString(),\n                keyboardType = KeyboardType.Number,\n                onSave = { it.toIntOrNull()?.let { p -> if (p in 1..65535) viewModel.setProxyPort(p) } }\n            )\n        }\n\n",
+        ""
+      ],
+      [
+        "    val serverName by viewModel.serverName.collectAsState()",
+        "    val serverName by viewModel.serverName.collectAsState()\n    val trustedCount by viewModel.trustedCount.collectAsState()\n    val trustResult by viewModel.trustResult.collectAsState()\n    var confirmForget by remember { mutableStateOf(false) }"
+      ],
+      [
+        "        Text(\"Research receiver: PIN required. Start explicitly; stops when screen closes or idle for five minutes.\", style = MaterialTheme.typography.bodyMedium)",
+        "        Text(\"Research receiver: first connection uses PIN. Start explicitly; stops when screen closes or idle for five minutes.\", style = MaterialTheme.typography.bodyMedium)\n        TvClickableRow(onClick = { if(trustedCount!=null) confirmForget=true }) {\n            Column(modifier=Modifier.weight(1f)) {\n                val count=trustedCount\n                Text(when {\n                    count==null -> \"Trusted devices: receiver not connected\"\n                    count<0 -> \"Trusted device storage unavailable\"\n                    else -> \"Trusted devices: $count\"\n                }, style=MaterialTheme.typography.titleMedium)\n                Text(\"Forget all trusted devices\", style=MaterialTheme.typography.bodySmall)\n            }\n        }\n        trustResult?.let { Text(it, style=MaterialTheme.typography.bodySmall, modifier=Modifier.padding(horizontal=16.dp)) }\n        if(confirmForget) {\n            AlertDialog(\n                onDismissRequest = { confirmForget=false },\n                title = { Text(\"Forget all trusted devices?\") },\n                text = { Text(\"Any active stream stops. Every device will need a new PIN.\") },\n                confirmButton = { TextButton(onClick={ confirmForget=false; viewModel.forgetTrustedDevices() }) { Text(\"Forget all\") } },\n                dismissButton = { TextButton(onClick={ confirmForget=false }) { Text(\"Cancel\") } }\n            )\n        }"
+      ],
+      [
+        "        SettingResolution(\n            value = resolution,\n            onValueChange = { viewModel.setResolution(it) }\n        )\n\n        SettingChipField(\n            title = stringResource(R.string.setting_max_fps),\n            description = stringResource(R.string.setting_max_fps_desc),\n            value = maxFps.toString(),\n            presets = listOf(\"24\" to \"24\", \"30\" to \"30\", \"60\" to \"60\", \"120\" to \"120\"),\n            placeholder = stringResource(R.string.setting_max_fps_placeholder),\n            keyboard = KeyboardType.Number,\n            onValueChange = { it.toIntOrNull()?.let { v -> viewModel.setMaxFps(v) } }\n        )\n\n",
+        "        Text(stringResource(R.string.node01_fixed_mirror), style = MaterialTheme.typography.bodyMedium, color = TvIdleFg)\n\n"
+      ],
+      [
+        "        SettingChoice(\n            title = stringResource(R.string.setting_video_decoder),\n            description = stringResource(R.string.setting_video_decoder_desc),\n            options = listOf(\n                \"auto\" to stringResource(R.string.decoder_auto),\n                \"hardware\" to stringResource(R.string.decoder_hardware),\n                \"software\" to stringResource(R.string.decoder_software)\n            ),\n            value = videoDecoder,\n            onValueChange = { viewModel.setVideoDecoder(it) }\n        )\n\n",
+        ""
+      ],
+      [
+        "        SettingSwitch(\n            title = stringResource(R.string.setting_h265),\n            description = stringResource(R.string.setting_h265_desc),\n            checked = h265Enabled,\n            onCheckedChange = { viewModel.setH265Enabled(it) }\n        )\n\n",
+        ""
+      ]
+    ]
+  },
+  "app/src/main/cpp/android_raop_callbacks.h": {
+    "blob": "7fbd288c2e667e451db6decef2c2550177d26ed0",
+    "changes": [
+      [
+        "#include <jni.h>",
+        "#include <jni.h>\n#include <pthread.h>"
+      ],
+      [
+        "    char *registered_keys[16];",
+        "    char registered_keys[16][45];\n    pthread_mutex_t registry_lock;\n    int registry_ready;"
+      ],
+      [
+        "#include <pthread.h>\n",
+        ""
+      ],
+      [
+        "    char registered_keys[16][45];\n    pthread_mutex_t registry_lock;\n    int registry_ready;\n    int registered_count;",
+        "    jmethodID on_trusted_key_registered;\n    jmethodID on_trusted_key_check;"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/bridge/RaopCallbackHandler.kt": {
+    "blob": "de316649dc5326fa77f3c97eae375158aa427bea",
+    "changes": [
+      [
+        "    fun onDisplayPin(pin: String)",
+        "    fun onDisplayPin(pin: String)\n    fun onTrustedKeyRegistered(publicKey: String): Boolean\n    fun onTrustedKeyCheck(publicKey: String): Boolean"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/netutils.h": {
+    "blob": "d6b7542f63a34358b8be8c3dd1a8006f8ad2db36",
+    "changes": [
+      [
+        "#define NETUTILS_H",
+        "#define NETUTILS_H\n#include <stdint.h>\nint node01_lan_configure(const unsigned char *v4,int p4,const unsigned char *v6,int p6,unsigned int scope,uint64_t network);\nvoid node01_lan_clear(void);\nint node01_lan_has6(void);\nint node01_lan_control_peer(const unsigned char *local,int llen,unsigned int lzone,\n    const unsigned char *remote,int rlen,unsigned int rzone);\nint node01_lan_same_peer(const void *expected,int elen,const void *actual,int alen,int compare_port);"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/netutils.c": {
+    "blob": "726ab13f40c1107b7432b212ec3a447c53a02769",
+    "changes": [
+      [
+        "#include \"compat.h\"",
+        "#include \"compat.h\"\n#include <stdint.h>\n#include <pthread.h>\n#include <errno.h>\n#ifdef __ANDROID__\n#include <android/multinetwork.h>\n#endif\n/* NODE01 proof: one immutable LAN binding per receiver run. */\ntypedef struct {\n    unsigned char v4[4], v6[16];\n    int p4, p6, active;\n    unsigned int scope, generation;\n    uint64_t network;\n} node01_lan_t;\nstatic pthread_mutex_t node01_lan_lock = PTHREAD_MUTEX_INITIALIZER;\nstatic node01_lan_t node01_lan;\nstatic unsigned int node01_lan_generation;\n\nstatic int node01_private4(const unsigned char *a) {\n    return a && (a[0]==10 || (a[0]==172 && a[1]>=16 && a[1]<=31) ||\n                 (a[0]==192 && a[1]==168));\n}\nstatic int node01_link6(const unsigned char *a) {\n    return a && a[0]==0xfe && (a[1]&0xc0)==0x80;\n}\nstatic int node01_prefix(const unsigned char *a,const unsigned char *b,int n,int bits) {\n    if(!a || !b || bits<0 || bits>n*8)return 0;\n    int full=bits/8,rest=bits%8;\n    if(full && memcmp(a,b,full))return 0;\n    if(rest) {\n        unsigned char mask=(unsigned char)(0xff << (8-rest));\n        if((a[full]&mask)!=(b[full]&mask))return 0;\n    }\n    return 1;\n}\nstatic int node01_host4(const unsigned char *a,int prefix) {\n    unsigned int host=0;int allone=1;\n    for(int bit=prefix;bit<32;bit++){\n        int v=(a[bit/8]>>(7-bit%8))&1;host|=(unsigned int)v;allone&=v;\n    }\n    return host!=0 && !allone;\n}\nstatic node01_lan_t node01_lan_snapshot(void) {\n    pthread_mutex_lock(&node01_lan_lock);\n    node01_lan_t copy=node01_lan;\n    pthread_mutex_unlock(&node01_lan_lock);\n    return copy;\n}\nint node01_lan_configure(const unsigned char *v4,int p4,const unsigned char *v6,int p6,unsigned int scope,uint64_t network) {\n    if(!node01_private4(v4)||p4<8||p4>30||!node01_host4(v4,p4)||!scope||!network)return 0;\n    if(v6 && (!node01_link6(v6)||p6!=64))return 0;\n    if(!v6 && p6!=0)return 0;\n    pthread_mutex_lock(&node01_lan_lock);\n    if(node01_lan.active){pthread_mutex_unlock(&node01_lan_lock);return 0;}\n    memset(&node01_lan,0,sizeof(node01_lan));\n    memcpy(node01_lan.v4,v4,4);node01_lan.p4=p4;\n    if(v6){memcpy(node01_lan.v6,v6,16);node01_lan.p6=p6;}\n    node01_lan.scope=scope;node01_lan.network=network;node01_lan.active=1;\n    node01_lan.generation=++node01_lan_generation;\n    pthread_mutex_unlock(&node01_lan_lock);\n    return 1;\n}\nvoid node01_lan_clear(void) {\n    pthread_mutex_lock(&node01_lan_lock);\n    memset(&node01_lan,0,sizeof(node01_lan));\n    ++node01_lan_generation;\n    pthread_mutex_unlock(&node01_lan_lock);\n}\nint node01_lan_has6(void) {\n    node01_lan_t c=node01_lan_snapshot();\n    return c.active && c.p6!=0;\n}\nstatic int node01_peer_allowed(node01_lan_t *c,const unsigned char *peer,int len,unsigned int scope) {\n    if(!c->active||!peer)return 0;\n    if(len==4)return scope==0&&node01_private4(peer)&&node01_host4(peer,c->p4)&&\n        memcmp(peer,c->v4,4)!=0&&node01_prefix(peer,c->v4,4,c->p4);\n    if(len==16)return c->p6&&scope==c->scope&&node01_link6(peer)&&\n        memcmp(peer,c->v6,16)!=0&&node01_prefix(peer,c->v6,16,c->p6);\n    return 0;\n}\nint node01_lan_control_peer(const unsigned char *local,int llen,unsigned int lzone,\n    const unsigned char *remote,int rlen,unsigned int rzone) {\n    node01_lan_t c=node01_lan_snapshot();\n    if(!local||llen!=rlen||!node01_peer_allowed(&c,remote,rlen,rzone))return 0;\n    if(llen==4)return lzone==0&&!memcmp(local,c.v4,4);\n    if(llen==16)return c.p6&&(lzone==0||lzone==c.scope)&&!memcmp(local,c.v6,16);\n    return 0;\n}\nint node01_lan_same_peer(const void *expected,int elen,const void *actual,int alen,int compare_port) {\n    if(!expected||!actual||elen<(int)sizeof(struct sockaddr)||alen<(int)sizeof(struct sockaddr))return 0;\n    const struct sockaddr *e=expected,*a=actual;\n    if(e->sa_family!=a->sa_family)return 0;\n    node01_lan_t c=node01_lan_snapshot();\n    if(a->sa_family==AF_INET){\n        if(elen<(int)sizeof(struct sockaddr_in)||alen<(int)sizeof(struct sockaddr_in))return 0;\n        const struct sockaddr_in *x=expected,*y=actual;\n        return node01_peer_allowed(&c,(const unsigned char*)&y->sin_addr,4,0)&&\n            !memcmp(&x->sin_addr,&y->sin_addr,4)&&(!compare_port||x->sin_port==y->sin_port);\n    }\n    if(a->sa_family==AF_INET6){\n        if(elen<(int)sizeof(struct sockaddr_in6)||alen<(int)sizeof(struct sockaddr_in6))return 0;\n        const struct sockaddr_in6 *x=expected,*y=actual;\n        return x->sin6_scope_id==c.scope&&node01_peer_allowed(&c,y->sin6_addr.s6_addr,16,y->sin6_scope_id)&&\n            !memcmp(&x->sin6_addr,&y->sin6_addr,16)&&(!compare_port||x->sin6_port==y->sin6_port);\n    }\n    return 0;\n}\n"
+      ],
+      [
+        "    assert(port);\n\n    int server_fd = socket(family, type, proto);",
+        "    assert(port);\n    node01_lan_t config=node01_lan_snapshot();\n    if(!config.active||(use_ipv6&&!config.p6)){\n        SOCKET_SET_ERROR(EACCES);\n        return -1;\n    }\n    int server_fd = socket(family, type, proto);"
+      ],
+      [
+        "    int ret = setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &reuseaddr, sizeof (reuseaddr));",
+        "#ifdef __ANDROID__\n    /* Bind this socket to the selected Android Network handle; never fall back. */\n    if(android_setsocknetwork((net_handle_t)config.network,server_fd)!=0)goto cleanup;\n#endif\n    int ret = setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &reuseaddr, sizeof (reuseaddr));"
+      ],
+      [
+        "        sin6ptr->sin6_addr = in6addr_any;",
+        "        memcpy(sin6ptr->sin6_addr.s6_addr,config.v6,16);\n        sin6ptr->sin6_scope_id=config.scope;"
+      ],
+      [
+        "        setsockopt(server_fd, IPPROTO_IPV6, IPV6_V6ONLY,\n                   (char *) &v6only, sizeof(v6only));",
+        "        if(setsockopt(server_fd, IPPROTO_IPV6, IPV6_V6ONLY,\n                   (char *) &v6only, sizeof(v6only))!=0)goto cleanup;"
+      ],
+      [
+        "        sinptr->sin_addr.s_addr = INADDR_ANY;",
+        "        memcpy(&sinptr->sin_addr.s_addr,config.v4,4);"
+      ],
+      [
+        "    return server_fd;\n\n    cleanup:",
+        "    node01_lan_t current=node01_lan_snapshot();\n    if(!current.active||current.generation!=config.generation){\n        SOCKET_SET_ERROR(EACCES);goto cleanup;\n    }\n    return server_fd;\n\n    cleanup:"
+      ],
+      [
+        "    return a && a[0]==0xfe && (a[1]&0xc0)==0x80;",
+        "    const unsigned char link_prefix[8]={0xfe,0x80,0,0,0,0,0,0};\n    return a && memcmp(a,link_prefix,8)==0;"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/httpd.c": {
+    "blob": "56a3742f5f9e1bb1ccbcc2879b4663d2e747c726",
+    "changes": [
+      [
+        "    // is it correct that ipv6 link-local local and remote zone id should be the same, as asserted below? \n    if (local_zone_id != remote_zone_id) {\n        logger_log(httpd->logger, LOGGER_INFO, \"ipv6 zone_id mismatch: local_zone_id = %u, remote_zone_id = %u\",\n\t\t   local_zone_id, remote_zone_id);\n    }      \n    assert (local_zone_id == remote_zone_id);\n\n    ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, local_zone_id);\n",
+        "    if(!node01_lan_control_peer(local,local_len,local_zone_id,remote,remote_len,remote_zone_id)){\n        shutdown(fd,SHUT_RDWR);CLOSESOCKET(fd);return 0;\n    }\n    ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, remote_zone_id);\n"
+      ],
+      [
+        "    httpd->server_fd6 = netutils_init_socket(port, 1, 0);\n        if (httpd->server_fd6 == -1) {\n            logger_log(httpd->logger, LOGGER_WARNING, \"Error initialising IPv6 socket %d\", SOCKET_GET_ERROR());\n            logger_log(httpd->logger, LOGGER_WARNING, \"Continuing without IPv6 support\");\n        }",
+        "    httpd->server_fd6 = -1;\n    if(node01_lan_has6()){\n        httpd->server_fd6=netutils_init_socket(port,1,0);\n        if(httpd->server_fd6==-1){\n            CLOSESOCKET(httpd->server_fd4);httpd->server_fd4=-1;\n            MUTEX_UNLOCK(httpd->run_mutex);return -1;\n        }\n    }"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop_rtp.c": {
+    "blob": "413de24735f08c45b9bca916b8c48bf669ad3362",
+    "changes": [
+      [
+        "            if (got_remote_control_saddr== false) {\n                saddrlen = sizeof(saddr);\n                packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0,\n                                     (struct sockaddr *)&saddr, &saddrlen);\n                if (packetlen > 0) {\n                    memcpy(&raop_rtp->control_saddr, &saddr, saddrlen);\n                    raop_rtp->control_saddr_len = saddrlen;\n                    got_remote_control_saddr = true;\n                }\n            } else {\n                packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0, NULL, NULL);\n            }\n",
+        "            saddrlen=sizeof(saddr);\n            packetlen=recvfrom(raop_rtp->csock,(char*)packet,sizeof(packet),0,(struct sockaddr*)&saddr,&saddrlen);\n            if(packetlen<2||!node01_lan_same_peer(&raop_rtp->remote_saddr,raop_rtp->remote_saddr_len,&saddr,saddrlen,0))continue;\n            if(got_remote_control_saddr){\n                if(!node01_lan_same_peer(&raop_rtp->control_saddr,raop_rtp->control_saddr_len,&saddr,saddrlen,1))continue;\n            }else{\n                memcpy(&raop_rtp->control_saddr,&saddr,saddrlen);\n                raop_rtp->control_saddr_len=saddrlen;\n                got_remote_control_saddr=true;\n            }\n"
+      ],
+      [
+        "            packetlen = recvfrom(raop_rtp->dsock, (char *)packet, sizeof(packet), 0, NULL, NULL);",
+        "            packetlen = recvfrom(raop_rtp->dsock, (char *)packet, sizeof(packet), 0, (struct sockaddr*)&saddr,&saddrlen);\n            if(packetlen<0||!node01_lan_same_peer(&raop_rtp->remote_saddr,raop_rtp->remote_saddr_len,&saddr,saddrlen,0))continue;"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop_rtp_mirror.c": {
+    "blob": "2bb4f5ff3b6c9b5718dc2826ca7eadfb90c652a0",
+    "changes": [
+      [
+        "            // We're calling recv for a certain amount of data, so we need a timeout",
+        "            if(!node01_lan_same_peer(&raop_rtp_mirror->remote_saddr,raop_rtp_mirror->remote_saddr_len,&saddr,saddrlen,0)){\n                shutdown(stream_fd,SHUT_RDWR);CLOSESOCKET(stream_fd);stream_fd=-1;continue;\n            }\n            // We're calling recv for a certain amount of data, so we need a timeout"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop_ntp.c": {
+    "blob": "7da009d312b0639ac758a0677f278751712b9fad",
+    "changes": [
+      [
+        "            response_len = recvfrom(raop_ntp->tsock, (char *)response, sizeof(response), 0, NULL, NULL);",
+        "            struct sockaddr_storage source;\n            socklen_t source_len=sizeof(source);\n            response_len=recvfrom(raop_ntp->tsock,(char*)response,sizeof(response),0,(struct sockaddr*)&source,&source_len);\n            if(response_len<32||!node01_lan_same_peer(&raop_ntp->remote_saddr,raop_ntp->remote_saddr_len,&source,source_len,1))response_len=-1;"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/bridge/NativeBridge.kt": {
+    "blob": "ae93d6048cd12bc1ac09964d0d0dd16b0fe71054",
+    "changes": [
+      [
+        "    external fun nativeStart(handle: Long, port: Int): Int",
+        "    external fun nativeConfigureLan(ipv4: ByteArray, prefix4: Int, ipv6: ByteArray?, prefix6: Int, scope: Int, networkHandle: Long): Boolean\n    external fun nativeStart(handle: Long, port: Int): Int"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/discovery/NsdServiceManager.kt": {
+    "blob": "50d021cad8af4ffe46e123f838faca764f2187ad",
+    "changes": [
+      [
+        "import android.content.Context",
+        "import android.content.Context\nimport android.net.Network\nimport android.os.Build"
+      ],
+      [
+        "class NsdServiceManager(private val ctx: Context) {",
+        "class NsdServiceManager(private val ctx: Context, private val selectedNetwork: Network, private val onFailure: ()->Unit) {"
+      ],
+      [
+        "            serviceType = \"_raop._tcp\"\n            this.port = port",
+        "            serviceType = \"_raop._tcp\"\n            if(Build.VERSION.SDK_INT>=33)setNetwork(selectedNetwork)\n            this.port = port"
+      ],
+      [
+        "            serviceType = \"_airplay._tcp\"\n            this.port = port",
+        "            serviceType = \"_airplay._tcp\"\n            if(Build.VERSION.SDK_INT>=33)setNetwork(selectedNetwork)\n            this.port = port"
+      ],
+      [
+        "                Log.i(TAG, \"RAOP registered: ${info.serviceName}\")",
+        "                Log.i(TAG, \"RAOP registered\")"
+      ],
+      [
+        "                Log.i(TAG, \"AirPlay registered: ${info.serviceName}\")",
+        "                Log.i(TAG, \"AirPlay registered\")"
+      ],
+      [
+        "                Log.e(TAG, \"RAOP registration failed: $code\")",
+        "                Log.e(TAG, \"RAOP registration failed: $code\");onFailure()"
+      ],
+      [
+        "                Log.e(TAG, \"AirPlay registration failed: $code\")",
+        "                Log.e(TAG, \"AirPlay registration failed: $code\");onFailure()"
+      ],
+      [
+        "    private val airplayRegistrations = mutableListOf<NsdManager.RegistrationListener>()",
+        "    private val airplayRegistrations = mutableListOf<NsdManager.RegistrationListener>()\n    private val registered=java.util.concurrent.atomic.AtomicInteger(0)\n    private val closed=java.util.concurrent.atomic.AtomicBoolean(false)\n    fun registeredMask():Int=if(closed.get())0 else registered.get()"
+      ],
+      [
+        "                Log.i(TAG, \"RAOP registered\")",
+        "                if(!closed.get())registered.updateAndGet{it or 1}\n                Log.i(TAG, \"RAOP registered\")"
+      ],
+      [
+        "                Log.i(TAG, \"AirPlay registered\")",
+        "                if(!closed.get())registered.updateAndGet{it or 2}\n                Log.i(TAG, \"AirPlay registered\")"
+      ],
+      [
+        "    fun release() {\n        unregisterAll()",
+        "    fun release() {\n        closed.set(true);registered.set(0)\n        unregisterAll()"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/renderer/VideoRenderer.kt": {
+    "blob": "fab1607a5ad3d6ee90a67fffaca07693de6dc917",
+    "changes": [
+      [
+        "            // Hardware-decoder watchdog: if the HW decoder has consumed a batch of frames\n            // without ever emitting output (MediaTek black-screen bug), fall back to a\n            // software decoder for the rest of this session.\n            if (decoderMode == \"auto\" && !usingSoftwareDecoder && !hwDecoderFailed &&\n                _renderedTotal == 0L && frameCount - codecStartFrame >= 30) {\n                Log.w(TAG, \"hardware decoder emitted no output after ${frameCount - codecStartFrame} frames — falling back to software\")\n                hwDecoderFailed = true\n                _restartCodec(isH265)\n            }\n\n",
+        "            // No automatic software fallback: a stalled verified hardware decoder\n            // ends this visible session instead of consuming the TV indefinitely.\n            if (_renderedTotal == 0L && frameCount - codecStartFrame >= 60)\n                throw IllegalStateException(\"Hardware decoder produced no output\")\n\n"
+      ],
+      [
+        "    // Find a software decoder for the given mime. Many MediaTek hardware decoders\n    // accept input but never emit output to a Surface (known black-screen bug), so we\n    // fall back to the Google software decoder which works across devices.\n    private fun _findSoftwareDecoder(mime: String): String? {\n        val list = MediaCodecList(MediaCodecList.ALL_CODECS)\n        for (info in list.codecInfos) {\n            if (info.isEncoder) continue\n            if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue\n            if (android.os.Build.VERSION.SDK_INT >= 29 && info.isSoftwareOnly) return info.name\n            val n = info.name.lowercase()\n            if (n.contains(\"c2.android\") || n.contains(\"omx.google\") || n.contains(\".sw.\")) return info.name\n        }\n        return null\n    }\n\n",
+        "    private fun findHardware(format:MediaFormat,mime:String):String? {\n        // Older Android cannot attest this property reliably; candidate fails closed.\n        if(android.os.Build.VERSION.SDK_INT<29)return null\n        return try{\n            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull{info->\n                !info.isEncoder&&info.isHardwareAccelerated&&!info.isSoftwareOnly&&\n                    info.supportedTypes.any{it.equals(mime,ignoreCase=true)}&&\n                    runCatching{info.getCapabilitiesForType(mime).isFormatSupported(format)}.getOrDefault(false)\n            }?.name\n        }catch(_:Exception){null}\n    }\n\n    fun supportsBaseline():Boolean {\n        val mime=MediaFormat.MIMETYPE_VIDEO_AVC\n        val format=MediaFormat.createVideoFormat(mime,1920,1080)\n        format.setInteger(MediaFormat.KEY_FRAME_RATE,30)\n        return findHardware(format,mime)!=null\n    }\n\n"
+      ],
+      [
+        "        // Decoder selection: explicit user choice, or \"auto\" = hardware-first with a\n        // watchdog that flips hwDecoderFailed when the HW decoder emits no output.\n        val useSoftware = when (decoderMode) {\n            \"software\" -> true\n            \"hardware\" -> false\n            else -> hwDecoderFailed\n        }\n        val swDecoder = if (useSoftware) _findSoftwareDecoder(mime) else null\n        codec = (if (swDecoder != null) MediaCodec.createByCodecName(swDecoder)\n                 else MediaCodec.createDecoderByType(mime)).also {\n            it.configure(format, s, null, 0)\n            it.start()\n        }\n        usingSoftwareDecoder = swDecoder != null\n",
+        "        format.setInteger(MediaFormat.KEY_FRAME_RATE,30)\n        val name=findHardware(format,mime)?:throw IllegalStateException(\"Verified hardware decoder unavailable\")\n        val selected=MediaCodec.createByCodecName(name)\n        try{selected.configure(format,s,null,0);selected.start()}catch(e:Exception){selected.release();throw e}\n        codec=selected\n        usingSoftwareDecoder=false\n"
+      ],
+      [
+        "        cachedKeyframe = null\n        fps = 0;",
+        "        cachedKeyframe = null\n        cachedCsd=null\n        fps = 0;"
+      ]
+    ]
+  },
+  "app/src/main/cpp/CMakeLists.txt": {
+    "blob": "67e038802453333e893cf60b42f187801e446269",
+    "changes": [
+      [
+        "set(OPENSSL_BUILD_VERSION \"3.4.4\" CACHE STRING \"\" FORCE)",
+        "set(OPENSSL_BUILD_VERSION \"3.4.4\" CACHE STRING \"\" FORCE)\nset(OPENSSL_BUILD_HASH \"7bdf55ac20f2779e99e5eca306f824fad2b37dee5a06cc35ed5a8b85a6060010\" CACHE STRING \"\" FORCE)"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/openssl-cmake/cmake/BuildOpenSSL.cmake": {
+    "blob": "8091a727b799358c8bc6ce041cb8d459efd2d3a3",
+    "changes": [
+      [
+        "URL https://mirror.viaduck.org/openssl/openssl-${OPENSSL_BUILD_VERSION}.tar.gz",
+        "URL https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_BUILD_VERSION}/openssl-${OPENSSL_BUILD_VERSION}.tar.gz"
+      ]
+    ]
+  },
+  "gradle/wrapper/gradle-wrapper.properties": {
+    "blob": "e2847c820046b34569292608a035c8ffc83be95a",
+    "changes": [
+      [
+        "validateDistributionUrl=true",
+        "validateDistributionUrl=true\ndistributionSha256Sum=f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6"
+      ]
+    ]
+  }
+}
