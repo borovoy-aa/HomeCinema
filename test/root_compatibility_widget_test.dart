@@ -18,6 +18,8 @@ void main(){
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
       switch(call.method){
         case 'networkRouteStamp':return 1;
+        case 'networkReadiness':return {};
+        case 'scopedProxyStatus':return {'status':'unavailable'};
         case 'byeDpiStatus':return {'available':false,'running':false};
         case 'rootCompatibilityCheck':
           root++;expect(call.arguments,isNull);
@@ -29,6 +31,11 @@ void main(){
     });
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
     expect(root,0);expect(route,0);expect(mutations,0);
+    final details=find.text('Подробная диагностика');await _visible(tester,details);
+    await tester.tap(details);await tester.pumpAndSettle();
+    expect(root,0);expect(route,0);
+    final rootEntry=find.text('Проверка устройств с root');await _visible(tester,rootEntry);
+    await tester.tap(rootEntry);await tester.pumpAndSettle();
     final check=find.text('Проверить признаки совместимости');
     await _visible(tester,check);await tester.tap(check);await tester.pumpAndSettle();
     expect(root,1);expect(route,0);
@@ -52,11 +59,16 @@ void main(){
       calls.add(call.method);return call.method=='networkRouteStamp'?1:null;
     });
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    final details=find.text('Подробная диагностика');await _visible(tester,details);
+    await tester.tap(details);await tester.pumpAndSettle();
+    final rootEntry=find.text('Проверка устройств с root');await _visible(tester,rootEntry);
+    await tester.tap(rootEntry);await tester.pumpAndSettle();
+    expect(calls.where((c)=>c=='rootCompatibilityCheck'||c=='rootPreflight'),isEmpty);
     final check=find.text('Проверить признаки совместимости');await _visible(tester,check);
     await tester.tap(check);await tester.pumpAndSettle();
     expect(find.textContaining('Root и состояние модуля не подтверждены'),findsOneWidget);
-    expect(calls.where((c)=>c!='byeDpiStatus').toList(),['networkRouteStamp','rootCompatibilityCheck']);
-    expect(calls.where((c)=>c=='byeDpiStatus').length,1);
+    expect(calls.where((c)=>c=='rootCompatibilityCheck').length,1);
+    expect(calls.where((c)=>!['networkReadiness','networkRouteStamp','scopedProxyStatus','rootCompatibilityCheck'].contains(c)),isEmpty);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
 }
