@@ -571,6 +571,10 @@
       [
         "        <provider\n            android:name=\"androidx.core.content.FileProvider\"",
         "        <receiver android:name=\"androidx.profileinstaller.ProfileInstallReceiver\" tools:node=\"remove\" />\n        <provider\n            android:name=\"androidx.core.content.FileProvider\""
+      ],
+      [
+        "        <receiver android:name=\"androidx.profileinstaller.ProfileInstallReceiver\" tools:node=\"remove\" />",
+        "        <receiver android:name=\"androidx.profileinstaller.ProfileInstallReceiver\" tools:node=\"remove\" />\n        <activity android:name=\"androidx.compose.ui.tooling.PreviewActivity\" tools:node=\"remove\" />"
       ]
     ]
   },
@@ -588,6 +592,10 @@
       [
         "        versionCode = 8\n        versionName = \"0.0.8\"",
         "        versionCode = 1\n        versionName = \"1.0.0-candidate.1\""
+      ],
+      [
+        "    debugImplementation(libs.compose.ui.tooling)\n",
+        ""
       ]
     ]
   },

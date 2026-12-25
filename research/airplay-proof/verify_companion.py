@@ -13,6 +13,7 @@ assert app is not None and app.get(ns+'usesCleartextTraffic')=='false'
 assert app.get(ns+'allowBackup')=='false'
 expected={'io.github.seancheung.airplayer.MainActivity','io.github.seancheung.airplayer.service.CompanionControl'}
 seen=set()
+print('Manifest exported components:', [(child.tag,child.get(ns+'name'),child.get(ns+'permission')) for child in app if child.tag in ('activity','activity-alias','service','receiver','provider') and child.get(ns+'exported')=='true'])
 for child in app:
     if child.tag not in ('activity','activity-alias','service','receiver','provider'):continue
     name=child.get(ns+'name','')
