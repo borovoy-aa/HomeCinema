@@ -20,7 +20,6 @@ import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
 import 'ui/network_routes.dart';
 import 'ui/remote_pad.dart';
-import 'ui/scoped_proxy.dart';
 import 'omni_navigation.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
@@ -2988,6 +2987,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             Icons.settings_outlined,
             () => run('Запускаем сервер…', applyServerSettings),
           ),
+        TextButton.icon(
+          onPressed: operation.isEmpty
+              ? () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings)))
+              : null,
+          icon: const Icon(Icons.search),
+          label: const Text('Проверить поиск и подключение'),
+        ),
         if (state['parserReady'] == true && config['managedParser'] == true) ...[
           nodeNote(state['indexerStatus'] ?? 'Источники ещё не проверены'),
           if ((state['starterStatus'] as String? ?? '').isNotEmpty)
@@ -3013,61 +3020,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           if (state['searchStatus'] is String && state['searchStatus'] != '')
             nodeNote('Последний поиск: ${state['searchStatus']}'),
           TextButton.icon(
-            onPressed:
-                operation.isEmpty &&
-                    (state['indexersEnabled'] as int? ?? -1) > 0
-                ? () => run('Проверяем поиск…', () async {
-                    final query = TextEditingController(text: 'Big Buck Bunny');
-                    final value = await showDialog<String>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Проверка поиска'),
-                        content: TextField(
-                          controller: query,
-                          decoration: const InputDecoration(
-                            labelText: 'Свободно распространяемый материал',
-                          ),
-                        ),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('Отмена'),
-                          ),
-                          FilledButton(
-                            onPressed: () =>
-                                Navigator.pop(ctx, query.text.trim()),
-                            child: const Text('Проверить'),
-                          ),
-                        ],
-                      ),
-                    );
-                    query.dispose();
-                    if (value == null || value.isEmpty) return;
-                    final result = await native.invokeMethod<String>(
-                      'testSearch',
-                      {'query': value},
-                    );
-                    await refresh();
-                    if (result != null) message(result);
-                  })
-                : null,
-            icon: const Icon(Icons.search),
-            label: const Text('Проверить поиск'),
-          ),
-          TextButton.icon(
             onPressed: operation.isEmpty
                 ? () => run('Открываем источники…', openSources)
                 : null,
             icon: const Icon(Icons.settings_outlined),
             label: const Text('Полные настройки Prowlarr'),
-          ),
-          TextButton.icon(
-            onPressed: operation.isEmpty
-                ? () => Navigator.of(context).push(MaterialPageRoute<void>(
-                    builder: (_) => const ScopedProxyScreen(native:native)))
-                : null,
-            icon: const Icon(Icons.lan_outlined),
-            label: const Text('Профиль SOCKS5 для источника'),
           ),
           TextButton.icon(
             onPressed: operation.isEmpty
@@ -3099,7 +3056,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           nodeNote("Скорость соединения Wi-Fi: ${state['wifiLink']} Мбит/с (не скорость передачи)"),
       ] else nodeNote('Параметры Wi-Fi недоступны.'),
       TextButton.icon(onPressed:()=>Navigator.of(context).push(
-        MaterialPageRoute<void>(builder:(_)=>const NetworkRoutesScreen(native:native))),
+        MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings))),
         icon:const Icon(Icons.network_check),label:const Text('Проверить сеть')),
     ]),
   ];
@@ -3263,9 +3220,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       toolLink(Icons.language_rounded, 'Подключение браузера',
         'NODE Panel, доверие и доступ устройств', OmniPage.browser),
       ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.network_check,color:accent),
-        title:const Text('Сеть и доступ'),subtitle:const Text('Маршруты, DNS и проверка подключения'),
+        title:const Text('Сеть и доступ'),subtitle:const Text('Поиск, варианты подключения и диагностика'),
         trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.of(context).push(
-          MaterialPageRoute<void>(builder:(_)=>const NetworkRoutesScreen(native:native)))),
+          MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings)))),
       toolLink(Icons.fact_check_outlined, 'Диагностика',
         'Сетевые маршруты, журналы и тесты', OmniPage.diagnostics),
     ]),

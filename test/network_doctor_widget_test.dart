@@ -36,7 +36,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('omni:settings')));await tester.pumpAndSettle();
     final entry=find.text('Сеть и доступ');await visible(tester,entry);
     await tester.tap(entry);await tester.pumpAndSettle();
-    expect(find.text('Сетевые маршруты'),findsOneWidget);
+    expect(find.text('Сеть и поиск'),findsOneWidget);
+    expect(find.text('Проверка поиска'),findsOneWidget);
+    final details=find.text('Подробная диагностика');await visible(tester,details);await tester.tap(details);await tester.pumpAndSettle();
     expect(checks,0);final before=serviceCalls;
     final probe=find.text('Проверить сеть Android и Linux');await visible(tester,probe);
     await tester.tap(probe);await tester.pumpAndSettle();expect(checks,1);
@@ -73,6 +75,8 @@ void main() {
     });
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
     expect(providers,isEmpty);expect(ports,isEmpty);
+    expect(find.byKey(const Key('route-proxy-port')),findsNothing);
+    final details=find.text('Подробная диагностика');await visible(tester,details);await tester.tap(details);await tester.pumpAndSettle();
     final doh=find.text('Сравнить DNS через HTTPS');await visible(tester,doh);await tester.tap(doh);await tester.pumpAndSettle();
     expect(providers,[1]);expect(find.text('DoH получил A-ответ'),findsOneWidget);
     final input=find.byKey(const Key('route-proxy-port'));await visible(tester,input);
@@ -85,35 +89,35 @@ void main() {
     expect(find.text('Настройки источников не изменены.'),findsOneWidget);
     expect(mutations,0);expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
-  testWidgets('P2P asks for authorized active test, retains two manual observations and labels unavailable engines', (tester) async {
+  testWidgets('Speed is independent from search, no manual A/B or fake engines', (tester) async {
     tester.view.physicalSize=const Size(720,2400);tester.view.devicePixelRatio=2;
     final labels=<int>[];
+    bool ready=false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
-      if(call.method=='networkRouteStamp')return 1;
-      if(call.method=='p2pMeasure'){
-        final label=call.arguments['label'] as int;labels.add(label);
-        return {'status':3,'summary':'Измерение завершено','rows':[],'bytes':label==1?300000:600000,'elapsedMs':3000};
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'networkReadiness':return {
+          'parser':{'status':'disabled','detail':'Выключен в профиле'},
+          'torrent':{'status':ready?'ready':'stopped','detail':ready?'API отвечает':'Сервис остановлен'},
+        };
+        case 'scopedProxyStatus':return {'status':'unavailable'};
+        case 'p2pMeasure':
+          labels.add(call.arguments['label'] as int);
+          return {'status':3,'reason':'complete','summary':'Измерение завершено','rows':[],'bytes':300000,'elapsedMs':3000};
       }
       return null;
     });
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
-    final action=find.widgetWithText(FilledButton,'Измерить P2P');
+    final action=find.widgetWithText(FilledButton,'Измерить скорость');
     await visible(tester,action);expect(tester.widget<FilledButton>(action).onPressed,isNull);
-    final checkbox=find.text('Открыт один разрешённый тестовый материал');
-    await visible(tester,checkbox);await tester.tap(checkbox);await tester.pumpAndSettle();
-    final select=find.widgetWithText(DropdownButton<int>,'Текущая сеть');
-    await visible(tester,select);await tester.tap(select);await tester.pumpAndSettle();
-    await tester.tap(find.text('Вариант A (ручная метка)').last);await tester.pumpAndSettle();
+    expect(find.text('Сервис передачи не готов. Проверьте запуск сервера.'),findsOneWidget);
+    ready=true;await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     await visible(tester,action);await tester.tap(action);await tester.pumpAndSettle();
-    expect(labels,[1]);
-    final selected=find.widgetWithText(DropdownButton<int>,'Вариант A (ручная метка)');
-    await visible(tester,selected);await tester.tap(selected);await tester.pumpAndSettle();
-    await tester.tap(find.text('Вариант B (ручная метка)').last);await tester.pumpAndSettle();
-    await visible(tester,action);await tester.tap(action);await tester.pumpAndSettle();
-    expect(labels,[1,2]);expect(find.text('Ручное сравнение A / B'),findsOneWidget);
-    final http=find.text('Локальный HTTP-прокси');await visible(tester,http);
-    expect(find.text('Ещё не встроено / не подтверждено'),findsWidgets);
-    final root=find.text('Устройства с root / NFQWS2');await visible(tester,root);
+    expect(labels,isEmpty);await tester.tap(find.text('Измерить').last);await tester.pumpAndSettle();
+    expect(labels,[0]);
+    expect(find.text('0.80 Мбит/с'),findsOneWidget);
+    expect(find.text('Вариант A (ручная метка)'),findsNothing);
+    expect(find.text('Локальный HTTP-прокси'),findsNothing);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
 }

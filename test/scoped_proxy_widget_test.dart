@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/main.dart';
 import 'package:homecinema/ui/network_routes.dart';
@@ -5,137 +9,214 @@ import 'package:homecinema/ui/scoped_proxy.dart';
 import 'package:material_ui/material_ui.dart';
 
 Future<void> visible(WidgetTester tester,Finder target) async {
-  await tester.scrollUntilVisible(target,180,scrollable:find.byType(Scrollable).last);
+  if(target.evaluate().isEmpty){
+    await tester.scrollUntilVisible(target,180,scrollable:find.byType(Scrollable).last);
+  }
   await tester.ensureVisible(target);await tester.pumpAndSettle();
   expect(target.hitTestable(),findsOneWidget);
 }
-Map<String,dynamic> off()=>{'status':'off','message':'Профиль не назначен','canRevert':false,
+Future<void> tap(WidgetTester t,Finder f)async{await visible(t,f);await t.tap(f);await t.pumpAndSettle();}
+Map<String,dynamic> ready()=>{'hub':{'status':'ready','detail':'Сервер отвечает'},
+  'guest':{'status':'ready','detail':'Среда готова'},
+  'parser':{'status':'ready','detail':'Prowlarr отвечает'},
+  'torrent':{'status':'ready','detail':'TorrServer отвечает'},'sourcesEnabled':1};
+Map<String,dynamic> off()=>{'status':'off','message':'Профиль не назначен','canRevert':false,'embeddedAvailable':true,
   'sources':[
-    {'id':1,'name':'Authorized fixture','eligible':true,'selection':'fixture-token'},
-    {'id':2,'name':'Other fixture','eligible':false},
+    {'id':1,'name':'Тестовый источник','eligible':true,'selection':'fixture-token',
+      'embeddedEligible':true,'embeddedSelection':'embedded-token'},
+    {'id':2,'name':'Другой источник','eligible':false},
   ]};
-Map<String,dynamic> active()=>{'status':'active','message':'Назначение подтверждено','canRevert':true,
-  'sourceName':'Authorized fixture','port':1080,'sourceId':1};
+Map<String,dynamic> active(int profile)=>{'status':'active','message':'Назначение подтверждено','canRevert':true,
+  'sourceName':'Тестовый источник','port':1080,'sourceId':1,'mode':'embedded','profile':profile,
+  'searchSelection':'active-token'};
 
+void setupSize(WidgetTester t,[double height=900]){
+  t.view.physicalSize=Size(360,height);t.view.devicePixelRatio=1;
+  addTearDown(t.view.resetPhysicalSize);addTearDown(t.view.resetDevicePixelRatio);
+}
 void main(){
-  testWidgets('Network route entry opens scoped controls without mutation', (tester)async{
-    tester.view.physicalSize=const Size(360,740);tester.view.devicePixelRatio=1;
-    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets('Primary network page shows real search, not DNS or external port', (tester)async{
+    setupSize(tester);
     final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(native,(call)async{
       calls.add(call.method);
-      if(call.method=='networkRouteStamp')return 1;
-      if(call.method=='scopedProxyStatus')return off();
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'scopedProxyStatus':return off();
+        case 'networkReadiness':return ready();
+      }
       return null;
     });
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
-    final link=find.text('Профиль SOCKS5 для источника');await visible(tester,link);
-    await tester.tap(link);await tester.pumpAndSettle();
-    expect(find.text('SOCKS5 для источника'),findsOneWidget);
-    expect(find.text('Профиль отключён'),findsOneWidget);
-    expect(calls.where((c)=>c.startsWith('scopedProxy')).toList(),['scopedProxyStatus']);
-    expect(tester.takeException(),isNull);
-    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
-  });
-  testWidgets('Apply and revert require confirmation and use exact selected source and local port', (tester)async{
-    tester.view.physicalSize=const Size(360,800);tester.view.devicePixelRatio=1;
-    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
-    final mutations=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(native,(call)async{
-      switch(call.method){
-        case 'scopedProxyStatus':return off();
-        case 'scopedProxyApply':
-          expect(call.arguments,{'sourceId':1,'port':1080,'selection':'fixture-token','confirmed':true});
-          mutations.add('apply');return active();
-        case 'scopedProxyRevert':
-          expect(call.arguments,{'confirmed':true});mutations.add('revert');return off();
-      }
-      return null;
-    });
-    await tester.pumpWidget(const MaterialApp(home:ScopedProxyScreen(native:native,initialPort:1080)));await tester.pumpAndSettle();
-    final dropdown=find.byKey(const ValueKey('scoped-source-0'));await visible(tester,dropdown);
-    await tester.tap(dropdown);await tester.pumpAndSettle();
-    await tester.tap(find.text('Authorized fixture').last);await tester.pumpAndSettle();
-    final apply=find.text('Применить профиль');await visible(tester,apply);
-    await tester.tap(apply);await tester.pumpAndSettle();
-    expect(find.text('Применить локальный SOCKS5?'),findsOneWidget);expect(mutations,isEmpty);
-    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
-    expect(mutations,isEmpty);
-    await visible(tester,apply);await tester.tap(apply);await tester.pumpAndSettle();
-    await tester.tap(find.text('Применить').last);await tester.pumpAndSettle();
-    expect(mutations,['apply']);expect(find.text('Профиль назначен'),findsOneWidget);
-    final revert=find.text('Убрать профиль NODE01');await visible(tester,revert);
-    await tester.tap(revert);await tester.pumpAndSettle();
-    expect(mutations,['apply']);
-    await tester.tap(find.text('Убрать профиль').last);await tester.pumpAndSettle();
-    expect(mutations,['apply','revert']);expect(find.text('Профиль отключён'),findsOneWidget);
-    expect(tester.takeException(),isNull);
-    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
-  });
-  testWidgets('Conflict does not claim route available or offer destructive rollback', (tester)async{
-    final messenger=tester.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(native,(call)async=>{
-      'status':'conflict','message':'Владение не подтверждено','hasProfile':true,'canRevert':false,
-    });
-    await tester.pumpWidget(const MaterialApp(home:ScopedProxyScreen(native:native)));await tester.pumpAndSettle();
-    expect(find.text('Изменения заблокированы'),findsOneWidget);
-    expect(find.text('Применить профиль'),findsNothing);
-    expect(find.text('Убрать профиль NODE01'),findsNothing);
-    expect(find.text('Профиль назначен'),findsNothing);
-    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
-  });
-  testWidgets('Embedded source consent starts no external-port or credential route and offers rollback', (tester)async{
-    tester.view.physicalSize=const Size(360,800);tester.view.devicePixelRatio=1;
-    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
-    final calls=<String>[],checks=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
-    Map<String,dynamic> embeddedOff()=>{'status':'off','message':'Профиль не назначен','canRevert':false,'embeddedAvailable':true,
-      'sources':[{'id':1,'name':'Authorized fixture','eligible':true,'selection':'external-token','embeddedEligible':true,'embeddedSelection':'embedded-token'},
-        {'id':2,'name':'Unverified fixture','eligible':true,'selection':'two','embeddedEligible':false}]};
-    messenger.setMockMethodCallHandler(native,(call)async{
-      switch(call.method){
-        case 'scopedProxyStatus':return embeddedOff();
-        case 'scopedProxyEmbeddedApply':
-          expect(call.arguments,{'sourceId':1,'profile':4,'selection':'embedded-token','confirmed':true});
-          calls.add('apply');return {...active(),'mode':'embedded','profile':4,'searchSelection':'active-token'};
-        case 'scopedProxySearchCheck':
-          final args=call.arguments as Map;final scope=args['scope'];
-          expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'external-token':'active-token','query':'synthetic fixture','confirmed':true});
-          checks.add(scope as String);
-          return scope=='direct'?{'status':'empty','count':0,'elapsedMs':10,'detail':'Ответ'}:
-            {'status':'ok','count':2,'elapsedMs':20,'profile':4,'detail':'Ответ'};
-        case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});calls.add('revert');return embeddedOff();
-      }
-      return null;
-    });
-    await tester.pumpWidget(const MaterialApp(home:ScopedProxyScreen(native:native,embeddedMode:true)));await tester.pumpAndSettle();
-    expect(find.text('ByeDPI для источника'),findsOneWidget);
+    expect(find.text('Сеть и поиск'),findsOneWidget);
+    expect(find.text('Проверка поиска'),findsOneWidget);
+    expect(find.byKey(const ValueKey('scoped-query')),findsOneWidget);
     expect(find.byKey(const ValueKey('scoped-proxy-port')),findsNothing);
-    final dropdown=find.byKey(const ValueKey('scoped-source-0'));await visible(tester,dropdown);
-    await tester.tap(dropdown);await tester.pumpAndSettle();
-    await tester.tap(find.text('Authorized fixture').last);await tester.pumpAndSettle();
-    final q=find.byKey(const ValueKey('scoped-query-direct'));await visible(tester,q);
-    await tester.enterText(q,'synthetic fixture');await tester.pumpAndSettle();
-    final direct=find.text('Проверить без профиля');await visible(tester,direct);await tester.tap(direct);await tester.pumpAndSettle();
-    expect(checks,isEmpty);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
-    expect(checks,['direct']);
-    final profile=find.byKey(const ValueKey('scoped-byedpi-profile'));await visible(tester,profile);
-    await tester.tap(profile);await tester.pumpAndSettle();
-    await tester.tap(find.text('TCP + TLS · комбинированный').last);await tester.pumpAndSettle();
-    final apply=find.text('Запустить и назначить');await visible(tester,apply);
-    await tester.tap(apply);await tester.pumpAndSettle();
-    expect(find.text('Запустить встроенный ByeDPI для источника?'),findsOneWidget);expect(calls,isEmpty);
-    await tester.tap(find.text('Применить').last);await tester.pumpAndSettle();
-    expect(calls,['apply']);expect(find.text('Профиль назначен'),findsOneWidget);
-    final checked=find.text('Проверить с профилем');await visible(tester,checked);await tester.tap(checked);await tester.pumpAndSettle();
-    expect(checks,['direct']);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
-    expect(checks,['direct','embedded']);expect(find.textContaining('Найдено: 2'),findsOneWidget);
-    // The rollback control is above the newly displayed check results.
-    tester.widget<ListView>(find.byType(ListView)).controller!.jumpTo(0);await tester.pumpAndSettle();
-    final revert=find.text('Убрать профиль NODE01');await visible(tester,revert);await tester.tap(revert);await tester.pumpAndSettle();
-    expect(calls,['apply']);await tester.tap(find.text('Убрать профиль').last);await tester.pumpAndSettle();
-    expect(calls,['apply','revert']);expect(find.text('Профиль отключён'),findsOneWidget);
+    expect(find.text('Локальный HTTP-прокси'),findsNothing);
+    expect(find.text('Проверить сеть Android и Linux'),findsNothing);
+    expect(calls.where((c)=>c.startsWith('scopedProxy')).toList(),['scopedProxyStatus']);
+    expect(calls,contains('networkReadiness'));
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
+  testWidgets('Stopped or disabled runtime is actionable; readiness never starts services', (tester)async{
+    setupSize(tester);
+    final calls=<String>[],opened=<bool>[];final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call.method);
+      if(call.method=='networkReadiness')return {'hub':{'status':'ready'},'guest':{'status':'missing'},
+        'parser':{'status':'disabled','detail':'Выключен в профиле'},'torrent':{'status':'stopped'}};
+      if(call.method=='scopedProxyStatus')return {'status':'unavailable'};
+      return 1;
+    });
+    await tester.pumpWidget(MaterialApp(home:Builder(builder:(ctx)=>Scaffold(body:TextButton(onPressed:()=>Navigator.push<void>(ctx,
+      MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:()=>opened.add(true)))),
+      child:const Text('Открыть'))))));
+    await tester.tap(find.text('Открыть'));await tester.pumpAndSettle();
+    expect(find.text('Сервис поиска · Выключен'),findsOneWidget);
+    expect(find.textContaining('Включите Prowlarr'),findsOneWidget);
+    expect(find.text('Проверить поиск'),findsNothing);
+    await tap(tester,find.text('Настройки поиска'));expect(opened,[true]);
+    expect(calls.where((c)=>c=='save'||c=='start'||c=='scopedProxyApply'||c=='scopedProxySearchCheck'),isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('Plain search and selected profiles share one workflow with explicit consent and exact route evidence', (tester)async{
+    setupSize(tester,1200);
+    int epoch=1;Map<String,dynamic> route=off();
+    final mutations=<String>[],scopes=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'networkReadiness':return ready();
+        case 'networkRouteStamp':return epoch;
+        case 'scopedProxyStatus':return route;
+        case 'scopedProxyEmbeddedApply':
+          expect(call.arguments,{'sourceId':1,'profile':4,'selection':'embedded-token','confirmed':true});
+          mutations.add('apply');route=active(4);return route;
+        case 'scopedProxySearchCheck':
+          final args=call.arguments as Map;final scope=args['scope'];
+          expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'fixture-token':'active-token','query':'synthetic fixture','confirmed':true});
+          scopes.add(scope as String);
+          return scope=='direct'?{'status':'empty','count':0,'elapsedMs':10,'detail':'Ответ'}:
+            {'status':'ok','count':2,'elapsedMs':20,'profile':4,'detail':'Ответ'};
+        case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});mutations.add('revert');route=off();return route;
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    final q=find.byKey(const ValueKey('scoped-query'));await visible(tester,q);
+    await tester.enterText(q,'synthetic fixture');await tester.pumpAndSettle();
+    final check=find.text('Проверить поиск');
+    await tap(tester,check);expect(scopes,isEmpty);await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(scopes,isEmpty);await tap(tester,check);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(scopes,['direct']);expect(find.textContaining('Найдено: 0'),findsOneWidget);
+    final select=find.byKey(const ValueKey('scoped-method--1'));await tap(tester,select);
+    await tester.tap(find.text('Способ 4').last);await tester.pumpAndSettle();
+    expect(mutations,isEmpty);
+    final apply=find.text('Применить профиль');await tap(tester,apply);
+    expect(find.text('Применить выбранное подключение?'),findsOneWidget);expect(mutations,isEmpty);
+    await tester.tap(find.text('Применить').last);await tester.pumpAndSettle();
+    expect(mutations,['apply']);expect(scopes,['direct']);
+    await tap(tester,check);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(scopes,['direct','embedded']);expect(find.textContaining('Способ 4 · Найдено: 2'),findsOneWidget);
+    expect(find.textContaining('Обычное подключение · Найдено: 0'),findsOneWidget);
+    epoch=2;await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
+    expect(find.textContaining('Сеть не подтверждена или изменилась.'),findsNWidgets(2));
+    await tap(tester,find.text('Вернуть обычное подключение'));expect(mutations,['apply']);
+    await tester.tap(find.text('Вернуть').last);await tester.pumpAndSettle();
+    expect(mutations,['apply','revert']);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('External proxy is optional and cannot apply an invalid port', (tester)async{
+    setupSize(tester,1200);final messenger=tester.binding.defaultBinaryMessenger;
+    final changes=<String>[];
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'networkReadiness':return ready();
+        case 'networkRouteStamp':return 1;
+        case 'scopedProxyStatus':return off();
+        case 'scopedProxyApply':
+          expect(call.arguments,{'sourceId':1,'port':1080,'selection':'fixture-token','confirmed':true});
+          changes.add('apply');return {...active(1),'mode':'external'};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('scoped-proxy-port')),findsNothing);
+    await tap(tester,find.byKey(const ValueKey('scoped-method--1')));
+    await tester.tap(find.text('Свой локальный прокси').last);await tester.pumpAndSettle();
+    final port=find.byKey(const ValueKey('scoped-proxy-port'));
+    await visible(tester,port);
+    final apply=find.widgetWithText(FilledButton,'Применить профиль');await visible(tester,apply);
+    expect(tester.widget<FilledButton>(apply).onPressed,isNull);
+    await tester.enterText(port,'65536');await tester.pumpAndSettle();expect(tester.widget<FilledButton>(apply).onPressed,isNull);
+    await tester.enterText(port,'1080');await tester.pumpAndSettle();await tap(tester,apply);
+    expect(changes,isEmpty);await tester.tap(find.text('Применить').last);await tester.pumpAndSettle();
+    expect(changes,['apply']);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('Conflict does not claim route available or offer destructive rollback', (tester)async{
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      if(call.method=='networkReadiness')return ready();
+      if(call.method=='networkRouteStamp')return 1;
+      return {'status':'conflict','message':'Владение не подтверждено','hasProfile':true,'canRevert':false};
+    });
+    await tester.pumpWidget(const MaterialApp(home:ScopedProxyScreen(native:native)));await tester.pumpAndSettle();
+    await visible(tester,find.text('Изменения заблокированы'));
+    expect(find.text('Применить профиль'),findsNothing);
+    expect(find.text('Вернуть обычное подключение'),findsNothing);
+    expect(find.text('Проверить поиск'),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('Network search screen review', (tester)async{
+    setupSize(tester,800);final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'networkReadiness':return ready();
+        case 'networkRouteStamp':return 1;
+        case 'scopedProxyStatus':return off();
+        case 'scopedProxySearchCheck':return {'status':'empty','count':0,'elapsedMs':180,'detail':'Ответ получен'};
+      }
+      return null;
+    });
+    final shots=Platform.environment.containsKey('HC_SHOTS');
+    if(shots)await tester.runAsync(() async{
+      await (FontLoader('Onest')..addFont(File('android/app/src/main/assets/panel/onest.ttf').readAsBytes().then(ByteData.sublistView))).load();
+      final fonts="${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts";
+      await (FontLoader('MaterialIcons')..addFont(File('$fonts/MaterialIcons-Regular.otf').readAsBytes().then(ByteData.sublistView))).load();
+    });
+    final boundary=GlobalKey();
+    await tester.pumpWidget(RepaintBoundary(key:boundary,child:Builder(builder:(ctx){
+      final app=const HomeCinema().build(ctx) as MaterialApp;
+      final base=app.theme!;
+      final style=base.filledButtonTheme.style!;
+      final label=style.textStyle!.resolve({})!;
+      return MaterialApp(debugShowCheckedModeBanner:false,theme:base.copyWith(
+        filledButtonTheme:FilledButtonThemeData(style:style.copyWith(textStyle:WidgetStatePropertyAll(label.copyWith(fontFamily:'Onest')))),
+      ),home:const NetworkRoutesScreen(native:native));
+    })));
+    await tester.pumpAndSettle();
+    Future<void> capture(String name)async{
+      if(!shots)return;
+      await tester.runAsync(()async{
+        final image=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final bytes=await image.toByteData(format:ui.ImageByteFormat.png);
+        File('build/$name.png').writeAsBytesSync(bytes!.buffer.asUint8List());image.dispose();
+      });
+    }
+    await capture('network-search');
+    final q=find.byKey(const ValueKey('scoped-query'));await visible(tester,q);
+    await tester.enterText(q,'Big Buck Bunny');await tester.pumpAndSettle();
+    await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(find.textContaining('Найдено: 0'),findsOneWidget);
+    await capture('network-search-result');
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
 }

@@ -8,9 +8,9 @@ import 'byedpi_profiles.dart';
 /// Explicit bounded process, not an Android-wide network switch.
 /// The native status is authoritative; a healthy process is not proof of ISP access.
 class EmbeddedByeDpiCard extends StatefulWidget {
-  const EmbeddedByeDpiCard({super.key,required this.native,required this.canRun});
+  const EmbeddedByeDpiCard({super.key,required this.native,required this.canRun,this.showSourceEntry=true});
   final MethodChannel native;
-  final bool canRun;
+  final bool canRun,showSourceEntry;
   @override State<EmbeddedByeDpiCard> createState()=>_EmbeddedByeDpiCardState();
 }
 class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBindingObserver {
@@ -108,11 +108,11 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
       if(busy)const LinearProgressIndicator(),
       if(message.isNotEmpty)Text(message),
       nodeButton('Проверить ByeDPI',Icons.network_check,enabled&&running&&!cleanupPending?test:null),
-      nodeButton('Назначить ByeDPI источнику',Icons.link,enabled&&!cleanupPending&&(!running||scoped)?() async{
+      if(widget.showSourceEntry)nodeButton('Назначить ByeDPI источнику',Icons.link,enabled&&!cleanupPending&&(!running||scoped)?() async{
         await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,embeddedMode:true)));
         if(mounted)await refresh();
       }:null),
-      if(running&&!scoped)nodeNote('Чтобы назначить отдельный источник, сначала выключите контрольную сессию.'),
+      if(running&&!scoped)nodeNote('Перед проверкой поиска завершите контрольную сессию.'),
       TextButton.icon(onPressed:!busy?refresh:null,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние ByeDPI')),
       if(result!=null)...[
         Text(result['summary']?.toString()??'Результат не получен.'),
