@@ -1,0 +1,98 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'components.dart';
+
+/// Explicit bounded process, not an Android-wide network switch.
+/// The native status is authoritative; a healthy process is not proof of ISP access.
+class EmbeddedByeDpiCard extends StatefulWidget {
+  const EmbeddedByeDpiCard({super.key,required this.native,required this.canRun});
+  final MethodChannel native;
+  final bool canRun;
+  @override State<EmbeddedByeDpiCard> createState()=>_EmbeddedByeDpiCardState();
+}
+class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBindingObserver {
+  bool available=false,running=false,scoped=false,busy=false;
+  int profile=1,remaining=0;
+  String message='';
+  Map<String,dynamic>? report;
+  Timer? expiry;
+  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);refresh();}
+  @override void dispose(){expiry?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.resumed&&!busy)refresh();
+  }
+  void readStatus(Map<String,dynamic> value){
+    available=value['available']==true;
+    running=value['running']==true;
+    scoped=value['scoped']==true;
+    if(running){profile=value['profile']==0?0:1;}
+    remaining=(value['remainingSeconds'] as num?)?.toInt()??0;
+    expiry?.cancel();
+    if(running&&remaining>0){
+      expiry=Timer(Duration(seconds:remaining+1),(){if(mounted&&!busy)refresh();});
+    }
+  }
+  Future<void> refresh()async{
+    if(busy)return;
+    try{
+      final state=await widget.native.invokeMapMethod<String,dynamic>('byeDpiStatus')??{};
+      if(mounted)setState(()=>readStatus(state));
+    }catch(_){if(mounted)setState(()=>message='Не удалось обновить состояние движка.');}
+  }
+  Future<void> toggle(bool value)async{
+    if(busy||!widget.canRun)return;
+    setState((){busy=true;message='';report=null;});
+    try{
+      final result=await widget.native.invokeMapMethod<String,dynamic>(value?'byeDpiStart':'byeDpiStop',value?{'profile':profile}:null);
+      if(!mounted)return;
+      setState((){
+        readStatus(result??{});
+        message=running?'Движок запущен. Проверьте HTTPS отдельно.':'Локальная сессия остановлена.';
+      });
+    }catch(_){if(mounted)setState(()=>message='Действие не подтверждено. Обновите состояние.');}
+    finally{if(mounted){setState(()=>busy=false);await refresh();}}
+  }
+  Future<void> test()async{
+    if(busy||!running||!widget.canRun)return;
+    setState((){busy=true;report=null;message='';});
+    try{
+      final result=await widget.native.invokeMapMethod<String,dynamic>('byeDpiTest');
+      if(mounted)setState(()=>report=result??{'summary':'Проверка не завершилась.'});
+    }catch(_){if(mounted)setState(()=>message='Проверка не завершилась.');}
+    finally{if(mounted){setState(()=>busy=false);await refresh();}}
+  }
+  @override Widget build(BuildContext context){
+    final enabled=available&&!busy&&widget.canRun;
+    final result=report;
+    return nodeCard([
+      nodeSection(Icons.shield_outlined,'Встроенный ByeDPI'),
+      nodeNote('Rootless · встроенный локальный движок · без VPN и роутера'),
+      const Text('Ручная сессия не дольше 10 минут. Не меняет системную сеть и не перенаправляет P2P. Доступ только к согласованному узлу через закрытый локальный SOCKS5.'),
+      if(!available)nodeNote('Движок недоступен в этой сборке или состояние не подтверждено.'),
+      DropdownButton<int>(value:profile,isExpanded:true,onChanged:enabled&&!running?(v){if(v!=null)setState(()=>profile=v);}:null,
+        items:const[
+          DropdownMenuItem(value:0,child:Text('Контроль · без изменения потока')),
+          DropdownMenuItem(value:1,child:Text('TLS · разделение потока')),
+        ]),
+      SwitchListTile(key:const Key('byedpi-switch'),value:running,onChanged:enabled?toggle:null,contentPadding:EdgeInsets.zero,
+        title:Text(running?'Движок запущен':'Движок выключен'),subtitle:Text(running?(scoped?'Отдельный источник · сессия ограничена':'Контрольный маршрут · сессия ограничена'):'По умолчанию выключен')),
+      if(busy)const LinearProgressIndicator(),
+      if(message.isNotEmpty)Text(message),
+      nodeButton('Проверить ByeDPI',Icons.network_check,enabled&&running?test:null),
+      TextButton.icon(onPressed:!busy?refresh:null,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние ByeDPI')),
+      if(result!=null)...[
+        Text(result['summary']?.toString()??'Результат не получен.'),
+        for(final row in (result['rows'] as List? ?? const []).whereType<Map>())
+          ListTile(dense:true,contentPadding:EdgeInsets.zero,
+            leading:Icon(row['level']=='ok'?Icons.check_circle_outline:Icons.error_outline),
+            title:Text(row['name']?.toString()??''),subtitle:Text("${row['detail']??''} · ${row['elapsedMs']??0} мс")),
+        nodeNote(result['note']?.toString()??''),
+        TextButton.icon(onPressed:()async{
+          await Clipboard.setData(ClipboardData(text:result.toString()));
+        },icon:const Icon(Icons.copy_outlined),label:const Text('Копировать проверку ByeDPI')),
+      ],
+      nodeNote('Успешный запуск процесса не доказывает доступ через провайдера. Сравнивайте прямой и выбранный маршрут; фактический источник и P2P отдельно.'),
+    ]);
+  }
+}

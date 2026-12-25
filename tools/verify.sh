@@ -20,6 +20,10 @@ unzip -p "$app" assets/tv.apk | cmp "$tv" -
 unzip -p "$app" lib/arm64-v8a/libapp.so | cmp build/pre/app.so -
 unzip -p "$app" lib/arm64-v8a/libtorrserver.so | cmp android/binaries/native/arm64-v8a/libtorrserver.so -
 unzip -p "$app" lib/arm64-v8a/libnode_metrics.so | cmp android/binaries/native/arm64-v8a/libnode_metrics.so -
+unzip -p "$app" lib/arm64-v8a/libnode_byedpi.so | cmp android/binaries/native/arm64-v8a/libnode_byedpi.so -
+for f in LICENSE SBOM.json; do
+    unzip -p "$app" "assets/licenses/byedpi/$f" | cmp "android/binaries/assets/licenses/byedpi/$f" -
+done
 for f in LICENSE-MIT LICENSE-APACHE; do
     unzip -p "$app" "assets/licenses/rust/$f" | cmp "android/binaries/assets/licenses/rust/$f" -
 done

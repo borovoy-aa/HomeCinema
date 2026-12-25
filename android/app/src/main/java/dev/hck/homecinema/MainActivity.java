@@ -451,6 +451,27 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("network","Другая проверка сети уже выполняется",null);}
                 return;
             }
+            case "byeDpiStatus":result.success(EmbeddedByeDpi.status(getApplicationContext()));return;
+            case "byeDpiStart":case "byeDpiTest":case "byeDpiStop":{
+                final String method=call.method;
+                final Object value=call.argument("profile");
+                if("byeDpiStart".equals(method)&&!EmbeddedByeDpi.validProfile(value)){
+                    result.error("byedpi","Выберите доступный профиль.",null);return;
+                }
+                ExecutorService target="byeDpiStop".equals(method)?worker:networkDoctorWorker;
+                try{target.execute(()->{
+                    try{
+                        Map<String,Object> response;
+                        if("byeDpiStart".equals(method)){
+                            EmbeddedByeDpi.start(getApplicationContext(),((Number)value).intValue(),"");
+                            response=EmbeddedByeDpi.status(getApplicationContext());
+                        }else if("byeDpiStop".equals(method)){
+                            EmbeddedByeDpi.stop();response=EmbeddedByeDpi.status(getApplicationContext());
+                        }else response=EmbeddedByeDpi.test(getApplicationContext());
+                        ui.post(()->result.success(response));
+                    }catch(Exception e){ui.post(()->result.error("byedpi","Сессия не запущена или уже завершена. Проверьте состояние.",null));}
+                });}catch(RejectedExecutionException e){result.error("byedpi","Операция не выполнена.",null);}return;
+            }
             case "networkRouteStamp":result.success(NetworkDoctor.stamp(getApplicationContext()));return;
             case "networkDoctor":case "localProxyDoctor":case "p2pMeasure":case "dohDoctor":{
                 final boolean proxy=call.method.equals("localProxyDoctor"),p2p=call.method.equals("p2pMeasure"),doh=call.method.equals("dohDoctor");
@@ -874,5 +895,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();EmbeddedByeDpi.stop();timers.shutdown();super.onDestroy();}
 }

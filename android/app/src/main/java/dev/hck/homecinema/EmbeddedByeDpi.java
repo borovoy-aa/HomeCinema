@@ -1,0 +1,193 @@
+package dev.hck.homecinema;
+
+import android.content.Context;
+import android.os.SystemClock;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.net.ssl.*;
+
+/** Process-owned, bounded rootless session. No persisted password, global
+ * proxy, system setting or external binary download. Native gate owns bind,
+ * authentication, exact allowlist and parent-death cleanup. */
+final class EmbeddedByeDpi {
+    static final String HOST=LocalProxyProbe.CONTROL_HOST;
+    private static final long SESSION=600_000L;
+    private static final SecureRandom RANDOM=new SecureRandom();
+    private static final ThreadPoolExecutor CHECKS=new ThreadPoolExecutor(1,1,10,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(1),r->{Thread t=new Thread(r,"node01-bye-probe");t.setDaemon(true);return t;});
+    static {CHECKS.allowCoreThreadTimeOut(true);}
+    static final class Lease {
+        final int port,profile;
+        final String username,password,host;
+        final long deadline;
+        private final Process process;
+        Lease(Process process,int port,int profile,String username,String password,String host,long deadline){
+            this.process=process;this.port=port;this.profile=profile;this.username=username;
+            this.password=password;this.host=host;this.deadline=deadline;
+        }
+    }
+    private static Lease current;
+    private EmbeddedByeDpi(){}
+    static boolean validProfile(Object value){
+        return value instanceof Number&&(((Number)value).doubleValue()==0||((Number)value).doubleValue()==1);
+    }
+    static String approvedHost(String in)throws IOException {
+        if(in==null||in.isEmpty())return "";
+        if(in.length()>253||!in.equals(in.toLowerCase(Locale.ROOT))||
+                !in.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")||
+                in.matches("[0-9.]+"))throw new IOException("Invalid approved host");
+        return in;
+    }
+    private static String hex(int count){
+        byte[] v=new byte[count];RANDOM.nextBytes(v);StringBuilder s=new StringBuilder(count*2);
+        for(byte b:v)s.append(String.format(Locale.ROOT,"%02x",b&255));
+        Arrays.fill(v,(byte)0);return s.toString();
+    }
+    private static File binary(Context context){return new File(context.getApplicationInfo().nativeLibraryDir,"libnode_byedpi.so");}
+    private static String line(InputStream in,int cap)throws IOException{
+        ByteArrayOutputStream b=new ByteArrayOutputStream();
+        for(int i=0;i<cap;i++){
+            int n=in.read();if(n<0)throw new EOFException();
+            if(n=='\n')return b.toString(StandardCharsets.US_ASCII.name());
+            if(n!='\r')b.write(n);
+        }
+        throw new IOException("Line limit");
+    }
+    static synchronized Lease lease(){
+        if(current!=null&&(!current.process.isAlive()||SystemClock.elapsedRealtime()>=current.deadline)){
+            terminate(current.process);current=null;
+        }
+        return current;
+    }
+    static synchronized Lease start(Context context,int profile,String host)throws IOException {
+        if(profile<0||profile>1)throw new IOException("Invalid profile");
+        String approved=approvedHost(host);
+        Lease existing=lease();
+        if(existing!=null){
+            if(existing.profile==profile&&existing.host.equals(approved))return existing;
+            throw new IOException("Existing session");
+        }
+        File exe=binary(context);
+        if(!exe.isFile()||!exe.canExecute())throw new IOException("Engine not packaged");
+        Process process=null;FutureTask<String> ready=null;
+        try{
+            String user="node01-"+hex(16),password=hex(32);
+            ProcessBuilder builder=new ProcessBuilder(exe.getAbsolutePath(),Integer.toString(profile));
+            builder.redirectError(new File("/dev/null"));
+            builder.environment().remove("SS_PLUGIN_OPTIONS");builder.environment().remove("SS_LOCAL_PORT");
+            process=builder.start();
+            try(OutputStream out=process.getOutputStream()){
+                out.write((password+"\n"+approved+"\n"+user+"\n").getBytes(StandardCharsets.US_ASCII));out.flush();
+            }
+            final Process child=process;
+            ready=new FutureTask<>(()->line(child.getInputStream(),32));
+            Thread t=new Thread(ready,"node01-bye-start");t.setDaemon(true);t.start();
+            String response=ready.get(3500,TimeUnit.MILLISECONDS);
+            if(!response.matches("READY [1-9][0-9]{0,4}")||!child.isAlive())throw new IOException("Engine startup");
+            int port=Integer.parseInt(response.substring(6));
+            if(port>65535)throw new IOException("Engine port");
+            current=new Lease(child,port,profile,user,password,approved,SystemClock.elapsedRealtime()+SESSION-1000);
+            return current;
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Cancelled");}
+        catch(ExecutionException|TimeoutException|RuntimeException e){throw new IOException("Engine startup");}
+        finally{
+            if(current==null&&process!=null){if(ready!=null)ready.cancel(true);terminate(process);}
+        }
+    }
+    private static void terminate(Process p){
+        if(p==null)return;
+        try{p.destroy();if(!p.waitFor(300,TimeUnit.MILLISECONDS))p.destroyForcibly();}
+        catch(InterruptedException e){p.destroyForcibly();Thread.currentThread().interrupt();}
+        catch(RuntimeException ignored){p.destroyForcibly();}
+        finally{try{p.getInputStream().close();}catch(IOException ignored){}}
+    }
+    static synchronized void stop(){Lease l=current;current=null;if(l!=null)terminate(l.process);}
+    static synchronized Map<String,Object> status(Context context){
+        Lease l=lease();Map<String,Object> out=new LinkedHashMap<>();
+        File f=binary(context);out.put("available",f.isFile()&&f.canExecute());
+        out.put("running",l!=null);out.put("profile",l==null?1:l.profile);
+        out.put("scoped",l!=null&&!l.host.isEmpty());
+        out.put("remainingSeconds",l==null?0:Math.max(0,(l.deadline-SystemClock.elapsedRealtime())/1000));
+        return out;
+    }
+    static final class Check {
+        final String stage;final int code;final long ms;
+        Check(String stage,int code,long ms){this.stage=stage;this.code=code;this.ms=ms;}
+        boolean ok(){return code>=200&&code<300;}
+        Map<String,Object> row(String name){
+            Map<String,Object> m=new LinkedHashMap<>();m.put("name",name);
+            m.put("detail",stage+(code>0?" · HTTP "+code:""));m.put("elapsedMs",ms);
+            m.put("level",ok()?"ok":"error");return m;
+        }
+    }
+    private static int read(InputStream in)throws IOException {int n=in.read();if(n<0)throw new EOFException();return n;}
+    private static void exact(InputStream in,int n)throws IOException {for(int i=0;i<n;i++)read(in);}
+    private static void authenticate(Socket s,Lease l)throws IOException {
+        InputStream in=s.getInputStream();OutputStream out=s.getOutputStream();
+        out.write(new byte[]{5,1,2});out.flush();
+        if(read(in)!=5||read(in)!=2)throw new IOException("SOCKS method");
+        byte[] u=l.username.getBytes(StandardCharsets.US_ASCII),p=l.password.getBytes(StandardCharsets.US_ASCII);
+        out.write(1);out.write(u.length);out.write(u);out.write(p.length);out.write(p);out.flush();
+        Arrays.fill(p,(byte)0);
+        if(read(in)!=1||read(in)!=0)throw new IOException("SOCKS auth");
+    }
+    private static void connect(Socket s)throws IOException {
+        InputStream in=s.getInputStream();OutputStream out=s.getOutputStream();
+        byte[] host=HOST.getBytes(StandardCharsets.US_ASCII);
+        out.write(new byte[]{5,1,0,3,(byte)host.length});out.write(host);out.write(new byte[]{1,(byte)187});out.flush();
+        if(read(in)!=5||read(in)!=0||read(in)!=0)throw new IOException("SOCKS connect");
+        int type=read(in);exact(in,type==1?6:type==4?18:type==3?read(in)+2:0);
+        if(type!=1&&type!=3&&type!=4)throw new IOException("SOCKS address");
+    }
+    private static Check probe(Lease l){
+        long started=System.nanoTime();String stage="TCP";
+        try(Socket socket=new Socket()){
+            socket.setSoTimeout(2500);
+            if(l!=null){
+                if(lease()!=l)throw new IOException("Expired session");
+                socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),l.port),1800);
+                stage="SOCKS5: аутентификация";authenticate(socket,l);
+                stage="SOCKS5: соединение";connect(socket);
+            }else socket.connect(new InetSocketAddress(HOST,443),2200);
+            stage="TLS";
+            SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
+            try(SSLSocket tls=(SSLSocket)factory.createSocket(socket,HOST,443,true)){
+                SSLParameters params=tls.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");
+                params.setServerNames(Collections.singletonList(new SNIHostName(HOST)));tls.setSSLParameters(params);
+                tls.setSoTimeout(2500);tls.startHandshake();
+                stage="HTTP";
+                String head="HEAD /alpine/v3.25/main/aarch64/APKINDEX.tar.gz HTTP/1.1\r\nHost: "+HOST+"\r\nConnection: close\r\n\r\n";
+                tls.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));tls.getOutputStream().flush();
+                String status=line(tls.getInputStream(),256);
+                if(!status.matches("HTTP/1\\.[01] [1-5][0-9][0-9](?: .*|)"))throw new IOException("HTTP response");
+                int code=Integer.parseInt(status.substring(9,12));return new Check(stage,code,elapsed(started));
+            }
+        }catch(Exception e){return new Check(stage,0,elapsed(started));}
+    }
+    private static long elapsed(long start){return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);}
+    private static Check bounded(Lease l){
+        Future<Check> f=null;long started=System.nanoTime();
+        try{f=CHECKS.submit(()->probe(l));return f.get(6500,TimeUnit.MILLISECONDS);}
+        catch(InterruptedException e){Thread.currentThread().interrupt();}
+        catch(ExecutionException|TimeoutException|RejectedExecutionException ignored){}
+        finally{if(f!=null&&!f.isDone()){f.cancel(true);CHECKS.remove((Runnable)f);}}
+        return new Check("Проверка прервана или истекло время",0,elapsed(started));
+    }
+    static Map<String,Object> test(Context context){
+        Map<String,Object> report=new LinkedHashMap<>();List<Map<String,Object>> rows=new ArrayList<>();report.put("rows",rows);
+        Lease l=lease();int before=NetworkDoctor.stamp(context);
+        if(l==null||before==0){report.put("summary","Запустите ByeDPI и подтвердите текущую сеть.");return report;}
+        Check direct=bounded(null),via=bounded(l);
+        rows.add(direct.row("Android · напрямую"));rows.add(via.row("Android · ByeDPI"));
+        if(lease()!=l||NetworkDoctor.stamp(context)!=before)report.put("summary","Сеть или сессия изменилась. Повторите проверку.");
+        else if(via.ok()&&!direct.ok())report.put("summary","Контроль ответил через ByeDPI, напрямую — нет. Это результат только этого узла.");
+        else if(via.ok())report.put("summary","Контроль ответил по обоим маршрутам; необходимость ByeDPI не подтверждена.");
+        else report.put("summary","ByeDPI не подтвердил доступ к контрольному HTTPS.");
+        report.put("note","Только нейтральный Alpine HTTPS HEAD, штатный TLS. Prowlarr, источники и P2P не подтверждены этим тестом.");
+        return report;
+    }
+}
