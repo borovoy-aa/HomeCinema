@@ -12,6 +12,11 @@ import org.json.*;
 
 public class Cinema extends Activity {
     private static final String ORIGIN="http://localhost";
+    private final TvHubNavigation hubNavigation=new TvHubNavigation();
+    private void acceptOrigin(android.content.Intent intent){
+        try{hubNavigation.launch(intent==null?null:intent.getStringExtra(TvHubNavigation.EXTRA_ORIGIN));}
+        catch(RuntimeException ignored){hubNavigation.launch(null);}
+    }
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     final ExecutorService logWorker=Executors.newSingleThreadExecutor();
     final java.util.concurrent.atomic.AtomicBoolean syncing=new java.util.concurrent.atomic.AtomicBoolean();
@@ -58,6 +63,8 @@ public class Cinema extends Activity {
     static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online")+"|"+c.optBoolean("diagnosticMedia");}
     public void onCreate(Bundle b){
         super.onCreate(b);
+        if(b!=null&&b.containsKey(TvHubNavigation.SAVED_RETURN))hubNavigation.restore(b.getBoolean(TvHubNavigation.SAVED_RETURN));
+        else acceptOrigin(getIntent());
         link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());dev.hck.diag.Journal.installCrashHandler("tv.crash");log("tv.start",Build.VERSION.SDK_INT,0,0);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff0a0d17);
@@ -74,7 +81,13 @@ public class Cinema extends Activity {
         return true;
     }
     @Override protected void onResume(){super.onResume();visible=true;resumed=new java.lang.ref.WeakReference<>(this);refresh(true);}
-    @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);refresh(true);}
+    @Override protected void onNewIntent(android.content.Intent intent){
+        super.onNewIntent(intent);setIntent(intent);acceptOrigin(intent);refresh(true);
+    }
+    @Override protected void onSaveInstanceState(Bundle state){
+        state.putBoolean(TvHubNavigation.SAVED_RETURN,hubNavigation.save());
+        super.onSaveInstanceState(state);
+    }
     @Override protected void onPause(){if(resumed.get()==this)resumed.clear();visible=false;log("tv.screen",0,0,0);syncTrace();ui.removeCallbacks(tick);super.onPause();}
     final Runnable tick=()->refresh(false);
     void refresh(boolean allowOpen){
@@ -213,6 +226,15 @@ public class Cinema extends Activity {
     void exitToHome(){
         log("tv.exit",1,0,0);syncTrace();
         if(!visible||isFinishing()||isDestroyed())return;
+        if(hubNavigation.exitTarget()==TvHubNavigation.ExitTarget.HUB){
+            try{
+                android.content.Intent hub=new android.content.Intent(this,TvHome.class);
+                hub.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                startActivity(hub);
+                finishAndRemoveTask(); // Cinema's task is distinct from the hub task.
+                return;
+            }catch(RuntimeException ignored){/* fall back to the established Android Home exit */}
+        }
         try{
             android.content.Intent home=new android.content.Intent(android.content.Intent.ACTION_MAIN);
             home.addCategory(android.content.Intent.CATEGORY_HOME);
