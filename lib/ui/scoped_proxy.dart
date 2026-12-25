@@ -90,7 +90,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         if(status=='off'){
           chosen=eligible.any((row)=>row['id']==previousSource)?previousSource:null;
           if(chosen==null&&eligible.length==1)chosen=eligible.single['id'] as int;
-          if(checkedSource!=null&&checkedSource!=chosen)clearChecks();
+          if(checkedSource!=null&&checkedSource!=chosen){clearChecks();}
         }else if(report['sourceId'] is int){chosen=report['sourceId'] as int;}
       });
     }catch(_){
@@ -160,7 +160,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final int? id=direct?chosen:report['sourceId'] as int?;
     if(id==null)return;
     final scope=direct?'direct':report['mode']?.toString()??'';
-    final String? token=direct?chosenRow?['selection'] as String?:report['searchSelection'] as String?;
+    final String? token=direct ? (chosenRow?['selection'] as String?) : (report['searchSelection'] as String?);
     if(token==null||(!direct&&status!='active')||(direct&&status!='off'))return;
     final key=direct?'direct':scope=='embedded'?'embedded:${report['profile']}':'external:${report['port']}';
     final routeName=direct?methodName(-1):activeMethod;
