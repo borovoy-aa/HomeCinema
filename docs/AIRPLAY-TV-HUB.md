@@ -18,6 +18,14 @@ Exact source findings for primary: [native_bridge.cpp](https://github.com/seanch
 ## Build-only evidence
 Independent workflow on this research branch, only public pinned source; no repository checkout, credentials, signing keys, release, APK artifact upload or installation to devices. Compile debug merely verifies toolchain and native ABI entries; not network behavior, security acceptance or physical compatibility. Treat upstream build scripts/native source as untrusted audit targets; all production dependencies/URLs/hashes must be locked and audited. The build proof is not an enabled feature.
 
+**Compile-only proof passed** on 2026-12-25: [CI run 51774248253](https://github.com/borovoy-aa/HomeCinema/actions/runs/51774248253), exact research commit `686c6d27285f3a1e629dce5be4356cbc03407b39`. Build 6m14s, upstream SDK35/min26/target35, ARM64 + ARMv7 + x86_64. Native receiver libraries 744448 bytes (ARM64) and 494764 bytes (ARMv7). Debug APK SHA256 `d4f40c4dc40b729d5fd7cefeffb88e3a8b064acf6ee1780dd03d41d9d1a2f4cf`; deleted without publication/install. Actual gitlinks:
+- UxPlay `5f5f9357e4bf5d1c972fc2546ee247a231c6bc31`
+- ALAC `c38887c5c5e64a4b31108733bd79ca9b2496d987`
+- libplist `f41b1ea67045e0c09339974d83e389972d84f166`
+- openssl-cmake `4edd36a8dab5f85a8f92650b5bdf6e0cab13aab8`; built OpenSSL 3.4.4.
+
+This confirms source compilation on both TV ABIs, not actual iPhone pairing, physical playback, latency, privacy, or codec support. Do not deploy stock receiver.
+
 ## TV experience, incremental
 1. Phone TV card shows selected TV and factual status/version; opt-in «Добавить AirPlay» with storage size/permission explanation; capability probe Android API, ABI list, free space, codec profiles/bounds, ADB authorization, existing package signer. User confirms install/upgrade once. If installed/current, do nothing; unsupported firmware remains Cinema-only. TV native hub contains three focusable large cards, not launcher replacement:
    - Cinema: continues current `Cinema` Activity and authenticated profile; existing back/exit behavior preserved. Never reload profile/WebView while unrelated media plays.
