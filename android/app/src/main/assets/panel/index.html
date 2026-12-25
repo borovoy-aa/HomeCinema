@@ -48,6 +48,17 @@
     <progress id="drop-progress" max="1" value="0" hidden aria-label="Отправлено браузером"></progress>
     <p id="drop-result" role="status" aria-live="polite">Файл сохраняется только после полного приёма. Потребуется удалить предыдущий файл на телефоне, чтобы принять новый.</p>
   </section>
+  <section id="cast-card" class="card" hidden><h2>Трансляции</h2>
+    <p>Локальное видео с iPhone или другого браузера на ПК. Файл не сохраняется на NODE01: передаются только нужные фрагменты. Оба браузера должны быть подключены с правом управления. Это не зеркалирование экрана.</p>
+    <button class="secondary" id="cast-create">Принимать видео на этом устройстве</button>
+    <p id="cast-code-output" class="value" hidden></p>
+    <video id="cast-video" controls playsinline preload="none" hidden></video>
+    <form id="cast-join-form"><label for="cast-code">Код с экрана ПК</label><input id="cast-code" type="text" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" required placeholder="00000000">
+      <label for="cast-file">Локальный MP4, MOV или WebM</label><input id="cast-file" type="file" accept="video/mp4,video/quicktime,video/webm,.m4v" required>
+      <button id="cast-join" type="submit" class="secondary">Транслировать выбранное видео</button></form>
+    <button class="secondary" id="cast-stop" hidden>Остановить трансляцию</button>
+    <p id="cast-result" role="status" aria-live="polite">Совместимость видео и звука зависит от браузера. Для наилучшей совместимости — MP4 H.264/AAC. Не сворачивайте Safari во время просмотра.</p>
+  </section>
   <div class="card foot"><button class="secondary" id="refresh">Обновить состояние</button><button class="secondary admin" id="logs" hidden>Выгрузить журнал</button><button class="secondary" id="logout">Выйти</button></div>
 </section>
 <p id="message" role="status" aria-live="polite"></p>
