@@ -184,7 +184,7 @@ public class MainActivity extends FlutterActivity {
         Hub.Snapshot hub=Hub.snapshot();
         s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
         s.put("testStartedAt",p.getLong("testStartedAt",0));
-        s.putAll(Hub.panelInfo(this));
+        s.putAll(Hub.panelInfo(this));s.put("castSupported",true);
         s.put("health",Hub.healthInfo(this));
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));

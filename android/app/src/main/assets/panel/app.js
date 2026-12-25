@@ -5,7 +5,7 @@ let pulse=null,pulseBusy=false;
 let lanController=null,dropController=null;
 const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
-function show(active){if(!active){cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
+function show(active){if(!active){window.nodeCast?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
 function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
@@ -85,7 +85,7 @@ function draw(s){
   visible('RESTART_TORRENT',admin&&s.torrent);
   $('settings').hidden=!admin;
   $('lan-card').hidden=!admin;
-  $('drop-card').hidden=!admin;
+  $('drop-card').hidden=!admin;window.nodeCast?.sync(admin);
   if(!admin){cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';}
   $('drop-send').disabled=!admin||working||!!lanController||!!dropController;
   $('lan-start').disabled=!!lanController||working;

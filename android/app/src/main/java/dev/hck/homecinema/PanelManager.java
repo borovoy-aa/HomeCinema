@@ -54,7 +54,7 @@ final class PanelManager {
         if(!ready())return null;
         return sessions.issue(admin);
     }
-    boolean revoke(){drop.cancel();return sessions.revokeAll();}
+    boolean revoke(){drop.cancel();PanelHttp h=listener;if(h!=null)h.cancelCast();return sessions.revokeAll();}
     File certificate(){File f=PanelIdentity.rootFile(app);return ready()&&f.isFile()?f:null;}
     void retry(){attempts=0;lastAttempt=0;}
     void sync(String local){
@@ -66,6 +66,7 @@ final class PanelManager {
         if(local.isEmpty()){status="Ожидаем домашнюю сеть";return;}
         long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
         boolean alive=ready();
+        PanelHttp current=listener;if(current!=null)current.expireCast();
         if(!PanelRenewal.needsRenewal(alive,certExpires,wall,issuedMono,now))return;
         // Never discard a still-valid listener merely because a renewal attempt
         // is deferred or the CA cannot issue a new leaf.
@@ -93,6 +94,6 @@ final class PanelManager {
     void close(){
         drop.cancel();
         PanelHttp old=listener;listener=null;url="";
-        if(old!=null)old.stop();
+        if(old!=null){old.cancelCast();old.stop();}
     }
 }

@@ -21,16 +21,19 @@ final class PanelHttp extends NanoHTTPD {
     private final Backend backend;
     private final Assets assets;
     private final NodeDrop drop;
+    private final PanelCast cast;
     PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets){
         this(host,port,sessions,backend,assets,null);
     }
     PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets,NodeDrop drop){
-        super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;this.drop=drop;
+        super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;this.drop=drop;this.cast=new PanelCast(sessions);
         setAsyncRunner(new BoundedHttpRunner(4));
     }
     @Override protected ClientHandler createClientHandler(Socket socket,InputStream input){
         return BoundedHttpRunner.socketHandler(this,socket,input);
     }
+    void cancelCast(){cast.cancel();}
+    void expireCast(){cast.expire();}
     String origin(){return "https://"+host+":"+getListeningPort();}
     @Override public Response serve(IHTTPSession request){
         Response response;
@@ -41,7 +44,7 @@ final class PanelHttp extends NanoHTTPD {
         response.addHeader("X-Frame-Options","DENY");
         response.addHeader("Referrer-Policy","no-referrer");
         response.addHeader("Cross-Origin-Resource-Policy","same-origin");
-        response.addHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        response.addHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
         return response;
     }
     private Response dispatch(IHTTPSession r)throws Exception{
@@ -52,6 +55,8 @@ final class PanelHttp extends NanoHTTPD {
         if(r.getMethod()==Method.GET){
             if("/".equals(path)||"/panel".equals(path)||"/panel/".equals(path))return asset("index.html","text/html; charset=utf-8");
             if("/panel/app.js".equals(path))return asset("app.js","application/javascript; charset=utf-8");
+            if("/panel/cast.js".equals(path))return asset("cast.js","application/javascript; charset=utf-8");
+            if("/panel/api/cast-video".equals(path))return castVideo(r);
             if("/panel/style.css".equals(path))return asset("style.css","text/css; charset=utf-8");
             if(!"/panel/api/status".equals(path)&&!"/panel/api/logs".equals(path)&&!"/panel/api/pulse".equals(path))return message(NOT_FOUND,"Не найдено");
             PanelSessions.Session session=sessions.authenticate(cookie(r));
@@ -72,6 +77,7 @@ final class PanelHttp extends NanoHTTPD {
         if(r.getMethod()!=Method.POST||!origin().equals(r.getHeaders().get("origin")))
             return message(FORBIDDEN,"Недопустимый источник запроса");
         if("/panel/api/drop".equals(path))return receiveDrop(r);
+        if(path.startsWith("/panel/api/cast-"))return castPost(r,path);
         if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command","/panel/api/lan-test").contains(path))
             return message(NOT_FOUND,"Не найдено");
         JSONObject body=body(r);
@@ -85,6 +91,7 @@ final class PanelHttp extends NanoHTTPD {
         if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
         if(!session.allows(r.getHeaders().get("x-node01-csrf")))return message(FORBIDDEN,"Недопустимый запрос");
         if("/panel/api/logout".equals(path)){
+            cast.cancelFor(session);
             if(!sessions.logout(token))return message(INTERNAL_ERROR,"Не удалось сохранить отзыв доступа");
             Response result=json(OK,new JSONObject().put("ok",true));result.addHeader("Set-Cookie",cookieHeader("",0));return result;
         }
@@ -103,6 +110,41 @@ final class PanelHttp extends NanoHTTPD {
         try{command=Command.valueOf(body.optString("command",""));}catch(IllegalArgumentException e){return message(BAD_REQUEST,"Команда недоступна");}
         if(!backend.command(command))return message(SERVICE_UNAVAILABLE,"Операция занята или недоступна");
         return json(OK,new JSONObject().put("accepted",true));
+    }
+    private Response castVideo(IHTTPSession r)throws Exception{
+        PanelSessions.Session session=sessions.authenticate(cookie(r));
+        if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+        if(!session.admin)return message(FORBIDDEN,"Недоступно");
+        PanelCast.Open open=cast.open(session,r.getHeaders().get("range"));
+        if(open==null)return message(SERVICE_UNAVAILABLE,"Видео пока недоступно");
+        Response result=newFixedLengthResponse(open.partial?PARTIAL_CONTENT:OK,open.type,open.stream,open.end-open.start+1);
+        result.addHeader("Accept-Ranges","bytes");result.addHeader("Content-Encoding","identity");
+        if(open.partial)result.addHeader("Content-Range","bytes "+open.start+"-"+open.end+"/"+open.total);
+        return result;
+    }
+    private Response castPost(IHTTPSession r,String path)throws Exception{
+        PanelSessions.Session session=sessions.authenticate(cookie(r));
+        if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+        if(!session.admin||!session.allows(r.getHeaders().get("x-node01-csrf")))return message(FORBIDDEN,"Недоступно");
+        if("/panel/api/cast-chunk".equals(path)){
+            Map<String,String> h=r.getHeaders();String length=h.getOrDefault("content-length",""),id=h.getOrDefault("x-node01-cast-id","");
+            if(!"application/octet-stream".equals(h.get("content-type"))||h.containsKey("transfer-encoding")||!"identity".equalsIgnoreCase(h.getOrDefault("content-encoding","identity"))||
+                !length.matches("[0-9]{1,6}")||!id.matches("[0-9]{1,15}"))return message(BAD_REQUEST,"Недопустимый блок");
+            long requestId=Long.parseLong(id);int bytes=Integer.parseInt(length);
+            if(bytes<=0||bytes>PanelCast.CHUNK||!cast.senderAuthorized(session))return message(BAD_REQUEST,"Недопустимый блок");
+            int expected=cast.expected(session,requestId);if(expected>=0&&bytes!=expected)return message(BAD_REQUEST,"Недопустимый блок");
+            byte[] chunk=new byte[bytes];new DataInputStream(r.getInputStream()).readFully(chunk);
+            return json(OK,new JSONObject().put("ok",cast.accept(session,requestId,chunk)));
+        }
+        JSONObject data=body(r),out;
+        switch(path){
+            case "/panel/api/cast-create":out=data.length()==0?cast.create(session):null;break;
+            case "/panel/api/cast-join":out=cast.join(session,data.optString("code",""),data.optLong("bytes",-1),data.optString("type",""));break;
+            case "/panel/api/cast-status":out=data.length()==0?cast.status(session):null;break;
+            case "/panel/api/cast-stop":cast.cancelFor(session);out=new JSONObject().put("ok",true);break;
+            default:return message(NOT_FOUND,"Не найдено");
+        }
+        return out==null?message(SERVICE_UNAVAILABLE,"Не удалось начать трансляцию. Проверьте код, роли и формат."):json(OK,out);
     }
     /** File input bypasses NanoHTTPD parseBody (which spools large bodies to temp files).
      * Never allocate or read a user file before role/CSRF/origin/size validation. */
