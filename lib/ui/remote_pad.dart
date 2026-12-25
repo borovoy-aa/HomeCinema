@@ -86,7 +86,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
         }
         if(!_current(generation))return;
         final answer=await widget.native.invokeMapMethod<String,dynamic>('tvKey',
-          {'id':widget.id,'key':press.key,'session':_session});
+          {'id':widget.id,'key':press.key,'session':_session}).timeout(const Duration(seconds:10));
         if(!_current(generation))return;
         if(answer?['sent']!=true)throw const FormatException();
         final raw=answer?['commandMs'],open=answer?['connectMs'];

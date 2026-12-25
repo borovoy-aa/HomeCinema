@@ -103,6 +103,7 @@ public class MainActivity extends FlutterActivity {
     private final ScheduledExecutorService timers=timerPool();
     private volatile AdbJob adbJob;
     private final ExecutorService remoteWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1));
+    private final ExecutorService remoteCleanup=new ThreadPoolExecutor(0,2,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8));
     private ScheduledFuture<?> remoteExpiry;
     private static final class RemoteRoute{
         final String id;final Hub.ToolboxTarget target;
@@ -115,8 +116,11 @@ public class MainActivity extends FlutterActivity {
     }
     private final TvRemoteSession<RemoteRoute,RemoteKey> remoteSession=new TvRemoteSession<>(
         RemoteRoute::same,android.os.SystemClock::elapsedRealtime,link->{
-            try{timers.execute(()->TvRemoteSession.closeQuietly(link));}
-            catch(RejectedExecutionException closed){TvRemoteSession.closeQuietly(link);}
+            Runnable close=()->TvRemoteSession.closeQuietly(link);
+            try{remoteCleanup.execute(close);}
+            catch(RejectedExecutionException closed){
+                try{timers.execute(close);}catch(RejectedExecutionException shutdown){close.run();}
+            }
         });
     private volatile String lastAdbStage="Не запускалась";
     private volatile String lastAdbResult="—";
@@ -899,7 +903,14 @@ public class MainActivity extends FlutterActivity {
                             j.stage="Отправляем кнопку пульта";lastAdbStage=j.stage;
                             installer.pressRemote(item.key,item.nativeEnabled);
                         }
-                        public void close()throws Exception{if(closed.compareAndSet(false,true))installer.close();}
+                        public void close()throws Exception{
+                            if(closed.compareAndSet(false,true)){
+                                // libadb disconnect takes the manager lock. A
+                                // concurrent cold connect cannot publish a late
+                                // socket after this cleanup.
+                                try{installer.disconnect();}finally{installer.close();}
+                            }
+                        }
                     };
                 },()->j.stop.get()==null&&target.same(Hub.toolboxTarget(getApplicationContext(),id)));
             }catch(Exception ex){
@@ -981,5 +992,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }
