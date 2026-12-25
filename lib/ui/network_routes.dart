@@ -138,13 +138,15 @@ class _NetworkDetailsScreenState extends State<_NetworkDetailsScreen> with Widge
           enabled:canRun,decoration:const InputDecoration(labelText:'Порт вашего прокси',hintText:'Например, 1080',prefixText:'127.0.0.1:'),
           onChanged:(value){final n=int.tryParse(value);setState(()=>port=n!=null&&n>=1&&n<=65535?n:null);}),
         nodeButton('Сравнить соединения SOCKS5',Icons.network_check,canRun&&port!=null?()=>measure('proxy','localProxyDoctor',{'port':port}):null),
-        nodeNote('Назначить прокси источнику можно на главном экране проверки поиска, в ручных вариантах подключения.'),
+        nodeButton('Назначить свой прокси источнику',Icons.tune,canRun&&port!=null?()=>Navigator.of(context).push(
+          MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,initialPort:port))):null),
+        nodeNote('Только ваш доверенный локальный прокси. Пропустите настройку, если его нет.'),
         observation('proxy'),
       ]),
       ExpansionTile(
         title:const Text('Контрольный тест ByeDPI'),
         subtitle:const Text('Только для технической диагностики'),
-        children:[EmbeddedByeDpiCard(native:widget.native,canRun:canRun,showSourceEntry:false)],
+        children:[EmbeddedByeDpiCard(native:widget.native,canRun:canRun)],
       ),
       ExpansionTile(
         title:const Text('Проверка устройств с root'),

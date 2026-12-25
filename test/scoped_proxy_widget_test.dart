@@ -52,6 +52,7 @@ void main(){
     expect(find.text('Проверка поиска'),findsOneWidget);
     expect(find.byKey(const ValueKey('scoped-query')),findsOneWidget);
     expect(find.byKey(const ValueKey('scoped-proxy-port')),findsNothing);
+    expect(find.text('Другой способ подключения'),findsNothing);
     expect(find.text('Локальный HTTP-прокси'),findsNothing);
     expect(find.text('Проверить сеть Android и Linux'),findsNothing);
     expect(calls.where((c)=>c.startsWith('scopedProxy')).toList(),['scopedProxyStatus']);
@@ -98,7 +99,7 @@ void main(){
           final args=call.arguments as Map;final scope=args['scope'];
           expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'fixture-token':'active-token','query':'synthetic fixture','confirmed':true});
           scopes.add(scope as String);
-          return scope=='direct'?{'status':'empty','count':0,'elapsedMs':10,'detail':'Ответ'}:
+          return scope=='direct'?{'status':'timeout','elapsedMs':10,'detail':'Нет ответа'}:
             {'status':'ok','count':2,'elapsedMs':20,'profile':4,'detail':'Ответ'};
         case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});mutations.add('revert');route=off();return route;
       }
@@ -110,7 +111,8 @@ void main(){
     final check=find.text('Проверить поиск');
     await tap(tester,check);expect(scopes,isEmpty);await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
     expect(scopes,isEmpty);await tap(tester,check);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
-    expect(scopes,['direct']);expect(find.textContaining('Найдено: 0'),findsOneWidget);
+    expect(scopes,['direct']);expect(find.textContaining('Нет ответа источника'),findsOneWidget);
+    expect(find.text('Другой способ подключения'),findsOneWidget);
     final select=find.byKey(const ValueKey('scoped-method--1'));await tap(tester,select);
     await tester.tap(find.text('Способ 4').last);await tester.pumpAndSettle();
     expect(mutations,isEmpty);
@@ -120,13 +122,14 @@ void main(){
     expect(mutations,['apply']);expect(scopes,['direct']);
     await tap(tester,check);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     expect(scopes,['direct','embedded']);expect(find.textContaining('Способ 4 · Найдено: 2'),findsOneWidget);
-    expect(find.textContaining('Обычное подключение · Найдено: 0'),findsOneWidget);
+    expect(find.textContaining('Обычное подключение · Нет ответа источника'),findsOneWidget);
     expect(find.textContaining('Результаты нашёл Способ 4'),findsOneWidget);
     epoch=2;await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     expect(find.textContaining('Сеть не подтверждена или изменилась.'),findsNWidgets(2));
     await tap(tester,find.text('Вернуть обычное подключение'));expect(mutations,['apply']);
     await tester.tap(find.text('Вернуть').last);await tester.pumpAndSettle();
     expect(mutations,['apply','revert']);
+    expect(find.text('Другой способ подключения'),findsNothing);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
@@ -147,16 +150,74 @@ void main(){
     });
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('scoped-proxy-port')),findsNothing);
-    await tap(tester,find.byKey(const ValueKey('scoped-method--1')));
-    await tester.tap(find.text('Свой локальный прокси').last);await tester.pumpAndSettle();
-    final port=find.byKey(const ValueKey('scoped-proxy-port'));
-    await visible(tester,port);
+    await tap(tester,find.text('Подробная диагностика'));
+    final advancedPort=find.byKey(const Key('route-proxy-port'));await visible(tester,advancedPort);
+    final entry=find.widgetWithText(FilledButton,'Назначить свой прокси источнику');
+    await visible(tester,entry);expect(tester.widget<FilledButton>(entry).onPressed,isNull);
+    await tester.enterText(advancedPort,'65536');await tester.pumpAndSettle();expect(tester.widget<FilledButton>(entry).onPressed,isNull);
+    await tester.enterText(advancedPort,'1080');await tester.pumpAndSettle();await tap(tester,entry);
+    final port=find.byKey(const ValueKey('scoped-proxy-port'));await visible(tester,port);
     final apply=find.widgetWithText(FilledButton,'Применить профиль');await visible(tester,apply);
-    expect(tester.widget<FilledButton>(apply).onPressed,isNull);
     await tester.enterText(port,'65536');await tester.pumpAndSettle();expect(tester.widget<FilledButton>(apply).onPressed,isNull);
     await tester.enterText(port,'1080');await tester.pumpAndSettle();await tap(tester,apply);
     expect(changes,isEmpty);await tester.tap(find.text('Применить').last);await tester.pumpAndSettle();
     expect(changes,['apply']);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('One search action guides success, valid zero, cooldown and unknown without offering profiles', (tester)async{
+    setupSize(tester,1200);
+    final messenger=tester.binding.defaultBinaryMessenger;
+    String outcome='ok';
+    int searchCalls=0,readinessCalls=0;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'networkReadiness':readinessCalls++;return ready();
+        case 'networkRouteStamp':return 1;
+        case 'scopedProxyStatus':return off();
+        case 'scopedProxySearchCheck':
+          searchCalls++;expect(call.arguments['scope'],'direct');
+          return {'status':outcome,'count':outcome=='ok'?3:0,'elapsedMs':12,'detail':'fixture'};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    expect(searchCalls,0);expect(readinessCalls,1);
+    expect(find.text('Другой способ подключения'),findsNothing);
+    for(final scenario in ['ok','empty','backoff','error']){
+      outcome=scenario;
+      await tap(tester,find.text('Проверить поиск'));
+      await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+      expect(find.text('Другой способ подключения'),findsNothing);
+      expect(find.byKey(const ValueKey('scoped-method--1')),findsNothing);
+      if(scenario=='ok')expect(find.textContaining('дополнительный профиль не нужен'),findsOneWidget);
+      if(scenario=='empty')expect(find.textContaining('Попробуйте другой запрос'),findsOneWidget);
+      if(scenario=='backoff')expect(find.textContaining('временно на паузе'),findsOneWidget);
+      if(scenario=='error')expect(find.textContaining('Результат поиска не подтверждён'),findsOneWidget);
+    }
+    expect(searchCalls,4);expect(readinessCalls,5);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('One search action rechecks readiness before sending a query', (tester)async{
+    setupSize(tester);
+    final messenger=tester.binding.defaultBinaryMessenger;
+    bool readyNow=true;int searches=0;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'networkReadiness':return readyNow?ready():{'parser':{'status':'stopped'},'torrent':{'status':'ready'}};
+        case 'networkRouteStamp':return 1;
+        case 'scopedProxyStatus':return off();
+        case 'scopedProxySearchCheck':searches++;return {'status':'empty','count':0};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    await tap(tester,find.text('Проверить поиск'));readyNow=false;
+    await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(searches,0);
+    expect(find.text('Сервис поиска · Остановлен'),findsOneWidget);
+    expect(find.text('Проверить поиск'),findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
@@ -191,7 +252,9 @@ void main(){
           if(fixture=='no-sources')return {...off(),'sources':[],'sourcesEnabled':0,'searchState':'no_sources'};
           if(fixture=='disabled'||fixture=='unavailable')return {'status':'unavailable'};
           return off();
-        case 'scopedProxySearchCheck':return {'status':'empty','count':0,'elapsedMs':180,'detail':'Ответ получен'};
+        case 'scopedProxySearchCheck':return fixture=='timeout'?
+          {'status':'timeout','elapsedMs':180,'detail':'Нет ответа'}:
+          {'status':'empty','count':0,'elapsedMs':180,'detail':'Ответ получен'};
       }
       return null;
     });
@@ -226,6 +289,12 @@ void main(){
     await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     expect(find.textContaining('Найдено: 0'),findsOneWidget);
     await capture('network-search-result');
+    expect(find.text('Другой способ подключения'),findsNothing);
+    fixture='timeout';
+    await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(find.textContaining('Нет ответа источника'),findsOneWidget);
+    await visible(tester,find.text('Другой способ подключения'));
+    await capture('network-search-timeout');
     for(final scenario in ['no-sources','disabled','unavailable']){
       fixture=scenario;
       await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();

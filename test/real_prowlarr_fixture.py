@@ -1,13 +1,19 @@
 """Genuine Prowlarr 3.1.0.5799; entirely synthetic local search, no downloads.
-Run ONLY in an isolated loopback-only netns. Proxy is a test SOCKS relay,
-not production bypass engine. Actual native engine has its own fixtures."""
+Run ONLY in an isolated loopback-only netns. The first scenarios use a test
+SOCKS relay and subsequent profiles use the production-form native host binary.
+No Android, ISP or external source behavior is claimed."""
 import contextlib, http.server, json, os, pathlib, secrets, select, socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 EXE=pathlib.Path(sys.argv[1]).resolve()
 CP=sys.argv[2]
+NATIVE=pathlib.Path(sys.argv[3]).resolve()
+# The production-form gate intentionally rejects 127/8. This address exists
+# only on lo in the no-default-route network namespace (never a remote host).
+SYNTHETIC_IP='11.255.255.254'
 assert socket.if_nameindex()==[(1,'lo')],socket.if_nameindex()
 SOURCE='authorized.example.org'; OTHER='independent.example.org'; VALID='prowlarr.servarr.com'
 KEY=secrets.token_hex(16); USER='node01-'+secrets.token_hex(16); PASS=secrets.token_hex(32)
 hits=[]; proxy_hits=[]; blocked=False
+native_hits=[]; native_pid_file=None; native_profile=None
 LOCK=threading.Lock()
 TITLE='NODE01 synthetic legal test item'
 REQ='NODE01 synthetic'
@@ -64,13 +70,18 @@ class Socks(socketserver.BaseRequestHandler):
         c=self.request;c.settimeout(5)
         try:
             v,n=exact(c,2);methods=exact(c,n)
-            assert v==5 and 2 in methods
-            c.sendall(b'\x05\x02')
-            v,n=exact(c,2);u=exact(c,n)
-            p=exact(c,exact(c,1)[0])
-            if v!=1 or u.decode()!=USER or p.decode()!=PASS:
-                c.sendall(b'\x01\x01');return
-            c.sendall(b'\x01\x00')
+            assert v==5
+            if getattr(self.server,'require_auth',True):
+                assert 2 in methods
+                c.sendall(b'\x05\x02')
+                v,n=exact(c,2);u=exact(c,n)
+                p=exact(c,exact(c,1)[0])
+                if v!=1 or u.decode()!=USER or p.decode()!=PASS:
+                    c.sendall(b'\x01\x01');return
+                c.sendall(b'\x01\x00')
+            else:
+                assert 0 in methods
+                c.sendall(b'\x05\x00')
             v,cmd,rsv,atype=exact(c,4)
             if (v,cmd,rsv,atype)!=(5,1,0,3):
                 with LOCK:proxy_hits.append(('NON_DOMAIN',atype))
@@ -92,12 +103,53 @@ class Socks(socketserver.BaseRequestHandler):
         except (OSError,EOFError,AssertionError):return
 class ThreadTCP(socketserver.ThreadingTCPServer):
     allow_reuse_address=True;daemon_threads=True
+def native_owns_connection(client,server):
+    """Observe the live accepted connection's opposite socket inode, then
+    verify its owning PID is the exact native child, not Prowlarr or a relay."""
+    if native_pid_file is None:return False
+    try:
+        pid=int(native_pid_file.read_text())
+        def endpoint(pair):
+            return socket.inet_aton(pair[0])[::-1].hex().upper()+':'+format(pair[1],'04X')
+        local,remote=endpoint(client),endpoint(server)
+        owned=set()
+        for fd in pathlib.Path('/proc',str(pid),'fd').iterdir():
+            try:target=os.readlink(fd)
+            except FileNotFoundError:continue
+            if target.startswith('socket:['):owned.add(target[8:-1])
+        # Linux may present an IPv4-mapped socket in tcp6, particularly
+        # when an implementation uses a dual-stack listener internally.
+        def normalize(value):
+            addr,port=value.split(':')
+            if len(addr)==32 and addr.startswith('0000000000000000FFFF0000'):addr=addr[-8:]
+            return addr+':'+port
+        matches=[];observed=[]
+        for table in ('tcp','tcp6'):
+            for row in pathlib.Path('/proc',str(pid),'net',table).read_text().splitlines()[1:]:
+                fields=row.split()
+                pair=(normalize(fields[1]),normalize(fields[2]))
+                if fields[9] in owned:observed.append((table,*pair,fields[3]))
+                if pair==(local,remote):
+                    matches.append((table,fields[3],fields[9] in owned))
+                    if fields[3]!='0A' and fields[9] in owned:return True
+        # Fixture-only diagnostic: all endpoints are synthetic in our netns.
+        if native_profile is not None:
+            print(f'Fixture socket check not native: profile={native_profile} pair={local}->{remote} matched={matches} owned={observed}',flush=True)
+    except (OSError,ValueError) as error:
+        print(f'Fixture socket observation unavailable: {type(error).__name__}',flush=True)
+    return False
 class HTTP(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         parsed=urllib.parse.urlsplit(self.path);host=self.headers.get('Host','').split(':')[0]
         port=self.server.server_port
         with LOCK:hits.append((host,parsed.path,port))
-        if host==VALID and parsed.path=='/v1/ping' and port==4443:
+        native_required=native_pid_file is not None and port==443 and host in (SOURCE,VALID)
+        native_owned=native_owns_connection(self.client_address,self.connection.getsockname()) if native_pid_file is not None else False
+        if native_pid_file is not None and host in (SOURCE,VALID,OTHER) and port==443:
+            with LOCK:native_hits.append((native_profile,host,parsed.path,native_owned))
+        if native_required and not native_owned:
+            body=b'fixture route ownership failed';code=503;kind='text/plain'
+        elif host==VALID and parsed.path=='/v1/ping' and (port==4443 or native_owned):
             body=b'pong';code=200;kind='text/plain'
         elif host=='indexers.prowlarr.com' and parsed.path=='/master/12':
             body=b'[]';code=200;kind='application/json'
@@ -132,6 +184,15 @@ def java(action,source_id,port,journal):
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
         raise RuntimeError('ScopedProxyRoute transaction failed')
     print(result.stdout.strip(),flush=True)
+def java_native(profile,source,other,port,journal,pidfile):
+    env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_TEST_USER=USER,NODE01_TEST_PASS=PASS,
+             NODE01_NATIVE_EXECUTABLE=str(NATIVE),NODE01_NATIVE_PID=str(pidfile))
+    result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.NativeProwlarrFixture',
+        str(profile),str(source),str(other),str(port),str(journal)],env=env,capture_output=True,text=True,timeout=90)
+    if result.returncode:
+        print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
+        raise RuntimeError('Actual native/external pipeline failed')
+    print(result.stdout.strip(),flush=True)
 def search(id):
     return api('GET','search?'+urllib.parse.urlencode({'query':REQ,'type':'search','indexerIds':id}))
 def result_ok(rows):
@@ -158,10 +219,11 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
     run('openssl','x509','-req','-in',str(csr),'-CA',str(ca),'-CAkey',str(cakey),'-CAcreateserial','-days','1','-extfile',str(ext),'-out',str(cert))
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
     services=[]
-    for port in (443,4443):
-        svc=http.server.ThreadingHTTPServer(('127.0.0.1',port),HTTP)
+    for address,port in (('127.0.0.1',443),('127.0.0.1',4443),(SYNTHETIC_IP,443)):
+        svc=http.server.ThreadingHTTPServer((address,port),HTTP)
         svc.socket=context.wrap_socket(svc.socket,server_side=True);services.append(start_server(svc))
     proxy=start_server(ThreadTCP(('127.0.0.1',0),Socks));services.append(proxy)
+    external=ThreadTCP(('127.0.0.1',0),Socks);external.require_auth=False;services.append(start_server(external))
     (data/'config.xml').write_text('<Config><BindAddress>127.0.0.1</BindAddress><Port>9696</Port><ApiKey>'+KEY+'</ApiKey><AuthenticationMethod>External</AuthenticationMethod><AuthenticationRequired>DisabledForLocalAddresses</AuthenticationRequired><LaunchBrowser>False</LaunchBrowser><LogLevel>Info</LogLevel><UpdateMechanism>External</UpdateMechanism></Config>')
     env=dict(os.environ,SSL_CERT_FILE=str(ca),SSL_CERT_DIR=str(root/'empty-certdir'));(root/'empty-certdir').mkdir()
     for k in ('http_proxy','https_proxy','all_proxy','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'):env.pop(k,None)
@@ -202,6 +264,31 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         print('REAL provider validation and selected search used authenticated SOCKS DOMAIN form, no unrelated index route',flush=True)
         java('revert',i,proxy.server_address[1],journal)
         assert not journal.read_text()
+        d=count(SOURCE,443);assert result_ok(search(i)) and count(SOURCE,443)>d
+        pidfile=root/'native.pid'
+        # Each real engine profile must deliver one authorized synthetic result.
+        # Reject any unowned direct fallback while that native profile is active.
+        for profile in range(5):
+            native_profile=profile;native_pid_file=pidfile
+            try:
+                java_native(profile,i,j,0,journal,pidfile)
+                with LOCK: observed=[(host,path,owned) for q,host,path,owned in native_hits if q==profile]
+                assert (VALID,'/v1/ping',True) in observed,observed
+                assert (SOURCE,'/search',True) in observed,observed
+                assert (OTHER,'/search',False) in observed,observed
+                assert not any(host in (SOURCE,VALID) and not owned for host,path,owned in observed),observed
+                assert not any(host==OTHER and owned for host,path,owned in observed),observed
+                assert not pidfile.exists() and not journal.read_text()
+                print(f'Real Prowlarr profile {profile}: native-owned TLS validation and search socket proved, unrelated direct, rollback clean',flush=True)
+            finally:native_pid_file=None
+            d=count(SOURCE,443);assert result_ok(search(i)) and count(SOURCE,443)>d
+        # A real local trusted SOCKS relay with no authentication, matching the
+        # external UI path. Observe distinct port, independent source and rollback.
+        d=count(SOURCE,443);p=count(SOURCE,4443);o=count(OTHER,443);v=count(VALID,4443,'/v1/ping')
+        java_native(-1,i,j,external.server_address[1],journal,pidfile)
+        assert count(SOURCE,443)==d and count(SOURCE,4443)>p and count(OTHER,443)>o and count(VALID,4443,'/v1/ping')>v
+        assert not journal.read_text()
+        print('Real Prowlarr external trusted SOCKS5: validation/search via relay, independent direct, rollback clean',flush=True)
         d=count(SOURCE,443);assert result_ok(search(i)) and count(SOURCE,443)>d
         blocked=True
         # A local simulated upstream failure, not a real provider or content request.

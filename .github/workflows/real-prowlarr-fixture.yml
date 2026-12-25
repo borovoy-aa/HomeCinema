@@ -1,14 +1,14 @@
 name: Real Prowlarr local fixture
 on:
   push:
-    branches: [fix/prowlarr-real-fixture-review, fix/network-readiness-alpha12, fix/homecinema-0.2-batch]
+    branches: [fix/prowlarr-real-fixture-review, fix/network-readiness-alpha12, fix/homecinema-0.2-batch, fix/all-profile-native-pipeline-proof, fix/alpha12-search-acceptance]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   fixture:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4

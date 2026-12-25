@@ -7,6 +7,15 @@ python3 tools/fetch_pinned.py https://github.com/Prowlarr/Prowlarr/releases/down
 tar -xf "$d/prowlarr.tar.gz" -C "$d/bin"
 exe="$(find "$d/bin" -type f -name Prowlarr -print -quit)"
 test -x "$exe"
+# Compile the exact pinned production-form native engine for this Linux host.
+# Separate from APK/NDK output, no NODE01_TEST and no external runtime traffic.
+python3 tools/prepare-byedpi.py
+src=build/byedpi-source
+files=(packets.c main.c conev.c proxy.c desync.c mpool.c extend.c node01_gate.c)
+args=(); for f in "${files[@]}"; do args+=("$src/$f"); done
+native="$d/native-byedpi-host-proof"
+cc -D_DEFAULT_SOURCE -I"$src" -std=c99 -O2 -Wall -Wextra -Wno-unused -Wno-unused-parameter -pedantic "${args[@]}" -o "$native"
+test -x "$native"
 python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$d/json.jar"
 # Test-only adapters for the process and shared lock. Real production route
 # source, ReadBudget and HTTP/API implementation compiled unchanged.
@@ -14,11 +23,14 @@ printf '%s\n' 'package dev.hck.homecinema; final class SourceSetup {static final
 printf '%s\n' 'package dev.hck.homecinema; final class EmbeddedByeDpi {static final int MAX_PROFILE=4; static boolean validProfile(Object v){return v instanceof Number&&((Number)v).doubleValue()>=0&&((Number)v).doubleValue()<=4&&((Number)v).doubleValue()==((Number)v).intValue();}}' >"$d/stubs/dev/hck/homecinema/EmbeddedByeDpi.java"
 read_budget="$(find . -path '*/dev/hck/diag/ReadBudget.java' -print -quit)"
 test -n "$read_budget"
-javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" "$d"/stubs/dev/hck/homecinema/*.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java test/RealProwlarrFixture.java
+javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" "$d"/stubs/dev/hck/homecinema/*.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java
 # No default route, no physical NIC, localhost-only fixture hosts.
-printf '%s\n' '127.0.0.1 localhost authorized.example.org independent.example.org prowlarr.servarr.com indexers.prowlarr.com' '::1 localhost' >"$d/hosts"
+printf '%s\n' '127.0.0.1 localhost indexers.prowlarr.com' '11.255.255.254 authorized.example.org independent.example.org prowlarr.servarr.com' '::1 localhost' >"$d/hosts"
 sudo unshare --net --mount --propagation private bash -euc '
   ip link set lo up
+  ip address add 11.255.255.254/32 dev lo
+  test -z "$(ip route show default)"
+  test -z "$(ip -6 route show default)"
   mount --bind "$1" /etc/hosts
-  exec python3 test/real_prowlarr_fixture.py "$2" "$3"
-' -- "$d/hosts" "$exe" "$d/classes:$d/json.jar"
+  exec python3 test/real_prowlarr_fixture.py "$2" "$3" "$4"
+' -- "$d/hosts" "$exe" "$d/classes:$d/json.jar" "$native"
