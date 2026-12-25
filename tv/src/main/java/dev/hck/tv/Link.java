@@ -6,6 +6,8 @@ import java.net.*;
 import java.security.cert.X509Certificate;
 import javax.net.ssl.*;
 import java.util.concurrent.*;
+import java.util.List;
+import java.util.Collections;
 import dev.hck.diag.ReadBudget;
 import dev.hck.diag.LanProbe;
 
@@ -159,24 +161,57 @@ final class Link {
         return new SearchReply(body,counts);
     }
     JSONObject online(String path,String query)throws Exception{return new JSONObject(get(home(),"/online"+path+(query==null?"":"?"+query),-1,""));}
-    void syncLogs(dev.hck.diag.Journal journal){
-        if(!p.contains("home"))return;
+    private volatile long traceRequest;
+    boolean hasTraceRequest(){return traceRequest>0;}
+    private JSONObject traceOffer(JSONObject profile){
+        traceRequest=Math.max(0,profile.optLong("traceRequest",0));profile.remove("traceRequest");return profile;
+    }
+    boolean syncLogs(dev.hck.diag.Journal journal,boolean manualFull){
+        if(!p.contains("home")||journal==null)return false;
+        final long requested=traceRequest;
         try{
-            JSONObject cfg=home();if(!cfg.has("key"))return;
+            JSONObject cfg=home();if(!cfg.has("key"))return false;
             String pin=cfg.optString("pin");
             long cursor=p.getLong("trace.cursor",0);
             if(cursor>System.currentTimeMillis()*1000+300000000L)cursor=0;
             if(p.contains("trace.pin")&&!pin.equals(p.getString("trace.pin","")))cursor=System.currentTimeMillis()*1000;
-            for(int i=0;i<4;i++){
-                java.util.List<String> rows=journal.after(cursor,128);
-                if(rows.isEmpty())return;
-                JSONObject answer=new JSONObject(request(cfg,"/telemetry",-1,"",new JSONArray(rows).toString()));
-                if(answer.optInt("accepted")!=rows.size())return;
-                cursor=dev.hck.diag.Journal.sequence(rows.get(rows.size()-1));
-                p.edit().putLong("trace.cursor",cursor).putString("trace.pin",pin).apply();
-                if(rows.size()<128)return;
+            // Explicit sync can read the bounded ring once. An explicit LAN
+            // test retains its old small budget. No periodic upload otherwise.
+            boolean full=requested>0||manualFull;
+            java.util.List<String> rows=journal.after(cursor,full?20000:512);
+            long deadline=System.nanoTime()+java.util.concurrent.TimeUnit.SECONDS.toNanos(full?45:12);
+            int count=0;
+            while(count<rows.size()&&System.nanoTime()<deadline&&(requested==0||traceRequest==requested)){
+                int end=Math.min(rows.size(),count+128);
+                JSONObject answer=new JSONObject(request(cfg,"/telemetry",-1,"",new JSONArray(rows.subList(count,end)).toString()));
+                if(answer.optInt("accepted")!=end-count)return false;
+                cursor=dev.hck.diag.Journal.sequence(rows.get(end-1));
+                p.edit().putLong("trace.cursor",cursor).putString("trace.pin",pin).apply();count=end;
             }
-        }catch(Exception ignored){/* keep local ring; retry on next profile poll */}
+            if(count<rows.size())return false;
+            if(requested>0&&traceRequest==requested){
+                JSONObject answer=new JSONObject(request(cfg,"/telemetry",-1,Long.toString(requested),"[]"));
+                if(answer.optInt("accepted",-1)!=0)return false;
+                if(traceRequest==requested)traceRequest=0;
+            }
+            return true;
+        }catch(Exception ignored){return false;/* bounded local history remains */}
+    }
+    // Explicit LAN measurement still reaches the phone promptly, even when
+    // older unsynced action history fills the ring. Do not advance the cursor:
+    // subsequent explicit journal collection retains all other events.
+    void syncLanResult(dev.hck.diag.Journal journal){
+        if(journal==null||!p.contains("home"))return;
+        try{
+            JSONObject cfg=home();if(!cfg.has("key"))return;
+            List<String> rows=journal.after(0,20000);
+            for(int i=rows.size()-1;i>=0;i--){
+                String[] columns=rows.get(i).split("\\t",-1);
+                if(columns.length==6&&("tv.lan_test".equals(columns[2])||"tv.request".equals(columns[2])&&"11".equals(columns[3]))){
+                    request(cfg,"/telemetry",-1,"",new JSONArray(Collections.singletonList(rows.get(i))).toString());return;
+                }
+            }
+        }catch(Exception ignored){}
     }
     void ack(int rev,String state){
         try{get(home(),"/ack",rev,state);}catch(Exception ignored){}
@@ -195,7 +230,7 @@ final class Link {
     }
     private boolean unchangedRequest(String expected){return expected.equals(p.getString("request",""));}
     private JSONObject fullProfile(JSONObject cfg)throws Exception{
-        JSONObject profile=new JSONObject(get(cfg,"/profile",-1,""));
+        JSONObject profile=traceOffer(new JSONObject(get(cfg,"/profile",-1,"")));
         if(!profile.has("rev")||!profile.has("plugins"))throw new IOException("Invalid profile");
         if(!profile.has("diagnosticMedia"))profile.put("diagnosticMedia",false);
         return profile;
@@ -263,7 +298,7 @@ final class Link {
         int revision=forced||!previous.has("diagnosticMedia")?-1:previous.optInt("rev",-1);
         String version=(previous.optBoolean("online")?"online":"offline")+(previous.optBoolean("diagnosticMedia")?".diag":"")+(previous.optString("torr").isEmpty()?".no-torr":".torr");
         JSONObject candidate;
-        try{candidate=new JSONObject(get(cfg,"/profile",revision,version));}
+        try{candidate=traceOffer(new JSONObject(get(cfg,"/profile",revision,version)));}
         catch(Exception original){
             // If the staged key expired before first use, try the still-valid same
             // identity credential. Never use a different home's previous key.

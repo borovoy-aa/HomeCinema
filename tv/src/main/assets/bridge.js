@@ -112,9 +112,10 @@
   var actions=['main','movie','tv','search','favorite','history','settings','play','online','torrent','book','like','back'];
   document.addEventListener('click',function(e){
     var el=e.target&&e.target.closest?e.target.closest('[data-action],button,.selector'):null;
-    if(!el){trace(1,0);return;}
-    var a=el.getAttribute('data-action')||'';
-    trace(1,actions.indexOf(a)+1,el.tagName==='BUTTON'?1:0);
+    if(!el)return;
+    var a=el.getAttribute('data-action')||'',kind=actions.indexOf(a)+1;
+    if(!kind&&el.matches('button,.selector'))kind=14;
+    if(kind)trace(1,kind,el.tagName==='BUTTON'?1:0);
   },true);
   // Event-driven playback diagnostics: no timer, no video URL or title.
   // Weak keys avoid keeping removed players alive after a quality switch.
@@ -238,6 +239,11 @@
       Lampa.Menu.addButton('<span>01</span>','NODE01 · Расширения и связь',function(){
         Lampa.Menu.close();
         window.Node01Diagnostics.profileStatus(JSON.stringify(addonStatus));
+      });
+    }
+    if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.syncLogs==='function'){
+      Lampa.Menu.addButton('<span>01</span>','NODE01 · Передать журнал телефону',function(){
+        Lampa.Menu.close();window.Node01Diagnostics.syncLogs();
       });
     }
     if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.lanTest==='function'){

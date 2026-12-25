@@ -579,16 +579,21 @@ void main() {
     int started = 0;
     final marks = <bool>[];
     final storage = <String,String>{'config':jsonEncode(defaults())};
-    int serviceCalls=0;
+    int serviceCalls=0, nextTrace=100, syncRequests=0;
+    final parents=<int>[], ended=<int>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(native,(call) async {
       switch(call.method){
         case 'load': return storage[call.arguments['key']] ?? '';
-        case 'state': return {'ready':true,'active':true,'testStartedAt':started};
+        case 'state': return {'ready':true,'active':true,'testStartedAt':started,
+          'traceRequestedAt':syncRequests>0?100:0,'traceExpected':2,'traceReceived':0,'tracePending':syncRequests>0};
         case 'metrics': return {'ramFreeMb':1800,'ramTotalMb':4096};
+        case 'traceActionBegin': return ++nextTrace;
+        case 'traceActionEnd': ended.add(call.arguments['id'] as int);return true;
+        case 'requestTvLogs': syncRequests++;parents.add(call.arguments['_traceParent'] as int);return {};
         case 'testMark':
           final start=call.arguments['start'] as bool;
-          marks.add(start);started=start?1:0;return true;
+          marks.add(start);parents.add(call.arguments['_traceParent'] as int);started=start?1:0;return true;
         case 'start': case 'stop': serviceCalls++;return true;
         default:return null;
       }
@@ -597,15 +602,20 @@ void main() {
     await tester.pumpAndSettle();
     await selectOmniTab(tester, 'cinema');await tester.pumpAndSettle();
     await goServerSection(tester,'Диагностика'); await tester.pumpAndSettle();
-    final begin=find.text('Начать тест');
+    final begin=find.text('Отметить начало');
     await tester.scrollUntilVisible(begin,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(begin);await tester.pumpAndSettle();
     expect(begin.hitTestable(),findsOneWidget);await tester.tap(begin);await tester.pumpAndSettle();
     expect(marks,[true]);
-    final end=find.text('Завершить тест');
+    final end=find.text('Отметить завершение');
     await tester.ensureVisible(end);await tester.pumpAndSettle();
     expect(end.hitTestable(),findsOneWidget);await tester.tap(end);await tester.pumpAndSettle();
     expect(marks,[true,false]);expect(serviceCalls,0);
+    final sync=find.text('Запросить журнал с ТВ');
+    await tester.scrollUntilVisible(sync,-250,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(sync);await tester.pumpAndSettle();await tester.tap(sync);await tester.pumpAndSettle();
+    expect(syncRequests,1);expect(parents.toSet().length,3);expect(ended,parents);
+    expect(find.textContaining('Ожидаем ответ ТВ'),findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Panel pairing requires locally chosen browser role', (tester) async {

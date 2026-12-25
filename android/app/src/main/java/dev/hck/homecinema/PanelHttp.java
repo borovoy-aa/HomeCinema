@@ -36,8 +36,10 @@ final class PanelHttp extends NanoHTTPD {
     void expireCast(){cast.expire();}
     String origin(){return "https://"+host+":"+getListeningPort();}
     @Override public Response serve(IHTTPSession request){
+        dev.hck.diag.ActionTrace span=null;try{span=panelTrace(request);}catch(RuntimeException ignored){}
         Response response;
         try{response=dispatch(request);}catch(Exception bad){response=message(BAD_REQUEST,"Недопустимый запрос");}
+        if(span!=null)span.end(response.getStatus().getRequestStatus());
         response.closeConnection(true);
         response.addHeader("Cache-Control","no-store");
         response.addHeader("X-Content-Type-Options","nosniff");
@@ -46,6 +48,35 @@ final class PanelHttp extends NanoHTTPD {
         response.addHeader("Cross-Origin-Resource-Policy","same-origin");
         response.addHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
         return response;
+    }
+    // Only authenticated, explicit browser operations. Never trace status polls,
+    // cast chunk/range traffic, URL/query strings, cookies or form payloads.
+    private dev.hck.diag.ActionTrace panelTrace(IHTTPSession r){
+        int operation=0;
+        if(r.getMethod()==Method.POST){
+            switch(r.getUri()){
+                case "/panel/api/command":operation=1;break;
+                case "/panel/api/logout":operation=2;break;
+                case "/panel/api/lan-test":operation=3;break;
+                case "/panel/api/drop/prepare":operation=4;break;
+                case "/panel/api/drop":operation=5;break;
+                case "/panel/api/cast-create":operation=6;break;
+                case "/panel/api/cast-join":operation=7;break;
+                case "/panel/api/cast-stop":operation=8;break;
+                default:return null;
+            }
+            if(!origin().equals(r.getHeaders().get("origin")))return null;
+        }else if(r.getMethod()==Method.GET){
+            if("/panel/api/pulse".equals(r.getUri()))operation=9;
+            else if("/panel/api/logs".equals(r.getUri()))operation=10;
+            else return null;
+        }else return null;
+        if(!backend.available()||!(host+":"+getListeningPort()).equals(r.getHeaders().get("host"))||
+            r.getQueryParameterString()!=null&&!r.getQueryParameterString().isEmpty())return null;
+        PanelSessions.Session session=sessions.authenticate(cookie(r));
+        if(session==null||!session.admin&&operation!=2||
+            r.getMethod()==Method.POST&&!session.allows(r.getHeaders().get("x-node01-csrf")))return null;
+        return dev.hck.diag.ActionTrace.begin(PhoneTrace::log,dev.hck.diag.ActionTrace.Channel.PANEL,operation,0);
     }
     private Response dispatch(IHTTPSession r)throws Exception{
         String expectedHost=host+":"+getListeningPort();
@@ -88,7 +119,8 @@ final class PanelHttp extends NanoHTTPD {
             PanelSessions.Login login=sessions.redeem(body.optString("code",null));
             if(login==null)return message(UNAUTHORIZED,"Код не принят. Проверьте срок, попытки и число подключений.");
             Response result=json(OK,new JSONObject().put("admin",login.session.admin));
-            result.addHeader("Set-Cookie",cookieHeader(login.token,PanelSessions.SESSION_MS/1000));return result;
+            result.addHeader("Set-Cookie",cookieHeader(login.token,PanelSessions.SESSION_MS/1000));
+            dev.hck.diag.ActionTrace paired=dev.hck.diag.ActionTrace.begin(PhoneTrace::log,dev.hck.diag.ActionTrace.Channel.PANEL,11,0);paired.end(200);return result;
         }
         String token=cookie(r);PanelSessions.Session session=sessions.authenticate(token);
         if(session==null)return message(UNAUTHORIZED,"Подключите браузер");

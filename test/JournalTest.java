@@ -14,6 +14,10 @@ public class JournalTest {
         assert j.after(Journal.sequence(two.get(0)),128).size()==1;
         assert !j.snapshot().contains("SECRET");
         assert !Journal.valid("123\t123000\ttv.click\tsecret\t0\t0");
+        Journal overflow=new Journal(root.resolve("overflow").toFile());
+        for(int i=0;i<300;i++)overflow.log("phone.action",1,i,0);
+        List<String> bounded=overflow.after(0,400);
+        assert bounded.size()<=257&&bounded.stream().anyMatch(row->row.contains("\tjournal.drop\t44\t"));
         // Overwrite several generations and verify both size limit and newest event.
         for(int batch=0;batch<90;batch++){
             for(int i=0;i<128;i++)j.log("tv.request",1,i,200);

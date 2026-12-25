@@ -27,8 +27,11 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MetricsRate.java test
 java -ea -cp "$d" dev.hck.homecinema.MetricsRateTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestTar.java android/app/src/main/java/dev/hck/homecinema/RuntimeZip.java test/RuntimeZipTest.java
 java -ea -cp "$d" dev.hck.homecinema.RuntimeZipTest
-javac -d "$d" shared/src/main/java/dev/hck/diag/Journal.java test/JournalTest.java
+javac -d "$d" shared/src/main/java/dev/hck/diag/Journal.java shared/src/main/java/dev/hck/diag/ActionTrace.java test/JournalTest.java test/ActionTraceTest.java
 java -ea -cp "$d" dev.hck.diag.JournalTest
+java -ea -cp "$d" dev.hck.diag.ActionTraceTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/TraceSync.java test/TraceSyncTest.java
+java -ea -cp "$d" dev.hck.homecinema.TraceSyncTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RuntimeGate.java test/RuntimeGateTest.java
 java -ea -cp "$d" dev.hck.homecinema.RuntimeGateTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NetworkRecovery.java test/NetworkRecoveryTest.java

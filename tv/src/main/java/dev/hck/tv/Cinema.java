@@ -9,15 +9,27 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import org.json.*;
+import dev.hck.diag.ActionTrace;
 
 public class Cinema extends Activity {
     private static final String ORIGIN="http://localhost";
     final ExecutorService worker=Executors.newSingleThreadExecutor();
     final ExecutorService logWorker=Executors.newSingleThreadExecutor();
     final java.util.concurrent.atomic.AtomicBoolean syncing=new java.util.concurrent.atomic.AtomicBoolean();
-    private void syncTrace(){
+    private void syncTrace(){syncTrace(false);}
+    private void syncTrace(boolean manual){
         if(logWorker.isShutdown()||!syncing.compareAndSet(false,true))return;
-        try{logWorker.execute(()->{try{link.syncLogs(journal);}finally{syncing.set(false);}});}catch(RejectedExecutionException e){syncing.set(false);}
+        final ActionTrace span=manual?ActionTrace.begin(this::log,ActionTrace.Channel.TV_ACTION,300,0):null;
+        try{logWorker.execute(()->{
+            boolean ok=false;
+            try{ok=link.syncLogs(journal,manual);}finally{
+                syncing.set(false);if(span!=null)span.end(ok?ActionTrace.RETURNED:ActionTrace.ERROR);
+                if(manual){final boolean done=ok;ui.post(()->{if(visible&&!isDestroyed())Toast.makeText(this,done?"Журнал передан телефону":"Журнал сохранён локально. Повторите после восстановления связи.",Toast.LENGTH_LONG).show();});}
+            }
+        });}catch(RejectedExecutionException e){syncing.set(false);if(span!=null)span.end(ActionTrace.CANCELLED);}
+    }
+    private void flushTrace(){
+        try{if(journal!=null&&!logWorker.isShutdown())logWorker.execute(()->{try{journal.flush();}catch(IOException ignored){}});}catch(RejectedExecutionException ignored){}
     }
     final Handler ui=new Handler(Looper.getMainLooper());
     private final java.util.concurrent.atomic.AtomicLong lastOnlineNotice=new java.util.concurrent.atomic.AtomicLong(-8000);
@@ -48,10 +60,30 @@ public class Cinema extends Activity {
     private volatile boolean repairRequired;
     private boolean recoveryPending;
     private void log(String name,long a,long b,long c){if(journal!=null)journal.log(name,a,b,c);}
+    private ActionTrace pendingClick;private int pendingKind;
+    private synchronized void beginClick(int kind){
+        if(!visible||kind<1||kind>14)return;
+        if(pendingClick!=null)pendingClick.end(ActionTrace.UNOBSERVED);
+        pendingClick=ActionTrace.begin(this::log,ActionTrace.Channel.TV_ACTION,kind,0);pendingKind=kind;
+    }
+    private synchronized void finishClick(int outcome){
+        if(pendingClick!=null){pendingClick.end(outcome);pendingClick=null;}
+    }
+    // Only an observed response of the relevant kind is linked to the last click;
+    // no promise of rendering or successful playback from DOM dispatch alone.
+    private synchronized long observeClick(int response,int outcome){
+        if(pendingClick==null)return 0;
+        if(pendingClick.ageMs()>15000){finishClick(ActionTrace.UNOBSERVED);return 0;}
+        boolean nav=pendingKind<=8&&pendingKind!=8||pendingKind==11||pendingKind==12||pendingKind==13||pendingKind==14;
+        boolean play=pendingKind==8||pendingKind==9||pendingKind==10;
+        boolean match=response==1&&nav||response==2&&play||response==3&&pendingKind==4||response==4&&(pendingKind==8||pendingKind==9);
+        if(!match)return 0;
+        long id=pendingClick.id;finishClick(outcome);return id;
+    }
     WebView web;
     FrameLayout root;
     volatile JSONObject active;
-    boolean visible,loading,reopenRequested,lanTesting,lanPrompt;
+    volatile boolean visible;boolean loading,reopenRequested,lanTesting,lanPrompt;
     volatile String applied="";
     int checks=0;
     String notified="";
@@ -75,7 +107,7 @@ public class Cinema extends Activity {
     }
     @Override protected void onResume(){super.onResume();visible=true;resumed=new java.lang.ref.WeakReference<>(this);refresh(true);}
     @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);refresh(true);}
-    @Override protected void onPause(){if(resumed.get()==this)resumed.clear();visible=false;log("tv.screen",0,0,0);syncTrace();ui.removeCallbacks(tick);super.onPause();}
+    @Override protected void onPause(){if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();ui.removeCallbacks(tick);super.onPause();}
     final Runnable tick=()->refresh(false);
     void refresh(boolean allowOpen){
         if(isDestroyed()||isFinishing())return;
@@ -87,7 +119,7 @@ public class Cinema extends Activity {
                 JSONObject current=link.poll();
                 repairRequired=false;
                 if(linkState!=1){linkState=1;log("tv.link",1,0,0);}
-                syncTrace();
+                if(link.hasTraceRequest())syncTrace();
                 JSONObject a=active;
                 String outcome=applied;
                 boolean sameRevision=a!=null&&profileVersion(a).equals(profileVersion(current));
@@ -138,6 +170,7 @@ public class Cinema extends Activity {
     // run in the background automatically or allocate the full test payload.
     public final class DiagnosticsBridge {
         @JavascriptInterface public void lanTest(){ui.post(()->runLanTest());}
+        @JavascriptInterface public void syncLogs(){ui.post(()->{if(visible&&!isDestroyed()&&web!=null&&LocalResourcePolicy.localIndex(web.getUrl()))syncTrace(true);});}
         @JavascriptInterface public void profileStatus(String status){
             if(status!=null&&status.length()<=1024)ui.post(()->showProfileStatus(status));
         }
@@ -205,13 +238,13 @@ public class Cinema extends Activity {
                 log("tv.request",11,(System.nanoTime()-started)/1000000,code);
                 result=code==429?"Тест уже выполняется. Повторите через 5 секунд.":code==504?"Локальный тест не завершился вовремя. Проверьте Wi-Fi или Ethernet и повторите.":"Нет ответа от NODE01. Проверьте связь и версию клиента ТВ.";
             }
-            syncTrace();
+            try{logWorker.execute(()->link.syncLanResult(journal));}catch(RejectedExecutionException ignored){}
             final String message=result;
             ui.post(()->{lanTesting=false;if(visible&&!isDestroyed()&&!isFinishing()&&!lanPrompt){lanPrompt=true;AlertDialog d=new AlertDialog.Builder(this).setTitle("NODE01 · Результат LAN-теста").setMessage(message).setPositiveButton("Закрыть",null).create();d.setOnDismissListener(x->lanPrompt=false);d.show();}});
         });}catch(RejectedExecutionException e){lanTesting=false;}
     }
     void exitToHome(){
-        log("tv.exit",1,0,0);syncTrace();
+        log("tv.exit",1,0,0);finishClick(ActionTrace.UNOBSERVED);flushTrace();
         if(!visible||isFinishing()||isDestroyed())return;
         try{
             android.content.Intent home=new android.content.Intent(android.content.Intent.ACTION_MAIN);
@@ -283,14 +316,16 @@ public class Cinema extends Activity {
                         long started=System.nanoTime();
                         int trace=java.util.concurrent.ThreadLocalRandom.current().nextInt(1,1000000000);
                         log("tv.search_trace",trace,1,0);
+                        ActionTrace call=ActionTrace.begin(Cinema.this::log,ActionTrace.Channel.TV_REQUEST,1,observeClick(3,ActionTrace.OBSERVED));
                         try{
                             Link.SearchReply result=link.search(u.getEncodedQuery(),trace);
-                            log("tv.request",1,(System.nanoTime()-started)/1000000,result.partial()?206:200);
+                            log("tv.request",1,(System.nanoTime()-started)/1000000,result.partial()?206:200);call.end(result.partial()?206:200);
                             if(result.partial())searchNotice("Поиск частичный: ответ API от "+result.answered+" из "+result.total+" групп. Остальные не ответили или вернули ошибку.");
                             return text("application/json",result.body);
                         }
                         catch(Exception ex){
-                            log("tv.request",1,(System.nanoTime()-started)/1000000,ex instanceof Link.SourceBackoff?424:ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503);
+                            int code=ex instanceof Link.SourceBackoff?424:ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503;
+                            log("tv.request",1,(System.nanoTime()-started)/1000000,code);call.end(code);
                             final String reason=ex instanceof Link.NoSources
                                 ?"Нет включённых источников. На телефоне: NODE01 → Сервер → Выбрать источники поиска."
                                  :ex instanceof Link.SourceBackoff?"Prowlarr приостановил недоступные источники после ошибок. На телефоне откройте «Сервер → Источники → Полные настройки Prowlarr», чтобы проверить их состояние."
@@ -304,7 +339,7 @@ public class Cinema extends Activity {
                             searchNotice(reason);
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
                         }finally{
-                            log("tv.search_trace",trace,2,Math.min(100000,(System.nanoTime()-started)/1000000));
+                            call.end(ActionTrace.UNOBSERVED);log("tv.search_trace",trace,2,Math.min(100000,(System.nanoTime()-started)/1000000));
                         }
                     }
                     if(path.startsWith("/hc-diag/")){
@@ -325,15 +360,17 @@ public class Cinema extends Activity {
                         String origin=request.getRequestHeaders().get("Origin");
                         if(!config.optBoolean("online")||!"GET".equals(request.getMethod())||origin!=null&&!ORIGIN.equals(origin))throw new IOException();
                         long started=System.nanoTime();int route=dev.hck.diag.Journal.onlineRoute(path.substring(10));
+                        long parent=observeClick(4,ActionTrace.OBSERVED);
+                        ActionTrace call=parent>0?ActionTrace.begin(Cinema.this::log,ActionTrace.Channel.TV_REQUEST,route,parent):null;
                         try{
                             JSONObject result=link.online(path.substring(10),u.getEncodedQuery());
                             String mime=result.getString("mime");
                             if(!java.util.Arrays.asList("application/javascript","text/javascript","application/json","text/html","text/plain").contains(mime))throw new IOException();
-                            log("tv.request",route,(System.nanoTime()-started)/1000000,200);
+                            log("tv.request",route,(System.nanoTime()-started)/1000000,200);if(call!=null)call.end(200);
                             return text(mime,result.getString("body"));
                         }catch(Exception ex){
                             int code=ex instanceof Link.Busy?429:ex instanceof java.net.SocketTimeoutException?504:503;
-                            log("tv.request",route,(System.nanoTime()-started)/1000000,code);
+                            log("tv.request",route,(System.nanoTime()-started)/1000000,code);if(call!=null)call.end(code);
                             onlineNotice(code==429?"Онлайн занят. Повторите чуть позже.":code==504?"Онлайн-источник не ответил вовремя.":"Онлайн недоступен. Проверьте Lampac в NODE01.");
                             return new WebResourceResponse("text/plain","utf-8",503,"Online unavailable",null,new ByteArrayInputStream(new byte[0]));
                         }
@@ -393,7 +430,7 @@ public class Cinema extends Activity {
         @JavascriptInterface public synchronized void event(int type,int a,int b,int c){
             long now=SystemClock.elapsedRealtime();if(now-window>=1000){window=now;count=0;}
             if(++count>20||a<0||a>100000||b<0||b>100000||c<0||c>100000)return;
-            if(type==1&&(a>13||b>1||c!=0)||type==2&&(a>6||b!=0||c!=0)||
+            if(type==1&&(a>14||b>1||c!=0)||type==2&&(a>6||b!=0||c!=0)||
                type==3&&(a<1||a>12||c>4)||type==4&&(a>16384||b>16384||c!=0)||
                type==5&&(a>2||b!=0||c!=0)||type==6&&(a<1||a>3||c<1||c>3)||
                type==7&&(a>4320||b!=0||c!=0)||type==8&&(a<1||a>5||b!=0||c!=0)||
@@ -406,25 +443,33 @@ public class Cinema extends Activity {
                 else playbackBusy=true;
             }
             if(type==3&&(a==1||a==3||a==4||a==6||a==7||a==8))playbackBusy=true;
+            if(type==1&&a>0)beginClick(a);
+            if(type==2&&a>0)observeClick(1,ActionTrace.OBSERVED);
+            if(type==8&&(a==1||a==2||a==3||a==5))observeClick(2,ActionTrace.OBSERVED);
+            if(type==3&&a==11)observeClick(2,ActionTrace.ERROR);
             if(code!=null)log(code,a,b,c);
         }
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         int key=e.getKeyCode();
-        if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0&&
+        boolean meaningful=e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0&&
             (key>=KeyEvent.KEYCODE_DPAD_UP&&key<=KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_BACK||key==KeyEvent.KEYCODE_ENTER||
-            key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||key==KeyEvent.KEYCODE_MEDIA_PLAY||key==KeyEvent.KEYCODE_MEDIA_PAUSE||key==KeyEvent.KEYCODE_MEDIA_STOP))
-            log("tv.key",key,0,0);
-        if(web!=null && e.getKeyCode()==KeyEvent.KEYCODE_BACK){
-            if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){
-                web.evaluateJavascript("(function(){var e=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});Object.defineProperty(e,'keyCode',{get:function(){return 8;}});Object.defineProperty(e,'which',{get:function(){return 8;}});document.dispatchEvent(e);})()",null);
-            }
-            return true;
-        }
-        return super.dispatchKeyEvent(e);
+            key==KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE||key==KeyEvent.KEYCODE_MEDIA_PLAY||key==KeyEvent.KEYCODE_MEDIA_PAUSE||key==KeyEvent.KEYCODE_MEDIA_STOP);
+        ActionTrace span=meaningful?ActionTrace.begin(this::log,ActionTrace.Channel.TV_ACTION,100+key,0):null;
+        try{
+            boolean handled;
+            if(web!=null&&key==KeyEvent.KEYCODE_BACK){
+                if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){
+                    web.evaluateJavascript("(function(){var e=new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true});Object.defineProperty(e,'keyCode',{get:function(){return 8;}});Object.defineProperty(e,'which',{get:function(){return 8;}});document.dispatchEvent(e);})()",null);
+                }
+                handled=true;
+            }else handled=super.dispatchKeyEvent(e);
+            if(span!=null)span.end(handled?ActionTrace.HANDLED:ActionTrace.IGNORED);
+            return handled;
+        }catch(RuntimeException error){if(span!=null)span.end(ActionTrace.ERROR);throw error;}
     }
     @Override protected void onDestroy(){
-        log("tv.stop",1,0,0);syncTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
+        log("tv.stop",1,0,0);finishClick(ActionTrace.UNOBSERVED);flushTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
         root.removeAllViews();if(web!=null)web.destroy();super.onDestroy();
     }
 }

@@ -2,6 +2,7 @@ package dev.hck.homecinema;
 
 import android.content.*;
 import dev.hck.diag.Journal;
+import dev.hck.diag.ActionTrace;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -9,9 +10,41 @@ import java.util.*;
 final class PhoneTrace {
     static volatile File files;
     private static volatile Journal journal;
-    private static final String[] METHODS={"start","stop","testSearch","stopOnlineProbe","shareProfile","startOnlineProbe","sourceCatalog","addSource","checkSources","parserLogin","openParser","discover","checkTv","cancelAdb","deploy","pair","forget","autoBoot","save","exportLogs","checkUpdate","installUpdate","profileHistory","profileCheckpoint","profileSnapshot","profilePluginHistory","profilePluginSource","torrentMode","profileBackupExport","profileBackupImport","oledScreen","testMark","panelToggle","panelRetry","panelPair","panelRevoke","panelCertificate","healthGuard","tvInspect","tvKey","tvSettings","checkTvClient","tvAppInfo","tvAppOpen","githubReportStatus","githubReportSetup","githubReportForget","githubReportPreview","githubReportSend","networkDoctor","openParserProxy","localProxyDoctor","p2pMeasure","dohDoctor","networkRouteStamp","scopedProxyStatus","scopedProxyApply","scopedProxyEmbeddedApply","scopedProxyRevert"};
+    private static final String[] METHODS={"start","stop","testSearch","stopOnlineProbe","shareProfile","startOnlineProbe","sourceCatalog","addSource","checkSources","parserLogin","openParser","discover","checkTv","cancelAdb","deploy","pair","forget","autoBoot","save","exportLogs","checkUpdate","installUpdate","profileHistory","profileCheckpoint","profileSnapshot","profilePluginHistory","profilePluginSource","torrentMode","profileBackupExport","profileBackupImport","oledScreen","testMark","panelToggle","panelRetry","panelPair","panelRevoke","panelCertificate","healthGuard","tvInspect","tvKey","tvSettings","checkTvClient","tvAppInfo","tvAppOpen","githubReportStatus","githubReportSetup","githubReportForget","githubReportPreview","githubReportSend","networkDoctor","openParserProxy","localProxyDoctor","p2pMeasure","dohDoctor","networkRouteStamp","scopedProxyStatus","scopedProxyApply","scopedProxyEmbeddedApply","scopedProxyRevert","metricsMode","personalMediaChoose","personalMediaScan","personalMediaForget","personalMediaOpen","personalMediaInspect","personalMediaStatus","dropIssue","dropCancel","dropDelete","dropShare","rootCompatibilityCheck","rootPreflight","byeDpiStatus","byeDpiStart","byeDpiTest","byeDpiStop","starterSource","tvChangeHistory","tvChangePrepare","tvChangeApply","tvChangeRestore","tvRemoteOpen","tvRemoteClose","diagnostics","pulse","requestTvLogs","scopedProxySearchCheck"};
     static void init(Context c){files=c.getFilesDir();journal=Journal.open(files);Journal.installCrashHandler("phone.crash");}
     static int method(String name){for(int i=0;i<METHODS.length;i++)if(METHODS[i].equals(name))return i+1;return 0;}
+    private static final Map<Long,ActionTrace> uiActions=new HashMap<>();
+    private static final TraceSync traceSync=new TraceSync();
+    static boolean passive(String method){
+        return Arrays.asList("networkRouteStamp","scopedProxyStatus","githubReportStatus","personalMediaStatus","byeDpiStatus","tvChangeHistory").contains(method);
+    }
+    static int targetSlot(SharedPreferences p,Object raw){
+        if(!(raw instanceof String))return 0;String id=(String)raw;
+        return id.matches("[0-9a-f]{32}")&&p.getString("key."+id,"").matches("[0-9a-f]{64}")?slot(p,id):0;
+    }
+    static synchronized long beginAction(int kind,int target){
+        if(kind<0||kind>64||uiActions.size()>=16)return 0;
+        ActionTrace span=ActionTrace.begin(PhoneTrace::log,ActionTrace.Channel.PHONE_ACTION,kind,target);
+        uiActions.put(span.id,span);return span.id;
+    }
+    static synchronized long parent(Object raw){
+        if(!(raw instanceof Number))return 0;long id=((Number)raw).longValue();return uiActions.containsKey(id)?id:0;
+    }
+    static synchronized void endAction(long id,int result){
+        ActionTrace span=uiActions.remove(id);if(span!=null)span.end(result);
+    }
+    static synchronized void cancelActions(){
+        for(ActionTrace span:uiActions.values())span.end(ActionTrace.CANCELLED);uiActions.clear();
+    }
+    static Map<String,Object> requestTvLogs(SharedPreferences p){
+        List<String> ids=new ArrayList<>();
+        for(Map.Entry<String,?> entry:p.getAll().entrySet())if(entry.getKey().startsWith("key.")&&entry.getValue() instanceof String&&
+            ((String)entry.getValue()).matches("[0-9a-f]{64}"))ids.add(entry.getKey().substring(4));
+        traceSync.request(ids,System.currentTimeMillis());return traceSync.status();
+    }
+    static Map<String,Object> traceSyncStatus(){return traceSync.status();}
+    static long traceOffer(String id){return traceSync.offer(id);}
+    static boolean traceComplete(String id,long token){return traceSync.complete(id,token,System.currentTimeMillis());}
     static void log(String code,long a,long b,long c){Journal j=journal;if(j!=null)j.log(code,a,b,c);}
     static void moduleMetrics(Map<String,Object> measurement){
         Object raw=measurement.get("moduleMetrics");
@@ -53,7 +86,8 @@ final class PhoneTrace {
             "Phone columns: unix_ms sequence code a b c\nTV columns: slot received_unix_ms tv_unix_ms sequence code a b c\n"+
             "Methods: "+String.join(", ",METHODS)+"\nHub events: "+String.join(", ",HUB_EVENTS)+"\n"+
             "ADB: "+String.join(", ",ADB_STAGES)+"\nParser: "+String.join(", ",PARSER_STATES)+"\nOnline: "+String.join(", ",ONLINE_STATES)+"\n"+
-            "Actions: discover, prepare, check port, catalog, check sources, search, stop services, stop online, start online, start server, open sources, doctor, save, restore, add extension, export, import, profile, journal.\n"+
+            "Actions: discover, prepare, check port, catalog, check sources, search, stop services, stop online, start online, start server, open sources, doctor, save, restore, add extension, export, import, profile, journal, update, request TV logs, confirmation. 0=other UI action.\n"+
+            "Correlated operations: *_begin a=opaque operation ID, b=allowlisted action/method, c=parent action ID (phone.call/tv.call) or anonymized TV slot (phone.action). *_end a=same ID, b=1 callback returned (not playback/render proof), 2 error, 3 cancel, 4 rejected, 5 not implemented, 6 response observed, 7 no response confirmed, 8 event handled, 9 ignored, 100–599 HTTP response status; c=duration ms. phone.call_target a=operation ID, b=slot. TV action: 1–13 existing click categories, 14 generic actionable control, 100+Android key code; TV call: b=existing route enum. Panel action codes: 1=command, 2=logout, 3=LAN test, 4=Drop prepare, 5=Drop receive, 6=cast create, 7=cast join, 8=cast stop, 9=pulse, 10=logs, 11=successful pairing. TV action 300=explicit journal sync. HTTP responses do not prove device or player success. Phone page b=OmniPage enum index+1.\n"+
             "TV click: main,movie,tv,search,favorite,history,settings,play,online,torrent,book,like,back; media: loadstart,loadedmetadata,play,playing,pause,waiting,stalled,seeking,seeked,ended,error,resize.\n"+
             "Search result: a=0 success 1 unavailable 2 no sources 3 busy 4 upstream timeout 5 search API error 6 partial 7 local source-list timeout 8 local source-list API error 9 indexer backoff; b=returned rows (-1 unknown), c=duration ms. search_groups: requested groups, answered API groups, timed-out groups; remaining groups failed/busy. search_http: group ordinal, HTTP status (0 no response), duration ms; search_health: enabled sources, blocked count (-1 unknown), stage 1 before/2 after; search_trace: ephemeral request token, phase 1=start 2=end, local duration ms (0 on start); tv.request search status 206=partial (HTTP transport 200), 408=TV gateway timeout, 424=Prowlarr source backoff, 502=local parser/search API error, 504=upstream timeout. TV quality: actual width height; quality_requested: selected height (not actual); buffer: reason 1=startup 2=waiting 3=seek, duration_ms, phase 1=begin 2=playing 3=cancel; player_phase: 1=create 2=start 3=ready 4=destroy 5=external; play_route: engine 1=HTML video 2=HLS.js 3=HLS parser/native 4=DASH 5=MPEG TS 6=embedded, format 0=unknown 1=direct 2=HLS 3=DASH, flags; media_error: HTML media code, reason 0=unknown 1=CORS/access 2=TLS 3=network 4=codec 5=unsupported format; media_http/media_console: numeric HTTP/network status or browser reason; media: event elapsed_sec error_code; request: route 1=search 2=online.js 3=events 4=lifeevents 5=externalids 6=withsearch 7=VK 8=Rutube 9=Rutube play 10=unknown 11=LAN test failure, duration_ms, status; lan_test: bytes, body_ms, setup_ms (success); test_mark: 1=start 2=end, network bitmask, fresh TVs; panel_command: 1=start online 2=stop online 3=retry parser 4=retry torrent 5=restart online 6=restart parser 7=restart torrent 8/9=autoboot on/off 10/11=Rust metrics on/off 12/13=Rust torrent metadata on/off, accepted 1/0; panel_tls: success 1/0, stage 1=identity 2=bind; metrics: RAM free MB, app CPU%, battery °C; metrics_io: disk free MB, rx Mbps, tx Mbps; metrics_backend: 1=Rust 0=Java -1=unknown; metrics_memory: RSS MiB, visible process count, low memory 1/0/-1; torr_load/parser_load/online_load: grouped RSS MiB, CPU% of all cores, observed process count (-1 unavailable); network bitmask 1=active 2=HTTPS 4=Torr 8=parser 16=online.\n"+
             "Crash: 1=OOM 2=state 3=security 4=null 5=IO 6=other; own frame hash and source line, never exception message.\n"+
@@ -63,6 +97,7 @@ final class PhoneTrace {
             "Numeric enum index starts at 1; 0 means unknown. No raw queries, titles, URLs, credentials or device IDs.\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
         out.write("\n[PHONE]\n".getBytes(StandardCharsets.UTF_8));out.write(journal.snapshot().getBytes(StandardCharsets.UTF_8));
+        Map<String,Object> sync=traceSyncStatus();out.write(("\nTV explicit sync: requested at "+sync.get("traceRequestedAt")+", completed at "+sync.get("traceCompletedAt")+", received "+sync.get("traceReceived")+"/"+sync.get("traceExpected")+", pending "+sync.get("tracePending")+" (zero time means no confirmed request/completion).\n").getBytes(StandardCharsets.UTF_8));
         out.write("\n[TV]\n".getBytes(StandardCharsets.UTF_8));String remote=Journal.remoteSnapshot(root);out.write((remote.isEmpty()?"No TV events received yet.\n":remote).getBytes(StandardCharsets.UTF_8));
     }
     private static Map<String,Object> pulseCache=Collections.emptyMap();
