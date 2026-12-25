@@ -51,6 +51,10 @@ for cls in ("ReceiverPolicy.java", "TrustedKeyStore.java"):
     if dest.exists():
         raise SystemExit(f"{cls} already exists")
     shutil.copyfile(HERE / cls, dest)
+kotlin = ROOT / "app/src/main/kotlin/io/github/seancheung/airplayer/service/ReceiverLan.kt"
+if kotlin.exists():
+    raise SystemExit("ReceiverLan already exists")
+shutil.copyfile(HERE / "ReceiverLan.kt", kotlin)
 # Source wiring checks, not a substitute for protocol/device tests.
 service = (ROOT / "app/src/main/kotlin/io/github/seancheung/airplayer/service/AirPlayService.kt").read_text()
 native = (ROOT / "app/src/main/cpp/native_bridge.cpp").read_text()
@@ -64,4 +68,12 @@ callbacks = (ROOT / "app/src/main/cpp/android_raop_callbacks.c").read_text()
 assert "onTrustedKeyRegistered" in callbacks and "onTrustedKeyCheck" in callbacks
 assert "registered_keys" not in callbacks and "trustedKeys.remember(publicKey)" in service
 assert "trustedKeys.trusted(publicKey)" in service
+netutils = (ROOT / "app/src/main/cpp/third_party/UxPlay/lib/netutils.c").read_text()
+assert "INADDR_ANY" not in netutils and "in6addr_any" not in netutils
+assert "android_setsocknetwork" in netutils and "node01_lan_snapshot()" in netutils
+assert service.index("NativeBridge.nativeConfigureLan(") < service.index("NativeBridge.nativeStart(")
+assert "registerDefaultNetworkCallback" in service and "unregisterNetworkCallback" in service
+for lib in ("raop_rtp.c","raop_rtp_mirror.c","raop_ntp.c"):
+    assert "node01_lan_same_peer" in (ROOT / "app/src/main/cpp/third_party/UxPlay/lib" / lib).read_text()
+assert "node01_lan_control_peer" in (ROOT / "app/src/main/cpp/third_party/UxPlay/lib/httpd.c").read_text()
 print(f"Patched and verified {len(result)} exact upstream blobs; prototype not deployable")

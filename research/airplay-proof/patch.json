@@ -138,6 +138,42 @@
       [
         "    override fun onDisplayPin(pin: String) {",
         "    override fun onTrustedKeyRegistered(publicKey: String): Boolean = trustedKeys.remember(publicKey)\n    override fun onTrustedKeyCheck(publicKey: String): Boolean = trustedKeys.trusted(publicKey)\n    fun trustedDeviceCount(): Int = trustedKeys.count()\n    fun forgetTrustedDevices(): Boolean {\n        // Stop native callbacks before changing authorization. No existing stream survives revocation.\n        if (_serverState.value == ServerState.RUNNING) stopServer()\n        return trustedKeys.forgetAll()\n    }\n\n    override fun onDisplayPin(pin: String) {"
+      ],
+      [
+        "import android.content.pm.ServiceInfo",
+        "import android.content.pm.ServiceInfo\nimport android.net.ConnectivityManager\nimport android.net.LinkProperties\nimport android.net.Network\nimport android.net.NetworkCapabilities\nimport android.net.NetworkRequest"
+      ],
+      [
+        "    private val receiverLease = ReceiverPolicy()",
+        "    private var lanManager: ConnectivityManager? = null\n    private var lanNetworkWatcher: ConnectivityManager.NetworkCallback? = null\n    private var lanDefaultWatcher: ConnectivityManager.NetworkCallback? = null\n    private var lanGuard: Any? = null\n\n    private fun failLan(guard: Any?,reason: String) {\n        if(guard==null||lanGuard!==guard)return\n        log(reason) // bounded fixed status; no network identifiers.\n        if(_serverState.value==ServerState.RUNNING) {\n            stopServer()\n            _serverState.value=ServerState.ERROR\n        } else {\n            _failStart()\n        }\n    }\n\n    private fun beginLan(): ReceiverLan? {\n        val manager=getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null\n        val selected=ReceiverLan.select(manager) ?: return null\n        val guard=Any()\n        lanGuard=guard\n        lanManager=manager\n        fun watch()=object : ConnectivityManager.NetworkCallback(){\n            private fun change()=failLan(guard,\"LAN changed or became ambiguous; receiver stopped\")\n            override fun onAvailable(network:Network){if(network!=selected.network)change()}\n            override fun onLost(network:Network){if(network==selected.network)change()}\n            override fun onCapabilitiesChanged(network:Network,caps:NetworkCapabilities){\n                if(network!=selected.network||!selected.matches(caps))change()\n            }\n            override fun onLinkPropertiesChanged(network:Network,props:LinkProperties){\n                if(network!=selected.network||!selected.matches(props))change()\n            }\n            override fun onBlockedStatusChanged(network:Network,blocked:Boolean){\n                if(network==selected.network&&blocked)change()\n            }\n        }\n        return try {\n            lanNetworkWatcher=watch()\n            lanDefaultWatcher=watch()\n            val request=NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()\n            manager.registerNetworkCallback(request,lanNetworkWatcher!!,leaseHandler)\n            manager.registerDefaultNetworkCallback(lanDefaultWatcher!!,leaseHandler)\n            if(!selected.same(ReceiverLan.select(manager))){endLan();null}else selected\n        }catch(_:Exception){endLan();null}\n    }\n\n    private fun endLan() {\n        lanGuard=null // invalidate any previously queued callback\n        val manager=lanManager\n        lanNetworkWatcher?.let{try{manager?.unregisterNetworkCallback(it)}catch(_:Exception){}}\n        lanDefaultWatcher?.let{try{manager?.unregisterNetworkCallback(it)}catch(_:Exception){}}\n        lanNetworkWatcher=null;lanDefaultWatcher=null;lanManager=null\n    }\n\n    private val receiverLease = ReceiverPolicy()"
+      ],
+      [
+        "        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val hwAddr = getHwAddr() ?: run {",
+        "        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val selected = beginLan() ?: run {\n            log(\"Receiver requires one active private IPv4 Wi-Fi/Ethernet LAN\")\n            _failStart();return\n        }\n        val guard=lanGuard\n        val hwAddr = getHwAddr() ?: run {"
+      ],
+      [
+        "        nsdManager = NsdServiceManager(this).apply { acquireMulticastLock() }",
+        "        try {\n            nsdManager=NsdServiceManager(this,selected.network){leaseHandler.post{failLan(guard,\"LAN discovery registration failed\")}}\n                .apply{if(selected.wifi)acquireMulticastLock()}\n        }catch(_:Exception){_failStart();return}"
+      ],
+      [
+        "        receiverLease.begin(SystemClock.elapsedRealtime())\n        val port = NativeBridge.nativeStart(nativeHandle, requestedPort)",
+        "        // Re-check immediately before opening the exact bound sockets.\n        if(!selected.same(lanManager?.let{ReceiverLan.select(it)})||\n            !NativeBridge.nativeConfigureLan(selected.ipv4,selected.prefix4,selected.ipv6,selected.prefix6,selected.scope,selected.network.networkHandle)){\n            _failStart();return\n        }\n        receiverLease.begin(SystemClock.elapsedRealtime())\n        val port = NativeBridge.nativeStart(nativeHandle, requestedPort)"
+      ],
+      [
+        "        nsdManager?.registerRaop(raopName, port, raopTxt)\n        nsdManager?.registerAirplay(resolvedName, port, airplayTxt)",
+        "        if(!selected.same(lanManager?.let{ReceiverLan.select(it)})){_failStart();return}\n        try {\n            nsdManager?.registerRaop(raopName,port,raopTxt)\n            nsdManager?.registerAirplay(resolvedName,port,airplayTxt)\n        }catch(_:Exception){_failStart();return}"
+      ],
+      [
+        "    private fun _failStart() {\n        if (nativeHandle != 0L) {",
+        "    private fun _failStart() {\n        endLan()\n        if (nativeHandle != 0L) {"
+      ],
+      [
+        "    private fun _teardownSession() {\n        receiverLease.stop()",
+        "    private fun _teardownSession() {\n        endLan()\n        receiverLease.stop()"
+      ],
+      [
+        "            nsdManager=NsdServiceManager(this,selected.network){leaseHandler.post{failLan(guard,\"LAN discovery registration failed\")}}\n                .apply{if(selected.wifi)acquireMulticastLock()}",
+        "            nsdManager=NsdServiceManager(this,selected.network){leaseHandler.post{failLan(guard,\"LAN discovery registration failed\")}}\n            if(selected.wifi)nsdManager?.acquireMulticastLock()"
       ]
     ]
   },
@@ -229,6 +265,26 @@
       [
         "    if (!ctx->dnssd) {\n        LOGE(\"dnssd_init failed: %d\", dns_err);\n    } else {\n        raop_set_dnssd(ctx->raop, ctx->dnssd);\n    }",
         "    if (!ctx->dnssd) {\n        LOGE(\"dnssd_init failed: %d\", dns_err);\n        env->ReleaseStringUTFChars(keyFile, keyfile_c);\n        env->ReleaseStringUTFChars(name, name_c);\n        raop_destroy(ctx->raop);\n        android_callbacks_destroy(&ctx->cb_ctx, env);\n        free(ctx);\n        return 0;\n    }\n    raop_set_dnssd(ctx->raop, ctx->dnssd);"
+      ],
+      [
+        "#include \"pairing.h\"",
+        "#include \"pairing.h\"\n#include \"netutils.h\""
+      ],
+      [
+        "extern \"C\"\nJNIEXPORT jint JNICALL\nJava_io_github_seancheung_airplayer_bridge_NativeBridge_nativeStart(",
+        "extern \"C\"\nJNIEXPORT jboolean JNICALL\nJava_io_github_seancheung_airplayer_bridge_NativeBridge_nativeConfigureLan(\n        JNIEnv *env,jobject thiz,jbyteArray v4,jint p4,jbyteArray v6,jint p6,jint scope,jlong network) {\n    if(!v4||env->GetArrayLength(v4)!=4||scope<=0||network==0||\n        (v6&&env->GetArrayLength(v6)!=16))return JNI_FALSE;\n    unsigned char a4[4],a6[16];\n    env->GetByteArrayRegion(v4,0,4,(jbyte*)a4);\n    if(v6)env->GetByteArrayRegion(v6,0,16,(jbyte*)a6);\n    if(env->ExceptionCheck())return JNI_FALSE;\n    return node01_lan_configure(a4,p4,v6?a6:NULL,p6,(unsigned int)scope,(uint64_t)network)?JNI_TRUE:JNI_FALSE;\n}\n\nextern \"C\"\nJNIEXPORT jint JNICALL\nJava_io_github_seancheung_airplayer_bridge_NativeBridge_nativeStart("
+      ],
+      [
+        "    raop_stop_httpd(ctx->raop);\n    LOGI(\"AirPlay server stopped\");",
+        "    node01_lan_clear();\n    raop_stop_httpd(ctx->raop);\n    LOGI(\"AirPlay server stopped\");"
+      ],
+      [
+        "    if (ctx->raop) {\n        raop_destroy(ctx->raop);\n        ctx->raop = NULL;\n    }",
+        "    node01_lan_clear();\n    if (ctx->raop) {\n        raop_destroy(ctx->raop);\n        ctx->raop = NULL;\n    }"
+      ],
+      [
+        "    const char *keyfile_c = env->GetStringUTFChars(keyFile, NULL);\n    const char *name_c = env->GetStringUTFChars(name, NULL);",
+        "    const char *keyfile_c = env->GetStringUTFChars(keyFile, NULL);\n    const char *name_c = keyfile_c ? env->GetStringUTFChars(name, NULL) : NULL;\n    if(!keyfile_c||!name_c){\n        if(keyfile_c)env->ReleaseStringUTFChars(keyFile,keyfile_c);\n        if(name_c)env->ReleaseStringUTFChars(name,name_c);\n        raop_destroy(ctx->raop);\n        android_callbacks_destroy(&ctx->cb_ctx,env);\n        free(ctx);return 0;\n    }"
       ]
     ]
   },
@@ -371,6 +427,10 @@
       [
         "    unsigned char auth_fail_count;",
         "    unsigned char auth_fail_count;\n    unsigned int node01_pin_failures; /* bounded, atomic across protocol workers */"
+      ],
+      [
+        "        raop_destroy_airplay_video(raop, -1);\n        raop_stop_httpd(raop);\n        pairing_destroy(raop->pairing);\n        httpd_destroy(raop->httpd);",
+        "        raop_destroy_airplay_video(raop, -1);\n        if(raop->httpd)raop_stop_httpd(raop);\n        pairing_destroy(raop->pairing);\n        httpd_destroy(raop->httpd);"
       ]
     ]
   },
@@ -500,6 +560,142 @@
       [
         "    fun onDisplayPin(pin: String)",
         "    fun onDisplayPin(pin: String)\n    fun onTrustedKeyRegistered(publicKey: String): Boolean\n    fun onTrustedKeyCheck(publicKey: String): Boolean"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/netutils.h": {
+    "blob": "d6b7542f63a34358b8be8c3dd1a8006f8ad2db36",
+    "changes": [
+      [
+        "#define NETUTILS_H",
+        "#define NETUTILS_H\n#include <stdint.h>\nint node01_lan_configure(const unsigned char *v4,int p4,const unsigned char *v6,int p6,unsigned int scope,uint64_t network);\nvoid node01_lan_clear(void);\nint node01_lan_has6(void);\nint node01_lan_control_peer(const unsigned char *local,int llen,unsigned int lzone,\n    const unsigned char *remote,int rlen,unsigned int rzone);\nint node01_lan_same_peer(const void *expected,int elen,const void *actual,int alen,int compare_port);"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/netutils.c": {
+    "blob": "726ab13f40c1107b7432b212ec3a447c53a02769",
+    "changes": [
+      [
+        "#include \"compat.h\"",
+        "#include \"compat.h\"\n#include <stdint.h>\n#include <pthread.h>\n#include <errno.h>\n#ifdef __ANDROID__\n#include <android/multinetwork.h>\n#endif\n/* NODE01 proof: one immutable LAN binding per receiver run. */\ntypedef struct {\n    unsigned char v4[4], v6[16];\n    int p4, p6, active;\n    unsigned int scope, generation;\n    uint64_t network;\n} node01_lan_t;\nstatic pthread_mutex_t node01_lan_lock = PTHREAD_MUTEX_INITIALIZER;\nstatic node01_lan_t node01_lan;\nstatic unsigned int node01_lan_generation;\n\nstatic int node01_private4(const unsigned char *a) {\n    return a && (a[0]==10 || (a[0]==172 && a[1]>=16 && a[1]<=31) ||\n                 (a[0]==192 && a[1]==168));\n}\nstatic int node01_link6(const unsigned char *a) {\n    return a && a[0]==0xfe && (a[1]&0xc0)==0x80;\n}\nstatic int node01_prefix(const unsigned char *a,const unsigned char *b,int n,int bits) {\n    if(!a || !b || bits<0 || bits>n*8)return 0;\n    int full=bits/8,rest=bits%8;\n    if(full && memcmp(a,b,full))return 0;\n    if(rest) {\n        unsigned char mask=(unsigned char)(0xff << (8-rest));\n        if((a[full]&mask)!=(b[full]&mask))return 0;\n    }\n    return 1;\n}\nstatic int node01_host4(const unsigned char *a,int prefix) {\n    unsigned int host=0;int allone=1;\n    for(int bit=prefix;bit<32;bit++){\n        int v=(a[bit/8]>>(7-bit%8))&1;host|=(unsigned int)v;allone&=v;\n    }\n    return host!=0 && !allone;\n}\nstatic node01_lan_t node01_lan_snapshot(void) {\n    pthread_mutex_lock(&node01_lan_lock);\n    node01_lan_t copy=node01_lan;\n    pthread_mutex_unlock(&node01_lan_lock);\n    return copy;\n}\nint node01_lan_configure(const unsigned char *v4,int p4,const unsigned char *v6,int p6,unsigned int scope,uint64_t network) {\n    if(!node01_private4(v4)||p4<8||p4>30||!node01_host4(v4,p4)||!scope||!network)return 0;\n    if(v6 && (!node01_link6(v6)||p6!=64))return 0;\n    if(!v6 && p6!=0)return 0;\n    pthread_mutex_lock(&node01_lan_lock);\n    if(node01_lan.active){pthread_mutex_unlock(&node01_lan_lock);return 0;}\n    memset(&node01_lan,0,sizeof(node01_lan));\n    memcpy(node01_lan.v4,v4,4);node01_lan.p4=p4;\n    if(v6){memcpy(node01_lan.v6,v6,16);node01_lan.p6=p6;}\n    node01_lan.scope=scope;node01_lan.network=network;node01_lan.active=1;\n    node01_lan.generation=++node01_lan_generation;\n    pthread_mutex_unlock(&node01_lan_lock);\n    return 1;\n}\nvoid node01_lan_clear(void) {\n    pthread_mutex_lock(&node01_lan_lock);\n    memset(&node01_lan,0,sizeof(node01_lan));\n    ++node01_lan_generation;\n    pthread_mutex_unlock(&node01_lan_lock);\n}\nint node01_lan_has6(void) {\n    node01_lan_t c=node01_lan_snapshot();\n    return c.active && c.p6!=0;\n}\nstatic int node01_peer_allowed(node01_lan_t *c,const unsigned char *peer,int len,unsigned int scope) {\n    if(!c->active||!peer)return 0;\n    if(len==4)return scope==0&&node01_private4(peer)&&node01_host4(peer,c->p4)&&\n        memcmp(peer,c->v4,4)!=0&&node01_prefix(peer,c->v4,4,c->p4);\n    if(len==16)return c->p6&&scope==c->scope&&node01_link6(peer)&&\n        memcmp(peer,c->v6,16)!=0&&node01_prefix(peer,c->v6,16,c->p6);\n    return 0;\n}\nint node01_lan_control_peer(const unsigned char *local,int llen,unsigned int lzone,\n    const unsigned char *remote,int rlen,unsigned int rzone) {\n    node01_lan_t c=node01_lan_snapshot();\n    if(!local||llen!=rlen||!node01_peer_allowed(&c,remote,rlen,rzone))return 0;\n    if(llen==4)return lzone==0&&!memcmp(local,c.v4,4);\n    if(llen==16)return c.p6&&(lzone==0||lzone==c.scope)&&!memcmp(local,c.v6,16);\n    return 0;\n}\nint node01_lan_same_peer(const void *expected,int elen,const void *actual,int alen,int compare_port) {\n    if(!expected||!actual||elen<(int)sizeof(struct sockaddr)||alen<(int)sizeof(struct sockaddr))return 0;\n    const struct sockaddr *e=expected,*a=actual;\n    if(e->sa_family!=a->sa_family)return 0;\n    node01_lan_t c=node01_lan_snapshot();\n    if(a->sa_family==AF_INET){\n        if(elen<(int)sizeof(struct sockaddr_in)||alen<(int)sizeof(struct sockaddr_in))return 0;\n        const struct sockaddr_in *x=expected,*y=actual;\n        return node01_peer_allowed(&c,(const unsigned char*)&y->sin_addr,4,0)&&\n            !memcmp(&x->sin_addr,&y->sin_addr,4)&&(!compare_port||x->sin_port==y->sin_port);\n    }\n    if(a->sa_family==AF_INET6){\n        if(elen<(int)sizeof(struct sockaddr_in6)||alen<(int)sizeof(struct sockaddr_in6))return 0;\n        const struct sockaddr_in6 *x=expected,*y=actual;\n        return x->sin6_scope_id==c.scope&&node01_peer_allowed(&c,y->sin6_addr.s6_addr,16,y->sin6_scope_id)&&\n            !memcmp(&x->sin6_addr,&y->sin6_addr,16)&&(!compare_port||x->sin6_port==y->sin6_port);\n    }\n    return 0;\n}\n"
+      ],
+      [
+        "    assert(port);\n\n    int server_fd = socket(family, type, proto);",
+        "    assert(port);\n    node01_lan_t config=node01_lan_snapshot();\n    if(!config.active||(use_ipv6&&!config.p6)){\n        SOCKET_SET_ERROR(EACCES);\n        return -1;\n    }\n    int server_fd = socket(family, type, proto);"
+      ],
+      [
+        "    int ret = setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &reuseaddr, sizeof (reuseaddr));",
+        "#ifdef __ANDROID__\n    /* Bind this socket to the selected Android Network handle; never fall back. */\n    if(android_setsocknetwork((net_handle_t)config.network,server_fd)!=0)goto cleanup;\n#endif\n    int ret = setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &reuseaddr, sizeof (reuseaddr));"
+      ],
+      [
+        "        sin6ptr->sin6_addr = in6addr_any;",
+        "        memcpy(sin6ptr->sin6_addr.s6_addr,config.v6,16);\n        sin6ptr->sin6_scope_id=config.scope;"
+      ],
+      [
+        "        setsockopt(server_fd, IPPROTO_IPV6, IPV6_V6ONLY,\n                   (char *) &v6only, sizeof(v6only));",
+        "        if(setsockopt(server_fd, IPPROTO_IPV6, IPV6_V6ONLY,\n                   (char *) &v6only, sizeof(v6only))!=0)goto cleanup;"
+      ],
+      [
+        "        sinptr->sin_addr.s_addr = INADDR_ANY;",
+        "        memcpy(&sinptr->sin_addr.s_addr,config.v4,4);"
+      ],
+      [
+        "    return server_fd;\n\n    cleanup:",
+        "    node01_lan_t current=node01_lan_snapshot();\n    if(!current.active||current.generation!=config.generation){\n        SOCKET_SET_ERROR(EACCES);goto cleanup;\n    }\n    return server_fd;\n\n    cleanup:"
+      ],
+      [
+        "    return a && a[0]==0xfe && (a[1]&0xc0)==0x80;",
+        "    const unsigned char link_prefix[8]={0xfe,0x80,0,0,0,0,0,0};\n    return a && memcmp(a,link_prefix,8)==0;"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/httpd.c": {
+    "blob": "56a3742f5f9e1bb1ccbcc2879b4663d2e747c726",
+    "changes": [
+      [
+        "    // is it correct that ipv6 link-local local and remote zone id should be the same, as asserted below? \n    if (local_zone_id != remote_zone_id) {\n        logger_log(httpd->logger, LOGGER_INFO, \"ipv6 zone_id mismatch: local_zone_id = %u, remote_zone_id = %u\",\n\t\t   local_zone_id, remote_zone_id);\n    }      \n    assert (local_zone_id == remote_zone_id);\n\n    ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, local_zone_id);\n",
+        "    if(!node01_lan_control_peer(local,local_len,local_zone_id,remote,remote_len,remote_zone_id)){\n        shutdown(fd,SHUT_RDWR);CLOSESOCKET(fd);return 0;\n    }\n    ret = httpd_add_connection(httpd, fd, local, local_len, remote, remote_len, remote_zone_id);\n"
+      ],
+      [
+        "    httpd->server_fd6 = netutils_init_socket(port, 1, 0);\n        if (httpd->server_fd6 == -1) {\n            logger_log(httpd->logger, LOGGER_WARNING, \"Error initialising IPv6 socket %d\", SOCKET_GET_ERROR());\n            logger_log(httpd->logger, LOGGER_WARNING, \"Continuing without IPv6 support\");\n        }",
+        "    httpd->server_fd6 = -1;\n    if(node01_lan_has6()){\n        httpd->server_fd6=netutils_init_socket(port,1,0);\n        if(httpd->server_fd6==-1){\n            CLOSESOCKET(httpd->server_fd4);httpd->server_fd4=-1;\n            MUTEX_UNLOCK(httpd->run_mutex);return -1;\n        }\n    }"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop_rtp.c": {
+    "blob": "413de24735f08c45b9bca916b8c48bf669ad3362",
+    "changes": [
+      [
+        "            if (got_remote_control_saddr== false) {\n                saddrlen = sizeof(saddr);\n                packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0,\n                                     (struct sockaddr *)&saddr, &saddrlen);\n                if (packetlen > 0) {\n                    memcpy(&raop_rtp->control_saddr, &saddr, saddrlen);\n                    raop_rtp->control_saddr_len = saddrlen;\n                    got_remote_control_saddr = true;\n                }\n            } else {\n                packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0, NULL, NULL);\n            }\n",
+        "            saddrlen=sizeof(saddr);\n            packetlen=recvfrom(raop_rtp->csock,(char*)packet,sizeof(packet),0,(struct sockaddr*)&saddr,&saddrlen);\n            if(packetlen<2||!node01_lan_same_peer(&raop_rtp->remote_saddr,raop_rtp->remote_saddr_len,&saddr,saddrlen,0))continue;\n            if(got_remote_control_saddr){\n                if(!node01_lan_same_peer(&raop_rtp->control_saddr,raop_rtp->control_saddr_len,&saddr,saddrlen,1))continue;\n            }else{\n                memcpy(&raop_rtp->control_saddr,&saddr,saddrlen);\n                raop_rtp->control_saddr_len=saddrlen;\n                got_remote_control_saddr=true;\n            }\n"
+      ],
+      [
+        "            packetlen = recvfrom(raop_rtp->dsock, (char *)packet, sizeof(packet), 0, NULL, NULL);",
+        "            packetlen = recvfrom(raop_rtp->dsock, (char *)packet, sizeof(packet), 0, (struct sockaddr*)&saddr,&saddrlen);\n            if(packetlen<0||!node01_lan_same_peer(&raop_rtp->remote_saddr,raop_rtp->remote_saddr_len,&saddr,saddrlen,0))continue;"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop_rtp_mirror.c": {
+    "blob": "2bb4f5ff3b6c9b5718dc2826ca7eadfb90c652a0",
+    "changes": [
+      [
+        "            // We're calling recv for a certain amount of data, so we need a timeout",
+        "            if(!node01_lan_same_peer(&raop_rtp_mirror->remote_saddr,raop_rtp_mirror->remote_saddr_len,&saddr,saddrlen,0)){\n                shutdown(stream_fd,SHUT_RDWR);CLOSESOCKET(stream_fd);stream_fd=-1;continue;\n            }\n            // We're calling recv for a certain amount of data, so we need a timeout"
+      ]
+    ]
+  },
+  "app/src/main/cpp/third_party/UxPlay/lib/raop_ntp.c": {
+    "blob": "7da009d312b0639ac758a0677f278751712b9fad",
+    "changes": [
+      [
+        "            response_len = recvfrom(raop_ntp->tsock, (char *)response, sizeof(response), 0, NULL, NULL);",
+        "            struct sockaddr_storage source;\n            socklen_t source_len=sizeof(source);\n            response_len=recvfrom(raop_ntp->tsock,(char*)response,sizeof(response),0,(struct sockaddr*)&source,&source_len);\n            if(response_len<32||!node01_lan_same_peer(&raop_ntp->remote_saddr,raop_ntp->remote_saddr_len,&source,source_len,1))response_len=-1;"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/bridge/NativeBridge.kt": {
+    "blob": "ae93d6048cd12bc1ac09964d0d0dd16b0fe71054",
+    "changes": [
+      [
+        "    external fun nativeStart(handle: Long, port: Int): Int",
+        "    external fun nativeConfigureLan(ipv4: ByteArray, prefix4: Int, ipv6: ByteArray?, prefix6: Int, scope: Int, networkHandle: Long): Boolean\n    external fun nativeStart(handle: Long, port: Int): Int"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/discovery/NsdServiceManager.kt": {
+    "blob": "50d021cad8af4ffe46e123f838faca764f2187ad",
+    "changes": [
+      [
+        "import android.content.Context",
+        "import android.content.Context\nimport android.net.Network\nimport android.os.Build"
+      ],
+      [
+        "class NsdServiceManager(private val ctx: Context) {",
+        "class NsdServiceManager(private val ctx: Context, private val selectedNetwork: Network, private val onFailure: ()->Unit) {"
+      ],
+      [
+        "            serviceType = \"_raop._tcp\"\n            this.port = port",
+        "            serviceType = \"_raop._tcp\"\n            if(Build.VERSION.SDK_INT>=33)setNetwork(selectedNetwork)\n            this.port = port"
+      ],
+      [
+        "            serviceType = \"_airplay._tcp\"\n            this.port = port",
+        "            serviceType = \"_airplay._tcp\"\n            if(Build.VERSION.SDK_INT>=33)setNetwork(selectedNetwork)\n            this.port = port"
+      ],
+      [
+        "                Log.i(TAG, \"RAOP registered: ${info.serviceName}\")",
+        "                Log.i(TAG, \"RAOP registered\")"
+      ],
+      [
+        "                Log.i(TAG, \"AirPlay registered: ${info.serviceName}\")",
+        "                Log.i(TAG, \"AirPlay registered\")"
+      ],
+      [
+        "                Log.e(TAG, \"RAOP registration failed: $code\")",
+        "                Log.e(TAG, \"RAOP registration failed: $code\");onFailure()"
+      ],
+      [
+        "                Log.e(TAG, \"AirPlay registration failed: $code\")",
+        "                Log.e(TAG, \"AirPlay registration failed: $code\");onFailure()"
       ]
     ]
   }
