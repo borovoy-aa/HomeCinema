@@ -100,7 +100,9 @@ public final class PanelHttpTest {
         PanelSessions sessions=new PanelSessions(new PanelSessions.Store(){String value="";public String load(){return value;}public boolean save(String s){value=s;return true;}});
         AtomicInteger commands=new AtomicInteger();java.util.concurrent.atomic.AtomicBoolean enabled=new java.util.concurrent.atomic.AtomicBoolean(true);
         File inbox=java.nio.file.Files.createTempDirectory("node-drop-https").toFile();NodeDrop drop=new NodeDrop(inbox,System::nanoTime,()->16L*1024*1024*1024);
+        PanelRemoteTest.Fixture remoteFixture=new PanelRemoteTest.Fixture();
         PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
+            public PanelRemote remote(){return remoteFixture.remote;}
             public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5,Map.of("host","192.168.1.22","key","fixture-secret"),new Presence.TvEvidence(true,10,15,8,8,"ok",20)),new PanelStatus.Tv("Other",false,false,-1)),new org.json.JSONArray(),"ready","off","off",true,true,true,Collections.singletonMap("severity","ok"));}
             public boolean command(PanelHttp.Command cmd){commands.incrementAndGet();return cmd==PanelHttp.Command.START_ONLINE;}
             public boolean available(){return enabled.get();}
@@ -141,6 +143,29 @@ public final class PanelHttpTest {
             JSONObject pulse=new JSONObject(call(client,origin,p+"pulse","GET",null,admin,null,null).body);
             assert pulse.getBoolean("available")&&pulse.getJSONArray("events").getJSONObject(0).getString("title").equals("Fixture");
             String access=adminStatus.getString("csrf");
+            assert !readerStatus.has("remote");
+            JSONObject remoteView=adminStatus.getJSONObject("remote");
+            assert remoteView.getBoolean("ready")&&!remoteView.toString().contains("never-expose-tv-key");
+            String open=new JSONObject().put("revision",remoteView.getString("revision")).toString();
+            assert call(client,origin,p+"remote-open","POST",open,null,null,origin).status==401;
+            assert call(client,origin,p+"remote-open","POST",open,reader,csrf,origin).status==403;
+            assert call(client,origin,p+"remote-open","POST",open,admin,null,origin).status==403;
+            assert call(client,origin,p+"remote-open","POST",open,admin,access,"https://outside.example").status==403;
+            assert call(client,origin,p+"remote-open","POST","{\"revision\":\"stale\"}",admin,access,origin).status==409;
+            Answer opened=call(client,origin,p+"remote-open","POST",open,admin,access,origin);
+            assert opened.status==200;
+            String remoteToken=new JSONObject(opened.body).getString("session");
+            JSONObject keypress=new JSONObject().put("session",remoteToken).put("seq",1).put("key","SHELL");
+            assert call(client,origin,p+"remote-key","POST",keypress.toString(),admin,access,origin).status==400;
+            keypress.put("key","OK");
+            Answer keyReply=call(client,origin,p+"remote-key","POST",keypress.toString(),admin,access,origin);
+            assert keyReply.status==200&&new JSONObject(keyReply.body).getBoolean("sent");
+            assert call(client,origin,p+"remote-key","POST",keypress.toString(),admin,access,origin).status==409;
+            assert remoteFixture.keys.get()==1;
+            assert call(client,origin,p+"remote-close","POST",new JSONObject().put("session",remoteToken).toString(),admin,access,origin).status==200;
+            keypress.put("seq",2);
+            assert call(client,origin,p+"remote-key","POST",keypress.toString(),admin,access,origin).status==409;
+            assert remoteFixture.keys.get()==1;
             assert call(client,origin,p+"lan-test","POST","{}",admin,null,origin).status==403;
             assert call(client,origin,p+"lan-test","POST","{}",admin,access,"https://outside.example").status==403;
             assert call(client,origin,p+"lan-test?size=1","POST","{}",admin,access,origin).status==403;

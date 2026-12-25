@@ -54,7 +54,7 @@ final class PanelManager {
         if(!ready())return null;
         return sessions.issue(admin);
     }
-    boolean revoke(){drop.cancel();PanelHttp h=listener;if(h!=null)h.cancelCast();return sessions.revokeAll();}
+    boolean revoke(){drop.cancel();PanelHttp h=listener;if(h!=null){h.cancelCast();h.cancelRemote();}return sessions.revokeAll();}
     File certificate(){File f=PanelIdentity.rootFile(app);return ready()&&f.isFile()?f:null;}
     void retry(){attempts=0;lastAttempt=0;}
     void sync(String local){
@@ -66,7 +66,7 @@ final class PanelManager {
         if(local.isEmpty()){status="Ожидаем домашнюю сеть";return;}
         long now=SystemClock.elapsedRealtime(),wall=System.currentTimeMillis();
         boolean alive=ready();
-        PanelHttp current=listener;if(current!=null)current.expireCast();
+        PanelHttp current=listener;if(current!=null){current.expireCast();current.expireRemote();}
         // Keep a valid TLS listener stable during an explicitly authorized large upload.
         // Expiry, network change, disabling or revocation still closes/cancels as before.
         if(alive&&certExpires>wall&&drop.transferActive())return;
@@ -97,6 +97,6 @@ final class PanelManager {
     void close(){
         drop.cancel();
         PanelHttp old=listener;listener=null;url="";
-        if(old!=null){old.cancelCast();old.stop();}
+        if(old!=null){old.cancelCast();old.shutRemote();old.stop();}
     }
 }

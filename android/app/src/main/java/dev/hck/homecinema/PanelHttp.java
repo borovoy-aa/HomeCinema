@@ -14,7 +14,7 @@ final class PanelHttp extends NanoHTTPD {
     static final int PORT=18762;
     enum Command { START_ONLINE, STOP_ONLINE, RETRY_PARSER, RETRY_TORRENT, RESTART_ONLINE, RESTART_PARSER, RESTART_TORRENT, AUTOBOOT_ON, AUTOBOOT_OFF, METRICS_RUST_ON, METRICS_RUST_OFF, TORRENT_RUST_ON, TORRENT_RUST_OFF, HEALTH_ON, HEALTH_OFF }
     static boolean heavy(Command c){return c==Command.START_ONLINE||c==Command.RETRY_PARSER||c==Command.RETRY_TORRENT||c==Command.RESTART_ONLINE||c==Command.RESTART_PARSER||c==Command.RESTART_TORRENT;}
-    interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); byte[] logs()throws IOException; Map<String,Object> pulse(); }
+    interface Backend { PanelStatus status(); boolean command(Command command); boolean available(); byte[] logs()throws IOException; Map<String,Object> pulse(); default PanelRemote remote(){return null;} }
     interface Assets { InputStream open(String name)throws IOException; }
     private final String host;
     private final PanelSessions sessions;
@@ -22,6 +22,7 @@ final class PanelHttp extends NanoHTTPD {
     private final Assets assets;
     private final NodeDrop drop;
     private final PanelCast cast;
+    private volatile boolean remoteClosed;
     PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets){
         this(host,port,sessions,backend,assets,null);
     }
@@ -34,6 +35,9 @@ final class PanelHttp extends NanoHTTPD {
     }
     void cancelCast(){cast.cancel();}
     void expireCast(){cast.expire();}
+    void cancelRemote(){PanelRemote remote=backend.remote();if(remote!=null)remote.cancelAll();}
+    void shutRemote(){remoteClosed=true;cancelRemote();}
+    void expireRemote(){PanelRemote remote=backend.remote();if(remote!=null)remote.expire();}
     String origin(){return "https://"+host+":"+getListeningPort();}
     @Override public Response serve(IHTTPSession request){
         dev.hck.diag.ActionTrace span=null;try{span=panelTrace(request);}catch(RuntimeException ignored){}
@@ -63,6 +67,9 @@ final class PanelHttp extends NanoHTTPD {
                 case "/panel/api/cast-create":operation=6;break;
                 case "/panel/api/cast-join":operation=7;break;
                 case "/panel/api/cast-stop":operation=8;break;
+                case "/panel/api/remote-open":operation=12;break;
+                case "/panel/api/remote-key":operation=13;break;
+                case "/panel/api/remote-close":operation=14;break;
                 default:return null;
             }
             if(!origin().equals(r.getHeaders().get("origin")))return null;
@@ -104,6 +111,7 @@ final class PanelHttp extends NanoHTTPD {
                 file.addHeader("Content-Disposition","attachment; filename=NODE01-diagnostics.txt");return file;
             }
             JSONObject view=backend.status().json().put("admin",session.admin).put("csrf",session.csrf);
+            if(session.admin&&!remoteClosed&&backend.remote()!=null)view.put("remote",backend.remote().snapshot());
             if(session.admin&&drop!=null){Map<String,Object> capacity=drop.browserInfo();for(Map.Entry<String,Object> entry:capacity.entrySet())view.put(entry.getKey(),entry.getValue());}
             return json(OK,view);
         }
@@ -112,7 +120,7 @@ final class PanelHttp extends NanoHTTPD {
         if("/panel/api/drop/prepare".equals(path))return prepareDrop(r);
         if("/panel/api/drop".equals(path))return receiveDrop(r);
         if(path.startsWith("/panel/api/cast-"))return castPost(r,path);
-        if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command","/panel/api/lan-test").contains(path))
+        if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command","/panel/api/lan-test","/panel/api/remote-open","/panel/api/remote-key","/panel/api/remote-close").contains(path))
             return message(NOT_FOUND,"Не найдено");
         JSONObject body=body(r);
         if("/panel/api/pair".equals(path)){
@@ -127,10 +135,35 @@ final class PanelHttp extends NanoHTTPD {
         if(!session.allows(r.getHeaders().get("x-node01-csrf")))return message(FORBIDDEN,"Недопустимый запрос");
         if("/panel/api/logout".equals(path)){
             cast.cancelFor(session);
+            PanelRemote remote=backend.remote();if(remote!=null)remote.closeFor(session);
             if(!sessions.logout(token))return message(INTERNAL_ERROR,"Не удалось сохранить отзыв доступа");
             Response result=json(OK,new JSONObject().put("ok",true));result.addHeader("Set-Cookie",cookieHeader("",0));return result;
         }
         if(!session.admin)return message(FORBIDDEN,"Этот браузер подключён только для просмотра");
+        if(path.startsWith("/panel/api/remote-")){
+            PanelRemote remote=backend.remote();
+            if(remote==null||remoteClosed)return message(SERVICE_UNAVAILABLE,"Пульт недоступен");
+            PanelRemote.Reply result;
+            switch(path){
+                case "/panel/api/remote-open":
+                    if(body.length()!=1||!(body.opt("revision") instanceof String))return message(BAD_REQUEST,"Недопустимые параметры");
+                    result=remote.open(session,body.optString("revision"),()->!remoteClosed&&backend.available()&&sessions.stillActive(session));break;
+                case "/panel/api/remote-key":
+                    Object sequence=body.opt("seq");
+                    TvToolbox.Key key=TvToolbox.key(body.optString("key",null));
+                    if(body.length()!=3||!(body.opt("session") instanceof String)||!(body.opt("key") instanceof String)||key==null||
+                        !(sequence instanceof Number)||((Number)sequence).doubleValue()!=((Number)sequence).intValue()||
+                        ((Number)sequence).intValue()<1||((Number)sequence).intValue()>1000000)
+                        return message(BAD_REQUEST,"Кнопка недоступна");
+                    long started=System.nanoTime();
+                    result=remote.press(session,body.optString("session"),((Number)sequence).intValue(),key);
+                    PhoneTrace.log("phone.tv_toolbox",key.ordinal()+1,result.status==200?1:0,Math.min(86400000L,Math.max(0,(System.nanoTime()-started)/1000000)));break;
+                default:
+                    if(body.length()!=1||!(body.opt("session") instanceof String))return message(BAD_REQUEST,"Недопустимые параметры");
+                    result=remote.close(session,body.optString("session"));break;
+            }
+            return json(result.status==200?OK:result.status==409?CONFLICT:SERVICE_UNAVAILABLE,result.data);
+        }
         if("/panel/api/lan-test".equals(path)){
             if(body.length()!=0)return message(BAD_REQUEST,"Недопустимые параметры теста");
             Runnable abort=BoundedHttpRunner.currentSocketAbort();

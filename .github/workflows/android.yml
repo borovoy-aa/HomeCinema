@@ -73,6 +73,7 @@ jobs:
             build/panel-monitor.png
             build/panel-tv.png
             build/panel-mobile.png
+            build/panel-remote.png
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:

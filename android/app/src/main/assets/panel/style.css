@@ -58,3 +58,20 @@ button{background:var(--accent);color:#0b1020;font-weight:700;cursor:pointer;min
 #dashboard[data-view="monitor"] .hero{margin-bottom:14px}
 @media(max-width:620px){#panel-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.panel-tab{font-size:13px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+
+/* TV remote is a fixed compact keypad: no status refresh rebuilds or moves the controls. */
+#dashboard[data-role="admin"] .tv-reader-note{display:none!important}
+#dashboard[data-view="television"] .hero{display:none}
+.remote-card{max-width:420px;margin-inline:auto}
+.remote-heading{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+.remote-heading>div{min-width:0}.remote-heading h2{margin-bottom:3px}.remote-heading p{overflow-wrap:anywhere;color:var(--accent);margin-bottom:9px;font-weight:600}
+#remote-setup button{margin:0 6px 6px 0}#remote-help{margin-top:2px}
+.remote-dpad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,50px);gap:7px;max-width:252px;margin:10px auto}
+.remote-key{min-height:44px;touch-action:manipulation;background:#202b44;border-color:#414d70;color:var(--ink);font-size:15px;padding:8px 4px;border-radius:13px;user-select:none;-webkit-tap-highlight-color:transparent}
+.remote-dpad .remote-key{font-size:23px;min-height:0}
+.remote-dpad [data-key="UP"]{grid-area:1/2}.remote-dpad [data-key="LEFT"]{grid-area:2/1}.remote-dpad [data-key="OK"]{grid-area:2/2}.remote-dpad [data-key="RIGHT"]{grid-area:2/3}.remote-dpad [data-key="DOWN"]{grid-area:3/2}
+.remote-dpad .remote-ok{color:#0b1020;background:var(--accent);font-size:16px}
+.remote-key:not(:disabled):active{background:#344365;color:var(--ink)}
+.remote-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#remote-result{min-height:2.8em;margin:10px 0 0;overflow-wrap:anywhere;font-size:12px}
+@media(max-width:480px){#dashboard[data-view="television"] #panel-nav{margin-bottom:9px}.remote-card{padding:13px}.remote-dpad{grid-template-rows:repeat(3,46px);margin:6px auto}.remote-heading p{font-size:13px}.remote-heading h2{font-size:20px}}
