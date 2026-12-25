@@ -1,0 +1,222 @@
+"""Genuine Prowlarr 3.1.0.5799; entirely synthetic local search, no downloads.
+Run ONLY in an isolated loopback-only netns. Proxy is a test SOCKS relay,
+not production bypass engine. Actual native engine has its own fixtures."""
+import contextlib, http.server, json, os, pathlib, secrets, select, socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+EXE=pathlib.Path(sys.argv[1]).resolve()
+CP=sys.argv[2]
+assert socket.if_nameindex()==[(1,'lo')],socket.if_nameindex()
+SOURCE='authorized.example.org'; OTHER='independent.example.org'; VALID='prowlarr.servarr.com'
+KEY=secrets.token_hex(16); USER='node01-'+secrets.token_hex(16); PASS=secrets.token_hex(32)
+hits=[]; proxy_hits=[]; blocked=False
+LOCK=threading.Lock()
+TITLE='NODE01 synthetic legal test item'
+REQ='NODE01 synthetic'
+DEFINITION="""id: {id}
+name: {name}
+description: Synthetic fixture only
+language: en-US
+type: public
+encoding: UTF-8
+links:
+  - https://{host}/
+caps:
+  categorymappings:
+    - {{id: 1, cat: Other, desc: Fixture}}
+  modes:
+    search: [q]
+settings: []
+search:
+  paths:
+    - path: search
+  inputs:
+    q: "{{{{ .Keywords }}}}"
+  rows:
+    selector: table tr.fixture
+  fields:
+    category:
+      text: "1"
+    title:
+      selector: .title
+    details:
+      selector: .title
+      attribute: href
+    download:
+      selector: .download
+      attribute: href
+    size:
+      text: "1 MB"
+    seeders:
+      text: "1"
+    leechers:
+      text: "0"
+    date:
+      text: now
+"""
+def exact(s,n):
+    b=b''
+    while len(b)<n:
+        p=s.recv(n-len(b))
+        if not p: raise EOFError()
+        b+=p
+    return b
+class Socks(socketserver.BaseRequestHandler):
+    def handle(self):
+        c=self.request;c.settimeout(5)
+        try:
+            v,n=exact(c,2);methods=exact(c,n)
+            assert v==5 and 2 in methods
+            c.sendall(b'\x05\x02')
+            v,n=exact(c,2);u=exact(c,n)
+            p=exact(c,exact(c,1)[0])
+            if v!=1 or u.decode()!=USER or p.decode()!=PASS:
+                c.sendall(b'\x01\x01');return
+            c.sendall(b'\x01\x00')
+            v,cmd,rsv,atype=exact(c,4)
+            if (v,cmd,rsv,atype)!=(5,1,0,3):
+                with LOCK:proxy_hits.append(('NON_DOMAIN',atype))
+                c.sendall(b'\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00');return
+            host=exact(c,exact(c,1)[0]).decode();port=int.from_bytes(exact(c,2),'big')
+            with LOCK:proxy_hits.append((host,port))
+            if host not in (SOURCE,VALID) or port!=443:
+                c.sendall(b'\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00');return
+            # Same endpoint certificate; distinct port records proxy versus direct.
+            with socket.create_connection(('127.0.0.1',4443),timeout=3) as up:
+                c.sendall(b'\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00')
+                deadline=time.monotonic()+15
+                while time.monotonic()<deadline:
+                    readable,_,_=select.select([c,up],[],[],2)
+                    for src in readable:
+                        data=src.recv(32768)
+                        if not data:return
+                        (up if src is c else c).sendall(data)
+        except (OSError,EOFError,AssertionError):return
+class ThreadTCP(socketserver.ThreadingTCPServer):
+    allow_reuse_address=True;daemon_threads=True
+class HTTP(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        parsed=urllib.parse.urlsplit(self.path);host=self.headers.get('Host','').split(':')[0]
+        port=self.server.server_port
+        with LOCK:hits.append((host,parsed.path,port))
+        if host==VALID and parsed.path=='/v1/ping' and port==4443:
+            body=b'pong';code=200;kind='text/plain'
+        elif host=='indexers.prowlarr.com' and parsed.path=='/master/12':
+            body=b'[]';code=200;kind='application/json'
+        elif host in (SOURCE,OTHER) and parsed.path=='/search':
+            if blocked and host==SOURCE and port==443:
+                body=b'fixture network unavailable';code=503;kind='text/plain'
+            else:
+                body=('<table><tr class="fixture"><td><a class="title" href="/details">'+TITLE+'</a><a class="download" href="/never-download">fake</a></td></tr></table>').encode()
+                code=200;kind='text/html'
+        else:body=b'no external or content request';code=404;kind='text/plain'
+        self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+    def log_message(self,*args):pass
+def api(method,path,data=None,timeout=50):
+    raw=None if data is None else json.dumps(data).encode()
+    req=urllib.request.Request('http://127.0.0.1:9696/api/v1/'+path,data=raw,method=method,
+        headers={'X-Api-Key':KEY,'Content-Type':'application/json'})
+    try:
+        with urllib.request.urlopen(req,timeout=timeout) as r:
+            body=r.read(8*1024*1024)
+            return json.loads(body) if body else None
+    except urllib.error.HTTPError as e:
+        # Synthetic fixture only: report schema validation messages without keys.
+        b=e.read(4096).decode(errors='replace').replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]')
+        raise RuntimeError(f'{method} {path.split("?")[0]} HTTP {e.code}: {b}') from None
+def start_server(server):
+    threading.Thread(target=server.serve_forever,daemon=True).start();return server
+def java(action,source_id,port,journal):
+    env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_TEST_USER=USER,NODE01_TEST_PASS=PASS)
+    result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.RealProwlarrFixture',action,str(source_id),str(port),str(journal)],
+        env=env,capture_output=True,text=True,timeout=90)
+    if result.returncode:
+        print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
+        raise RuntimeError('ScopedProxyRoute transaction failed')
+    print(result.stdout.strip(),flush=True)
+def search(id):
+    return api('GET','search?'+urllib.parse.urlencode({'query':REQ,'type':'search','indexerIds':id}))
+def result_ok(rows):
+    return isinstance(rows,list) and any(x.get('title')==TITLE for x in rows)
+def count(host,port,path='/search'):
+    with LOCK:return sum(h==host and p==port and s==path for h,s,p in hits)
+def wait_ready():
+    for _ in range(120):
+        try:
+            status=api('GET','system/status',timeout=2)
+            assert status['version']=='3.1.0.5799',status['version'];return
+        except (OSError,RuntimeError,TimeoutError):time.sleep(.5)
+    raise RuntimeError('Pinned Prowlarr not ready')
+with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
+    root=pathlib.Path(temp);data=root/'data';custom=data/'Definitions'/'Custom';custom.mkdir(parents=True)
+    for id,name,host in [('node01fixture','NODE01 Fixture',SOURCE),('node01other','NODE01 Other',OTHER)]:
+        (custom/(id+'.yml')).write_text(DEFINITION.format(id=id,name=name,host=host))
+    # Private isolated namespace; bind only to loopback. Do not globally trust fixture CA.
+    ca=root/'ca.pem';cakey=root/'ca.key';cert=root/'server.pem';key=root/'server.key';csr=root/'server.csr';ext=root/'server.ext'
+    ext.write_text('subjectAltName=DNS:'+SOURCE+',DNS:'+OTHER+',DNS:'+VALID+',DNS:indexers.prowlarr.com\nextendedKeyUsage=serverAuth\n')
+    def run(*args):subprocess.run(args,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',str(cakey),'-out',str(ca),'-subj','/CN=NODE01 fixture CA','-addext','basicConstraints=critical,CA:TRUE')
+    run('openssl','req','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(csr),'-subj','/CN='+SOURCE)
+    run('openssl','x509','-req','-in',str(csr),'-CA',str(ca),'-CAkey',str(cakey),'-CAcreateserial','-days','1','-extfile',str(ext),'-out',str(cert))
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
+    services=[]
+    for port in (443,4443):
+        svc=http.server.ThreadingHTTPServer(('127.0.0.1',port),HTTP)
+        svc.socket=context.wrap_socket(svc.socket,server_side=True);services.append(start_server(svc))
+    proxy=start_server(ThreadTCP(('127.0.0.1',0),Socks));services.append(proxy)
+    (data/'config.xml').write_text('<Config><BindAddress>127.0.0.1</BindAddress><Port>9696</Port><ApiKey>'+KEY+'</ApiKey><AuthenticationMethod>External</AuthenticationMethod><AuthenticationRequired>DisabledForLocalAddresses</AuthenticationRequired><LaunchBrowser>False</LaunchBrowser><LogLevel>Info</LogLevel><UpdateMechanism>External</UpdateMechanism></Config>')
+    env=dict(os.environ,SSL_CERT_FILE=str(ca),SSL_CERT_DIR=str(root/'empty-certdir'));(root/'empty-certdir').mkdir()
+    for k in ('http_proxy','https_proxy','all_proxy','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'):env.pop(k,None)
+    log=root/'prowlarr.log'
+    with log.open('wb') as out:proc=subprocess.Popen([str(EXE),'-nobrowser','-data='+str(data)],env=env,stdout=out,stderr=subprocess.STDOUT)
+    try:
+        wait_ready()
+        schema=api('GET','indexer/schema')
+        def add(name,host):
+            row=next(x for x in schema if x.get('name')==name)
+            row['name']=name;row['enable']=True;row['tags']=[]
+            for field in row['fields']:
+                if field['name']=='baseUrl':field['value']='https://'+host+'/'
+            return api('POST','indexer',row)
+        selected=add('NODE01 Fixture',SOURCE);other=add('NODE01 Other',OTHER)
+        i=selected['id'];j=other['id']
+        assert selected['implementation']=='Cardigann' and selected['privacy']=='public'
+        assert 'https://'+SOURCE+'/' in selected['indexerUrls']
+        assert result_ok(search(i)) and result_ok(search(j))
+        assert count(SOURCE,443)>0 and count(OTHER,443)>0
+        print('Pinned real Prowlarr direct synthetic search: selected and independent indexes return one legal fixture item',flush=True)
+        journal=root/'journal.json'
+        java('apply',i,proxy.server_address[1],journal)
+        # Confirm Prowlarr's actual SOCKS connection validation uses domain form and standard path.
+        assert (VALID,443) in proxy_hits,proxy_hits
+        assert count(VALID,4443,'/v1/ping')>0,hits
+        d=count(SOURCE,443);p=count(SOURCE,4443);o=count(OTHER,443)
+        assert result_ok(search(i))
+        assert count(SOURCE,4443)>p and count(SOURCE,443)==d
+        assert (SOURCE,443) in proxy_hits and not any(x[0]=='NON_DOMAIN' for x in proxy_hits),proxy_hits
+        assert result_ok(search(j)) and count(OTHER,443)>o and (OTHER,443) not in proxy_hits
+        print('REAL provider validation and selected search used authenticated SOCKS DOMAIN form, no unrelated index route',flush=True)
+        java('revert',i,proxy.server_address[1],journal)
+        assert not journal.read_text()
+        d=count(SOURCE,443);assert result_ok(search(i)) and count(SOURCE,443)>d
+        blocked=True
+        # A local simulated upstream failure, not a real provider or content request.
+        rows=search(i);assert not result_ok(rows)
+        status=api('GET','indexerstatus')
+        affected=[x for x in status if x.get('indexerId')==i]
+        print('Real direct failure status: indexer backoff row='+str(bool(affected)),flush=True)
+        assert affected and any(x.get('disabledTill') for x in affected),affected
+        java('apply',i,proxy.server_address[1],journal)
+        try:
+            before=count(SOURCE,4443);rows=search(i);after=count(SOURCE,4443)
+            print('Real explicit selected search under existing backoff: proxy hit='+str(after>before)+', synthetic result='+str(result_ok(rows)),flush=True)
+            # Manual interactive Prowlarr may retain or bypass backoff; report observed outcome.
+        finally:java('revert',i,proxy.server_address[1],journal)
+        assert not any(x[1]=='/never-download' for x in hits)
+        print('Real Prowlarr authenticated scoped A/B and verified rollback PASS (no real tracker/media or internet)',flush=True)
+    except Exception:
+        print(log.read_text(errors='replace')[-14000:].replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
+        raise
+    finally:
+        proc.terminate()
+        try:proc.wait(5)
+        except subprocess.TimeoutExpired:proc.kill();proc.wait(5)
+        for srv in services:srv.shutdown();srv.server_close()
