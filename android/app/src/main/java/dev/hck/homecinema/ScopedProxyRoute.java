@@ -24,9 +24,28 @@ final class ScopedProxyRoute {
     private final Api api;
     private final Store store;
     private final String binding;
-    ScopedProxyRoute(Api api,Store store,String parserKey)throws Exception{
+    private final EmbeddedEngine engine;
+    /** App-owned session credentials never cross the MethodChannel or journal. */
+    static final class Lease {
+        final int port,profile;
+        final String username,password,host;
+        Lease(int port,int profile,String username,String password,String host) {
+            this.port=port;this.profile=profile;this.username=username;this.password=password;this.host=host;
+        }
+        boolean valid(){
+            return port>=1&&port<=65535&&(profile==0||profile==1)&&username!=null&&username.matches("node01-[a-f0-9]{32}")&&
+                password!=null&&password.matches("[a-f0-9]{64}")&&host!=null&&dnsHost(host);
+        }
+    }
+    interface EmbeddedEngine {
+        Lease start(int profile,String host)throws Exception;
+        Lease current();
+        void stop()throws Exception;
+    }
+    ScopedProxyRoute(Api api,Store store,String parserKey)throws Exception{this(api,store,parserKey,null);}
+    ScopedProxyRoute(Api api,Store store,String parserKey,EmbeddedEngine engine)throws Exception{
         if(parserKey==null||!parserKey.matches("[0-9a-fA-F]{32}"))throw new IOException("Local API key");
-        this.api=api;this.store=store;binding=hash(parserKey);
+        this.api=api;this.store=store;this.engine=engine;binding=hash(parserKey);
     }
     static int positive(Object raw,int max){
         if(!(raw instanceof Number))return 0;
@@ -90,24 +109,43 @@ final class ScopedProxyRoute {
     private static final class Journal {
         final String marker,sourceKey,binding;
         final int source,port;
+        // v1 remains byte-compatible; only v2 records app-owned credentials by fingerprint.
+        final String username,credentialHash,hostHash;
+        final int profile;
         int tag,proxy;
         String phase;
-        Journal(String marker,String sourceKey,String binding,int source,int port,int tag,int proxy,String phase){
+        Journal(String marker,String sourceKey,String binding,int source,int port,int tag,int proxy,String phase,
+                String username,String credentialHash,String hostHash,int profile){
             this.marker=marker;this.sourceKey=sourceKey;this.binding=binding;this.source=source;this.port=port;
-            this.tag=tag;this.proxy=proxy;this.phase=phase;
+            this.tag=tag;this.proxy=proxy;this.phase=phase;this.username=username;this.credentialHash=credentialHash;this.hostHash=hostHash;this.profile=profile;
+        }
+        boolean embedded(){return !username.isEmpty();}
+        boolean matches(Lease lease)throws Exception{
+            return embedded()&&lease!=null&&lease.valid()&&port==lease.port&&profile==lease.profile&&username.equals(lease.username)&&
+                credentialHash.equals(hash(lease.password))&&hostHash.equals(hash(lease.host));
         }
         static Journal parse(String raw)throws Exception{
             if(raw==null||raw.length()>2048)throw new Conflict();
             JSONObject o=new JSONObject(raw);String marker=str(o,"marker",80),sourceKey=str(o,"sourceKey",64),
                 binding=str(o,"binding",64),phase=str(o,"phase",12);
+            int version=boundInt(o,"version",2,false);
             if(!marker.matches(MARKER)||!sourceKey.matches("[0-9a-f]{64}")||!binding.matches("[0-9a-f]{64}")||
-                !Arrays.asList("apply","active","revert").contains(phase)||boundInt(o,"version",1,false)!=1)throw new Conflict();
+                !Arrays.asList("apply","active","revert").contains(phase))throw new Conflict();
+            String username="",credentialHash="",hostHash="";int profile=0;
+            if(version==2){
+                if(!"embedded".equals(str(o,"kind",12)))throw new Conflict();
+                username=str(o,"username",39);credentialHash=str(o,"credentialHash",64);hostHash=str(o,"hostHash",64);
+                profile=boundInt(o,"profile",1,true);
+                if(!username.matches("node01-[a-f0-9]{32}")||!credentialHash.matches("[a-f0-9]{64}")||!hostHash.matches("[a-f0-9]{64}"))throw new Conflict();
+            }else if(o.has("username")||o.has("credentialHash")||o.has("hostHash")||o.has("kind")||o.has("profile"))throw new Conflict();
             return new Journal(marker,sourceKey,binding,boundInt(o,"source",Integer.MAX_VALUE,false),boundInt(o,"port",65535,false),
-                boundInt(o,"tag",Integer.MAX_VALUE,true),boundInt(o,"proxy",Integer.MAX_VALUE,true),phase);
+                boundInt(o,"tag",Integer.MAX_VALUE,true),boundInt(o,"proxy",Integer.MAX_VALUE,true),phase,username,credentialHash,hostHash,profile);
         }
         String encode()throws Exception{
-            return new JSONObject().put("version",1).put("marker",marker).put("sourceKey",sourceKey).put("binding",binding)
-                .put("source",source).put("port",port).put("tag",tag).put("proxy",proxy).put("phase",phase).toString();
+            JSONObject o=new JSONObject().put("version",embedded()?2:1).put("marker",marker).put("sourceKey",sourceKey).put("binding",binding)
+                .put("source",source).put("port",port).put("tag",tag).put("proxy",proxy).put("phase",phase);
+            if(embedded())o.put("kind","embedded").put("username",username).put("credentialHash",credentialHash).put("hostHash",hostHash).put("profile",profile);
+            return o.toString();
         }
     }
     private Journal journal()throws Exception{
@@ -147,6 +185,49 @@ final class ScopedProxyRoute {
         // Bind consent to the exact source identity and displayed name; not
         // merely an integer that might be reused after a delete/recreate.
         return hash(sourceKey(row)+"\n"+str(row,"name",256));
+    }
+    private static boolean dnsHost(String hostname){
+        if(hostname==null||hostname.length()>253||!hostname.equals(hostname.toLowerCase(Locale.ROOT)))return false;
+        String[] labels=hostname.split("\\.",-1);
+        if(labels.length<2||!labels[labels.length-1].matches("[a-z][a-z0-9-]*[a-z0-9]|[a-z]{2,}"))return false;
+        for(String label:labels)if(!label.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"))return false;
+        return !(hostname.equals("localhost")||hostname.endsWith(".localhost")||hostname.endsWith(".local")||
+            hostname.endsWith(".lan")||hostname.endsWith(".internal")||hostname.endsWith(".home")||hostname.endsWith(".onion")||
+            hostname.endsWith(".invalid")||hostname.endsWith(".test"));
+    }
+    private static String httpsHost(String url)throws Exception{
+        if(url==null||url.length()>1024)return null;
+        URI u=new URI(url);
+        if(!"https".equalsIgnoreCase(u.getScheme())||u.getRawUserInfo()!=null||u.getRawQuery()!=null||u.getRawFragment()!=null||
+            u.getHost()==null||(u.getPort()!=-1&&u.getPort()!=443))return null;
+        String host=u.getHost().toLowerCase(Locale.ROOT);return dnsHost(host)?host:null;
+    }
+    /** Read only the configured HTTPS baseUrl of the existing indexer. It must
+     * name one of its pinned API-declared origins. Never accept a host from UI,
+     * arbitrary fields, a legacy URL, a redirect or a username/password URI. */
+    private static String embeddedHost(JSONObject row){
+        if(!eligible(row))return null;
+        try{
+            JSONArray fields=row.optJSONArray("fields"),urls=row.optJSONArray("indexerUrls");
+            if(fields==null||fields.length()>256||urls==null||urls.length()==0||urls.length()>64)return null;
+            String host=null;boolean found=false;
+            for(int i=0;i<fields.length();i++){
+                JSONObject f=fields.getJSONObject(i);
+                if(!"baseUrl".equals(f.optString("name")))continue;
+                if(found)return null;found=true;
+                Object value=f.opt("value");if(!(value instanceof String))return null;
+                host=httpsHost((String)value);
+            }
+            if(host==null)return null;
+            for(int i=0;i<urls.length();i++){
+                Object url=urls.get(i);
+                if(url instanceof String&&host.equals(httpsHost((String)url)))return host;
+            }
+        }catch(Exception ignored){}
+        return null;
+    }
+    private static String embeddedSelection(JSONObject row,String host)throws Exception{
+        return hash(selection(row)+"\nembedded\n"+host);
     }
     private static boolean eligible(JSONObject row){
         if(row==null||!row.optBoolean("enable")||!row.optBoolean("supportsSearch")||
@@ -193,7 +274,7 @@ final class ScopedProxyRoute {
             tagId=tag==null?0:id(tag);proxyId=proxy==null?0:id(proxy);
             if((j.tag>0&&tagId>0&&j.tag!=tagId)||(j.proxy>0&&proxyId>0&&j.proxy!=proxyId)||
                 (tag==null&&j.tag>0&&s.tags.containsKey(j.tag))||(proxy==null&&j.proxy>0&&s.proxies.containsKey(j.proxy)))throw new Conflict();
-            if(proxy!=null&&(tagId==0||!exactProxy(proxy,j.port,tagId)))throw new Conflict();
+            if(proxy!=null&&(tagId==0||!exactProxy(proxy,j,tagId)))throw new Conflict();
             int knownTag=tagId>0?tagId:j.tag;
             Set<Integer> indexUses=uses(s.indexers,knownTag),proxyUses=uses(s.proxies,knownTag);
             Set<Integer> expectedProxy=proxyId>0?Collections.singleton(proxyId):Collections.emptySet();
@@ -213,21 +294,26 @@ final class ScopedProxyRoute {
         }
         boolean complete(){return tagId>0&&proxyId>0&&attached;}
     }
-    private static boolean exactProxy(JSONObject proxy,int port,int tag)throws Exception{
+    private static boolean exactProxy(JSONObject proxy,Journal journal,int tag)throws Exception{
         if(!"Socks5".equals(proxy.optString("implementation"))||!"Socks5Settings".equals(proxy.optString("configContract"))||
             !tags(proxy).equals(Collections.singleton(tag)))return false;
         JSONArray fields=proxy.optJSONArray("fields");if(fields==null||fields.length()!=4)return false;
         Map<String,Object> values=new HashMap<>();
         for(int i=0;i<fields.length();i++){JSONObject field=fields.getJSONObject(i);String n=str(field,"name",32);
             if(!field.has("value")||values.containsKey(n))return false;values.put(n,field.get("value"));}
-        return "127.0.0.1".equals(values.get("host"))&&positive(values.get("port"),65535)==port&&
+        if(!"127.0.0.1".equals(values.get("host"))||positive(values.get("port"),65535)!=journal.port)return false;
+        // Pinned Prowlarr SchemaBuilder masks every non-empty Password (but not Username).
+        // Exact random username + existing IDs/tag + masked shape prove ownership,
+        // not the undisclosed current password. Live session fingerprint is checked separately.
+        return journal.embedded()?journal.username.equals(values.get("username"))&&"********".equals(values.get("password")):
             "".equals(values.get("username"))&&"".equals(values.get("password"));
     }
     private static JSONObject field(String name,Object value)throws Exception{return new JSONObject().put("name",name).put("value",value);}
-    private static JSONObject proxyBody(Journal j)throws Exception{
+    private static JSONObject proxyBody(Journal j,Lease lease)throws Exception{
+        if(j.embedded()&&!j.matches(lease))throw new Conflict();
         return new JSONObject().put("name",j.marker).put("implementation","Socks5").put("configContract","Socks5Settings")
             .put("tags",new JSONArray().put(j.tag)).put("fields",new JSONArray().put(field("host","127.0.0.1"))
-                .put(field("port",j.port)).put(field("username","")).put(field("password","")));
+                .put(field("port",j.port)).put(field("username",j.username)).put(field("password",lease==null?"":lease.password)));
     }
     private static JSONObject change(Journal j,boolean add)throws Exception{
         // Pinned ApplyTags enum Add/Remove. No other indexer fields.
@@ -236,7 +322,7 @@ final class ScopedProxyRoute {
     }
     private static Map<String,Object> report(String status,String message,Journal j,boolean revert){
         Map<String,Object> out=new LinkedHashMap<>();out.put("status",status);out.put("message",message);out.put("canRevert",revert);
-        out.put("hasProfile",j!=null);if(j!=null){out.put("sourceId",j.source);out.put("port",j.port);}
+        out.put("hasProfile",j!=null);if(j!=null){out.put("sourceId",j.source);out.put("port",j.port);out.put("mode",j.embedded()?"embedded":"external");}
         return out;
     }
     static Map<String,Object> unavailable(boolean pending){
@@ -254,9 +340,11 @@ final class ScopedProxyRoute {
         List<Map<String,Object>> choices=new ArrayList<>();
         for(JSONObject row:s.indexers.values())if(eligible(row)){
             Map<String,Object> choice=new LinkedHashMap<>();choice.put("id",id(row));choice.put("name",name(row));
-            choice.put("eligible",!s.conflictingProxy(row,0));choice.put("selection",selection(row));choices.add(choice);}
+            boolean free=!s.conflictingProxy(row,0);choice.put("eligible",free);choice.put("selection",selection(row));
+            String host=embeddedHost(row);choice.put("embeddedEligible",engine!=null&&free&&host!=null);
+            if(engine!=null&&free&&host!=null)choice.put("embeddedSelection",embeddedSelection(row,host));choices.add(choice);}
         Map<String,Object> out=report("off","Профиль NODE01 не назначен. Другие настройки сети не изменяются.",null,false);
-        out.put("sources",choices);return out;
+        out.put("embeddedAvailable",engine!=null);out.put("sources",choices);return out;
     }
     private boolean locallyPresent(){
         try{String value=store.read();return value!=null&&!value.isEmpty();}catch(Exception unavailable){return true;}
@@ -271,13 +359,18 @@ final class ScopedProxyRoute {
             if("revert".equals(j.phase)&&o.tag==null&&o.proxy==null&&!o.attached){
                 store.write("");return off(s);
             }
-            boolean complete=o.complete()&&eligible(o.source)&&!s.conflictingProxy(o.source,o.proxyId);
+            boolean live=!j.embedded()||embeddedLive(j,o.source);
+            boolean complete=o.complete()&&eligible(o.source)&&!s.conflictingProxy(o.source,o.proxyId)&&live;
             if(complete&&!"revert".equals(j.phase)){
                 if(!"active".equals(j.phase)||j.tag!=o.tagId||j.proxy!=o.proxyId){j.phase="active";known(j,o);}
-                Map<String,Object> out=report("active","Профиль назначен этому источнику. Доступность самого источника и P2P отдельно не проверена.",j,true);
+                Map<String,Object> out=report("active",j.embedded()?
+                    "Встроенный локальный профиль назначен; сессия активна. Prowlarr скрывает пароль. Поиск источника и P2P отдельно не проверены.":
+                    "Профиль назначен этому источнику. Доступность самого источника и P2P отдельно не проверена.",j,true);
                 out.put("sourceName",name(o.source));return out;
             }
-            Map<String,Object> out=report("pending","Профиль неполон, источник отключён или маршрут неоднозначен. Можно безопасно убрать только изменения NODE01.",j,true);
+            Map<String,Object> out=report("pending",j.embedded()&&!live?
+                "Встроенная сессия завершилась или настройка источника изменилась. Откатите только профиль NODE01 перед новым запуском.":
+                "Профиль неполон, источник отключён или маршрут неоднозначен. Можно безопасно убрать только изменения NODE01.",j,true);
             out.put("sourceName",name(o.source));return out;
         }catch(Conflict|Refused e){
             Map<String,Object> out=report("conflict","Версия Prowlarr или владение профилем не подтверждены. Изменения заблокированы; проверьте настройки вручную.",j,false);
@@ -286,6 +379,10 @@ final class ScopedProxyRoute {
             Map<String,Object> out=report("unavailable","Не удалось проверить локальный API или журнал. Изменения не подтверждены.",j,false);
             out.put("hasProfile",j!=null||locallyPresent());return out;
         }
+    }
+    private boolean embeddedLive(Journal j,JSONObject source)throws Exception{
+        String host=embeddedHost(source);
+        return host!=null&&j.hostHash.equals(hash(host))&&engine!=null&&j.matches(engine.current());
     }
     Map<String,Object> status(){synchronized(SourceSetup.MUTATION){return statusLocked();}}
     private Map<String,Object> failed(boolean rollback){
@@ -299,40 +396,100 @@ final class ScopedProxyRoute {
         out.put("notice",notice);return out;
     }
     Map<String,Object> apply(int source,int port,String expected,boolean confirmed){
+        synchronized(SourceSetup.MUTATION){return applyLocked(source,port,expected,confirmed,null);}
+    }
+    Map<String,Object> applyEmbedded(int source,int profile,String expected,boolean confirmed){
         synchronized(SourceSetup.MUTATION){
-            if(!confirmed||source<=0||port<1||port>65535||expected==null||!expected.matches("[0-9a-f]{64}"))return failed(false);
+            if(engine==null||!confirmed||source<=0||(profile!=0&&profile!=1)||expected==null||!expected.matches("[0-9a-f]{64}"))
+                return failed(false);
+            Lease lease=null;
             try{
-                if(journal()!=null){
-                    Map<String,Object> out=statusLocked();
-                    out.put("notice","Сначала уберите существующий профиль NODE01.");return out;
+                if(journal()!=null)return failed(false);
+                Snapshot snap=new Snapshot();JSONObject target=snap.indexers.get(source);
+                String host=embeddedHost(target);
+                if(snap.hasMarker()||host==null||!expected.equals(embeddedSelection(target,host))||snap.conflictingProxy(target,0))
+                    throw new Refused();
+                // Do not replace a neutral test/another lease; the user stops it explicitly.
+                if(engine.current()!=null){
+                    Map<String,Object> out=statusLocked();out.put("notice","Сначала остановите текущую встроенную сессию.");return out;
                 }
-                Snapshot s=new Snapshot();JSONObject target=s.indexers.get(source);
-                if(s.hasMarker()||!eligible(target)||!expected.equals(selection(target))||s.conflictingProxy(target,0))throw new Refused();
-                String marker=PREFIX+UUID.randomUUID().toString().replace("-","");
-                if(find(s.tags,"label",marker)!=null||find(s.proxies,"name",marker)!=null)throw new Conflict();
-                Journal j=new Journal(marker,sourceKey(target),binding,source,port,0,0,"apply");persist(j);
-                api.request("POST",TAG,new JSONObject().put("label",marker));
-                s=new Snapshot();Owned o=new Owned(s,j);
-                if(o.tagId<=0||o.proxy!=null||o.attached)throw new Conflict();
-                known(j,o); // durable before creation of the enabled tagged proxy
-                api.request("POST",PROXY,proxyBody(j)); // Prowlarr's own validation, no forceSave
-                s=new Snapshot();o=new Owned(s,j);
-                if(o.proxyId<=0||o.attached||!eligible(o.source)||!j.sourceKey.equals(sourceKey(o.source))||
-                    s.conflictingProxy(o.source,o.proxyId))throw new Conflict();
-                known(j,o); // durable before the single-source bulk Add
-                api.request("PUT",INDEX+"/bulk",change(j,true));
-                s=new Snapshot();o=new Owned(s,j);
-                if(!o.complete()||!eligible(o.source)||s.conflictingProxy(o.source,o.proxyId))throw new Conflict();
-                j.phase="active";known(j,o);
-                return statusLocked();
-            }catch(Exception e){return failed(false);}
+                lease=engine.start(profile,host);
+                if(lease==null||!lease.valid()||lease.profile!=profile||!host.equals(lease.host))throw new Refused();
+                Map<String,Object> out=applyLocked(source,lease.port,expected,true,lease);
+                if(!"active".equals(out.get("status"))){stopLease(lease);out=statusLocked();out.put("notice","Назначение не подтверждено. Встроенная сессия остановлена; при необходимости откатите профиль.");}
+                return out;
+            }catch(Exception failed){
+                stopLease(lease);return failed(false);
+            }
+        }
+    }
+    private void stopLease(Lease lease){
+        try{
+            if(engine==null||lease==null)return;Lease current=engine.current();
+            if(current!=null&&lease.port==current.port&&lease.username.equals(current.username))engine.stop();
+        }catch(Exception ignored){}
+    }
+    private Map<String,Object> applyLocked(int source,int port,String expected,boolean confirmed,Lease lease){
+        if(!confirmed||source<=0||port<1||port>65535||expected==null||!expected.matches("[0-9a-f]{64}"))return failed(false);
+        try{
+            if(journal()!=null){
+                Map<String,Object> out=statusLocked();
+                out.put("notice","Сначала уберите существующий профиль NODE01.");return out;
+            }
+            Snapshot s=new Snapshot();JSONObject target=s.indexers.get(source);
+            String host=lease==null?null:embeddedHost(target);
+            if(s.hasMarker()||!eligible(target)||s.conflictingProxy(target,0)||
+                (lease==null?!expected.equals(selection(target)):
+                 host==null||!host.equals(lease.host)||!expected.equals(embeddedSelection(target,host))))throw new Refused();
+            String marker=PREFIX+UUID.randomUUID().toString().replace("-","");
+            if(find(s.tags,"label",marker)!=null||find(s.proxies,"name",marker)!=null)throw new Conflict();
+            Journal j=new Journal(marker,sourceKey(target),binding,source,port,0,0,"apply",
+                lease==null?"":lease.username,lease==null?"":hash(lease.password),lease==null?"":hash(lease.host),lease==null?0:lease.profile);
+            persist(j);
+            api.request("POST",TAG,new JSONObject().put("label",marker));
+            s=new Snapshot();Owned o=new Owned(s,j);
+            if(o.tagId<=0||o.proxy!=null||o.attached)throw new Conflict();
+            known(j,o); // durable before creation of the enabled tagged proxy
+            if(j.embedded()&&(!embeddedLive(j,o.source)||!expected.equals(embeddedSelection(o.source,embeddedHost(o.source)))))throw new Conflict();
+            api.request("POST",PROXY,proxyBody(j,lease)); // Prowlarr's own validation, no forceSave
+            s=new Snapshot();o=new Owned(s,j);
+            if(o.proxyId<=0||o.attached||!eligible(o.source)||!j.sourceKey.equals(sourceKey(o.source))||
+                s.conflictingProxy(o.source,o.proxyId)||j.embedded()&&(!embeddedLive(j,o.source)||
+                !expected.equals(embeddedSelection(o.source,embeddedHost(o.source)))))throw new Conflict();
+            known(j,o); // durable before the single-source bulk Add
+            api.request("PUT",INDEX+"/bulk",change(j,true));
+            s=new Snapshot();o=new Owned(s,j);
+            if(!o.complete()||!eligible(o.source)||s.conflictingProxy(o.source,o.proxyId)||j.embedded()&&!embeddedLive(j,o.source))throw new Conflict();
+            j.phase="active";known(j,o);
+            return statusLocked();
+        }catch(Exception e){return failed(false);}
+    }
+    /** Explicit stop never leaves a listener running merely because rollback failed.
+     * Only an embedded profile is reverted here; external profiles are untouched.
+     * A failed rollback leaves the durable journal/owned route visibly pending. */
+    Map<String,Object> stopEmbedded(boolean confirmed){
+        synchronized(SourceSetup.MUTATION){
+            if(!confirmed)return failed(true);
+            try{Journal j=journal();if(j!=null&&j.embedded())revert(true);}catch(Exception ignored){}
+            boolean stopped=true;
+            try{if(engine!=null)engine.stop();}catch(Exception e){stopped=false;}
+            try{if(engine!=null&&engine.current()!=null)stopped=false;}catch(Exception e){stopped=false;}
+            Map<String,Object> out=statusLocked();
+            out.put("engineStopped",stopped);
+            if(!stopped)out.put("notice","Остановка встроенного процесса не подтверждена.");
+            else if(Boolean.TRUE.equals(out.get("hasProfile"))&&!"external".equals(out.get("mode")))
+                out.put("notice","Встроенный процесс остановлен; откат профиля не подтверждён. Проверьте журнал и удалите только профиль NODE01.");
+            return out;
         }
     }
     Map<String,Object> revert(boolean confirmed){
         synchronized(SourceSetup.MUTATION){
             if(!confirmed)return failed(true);
+            Journal target=null;Lease ownedLease=null;
             try{
                 Journal j=journal();if(j==null)return statusLocked();verifyBinding(j);
+                target=j;
+                if(j.embedded()&&engine!=null){Lease l=engine.current();if(j.matches(l))ownedLease=l;}
                 Snapshot s=new Snapshot();Owned o=new Owned(s,j);
                 j.phase="revert";known(j,o); // persist intent before every deletion/removal
                 if(o.attached){
@@ -350,6 +507,9 @@ final class ScopedProxyRoute {
                 }
                 store.write("");return statusLocked();
             }catch(Exception e){return failed(true);}
+            finally{
+                if(target!=null&&target.embedded()&&ownedLease!=null&&!locallyPresent())stopLease(ownedLease);
+            }
         }
     }
 }

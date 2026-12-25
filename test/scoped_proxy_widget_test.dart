@@ -84,4 +84,39 @@ void main(){
     expect(find.text('Профиль назначен'),findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
+  testWidgets('Embedded source consent starts no external-port or credential route and offers rollback', (tester)async{
+    tester.view.physicalSize=const Size(360,800);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
+    Map<String,dynamic> embeddedOff()=>{'status':'off','message':'Профиль не назначен','canRevert':false,'embeddedAvailable':true,
+      'sources':[{'id':1,'name':'Authorized fixture','eligible':true,'selection':'external-token','embeddedEligible':true,'embeddedSelection':'embedded-token'},
+        {'id':2,'name':'Unverified fixture','eligible':true,'selection':'two','embeddedEligible':false}]};
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'scopedProxyStatus':return embeddedOff();
+        case 'scopedProxyEmbeddedApply':
+          expect(call.arguments,{'sourceId':1,'profile':1,'selection':'embedded-token','confirmed':true});
+          calls.add('apply');return {...active(),'mode':'embedded'};
+        case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});calls.add('revert');return embeddedOff();
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:ScopedProxyScreen(native:native,embeddedMode:true)));await tester.pumpAndSettle();
+    expect(find.text('ByeDPI для источника'),findsOneWidget);
+    expect(find.byKey(const ValueKey('scoped-proxy-port')),findsNothing);
+    final dropdown=find.byKey(const ValueKey('scoped-source-0'));await visible(tester,dropdown);
+    await tester.tap(dropdown);await tester.pumpAndSettle();
+    await tester.tap(find.text('Authorized fixture').last);await tester.pumpAndSettle();
+    final apply=find.text('Запустить и назначить');await visible(tester,apply);
+    await tester.tap(apply);await tester.pumpAndSettle();
+    expect(find.text('Запустить встроенный ByeDPI для источника?'),findsOneWidget);expect(calls,isEmpty);
+    await tester.tap(find.text('Применить').last);await tester.pumpAndSettle();
+    expect(calls,['apply']);expect(find.text('Профиль назначен'),findsOneWidget);
+    final revert=find.text('Убрать профиль NODE01');await visible(tester,revert);await tester.tap(revert);await tester.pumpAndSettle();
+    expect(calls,['apply']);await tester.tap(find.text('Убрать профиль').last);await tester.pumpAndSettle();
+    expect(calls,['apply','revert']);expect(find.text('Профиль отключён'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
 }
