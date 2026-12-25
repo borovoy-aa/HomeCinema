@@ -31,6 +31,7 @@ try:
             context.add_cookies([{'name':'node01_panel','value':info[role],'url':origin+'/panel/','httpOnly':True,'secure':True,'sameSite':'Strict'}])
             page=context.new_page();page.goto(origin+'/panel/')
             page.locator('#dashboard').wait_for(state='visible')
+            page.locator('[data-panel-view=streams]').click()
             contexts.append((context,page))
         pc,phone,reader=[p for _,p in contexts]
         reader.locator('#cast-card').wait_for(state='hidden')

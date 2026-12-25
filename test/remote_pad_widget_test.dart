@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 void main(){
   testWidgets('Remote entry remains tappable and serializes rapid keys on one session',(tester)async{
-    tester.view.physicalSize=const Size(720,2400);tester.view.devicePixelRatio=2;
+    tester.view.physicalSize=const Size(720,1480);tester.view.devicePixelRatio=2;
     final presses=<String>[],tokens=<String>[],closes=<String>[];
     final responses=<Completer<Map<String,dynamic>>>[];
     var opens=0;
@@ -22,22 +22,29 @@ void main(){
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:RemotePad(native:native,id:'TV-A',
       enabled:true,openStorage:null,openApps:null))));await tester.pump();
     expect(opens,0);
+    expect(find.byType(Scrollable),findsNothing);
+    for(final label in ['Вверх','Вниз','OK','Домой','Пауза','Громче','Без звука','Назад','Влево','Вправо','Тише']) {
+      expect(find.text(label).hitTestable(),findsOneWidget,reason:label);
+    }
+    final position=tester.getCenter(find.byKey(const ValueKey('remote-key:UP')));
     await tester.tap(find.text('Вверх'));await tester.pump();
     await tester.tap(find.text('Вправо'));await tester.pump();
     await tester.tap(find.text('OK'));await tester.pump();
     expect(presses,['UP']);expect(opens,1);
+    expect(tester.getCenter(find.byKey(const ValueKey('remote-key:UP'))),position);
     responses[0].complete({'sent':true,'warm':false,'connectMs':500,'commandMs':80});await tester.pump();
     expect(presses,['UP','RIGHT']);
     responses[1].complete({'sent':true,'warm':true,'connectMs':0,'commandMs':70});await tester.pump();
     expect(presses,['UP','RIGHT','OK']);expect(tokens,['session','session','session']);
     responses[2].complete({'sent':true,'warm':true,'connectMs':0,'commandMs':70});await tester.pumpAndSettle();
     expect(find.textContaining('Ответ ADB ·'),findsOneWidget);
+    expect(tester.getCenter(find.byKey(const ValueKey('remote-key:UP'))),position);
     expect(find.textContaining('команда 70 мс'),findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());await tester.pump();
     expect(closes,['session']);expect(tester.takeException(),isNull);
   });
   testWidgets('Remote queue bounded, uncertain acknowledgement never replays and closes session',(tester)async{
-    tester.view.physicalSize=const Size(720,2400);tester.view.devicePixelRatio=2;
+    tester.view.physicalSize=const Size(720,1480);tester.view.devicePixelRatio=2;
     final presses=<String>[],closes=<String>[];final result=Completer<Map<String,dynamic>>();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
       if(call.method=='tvRemoteOpen')return 'test';

@@ -1,3 +1,4 @@
+import 'dart:ui' show FontFeature;
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -45,7 +46,8 @@ class NodeOledMonitor extends StatelessWidget {
         color: _muted, fontSize: 11, letterSpacing: .2)),
       const SizedBox(height: 3),
       Text(value, style: TextStyle(
-        color: color, fontSize: primary ? 31 : 22,
+        color: color, fontSize: primary ? 32 : 23,
+        fontFeatures: const [FontFeature.tabularFigures()],
         fontWeight: FontWeight.w500, letterSpacing: -.8,
       )),
     ],
@@ -160,7 +162,7 @@ class NodeOledMonitor extends StatelessWidget {
                 ),
               ]),
               const Center(child: FittedBox(fit: BoxFit.scaleDown,
-                child: Text('Не системный AOD · выгорание возможно',
+                child: Text('Экран приложения · не системный AOD · выгорание возможно',
                   style: TextStyle(fontSize: 11, color: _muted)))),
             ],
           );

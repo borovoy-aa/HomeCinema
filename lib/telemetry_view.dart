@@ -1,3 +1,4 @@
+import 'dart:ui' show FontFeature;
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'palette.dart';
@@ -7,13 +8,15 @@ import 'palette.dart';
 /// completed Android metrics sample; gaps are deliberately not interpolated.
 class LoadPoint {
   final int ms;
-  final double? cpu, rss, rx, tx;
-  const LoadPoint(this.ms, this.cpu, this.rss, this.rx, this.tx);
+  final double? cpu, rss, rx, tx, ramFree, batteryTemp;
+  const LoadPoint(this.ms, this.cpu, this.rss, this.rx, this.tx,
+      [this.ramFree, this.batteryTemp]);
   static double? number(dynamic value) =>
       value is num && value.isFinite && value >= 0 ? value.toDouble() : null;
   factory LoadPoint.sample(int ms, Map raw) => LoadPoint(
     ms, number(raw['appCpu']), number(raw['appRssMb']),
     number(raw['rxMbps']), number(raw['txMbps']),
+    number(raw['ramFreeMb']), number(raw['batteryTemp']),
   );
 }
 
@@ -93,7 +96,7 @@ class LoadChart extends StatelessWidget {
               Text('0–${ceiling.toInt()} $unit', style: TextStyle(color: textColor, fontSize: 11)),
             ]),
             const SizedBox(height: 4),
-            Text(value, style: TextStyle(fontSize: compact ? 24 : 28, fontWeight: FontWeight.w700, letterSpacing: -.7)),
+            Text(value, style: TextStyle(fontSize: compact ? 24 : 28, fontWeight: FontWeight.w700, letterSpacing: -.7,fontFeatures:const [FontFeature.tabularFigures()])),
             const SizedBox(height: 4),
             if (valid < 2)
               SizedBox(height: compact ? 34 : 54, child: Align(

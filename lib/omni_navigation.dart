@@ -5,7 +5,7 @@ enum OmniTab { cinema, television, files, streams, settings }
 enum OmniPage {
   cinema, sources, extensions, catalog,
   televisions, files, streams,
-  settings, browser, phoneResources, diagnostics, appearance, recovery,
+  settings, browser, phoneResources, resourceCharts, resourceModules, diagnostics, appearance, recovery,
   backup, advanced,
 }
 
@@ -31,7 +31,8 @@ extension OmniTabInfo on OmniTab {
 
 extension OmniPageInfo on OmniPage {
   OmniTab get tab => switch (this) {
-    OmniPage.cinema || OmniPage.sources || OmniPage.extensions || OmniPage.catalog
+    OmniPage.cinema || OmniPage.sources || OmniPage.extensions || OmniPage.catalog ||
+    OmniPage.phoneResources || OmniPage.resourceCharts || OmniPage.resourceModules
         => OmniTab.cinema,
     OmniPage.televisions => OmniTab.television,
     OmniPage.files => OmniTab.files,
@@ -49,7 +50,9 @@ extension OmniPageInfo on OmniPage {
     OmniPage.streams => 'Трансляции',
     OmniPage.settings => 'Настройки',
     OmniPage.browser => 'Подключение браузера',
-    OmniPage.phoneResources => 'Нагрузка телефона',
+    OmniPage.phoneResources => 'Монитор станции',
+    OmniPage.resourceCharts => 'Графики нагрузки',
+    OmniPage.resourceModules => 'Модули сервера',
     OmniPage.diagnostics => 'Диагностика',
     OmniPage.appearance => 'Оформление и экран',
     OmniPage.recovery => 'Восстановление',
@@ -58,44 +61,47 @@ extension OmniPageInfo on OmniPage {
   };
 
   OmniPage? get parent => switch (this) {
-    OmniPage.sources || OmniPage.extensions => OmniPage.cinema,
+    OmniPage.sources || OmniPage.extensions || OmniPage.phoneResources => OmniPage.cinema,
+    OmniPage.resourceCharts || OmniPage.resourceModules => OmniPage.phoneResources,
     OmniPage.catalog => OmniPage.extensions,
-    OmniPage.browser || OmniPage.phoneResources || OmniPage.diagnostics ||
+    OmniPage.browser || OmniPage.diagnostics ||
     OmniPage.appearance || OmniPage.recovery || OmniPage.backup ||
     OmniPage.advanced => OmniPage.settings,
     _ => null,
   };
 
   bool get needsMetrics =>
-      this == OmniPage.phoneResources || this == OmniPage.advanced;
+      this == OmniPage.phoneResources || this == OmniPage.resourceCharts ||
+      this == OmniPage.resourceModules || this == OmniPage.advanced;
 }
 
 class OmniNavigation {
   // Retain the existing first-run television setup on launch.
   OmniPage current = OmniPage.televisions;
-  OmniPage? _returnTo;
-  OmniPage? get backTarget => _returnTo ?? current.parent;
+  OmniPage? _returnTo, _returnFrom;
+  OmniPage? get backTarget => current==_returnFrom ? _returnTo : current.parent;
 
   /// A top-level tap always opens its own overview. Settings can therefore
   /// never strand the user on a deep screen when they want to update the app.
   void select(OmniTab tab) {
     current = tab.root;
-    _returnTo = null;
+    _returnTo = null; _returnFrom = null;
   }
 
   /// Cross-feature shortcuts (e.g. Files → browser setup) can return to the
   /// originating tool without adding a parallel, confusing settings tree.
   void open(OmniPage page, {bool rememberOrigin = false}) {
     if (page == current) return;
-    _returnTo = rememberOrigin ? current : null;
+    if(rememberOrigin){_returnTo=current;_returnFrom=page;}
+    else if(page.parent!=current&&page!=_returnFrom){_returnTo=null;_returnFrom=null;}
     current = page;
   }
 
   bool back() {
     final target = backTarget;
     if (target == null) return false;
+    if(current==_returnFrom){_returnTo=null;_returnFrom=null;}
     current = target;
-    _returnTo = null;
     return true;
   }
 }

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'components.dart';
+import '../palette.dart';
 
 class _Press {
   _Press(this.key):watch=Stopwatch()..start();
@@ -24,6 +24,8 @@ class RemotePad extends StatefulWidget {
 class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
   static const _maxWaiting=4,_maxAgeMs=2000;
   final _queue=Queue<_Press>();
+  final _feedback=ValueNotifier<int>(0);
+  void _changed(){if(mounted)_feedback.value++;}
   bool _sending=false,_foreground=true;
   int _generation=0,_discarded=0;
   String? _session;
@@ -32,7 +34,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
     super.initState();WidgetsBinding.instance.addObserver(this);
   }
   @override void dispose(){
-    WidgetsBinding.instance.removeObserver(this);_reset();super.dispose();
+    WidgetsBinding.instance.removeObserver(this);_reset();_feedback.dispose();super.dispose();
   }
   @override void didUpdateWidget(covariant RemotePad oldWidget){
     super.didUpdateWidget(oldWidget);
@@ -61,28 +63,26 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
   void _enqueue(String key){
     if(!_foreground||!widget.enabled)return;
     if(_queue.length>=_maxWaiting){
-      setState(()=>_discarded++);return;
+      _discarded++;_changed();return;
     }
-    setState((){
-      if(!_sending&&_queue.isEmpty)_discarded=0;
-      _queue.add(_Press(key));_status='Кнопка принята';
-    });
+    if(!_sending&&_queue.isEmpty)_discarded=0;
+    _queue.add(_Press(key));_status='Кнопка принята';_changed();
     if(!_sending)unawaited(_drain());
   }
   Future<void> _drain() async {
     if(_sending||!mounted)return;
     final generation=_generation;
-    setState(()=>_sending=true);
+    _sending=true;_changed();
     try{
       while(_queue.isNotEmpty&&_current(generation)&&widget.enabled){
         final press=_queue.removeFirst();
-        if(press.watch.elapsedMilliseconds>_maxAgeMs){setState(()=>_discarded++);continue;}
+        if(press.watch.elapsedMilliseconds>_maxAgeMs){_discarded++;_changed();continue;}
         if(_session==null){
           final token=await widget.native.invokeMethod<String>('tvRemoteOpen',{'id':widget.id});
           if(token==null||token.isEmpty)throw const FormatException();
           if(!_current(generation)){_close(token);return;}
           _session=token;
-          if(press.watch.elapsedMilliseconds>_maxAgeMs){setState(()=>_discarded++);continue;}
+          if(press.watch.elapsedMilliseconds>_maxAgeMs){_discarded++;_changed();continue;}
         }
         if(!_current(generation))return;
         final answer=await widget.native.invokeMapMethod<String,dynamic>('tvKey',
@@ -93,74 +93,157 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
         final command=raw is num&&raw>=0?raw.toInt():null;
         final connection=open is num&&open>=0?open.toInt():null;
         final warm=answer?['warm']==true;
-        setState((){
-          _status='Ответ ADB · ${press.watch.elapsedMilliseconds} мс'
+        _status='Ответ ADB · ${press.watch.elapsedMilliseconds} мс'
             '${warm?' · связь повторно':connection!=null?' · подключение $connection мс':''}'
             '${command!=null?' · команда $command мс':''}';
-        });
+        _changed();
       }
     }on PlatformException catch(e){
-      if(_current(generation))setState((){
+      if(_current(generation)){
         _discarded+=_queue.length;_queue.clear();
         _status='${e.message??'ТВ не подтвердил кнопку'} · повтор не отправлен';
-        final token=_session;_session=null;_close(token);
-      });
+        final token=_session;_session=null;_close(token);_changed();
+      }
     }catch(_){
-      if(_current(generation))setState((){
+      if(_current(generation)){
         _discarded+=_queue.length;_queue.clear();
-        _status='Нет подтверждения ADB. Повтор не отправлен.';
-        final token=_session;_session=null;_close(token);
-      });
+        _status='Нет подтверждения ADB. Повтор не отправлен. Проверьте связь с ТВ.';
+        final token=_session;_session=null;_close(token);_changed();
+      }
     }finally{
       if(mounted){
-        setState(()=>_sending=false);
+        _sending=false;_changed();
         // Commands added after returning from background belong to the new lease.
         if(_queue.isNotEmpty&&_foreground&&widget.enabled)unawaited(_drain());
       }
     }
   }
   bool get _canSettings=>widget.enabled&&!_sending&&_queue.isEmpty&&_foreground;
-  Widget _key(String label,IconData icon,String key)=>SizedBox(
-    width:MediaQuery.sizeOf(context).width<340?76:86,
-    child:OutlinedButton(
-      onPressed:widget.enabled&&_foreground?()=>_enqueue(key):null,
-      style:OutlinedButton.styleFrom(padding:const EdgeInsets.symmetric(vertical:12,horizontal:4)),
-      child:Column(mainAxisSize:MainAxisSize.min,children:[
-        Icon(icon,size:27),const SizedBox(height:5),Text(label,textAlign:TextAlign.center,
-          style:const TextStyle(fontSize:11)),
-      ]),
+
+  Widget _key(String label,IconData icon,String key,double width,double height,
+      {bool primary=false})=>SizedBox(
+    width:width,height:height,
+    child: Semantics(
+      button:true,
+      child: FilledButton(
+        key:ValueKey('remote-key:$key'),
+        onPressed:widget.enabled&&_foreground?()=>_enqueue(key):null,
+        style:FilledButton.styleFrom(
+          padding:const EdgeInsets.symmetric(horizontal:3,vertical:2),
+          backgroundColor:primary?accent:chartBackground,
+          foregroundColor:primary?const Color(0xff11162a):ink,
+          shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(primary?32:17),
+            side:BorderSide(color:primary?accent:edge)),
+        ),
+        child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+          Icon(icon,size:height>57?26:21),
+          if(height>57) const SizedBox(height:3),
+          Flexible(child:Text(label,textAlign:TextAlign.center,maxLines:1,
+            overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11))),
+        ]),
+      ),
     ),
   );
-  @override Widget build(BuildContext context)=>Column(children:[
-    nodeCard([
-      nodeSection(Icons.settings_remote,'Навигация'),
-      const SizedBox(height:12),
-      Center(child:_key('Вверх',Icons.keyboard_arrow_up,'UP')),
-      Wrap(alignment:WrapAlignment.center,spacing:6,runSpacing:6,children:[
-        _key('Влево',Icons.keyboard_arrow_left,'LEFT'),_key('OK',Icons.circle_outlined,'OK'),
-        _key('Вправо',Icons.keyboard_arrow_right,'RIGHT'),
-      ]),
-      Center(child:_key('Вниз',Icons.keyboard_arrow_down,'DOWN')),
-      const SizedBox(height:10),
-      Wrap(alignment:WrapAlignment.center,spacing:6,runSpacing:6,children:[
-        _key('Назад',Icons.arrow_back,'BACK'),_key('Домой',Icons.home_outlined,'HOME'),
-      ]),
-      nodeNote(_sending?'Отправляем · в очереди ${_queue.length}':_status),
-      if(_discarded>0)nodeNote('Не отправлено устаревших / лишних нажатий: $_discarded'),
-      nodeNote('Ответ ADB не измеряет задержку отрисовки ТВ.'),
-    ],focus:true),
-    nodeCard([
-      nodeSection(Icons.volume_up,'Звук и просмотр'),
-      const SizedBox(height:8),
-      Wrap(alignment:WrapAlignment.center,spacing:6,runSpacing:6,children:[
-        _key('Громче',Icons.volume_up,'VOLUME_UP'),_key('Тише',Icons.volume_down,'VOLUME_DOWN'),
-        _key('Без звука',Icons.volume_off,'MUTE'),_key('Пауза',Icons.play_arrow,'PLAY_PAUSE'),
-      ]),
-      nodeNote('Одна связь с сохранённым ТВ, не более четырёх ожидающих нажатий. После закрытия или паузы очередь отменяется.'),
-      TextButton.icon(onPressed:_canSettings?widget.openStorage:null,
-        icon:const Icon(Icons.open_in_new),label:const Text('Открыть настройки хранилища на ТВ')),
-      TextButton.icon(onPressed:_canSettings?widget.openApps:null,
-        icon:const Icon(Icons.open_in_new),label:const Text('Открыть список приложений на ТВ')),
-    ]),
-  ]);
+
+  Widget _statusView()=>ValueListenableBuilder<int>(
+    valueListenable:_feedback,
+    builder:(context,_,__) {
+      final status=_sending?'Отправляем · в очереди ${_queue.length}':_status;
+      return Container(
+        key:const ValueKey('remote-status'),
+        padding:const EdgeInsets.symmetric(horizontal:10,vertical:8),
+        height:76,
+        decoration:BoxDecoration(color:chartBackground,border:Border.all(color:edge),
+          borderRadius:BorderRadius.circular(14)),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          SizedBox(height:36,child:Row(children:[
+            Icon(_sending?Icons.sync:Icons.info_outline,size:16,color:accent),
+            const SizedBox(width:6),
+            Expanded(child:Tooltip(message:status,child:Semantics(liveRegion:true,
+              child:Text(status,maxLines:2,overflow:TextOverflow.ellipsis,
+                style:const TextStyle(color:ink,fontSize:12))))),
+          ])),
+          SizedBox(height:17,child:_discarded>0
+            ? Text('Не отправлено устаревших / лишних нажатий: $_discarded',
+                maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(color:Colors.amber,fontSize:11))
+            : const Text('Ответ ADB не измеряет задержку отрисовки ТВ.',
+                maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:dim,fontSize:11))),
+        ]),
+      );
+    },
+  );
+
+  Widget _more()=>ValueListenableBuilder<int>(
+    valueListenable:_feedback,builder:(context,_,__)=>PopupMenuButton<String>(
+      tooltip:'Дополнительные действия',
+      enabled:_canSettings&&(widget.openStorage!=null||widget.openApps!=null),
+      onSelected:(value){
+        if(value=='storage') widget.openStorage?.call();
+        else if(value=='apps') widget.openApps?.call();
+      },
+      itemBuilder:(_)=>[
+        if(widget.openStorage!=null)
+          const PopupMenuItem(value:'storage',child:Text('Открыть настройки хранилища на ТВ')),
+        if(widget.openApps!=null)
+          const PopupMenuItem(value:'apps',child:Text('Открыть список приложений на ТВ')),
+      ],
+    ),
+  );
+
+  @override Widget build(BuildContext context)=>LayoutBuilder(
+    builder:(context,layout){
+      // Bounded remote route: no scrolling or layout changes on a key press.
+      // Use side-by-side groups on wide/short screens and keep 48dp targets.
+      final wide=layout.maxWidth>=500&&layout.maxHeight<520;
+      final panelWidth=(wide?layout.maxWidth/2-18:layout.maxWidth-24).clamp(144.0,390.0).toDouble();
+      final compact=layout.maxHeight<530;
+      final gap=compact?5.0:9.0;
+      final keyHeight=compact?51.0:64.0;
+      final width=((panelWidth-2*gap)/3).clamp(48.0,100.0).toDouble();
+      Widget button(String label,IconData icon,String key,{bool primary=false})=>
+          _key(label,icon,key,width,keyHeight,primary:primary);
+      Widget row(List<Widget> children)=>Row(mainAxisAlignment:MainAxisAlignment.center,
+        children:[for(var i=0;i<children.length;i++)...[if(i!=0) SizedBox(width:gap),children[i]]]);
+      final navigation=Column(mainAxisSize:MainAxisSize.min,children:[
+        row([button('Вверх',Icons.keyboard_arrow_up,'UP')]),
+        SizedBox(height:gap),
+        row([button('Влево',Icons.keyboard_arrow_left,'LEFT'),
+             button('OK',Icons.circle_outlined,'OK',primary:true),
+             button('Вправо',Icons.keyboard_arrow_right,'RIGHT')]),
+        SizedBox(height:gap),
+        row([button('Вниз',Icons.keyboard_arrow_down,'DOWN')]),
+      ]);
+      final playback=Column(mainAxisSize:MainAxisSize.min,children:[
+        row([button('Назад',Icons.arrow_back,'BACK'),button('Домой',Icons.home_outlined,'HOME'),
+             button('Пауза',Icons.play_arrow,'PLAY_PAUSE')]),
+        SizedBox(height:gap),
+        row([button('Тише',Icons.volume_down,'VOLUME_DOWN'),
+             button('Без звука',Icons.volume_off,'MUTE'),button('Громче',Icons.volume_up,'VOLUME_UP')]),
+      ]);
+      return Padding(
+        padding:EdgeInsets.symmetric(horizontal:12,vertical:compact?2:8),
+        child:Center(child:ConstrainedBox(
+          constraints:const BoxConstraints(maxWidth:780),
+          child:Column(mainAxisSize:MainAxisSize.min,children:[
+            Row(children:[
+              const Expanded(child:Text('Управление ТВ',style:TextStyle(
+                fontSize:16,fontWeight:FontWeight.w700,color:ink))),
+              _more(),
+            ]),
+            if(wide)
+              Row(mainAxisAlignment:MainAxisAlignment.spaceEvenly,children:[
+                navigation,playback,
+              ])
+            else ...[
+              navigation,
+              SizedBox(height:gap*2),
+              playback,
+            ],
+            SizedBox(height:gap),
+            _statusView(),
+          ]),
+        )),
+      );
+    },
+  );
 }

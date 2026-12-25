@@ -34,9 +34,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('omni:settings')));await tester.pumpAndSettle();
-    final section=find.widgetWithText(ListTile,'Диагностика');await visible(tester,section);
-    await tester.tap(section);await tester.pumpAndSettle();
-    final entry=find.text('Сетевые маршруты и тесты');await visible(tester,entry);
+    final entry=find.text('Сеть и доступ');await visible(tester,entry);
     await tester.tap(entry);await tester.pumpAndSettle();
     expect(find.text('Сетевые маршруты'),findsOneWidget);
     expect(checks,0);final before=serviceCalls;

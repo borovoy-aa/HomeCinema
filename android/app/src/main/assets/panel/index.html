@@ -2,43 +2,51 @@
 <body><main>
 <header><span class="logo" aria-hidden="true">01</span><div><h1>NODE<span>01</span></h1><p>Домашняя станция · Panel</p></div><span id="connection" class="tag">Подключение</span></header>
 <section id="pair" class="card" hidden>
-  <h2>Подключить браузер</h2><p>Откройте NODE01 на телефоне и создайте одноразовый код в разделе «Веб-панель». Код действует 2 минуты.</p>
+  <h2>Подключить браузер</h2><p>Откройте NODE01 на телефоне и создайте одноразовый код в «Настройки → Подключение браузера». Код действует 2 минуты.</p>
   <form id="pairform"><label for="code">Код из приложения</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="one-time-code" required placeholder="00000000"><button type="submit">Подключиться</button></form>
 </section>
-<section id="dashboard" hidden>
+<section id="dashboard" data-view="monitor" data-role="reader" hidden>
+  <nav id="panel-nav" aria-label="Разделы NODE01">
+    <button class="panel-tab" data-panel-view="monitor" aria-pressed="true">Монитор</button>
+    <button class="panel-tab" data-panel-view="cinema" aria-pressed="false">Кино</button>
+    <button class="panel-tab" data-panel-view="television" aria-pressed="false">ТВ</button>
+    <button class="panel-tab" data-panel-view="files" aria-pressed="false">Файлы</button>
+    <button class="panel-tab" data-panel-view="streams" aria-pressed="false">Трансляции</button>
+    <button class="panel-tab" data-panel-view="settings" aria-pressed="false">Настройки</button>
+  </nav>
   <div class="card hero"><div><p class="eyebrow">СОСТОЯНИЕ СТАНЦИИ</p><h2 id="headline">—</h2><p id="health">—</p></div><div class="badge" id="role">—</div></div>
-  <div class="grid" id="services">
+  <div class="grid" id="services" data-views="cinema">
     <article class="card service"><h3>HTTPS</h3><div id="gateway" class="value">—</div><p>Связь с телевизорами</p></article>
     <article class="card service"><h3>TorrServer</h3><div id="torrent" class="value">—</div><p id="torrent-detail">Воспроизведение</p><button class="secondary admin" data-command="RETRY_TORRENT" hidden>Повторить запуск</button><button class="secondary admin" data-command="RESTART_TORRENT" hidden>Перезапустить TorrServer</button></article>
     <article class="card service"><h3>Prowlarr</h3><div id="parser" class="value">—</div><p id="parser-detail">Поиск</p><button class="secondary admin" data-command="RETRY_PARSER" hidden>Повторить запуск</button><button class="secondary admin" data-command="RESTART_PARSER" hidden>Перезапустить поиск</button></article>
     <article class="card service"><h3>Lampac</h3><div id="online" class="value">—</div><p id="online-detail">Онлайн-модуль</p><button class="secondary admin" id="start-online" data-command="START_ONLINE" hidden>Запустить онлайн</button><button class="secondary admin" id="stop-online" data-command="STOP_ONLINE" hidden>Остановить онлайн</button><button class="secondary admin" data-command="RESTART_ONLINE" hidden>Перезапустить онлайн</button></article>
   </div>
-  <section class="card" id="tv-overview"><h2>Телевизоры</h2><p id="tv-snapshot" role="status">Ожидаем состояние.</p><div id="tv-list"></div><p class="tv-note">Просмотр данных. Установка, проверка версии и управление выполняются на телефоне.</p></section>
-  <section class="card"><h2>Health Guard</h2><strong id="guard-state">Нет свежего замера</strong><p id="guard-reasons"></p><p id="guard-details"></p><p id="guard-deferred" hidden>Новые запуски отложены; работающие процессы не останавливаются системой защиты.</p></section>
-  <section class="card"><h2>Ресурсы телефона</h2><p id="sample">Нет свежего измерения</p><div class="grid metrics">
-    <div><small>CPU NODE01</small><strong id="cpu">—</strong></div><div><small>RAM телефона</small><strong id="ram">—</strong></div><div><small>RSS NODE01</small><strong id="rss">—</strong></div><div><small>Свободный диск</small><strong id="disk">—</strong></div><div><small>Температура батареи</small><strong id="temp">—</strong></div><div><small>Заряд</small><strong id="battery">—</strong></div>
+  <section class="card" id="tv-overview" data-views="television"><h2>Телевизоры</h2><p id="tv-snapshot" role="status">Ожидаем состояние.</p><div id="tv-list"></div><p class="tv-note">Это снимок ТВ. Пульт, оптимизацию и установку клиента откройте в Android NODE01 → ТВ. Веб-пульт пока не поддерживается.</p></section>
+  <section class="card" data-views="monitor"><h2>Health Guard</h2><strong id="guard-state">Нет свежего замера</strong><p id="guard-reasons"></p><p id="guard-details"></p><p id="guard-deferred" hidden>Новые запуски отложены; работающие процессы не останавливаются системой защиты.</p></section>
+  <section class="card" data-views="monitor"><h2>Ресурсы телефона</h2><p id="sample">Нет свежего измерения</p><div class="grid metrics">
+    <div><small>CPU NODE01 · все ядра</small><strong id="cpu">—</strong></div><div><small>Свободная RAM телефона</small><strong id="ram">—</strong></div><div><small>RAM NODE01 · RSS</small><strong id="rss">—</strong></div><div><small>Свободный диск</small><strong id="disk">—</strong></div><div><small>Температура батареи</small><strong id="temp">—</strong></div><div><small>Заряд</small><strong id="battery">—</strong></div>
   </div></section>
-  <section class="card"><h2>Динамика нагрузки</h2><p>До 20 минут существующих замеров. Пропуски не интерполируются.</p>
-    <div class="chart"><div><strong>CPU</strong><span id="cpu-last">—</span></div><canvas id="cpu-chart" role="img" aria-label="История CPU NODE01"></canvas></div>
-    <div class="chart"><div><strong>RSS</strong><span id="rss-last">—</span></div><canvas id="rss-chart" role="img" aria-label="История памяти NODE01"></canvas></div>
+  <section class="card" data-views="monitor"><h2>Динамика нагрузки</h2><p>До 20 минут существующих замеров. Пропуски не интерполируются.</p>
+    <div class="chart"><div><strong>CPU NODE01 · %</strong><span id="cpu-last">—</span></div><canvas id="cpu-chart" role="img" aria-label="История CPU NODE01"></canvas></div>
+    <div class="chart"><div><strong>RAM NODE01 · МБ RSS</strong><span id="rss-last">—</span></div><canvas id="rss-chart" role="img" aria-label="История памяти NODE01"></canvas></div>
   </section>
-  <section class="card" id="pulse-card" hidden><h2>NODE Pulse</h2><p>Разовый анализ журнала: поиск, онлайн, LAN, плеер и ресурсы. Время ТВ — получение сервером.</p>
+  <section class="card" id="pulse-card" data-views="settings" hidden><h2>NODE Pulse</h2><p>Разовый анализ журнала: поиск, онлайн, LAN, плеер и ресурсы. Время ТВ — получение сервером.</p>
     <div class="pulse-controls"><button class="secondary" id="pulse-refresh">Обновить Pulse</button>
       <label for="pulse-filter">События</label><select id="pulse-filter"><option value="all">Все</option><option value="issues">Проблемы</option><option value="network">Сеть</option><option value="search">Поиск</option><option value="online">Онлайн</option><option value="playback">Плеер</option><option value="resources">Ресурсы</option><option value="tests">Тесты</option></select></div>
     <p id="pulse-summary" role="status" aria-live="polite">Нажмите обновить для снимка журнала.</p><div id="pulse-events"></div>
   </section>
-  <section id="settings" class="card" hidden><h2>Настройки станции</h2>
+  <section id="settings" class="card" data-views="settings" hidden><h2>Настройки станции</h2>
     <div class="setting"><div><strong>Health Guard</strong><p id="guard-mode">—</p></div><button class="secondary admin" data-command="HEALTH_ON" hidden>Включить защиту</button><button class="secondary admin" data-command="HEALTH_OFF" hidden>Выключить защиту</button></div>
     <div class="setting"><div><strong>Автозапуск после перезагрузки</strong><p id="boot-mode">—</p></div><button class="secondary admin" data-command="AUTOBOOT_ON" hidden>Включить</button><button class="secondary admin" data-command="AUTOBOOT_OFF" hidden>Выключить</button></div>
     <div class="setting"><div><strong>Движок метрик</strong><p id="metrics-mode">—</p></div><button class="secondary admin" data-command="METRICS_RUST_ON" hidden>Rust</button><button class="secondary admin" data-command="METRICS_RUST_OFF" hidden>Java</button></div>
     <div class="setting"><div><strong>Метаданные торрентов</strong><p id="torrent-mode">—</p></div><button class="secondary admin" data-command="TORRENT_RUST_ON" hidden>Rust</button><button class="secondary admin" data-command="TORRENT_RUST_OFF" hidden>Java</button></div>
   </section>
-  <section class="card admin" id="lan-card" hidden><h2>Тест локальной сети</h2>
+  <section class="card admin" id="lan-card" data-views="monitor" hidden><h2>Тест локальной сети</h2>
     <p>Телефон NODE01 → этот браузер. Один запрос 8 МиБ; до 18 с. Это не скорость интернета и не замер ТВ. На время теста возможна нагрузка на Wi-Fi и воспроизведение.</p>
     <div class="pulse-controls"><button class="secondary" id="lan-start">Измерить LAN</button><button class="secondary" id="lan-cancel" hidden>Отменить</button></div>
     <p id="lan-result" role="status" aria-live="polite">Результат появится после полного получения данных.</p>
   </section>
-  <section id="drop-card" class="card" hidden><h2>NODE Drop</h2>
+  <section id="drop-card" class="card" data-views="files" hidden><h2>NODE Drop</h2>
     <p>Передать один файл на телефон по локальному HTTPS. Сначала откройте NODE Drop на телефоне и разрешите приём. Выберите лимит на телефоне и получите одноразовый код (2 минуты). Для больших файлов время передачи отдельное, до 2 часов. Не закрывайте вкладку; в фоне мобильный браузер может приостановить передачу.</p>
     <p id="drop-capacity">Размер будет проверен на телефоне перед отправкой.</p>
     <form id="drop-form"><label for="drop-code">Код приёма</label><input id="drop-code" type="text" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="off" required placeholder="00000000">
@@ -48,7 +56,7 @@
     <progress id="drop-progress" max="1" value="0" hidden aria-label="Отправлено браузером"></progress>
     <p id="drop-result" role="status" aria-live="polite">Файл сохраняется только после полного приёма. Потребуется удалить предыдущий файл на телефоне, чтобы принять новый.</p>
   </section>
-  <section id="cast-card" class="card" hidden><h2>Трансляции</h2>
+  <section id="cast-card" class="card" data-views="streams" hidden><h2>Трансляции</h2>
     <p>Локальное видео с iPhone или другого браузера на ПК. Файл не сохраняется на NODE01: передаются только нужные фрагменты. Оба браузера должны быть подключены с правом управления. Это не зеркалирование экрана.</p>
     <button class="secondary" id="cast-create">Принимать видео на этом устройстве</button>
     <p id="cast-code-output" class="value" hidden></p>
@@ -59,6 +67,7 @@
     <button class="secondary" id="cast-stop" hidden>Остановить трансляцию</button>
     <p id="cast-result" role="status" aria-live="polite">Совместимость видео и звука зависит от браузера. Для наилучшей совместимости — MP4 H.264/AAC. Не сворачивайте Safari во время просмотра.</p>
   </section>
+  <section class="card reader-note" data-views="files streams settings"><h2>Только просмотр</h2><p>Для передачи, трансляций или изменения настроек создайте в Android NODE01 код с разрешением управления. Этот браузер не может менять состояние станции.</p></section>
   <div class="card foot"><button class="secondary" id="refresh">Обновить состояние</button><button class="secondary admin" id="logs" hidden>Выгрузить журнал</button><button class="secondary" id="logout">Выйти</button></div>
 </section>
 <p id="message" role="status" aria-live="polite"></p>

@@ -1,3 +1,4 @@
+import 'dart:ui' show FontFeature;
 import 'dart:async';
 import 'dart:convert';
 
@@ -36,6 +37,7 @@ class HomeCinema extends StatelessWidget {
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       useMaterial3: true,
+      fontFamily: 'Onest',
       brightness: Brightness.dark,
       colorScheme: const ColorScheme.dark(
         primary: accent,
@@ -71,14 +73,14 @@ class HomeCinema extends StatelessWidget {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(15),
           ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+          textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15, fontFamily:'Onest'),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: navigationSurface,
         indicatorColor: accent.withValues(alpha: .16),
         labelTextStyle: WidgetStateProperty.resolveWith(
-          (s) => TextStyle(fontSize: 10, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+          (s) => TextStyle(fontSize: 10.5, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
               color: s.contains(WidgetState.selected) ? accent : dim),
         ),
         elevation: 0,
@@ -249,7 +251,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }).length;
   bool managedParser = false;
   Timer? timer;
-  bool foreground = true, refreshing = false;
+  bool foreground = true, refreshing = false, metricsRefreshPending = false;
   List get plugins => config['plugins'];
   bool get running => state['ready'] == true;
   bool get serverActive => running || state['active'] == true;
@@ -316,8 +318,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       native.invokeMethod('tracePage', {'page': currentPage.tab.traceCode})
           .catchError((_) => null);
     }
-    // Reuse the existing bounded state refresh. Detailed resource sampling
-    // is requested only on the two phone-resource screens.
+    // One trailing sample when a monitor entry races an in-flight state call.
+    // No additional recurring timer; old values are never presented as fresh.
+    if(currentPage.needsMetrics&&!previous.needsMetrics){
+      setState(()=>metricsFresh=false);
+      if(refreshing){metricsRefreshPending=true;return;}
+    }
     unawaited(refresh());
   }
 
@@ -599,6 +605,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       }
     } finally {
       refreshing = false;
+      if(metricsRefreshPending){
+        metricsRefreshPending=false;
+        if(mounted&&foreground&&currentPage.needsMetrics)unawaited(refresh());
+      }
     }
   }
 
@@ -1597,7 +1607,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 ]),
               ),
               if (busy) const LinearProgressIndicator(),
-              Expanded(child: ListView(key: ValueKey(section),
+              if(section==3) Expanded(child:remoteView().single)
+              else Expanded(child: ListView(key: ValueKey(section),
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 20), children: [
                   if (statusText.isNotEmpty || busy) Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -2295,11 +2306,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(16),
       border: Border.all(color: edge),
-      gradient: const LinearGradient(
-        colors: [cardHighlight, chartBackground],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ),
+      color: chartBackground,
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2319,7 +2326,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         const SizedBox(height: 8),
         Text(
           value,
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700,
+            fontFeatures:[FontFeature.tabularFigures()]),
         ),
         Text(sub, style: const TextStyle(fontSize: 11, color: dim)),
         if (fraction != null) ...[
@@ -2335,7 +2343,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   );
 
   Widget moduleLoad(String title, String key) {
-    final raw = metrics['moduleMetrics'];
+    final raw = currentMetrics['moduleMetrics'];
     final row = raw is Map ? raw[key] : null;
     final rss = row is Map && row['rssMb'] is num ? row['rssMb'] as num : null;
     final cpu = row is Map && row['cpu'] is num ? row['cpu'] as num : null;
@@ -2415,7 +2423,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
-  Widget healthGuardPanel() {
+  Widget healthGuardPanel({bool controls = false}) {
     final h = stateFresh && state['health'] is Map ? state['health'] as Map : const {};
     final enabled = h['enabled'] == true;
     final critical = (h['critical'] as num?)?.toInt() ?? 0;
@@ -2439,7 +2447,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (h['deferred'] == true) nodeNote('Новые запуски модулей отложены. Текущие процессы не останавливаются системой защиты.'),
       if (h['backend'] == 'rust' || h['backend'] == 'java')
         nodeNote('Расчёт: ${h['backend'] == 'rust' ? 'Rust' : 'Java (резерв)'} · замер от ${h['sampleAgeSec']} с назад'),
-      SwitchListTile(
+      if(controls) SwitchListTile(
         contentPadding: EdgeInsets.zero,
         title: const Text('Защита от новых запусков'),
         subtitle: const Text('При критических показателях отложить запуск модулей. Предупреждения работают и без защиты.'),
@@ -2448,134 +2456,116 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           await native.invokeMethod('healthGuard', {'enabled': v});
           await refresh();
         }) : null,
-      ),
+      ) else ...[
+        nodeNote(enabled?'Защита включена':'Только предупреждения'),
+        TextButton.icon(onPressed:()=>openPage(OmniPage.advanced,rememberOrigin:true),
+          icon:const Icon(Icons.settings_outlined),label:const Text('Настройка защиты')),
+      ],
     ]);
   }
 
+  Map get currentMetrics => metricsFresh ? metrics : const {};
+  num? metric(String key) => currentMetrics[key] is num && (currentMetrics[key] as num).isFinite
+      ? currentMetrics[key] as num : null;
+  String measure(String key, String unit, {int digits = 0}) {
+    final v = metricNumber(currentMetrics, key, digits: digits);
+    return v == '—' ? v : '$v $unit';
+  }
+
   Widget resourcePanel() {
-    num? n(String key) => metrics[key] is num ? metrics[key] as num : null;
-    final ramFree = n('ramFreeMb'),
-        ramTotal = n('ramTotalMb'),
-        diskFree = n('diskFreeMb'),
-        diskTotal = n('diskTotalMb');
-    final cpu = n('appCpu'),
-        appRss = n('appRssMb'),
-        processCount = n('appProcessCount'),
-        rx = n('rxMbps'),
-        tx = n('txMbps'),
-        battery = n('batteryPercent'),
-        temp = n('batteryTemp');
-    String number(num? v) => v == null ? '—' : v.toStringAsFixed(1);
-    String gb(num? v) => v == null ? '—' : (v / 1024).toStringAsFixed(1);
-    final ramUsed = ramTotal != null && ramFree != null && ramTotal > 0
-        ? (ramTotal - ramFree) / ramTotal
-        : null;
-    final diskUsed = diskTotal != null && diskFree != null && diskTotal > 0
-        ? (diskTotal - diskFree) / diskTotal
-        : null;
+    final ramFree=metric('ramFreeMb'), ramTotal=metric('ramTotalMb'),
+      diskFree=metric('diskFreeMb'),diskTotal=metric('diskTotalMb'),temp=metric('batteryTemp');
+    String gb(num? v)=>v==null?'—':'${(v/1024).toStringAsFixed(1)} ГБ';
+    double? used(num? free,num? total)=>free!=null&&total!=null&&total>0
+        ? ((total-free)/total).clamp(0.0,1.0).toDouble():null;
     return nodeCard([
-      nodeSection(Icons.monitor_heart_outlined, 'Нагрузка устройства'),
-      if (!metricsFresh) nodeNote(metrics.isEmpty
-          ? 'Показатели ещё не получены.'
-          : 'Последний замер · обновление недоступно.'),
-      nodeNote(
-        'CPU показывает процессы NODE01, сеть — весь телефон. Фоновые замеры реже и сохраняются в диагностике.',
-      ),
-      LayoutBuilder(
-        builder: (context, layout) {
-          final largeText = MediaQuery.textScalerOf(context).scale(14) >= 19;
-          final width = largeText || layout.maxWidth < 250
-              ? layout.maxWidth : (layout.maxWidth - 10) / 2;
-          return Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              SizedBox(
-                width: width,
-                child: resourceTile(
-                  'CPU',
-                  cpu == null ? '—' : '${number(cpu)}%',
-                  'Процессы приложения',
-                  Icons.memory,
-                  fraction: cpu == null ? null : cpu / 100,
-                ),
-              ),
-              SizedBox(
-                width: width,
-                child: resourceTile(
-                  'RAM телефона',
-                  '${gb(ramFree)} ГБ',
-                  'Свободно из ${gb(ramTotal)}',
-                  Icons.storage,
-                  fraction: ramUsed,
-                ),
-              ),
-              SizedBox(
-                width: width,
-                child: resourceTile(
-                  'Диск',
-                  '${gb(diskFree)} ГБ',
-                  'Свободно из ${gb(diskTotal)}',
-                  Icons.sd_storage_outlined,
-                  fraction: diskUsed,
-                ),
-              ),
-              SizedBox(
-                width: width,
-                child: resourceTile(
-                  'Сеть',
-                  '${number(rx)} Мбит/с',
-                  'Приём · передача ${number(tx)}',
-                  Icons.wifi_tethering,
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-      const SizedBox(height: 12),
-      nodeSection(Icons.show_chart, 'Динамика нагрузки'),
-      nodeNote('До 6 минут открытого экрана · только фактические замеры. Пропуски не соединяются.'),
-      ...loadCharts(),
-      const SizedBox(height: 10),
-      resourceTile(
-        'RAM процессов NODE01',
-        appRss == null ? '—' : '${appRss.toInt()} МБ',
-        processCount == null || processCount <= 0
-            ? 'Нет доступных счётчиков'
-            : 'Видимых процессов: ${processCount.toInt()} · сумма RSS',
-        Icons.memory,
-      ),
-      nodeNote('RSS — память видимых процессов этого приложения. Общие страницы могут учитываться несколько раз. Это не уникальное потребление RAM.'),
-      const Divider(),
-      nodeSection(Icons.dns_outlined, 'Нагрузка модулей'),
-      moduleLoad('TorrServer', 'torr'),
-      moduleLoad('Prowlarr', 'parser'),
-      moduleLoad('Lampac', 'online'),
-      nodeNote('Учтены только подтверждённые группы процессов. CPU — доля всех ядер, RAM — сумма RSS. «—» означает отсутствие данных или изменение состава процессов между замерами. Часть процессов может не входить в группу.'),
-      if (metrics['lowMemory'] == true)
-        const Text('Android сообщает о нехватке памяти', style: TextStyle(color: Colors.amber)),
-      const SizedBox(height: 8),
-      nodeNote(
-        'Батарея: ${battery == null ? '—' : '${battery.toInt()}%'} · ${number(temp)} °C${metrics['charging'] == true ? ' · заряжается' : ''}',
-      ),
-      if (temp != null && temp >= 45)
-        const Text(
-          'Повышенная температура батареи',
-          style: TextStyle(color: Colors.amber),
-        ),
-      if ((metrics['thermal'] as int? ?? 0) >= 3)
-        const Text(
-          'Android сообщает о повышенной тепловой нагрузке',
-          style: TextStyle(color: Colors.amber),
-        ),
-      TextButton.icon(
-        onPressed: operation.isEmpty ? refresh : null,
-        icon: const Icon(Icons.refresh),
-        label: const Text('Обновить показатели'),
-      ),
+      nodeSection(Icons.monitor_heart_outlined, 'Нагрузка сейчас'),
+      nodeNote(metricsFresh
+        ? 'Телефон · замеры обновляются на этом экране.'
+        : 'Нет свежего замера. Неизвестные значения отмечены «—».'),
+      const SizedBox(height:6),
+      Row(children:[
+        Expanded(child:OutlinedButton(
+          style:OutlinedButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:3),minimumSize:const Size(0,48)),
+          onPressed:()=>openPage(OmniPage.resourceCharts),child:const Text('Графики',maxLines:1,overflow:TextOverflow.ellipsis))),
+        const SizedBox(width:6),
+        Expanded(child:OutlinedButton(
+          style:OutlinedButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:3),minimumSize:const Size(0,48)),
+          onPressed:()=>openPage(OmniPage.resourceModules),child:const Text('Модули',maxLines:1,overflow:TextOverflow.ellipsis))),
+        const SizedBox(width:6),
+        Expanded(child:Tooltip(message:'OLED-монитор',child:OutlinedButton(
+          style:OutlinedButton.styleFrom(padding:const EdgeInsets.symmetric(horizontal:3),minimumSize:const Size(0,48)),
+          onPressed:openOledMonitor,child:const Text('OLED')))),
+      ]),
+      const SizedBox(height:8),
+      LayoutBuilder(builder:(context,layout){
+        final large=MediaQuery.textScalerOf(context).scale(14)>=19;
+        final width=large||layout.maxWidth<250?layout.maxWidth:(layout.maxWidth-10)/2;
+        return Wrap(spacing:10,runSpacing:10,children:[
+          SizedBox(width:width,child:resourceTile('CPU NODE01',
+            measure('appCpu','%',digits:1),'Доля всех ядер · процессы',Icons.speed,
+            fraction:metric('appCpu')==null?null:metric('appCpu')!/100)),
+          SizedBox(width:width,child:resourceTile('RAM телефона',
+            gb(ramFree),ramTotal==null?'Свободно':'Свободно из ${gb(ramTotal)}',Icons.memory,
+            fraction:used(ramFree,ramTotal))),
+          SizedBox(width:width,child:resourceTile('RAM NODE01',
+            measure('appRssMb','МБ'),'RSS видимых процессов',Icons.memory)),
+          SizedBox(width:width,child:resourceTile('Батарея',
+            measure('batteryTemp','°C',digits:1),
+            '${measure('batteryPercent','%')}${currentMetrics['charging']==true?' · зарядка':''}',Icons.thermostat)),
+          SizedBox(width:width,child:resourceTile('Сеть телефона',
+            measure('rxMbps','Мбит/с',digits:1),
+            'Приём · передача ${measure('txMbps','Мбит/с',digits:1)}',Icons.wifi)),
+          SizedBox(width:width,child:resourceTile('Диск',
+            gb(diskFree),diskTotal==null?'Свободно':'Свободно из ${gb(diskTotal)}',Icons.sd_storage_outlined,
+            fraction:used(diskFree,diskTotal))),
+        ]);
+      }),
+      if(currentMetrics['lowMemory']==true)
+        const Padding(padding:EdgeInsets.only(top:8),child:Text('Android сообщает о нехватке памяти',style:TextStyle(color:Colors.amber))),
+      if(temp!=null&&temp>=45)
+        const Padding(padding:EdgeInsets.only(top:6),child:Text('Повышенная температура батареи',style:TextStyle(color:Colors.amber))),
+      if((currentMetrics['thermal'] as int? ?? 0)>=3)
+        const Padding(padding:EdgeInsets.only(top:6),child:Text('Android сообщает о повышенной тепловой нагрузке',style:TextStyle(color:Colors.amber))),
+      TextButton.icon(onPressed:operation.isEmpty?refresh:null,icon:const Icon(Icons.refresh),
+        label:const Text('Обновить показатели')),
     ]);
   }
+
+  List<Widget> resourceChartsPage()=>[
+    nodeCard([
+      nodeSection(Icons.show_chart,'Динамика нагрузки'),
+      nodeNote('До 6 минут фактических замеров на открытом мониторе. Пропуски не соединяются.'),
+      ...loadCharts(),
+      const SizedBox(height:8),
+      LoadChart(points:loadHistory.points,title:'Свободная RAM телефона',
+        value:metricNumber(currentMetrics,'ramFreeMb'),unit:'МБ',
+        primary:(p)=>p.ramFree,color:loadRam,minimumMax:1024),
+      const SizedBox(height:8),
+      LoadChart(points:loadHistory.points,title:'Температура батареи',
+        value:metricNumber(currentMetrics,'batteryTemp',digits:1),unit:'°C',
+        primary:(p)=>p.batteryTemp,color:Colors.amberAccent,minimumMax:50),
+    ]),
+  ];
+
+  List<Widget> resourceModulesPage()=>[
+    nodeCard([
+      nodeSection(Icons.dns_outlined,'Службы NODE01'),
+      for(final row in serviceRows(stateFresh?state:const {},config)) serviceStatus(row),
+      TextButton.icon(onPressed:openServerOverview,icon:const Icon(Icons.movie_outlined),
+        label:const Text('Управление просмотром')),
+    ]),
+    nodeCard([
+      nodeSection(Icons.memory,'Нагрузка модулей'),
+      resourceTile('RAM процессов NODE01',measure('appRssMb','МБ'),
+        metric('appProcessCount')==null||metric('appProcessCount')!<=0
+          ? 'Нет доступных счётчиков'
+          : 'Видимых процессов: ${metric('appProcessCount')!.toInt()} · сумма RSS',Icons.memory),
+      nodeNote('RSS — память видимых процессов этого приложения. Общие страницы могут учитываться несколько раз. Это не уникальное потребление RAM.'),
+      moduleLoad('TorrServer','torr'),moduleLoad('Prowlarr','parser'),moduleLoad('Lampac','online'),
+      nodeNote('Только подтверждённые группы процессов. CPU — доля всех ядер; RAM — сумма RSS. «—» означает отсутствие доступного измерения.'),
+    ]),
+  ];
 
   Future<void> pairPanel() async {
     final admin = await showDialog<bool>(
@@ -2780,6 +2770,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     OmniPage.files => 'Назад к файлам',
     OmniPage.streams => 'Назад к трансляциям',
     OmniPage.settings => 'Назад к настройкам',
+    OmniPage.phoneResources => 'Назад к монитору',
     _ => 'Назад',
   };
 
@@ -2803,6 +2794,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     OmniPage.settings => settingsOverview(),
     OmniPage.browser => browserSettings(),
     OmniPage.phoneResources => serverResources(),
+    OmniPage.resourceCharts => resourceChartsPage(),
+    OmniPage.resourceModules => resourceModulesPage(),
     OmniPage.diagnostics => serverDiagnostics(),
     OmniPage.appearance => appearanceSettings(),
     OmniPage.recovery => recoverySettings(),
@@ -2856,6 +2849,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       toolLink(Icons.extension_outlined, 'Расширения',
         'Общий профиль или профиль выбранного ТВ', OmniPage.extensions),
       setupGuideButton(),
+    ]),
+    nodeCard([
+      toolLink(Icons.monitor_heart_outlined,'Монитор станции',
+        'CPU, память, температура, сеть и графики',OmniPage.phoneResources),
     ]),
     if (stateFresh) nodeCard([
       nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
@@ -3045,19 +3042,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   ];
 
   List<Widget> serverResources() => [
-    nodeCard([
-      nodeSection(Icons.monitor_outlined, 'Монитор телефона'),
-      if(metricsFresh) Wrap(spacing:8,runSpacing:8,children:[
-        metricPill(Icons.speed, 'CPU ${metricNumber(metrics,'appCpu',digits:1)}%'),
-        metricPill(Icons.memory, 'RSS ${metricNumber(metrics,'appRssMb')} МБ'),
-        if(metrics['batteryTemp'] is num)
-          metricPill(Icons.thermostat, '${metricNumber(metrics,'batteryTemp',digits:1)}°C'),
-      ]),
-      nodeNote('Компактная чёрная заставка с основными показателями.'),
-      button('OLED-монитор', Icons.monitor_outlined, openOledMonitor),
-    ]),
-    healthGuardPanel(),
     resourcePanel(),
+    healthGuardPanel(),
+    nodeCard([
+      nodeSection(Icons.network_check,'Локальная сеть'),
+      nodeNote(stateFresh?'Параметры соединения телефона.':'Нет свежих данных Wi-Fi.'),
+      if(stateFresh&&state['wifiFrequency'] is int) ...[
+        nodeNote("Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']??'—'} дБм"),
+        if(state['wifiLink'] is int&&state['wifiLink']>0)
+          nodeNote("Скорость соединения Wi-Fi: ${state['wifiLink']} Мбит/с (не скорость передачи)"),
+      ] else nodeNote('Параметры Wi-Fi недоступны.'),
+      TextButton.icon(onPressed:()=>Navigator.of(context).push(
+        MaterialPageRoute<void>(builder:(_)=>const NetworkRoutesScreen(native:native))),
+        icon:const Icon(Icons.network_check),label:const Text('Проверить сеть')),
+    ]),
   ];
 
   List<Widget> serverDiagnostics() => [
@@ -3065,10 +3063,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeSection(Icons.fact_check_outlined, 'Проверки и отчёты'),
       if (stateFresh)
         button('Проверить всё', Icons.fact_check_outlined, () => run('Проверяем систему…', runDoctor)),
-      button('Сетевые маршруты и тесты', Icons.network_check, () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const NetworkRoutesScreen(native:native)),
-      )),
-      nodeNote('Штатная сеть, защищённый DNS, локальный SOCKS5 и отдельный P2P-замер. Ручные проверки не меняют настройки.'),
       TextButton.icon(
         onPressed: () async {
           final report = await native.invokeMethod<String>('diagnostics') ?? '';
@@ -3121,17 +3115,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         context: context, isScrollControlled: true, useSafeArea: true,
         builder: (_) => NodePulseSheet(load: () => native.invokeMethod('pulse'))),
         icon: const Icon(Icons.timeline), label: const Text('Открыть NODE Pulse')),
-    ]),
-    nodeCard([
-      nodeSection(Icons.network_check, 'Локальная сеть'),
-      if (!stateFresh) nodeNote('Последние полученные данные.'),
-      if (state['wifiFrequency'] is int) ...[
-        nodeNote("Wi-Fi: ${state['wifiFrequency']} МГц · сигнал ${state['wifiRssi']} дБм"),
-        if (state['wifiLink'] is int && state['wifiLink'] > 0)
-          nodeNote("Скорость Wi-Fi соединения: ${state['wifiLink']} Мбит/с (не фактическая скорость передачи)"),
-      ] else nodeNote('Параметры Wi-Fi недоступны.'),
-      if (state['freeMb'] != null) nodeNote('Свободное место · ${state['freeMb']} МБ'),
-      nodeNote('TorrServer встроен · порт 18090. Если старый сервер мешает работе NODE01, остановите его вручную.'),
     ]),
   ];
 
@@ -3217,8 +3200,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeSection(Icons.hub_outlined, 'Станция'),
       toolLink(Icons.language_rounded, 'Подключение браузера',
         'NODE Panel, доверие и доступ устройств', OmniPage.browser),
-      toolLink(Icons.speed_outlined, 'Нагрузка телефона',
-        'Ресурсы станции, графики и OLED', OmniPage.phoneResources),
+      ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.network_check,color:accent),
+        title:const Text('Сеть и доступ'),subtitle:const Text('Маршруты, DNS и проверка подключения'),
+        trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.of(context).push(
+          MaterialPageRoute<void>(builder:(_)=>const NetworkRoutesScreen(native:native)))),
       toolLink(Icons.fact_check_outlined, 'Диагностика',
         'Сетевые маршруты, журналы и тесты', OmniPage.diagnostics),
     ]),
@@ -3271,7 +3256,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           setState(() => lockMetrics = v);
         }) : null,
       ),
-      nodeNote('OLED-монитор открывается из раздела «Нагрузка телефона». Он не подменяет системный Always-on Display.'),
+      nodeNote('OLED-монитор открывается из постоянной кнопки «Монитор». Он не подменяет системный Always-on Display.'),
     ]),
   ];
 
@@ -3336,6 +3321,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   ];
 
   List<Widget> advancedSettings() => [
+    healthGuardPanel(controls:true),
     nodeCard([
       nodeSection(Icons.memory, 'Расширенные настройки производительности'),
       SwitchListTile(
@@ -3659,7 +3645,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     ),
                     Flexible(
                       child: InkWell(
-                        onTap: openServerOverview,
+                        key:const ValueKey('station-monitor-entry'),
+                        borderRadius:BorderRadius.circular(12),
+                        onTap: () => openPage(OmniPage.phoneResources,
+                          rememberOrigin: !currentPage.needsMetrics),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
@@ -3667,9 +3656,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                               color: !stateFresh ? Colors.amber : running ? successColor : serverActive ? Colors.amber : dim,
                               size: 8),
                             const SizedBox(width: 6),
-                            Flexible(child: Text(headline,
-                              textAlign: TextAlign.end,
-                              style: const TextStyle(color: dim, fontSize: 12))),
+                            Flexible(child: Column(crossAxisAlignment:CrossAxisAlignment.end,mainAxisSize:MainAxisSize.min,children:[
+                              Text(headline,textAlign:TextAlign.end,style:const TextStyle(color:dim,fontSize:11)),
+                              const Text('Монитор',style:TextStyle(color:accent,fontWeight:FontWeight.w700,fontSize:12)),
+                            ])),
                           ],
                         ),
                       ),
@@ -3763,7 +3753,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(26),
             border: Border.all(color: edge),
-            gradient: const LinearGradient(colors: [navigationHighlight,navigationSurface]),
+            color: navigationSurface,
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(25),

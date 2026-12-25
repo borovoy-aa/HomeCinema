@@ -18,3 +18,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: Onest
+      fonts:
+        - asset: android/app/src/main/assets/panel/onest.ttf
