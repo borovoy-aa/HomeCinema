@@ -15,18 +15,28 @@ class _Observation {
   List<Map> get rows=>(report['rows'] as List? ?? const []).whereType<Map>().toList();
 }
 
-/// User-driven observations and compatibility options, not a global proxy
-/// selector. Unsupported engines are deliberately not interactive.
-class NetworkRoutesScreen extends StatefulWidget {
-  const NetworkRoutesScreen({super.key,required this.native});
+/// Settings entry: search first; neutral connectivity checks are optional details.
+class NetworkRoutesScreen extends StatelessWidget {
+  const NetworkRoutesScreen({super.key,required this.native,this.onOpenSources});
   final MethodChannel native;
-  @override State<NetworkRoutesScreen> createState()=>_NetworkRoutesScreenState();
+  final VoidCallback? onOpenSources;
+  @override Widget build(BuildContext context)=>ScopedProxyScreen(
+    native:native,networkEntry:true,onOpenSources:onOpenSources,
+    openDetails:(ctx)=>Navigator.of(ctx).push<void>(MaterialPageRoute<void>(
+      builder:(_)=>_NetworkDetailsScreen(native:native))),
+  );
 }
-class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsBindingObserver {
+
+class _NetworkDetailsScreen extends StatefulWidget {
+  const _NetworkDetailsScreen({required this.native});
+  final MethodChannel native;
+  @override State<_NetworkDetailsScreen> createState()=>_NetworkDetailsScreenState();
+}
+class _NetworkDetailsScreenState extends State<_NetworkDetailsScreen> with WidgetsBindingObserver {
   final Map<String,_Observation> observations={};
-  int stamp=0,provider=1,label=0;
+  int stamp=0,provider=1;
   int? port;
-  bool confirmed=false,refreshing=false;
+  bool refreshing=false;
   String? busy;
   @override void initState(){
     super.initState();WidgetsBinding.instance.addObserver(this);refresh();
@@ -90,37 +100,15 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
       },icon:const Icon(Icons.copy_outlined),label:const Text('Копировать результат')),
     ]);
   }
-  Widget planned(String title,String note)=>nodeCard([
-    nodeSection(Icons.info_outline,title),
-    nodeNote('Ещё не встроено / не подтверждено'),
-    Text(note),
-  ]);
-  String p2pRate(_Observation o){
-    final n=o.report['bytes'],ms=o.report['elapsedMs'];
-    if(o.report['status']!=3||n is! num||ms is! num||ms<=0)return 'нет сопоставимого замера';
-    return '${(n*8/(ms*1000)).toStringAsFixed(2)} Мбит/с · ${(n/1048576).toStringAsFixed(2)} МиБ';
-  }
-  Widget p2pComparison(){
-    final a=observations['p2p1'],b=observations['p2p2'];
-    if(a==null||b==null)return const SizedBox.shrink();
-    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      const Divider(),
-      nodeTitle('Ручное сравнение A / B'),
-      Text('A · ${a.time}: ${p2pRate(a)}'),
-      Text('B · ${b.time}: ${p2pRate(b)}'),
-      nodeNote('Это исторические ручные метки, не определённые приложением режимы сети. Сравнивайте одинаковый разрешённый материал; кэш, пиры и нагрузка могут различаться.'),
-    ]);
-  }
   bool get canRun=>busy==null&&!refreshing;
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('Сетевые маршруты'),actions:[
+    appBar:AppBar(title:const Text('Подробная диагностика'),actions:[
       IconButton(tooltip:'Обновить состояние сети',onPressed:canRun?refresh:null,icon:const Icon(Icons.refresh))
     ]),
     body:ListView(padding:const EdgeInsets.all(16),children:[
       nodeCard([
-        nodeSection(Icons.route_outlined,'Варианты подключения'),
-        const Text('Выберите ручную проверку или отдельный профиль источника. NODE01 не меняет системную сеть, DNS, роутер или источники автоматически.'),
-        nodeNote('Основной сценарий без root и VPN. Результат одного контрольного HTTPS-узла не означает доступность всех источников или торрентов. При смене сети обновите состояние; замеры не выполняются в фоне.'),
+        nodeSection(Icons.info_outline,'Проверки для диагностики'),
+        const Text('Эти тесты помогают разобраться с соединением, но не проверяют поиск. Возвращайтесь к проверке поиска, чтобы увидеть число результатов.'),
         if(busy!=null)...[const LinearProgressIndicator(),nodeNote('Выполняется ручной тест…')],
       ],focus:true),
       nodeCard([
@@ -143,37 +131,28 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
       ]),
       nodeCard([
         nodeSection(Icons.lan_outlined,'Локальный SOCKS5'),
-        nodeNote('Требуется ваш уже запущенный доверенный прокси · только localhost'),
-        const Text('Адрес 127.0.0.1. Два коротких HTTPS-запроса к Alpine: непосредственно и через локальный прокси.'),
+        nodeNote('Необязательно. Только если вы уже запустили свой доверенный прокси на этом телефоне. Если его нет, пропустите этот блок.'),
+        const Text('Введите его порт. Проверяются два подключения к контрольному сайту, а не поиск.'),
         TextField(key:const Key('route-proxy-port'),keyboardType:TextInputType.number,
           inputFormatters:[FilteringTextInputFormatter.digitsOnly,LengthLimitingTextInputFormatter(5)],
-          enabled:canRun,decoration:const InputDecoration(labelText:'Порт SOCKS5',hintText:'1–65535'),
+          enabled:canRun,decoration:const InputDecoration(labelText:'Порт вашего прокси',hintText:'Например, 1080',prefixText:'127.0.0.1:'),
           onChanged:(value){final n=int.tryParse(value);setState(()=>port=n!=null&&n>=1&&n<=65535?n:null);}),
         nodeButton('Сравнить соединения SOCKS5',Icons.network_check,canRun&&port!=null?()=>measure('proxy','localProxyDoctor',{'port':port}):null),
-        nodeButton('Профиль SOCKS5 для источника',Icons.tune,canRun?()=>Navigator.of(context).push(
-          MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,initialPort:port))):null),
-        nodeNote('Отдельное назначение выбранному разрешённому источнику с подтверждением и откатом. P2P-маршрут не меняется.'),
+        nodeNote('Назначить прокси источнику можно на главном экране проверки поиска, в ручных вариантах подключения.'),
         observation('proxy'),
       ]),
-      nodeCard([
-        nodeSection(Icons.speed,'Замер текущего P2P'),
-        nodeNote('Локальный TorrServer · два числовых снимка за несколько секунд. Ничего не добавляется и не запускается.'),
-        const Text('Откройте один разрешённый контрольный материал. Варианты A/B указываете сами для сравнения; приложение не распознаёт режим роутера.'),
-        DropdownButton<int>(value:label,isExpanded:true,onChanged:canRun?(v){if(v!=null)setState(()=>label=v);}:null,items:const[
-          DropdownMenuItem(value:0,child:Text('Текущая сеть')),
-          DropdownMenuItem(value:1,child:Text('Вариант A (ручная метка)')),
-          DropdownMenuItem(value:2,child:Text('Вариант B (ручная метка)')),
-        ]),
-        CheckboxListTile(value:confirmed,onChanged:canRun?(v)=>setState(()=>confirmed=v??false):null,contentPadding:EdgeInsets.zero,
-          title:const Text('Открыт один разрешённый тестовый материал')),
-        nodeButton('Измерить P2P',Icons.speed,canRun&&confirmed?()=>measure('p2p$label','p2pMeasure',{'label':label}):null),
-        observation('p2p$label'),p2pComparison(),
-      ]),
-      planned('Локальный HTTP-прокси','Prowlarr поддерживает отдельный HTTP-прокси. Собственный профиль и проверка ещё не реализованы.'),
-      EmbeddedByeDpiCard(native:widget.native,canRun:canRun),
-      RootCompatibilityCard(native:widget.native,canRun:canRun,
-        onNetworkTest:()=>measure('rootExternal','networkDoctor'),
-        networkResult:observation('rootExternal')),
+      ExpansionTile(
+        title:const Text('Контрольный тест ByeDPI'),
+        subtitle:const Text('Только для технической диагностики'),
+        children:[EmbeddedByeDpiCard(native:widget.native,canRun:canRun,showSourceEntry:false)],
+      ),
+      ExpansionTile(
+        title:const Text('Проверка устройств с root'),
+        subtitle:const Text('Не требуется для обычного поиска'),
+        children:[RootCompatibilityCard(native:widget.native,canRun:canRun,
+          onNetworkTest:()=>measure('rootExternal','networkDoctor'),
+          networkResult:observation('rootExternal'))],
+      ),
     ]),
   );
 }

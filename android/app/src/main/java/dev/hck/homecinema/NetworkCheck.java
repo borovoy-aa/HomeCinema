@@ -95,7 +95,7 @@ final class NetworkCheck {
         switch(result){
             case OK:return dnsStage(stage)?"DNS ответил · IPv4 "+((detail&1)!=0?"есть":"нет")+" · IPv6 "+((detail&2)!=0?"есть":"нет"):"HTTPS · HTTP "+detail;
             case UNAVAILABLE:
-                String[] unavailable={"среда или политика не подтверждена","нет default network","Linux-среда не готова","DNS-политика Linux не подтверждена","DNS-файл Linux не соответствует текущей сети","инструмент не установлен","проверка прервана","DNS не подтвердил адресное семейство Alpine"};
+                String[] unavailable={"среда или политика не подтверждена","нет default network","Linux-среда не установлена или установка не завершена","DNS-политика Linux не подтверждена","DNS-файл Linux не соответствует текущей сети","инструмент не установлен","проверка прервана","DNS не подтвердил адресное семейство Alpine","служба NODE01 не запущена или ещё инициализируется"};
                 return "Не проверено: "+unavailable[detail>=0&&detail<unavailable.length?detail:0];
             case DNS:return stage==PROXY_LOCAL?"Ошибка разрешения имени при запросе через SOCKS5":stage==3?"DNS: нет подтверждённых A/AAAA в ответе":"DNS: имя не разрешено";
             case CONNECT:return stage==PROXY_LOCAL?"Не удалось подключиться к локальному SOCKS5":"Не удалось открыть сетевое соединение";

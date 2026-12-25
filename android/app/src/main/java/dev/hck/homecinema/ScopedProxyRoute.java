@@ -73,6 +73,9 @@ final class ScopedProxyRoute {
     }
     static final class Conflict extends IOException {Conflict(){super("Ownership conflict");}}
     static final class Refused extends IOException {Refused(){super("Scope refused");}}
+    static final class SearchNotReady extends IOException {
+        final String status;SearchNotReady(String status){super("Source not ready");this.status=status;}
+    }
 
     /** Never accepts a caller-supplied proxy host or API destination. */
     static final class HttpApi implements Api {
@@ -336,13 +339,21 @@ final class ScopedProxyRoute {
     }
     static Map<String,Object> unavailable(boolean pending){
         Map<String,Object> out=report("unavailable","Prowlarr недоступен. Запустите службу и обновите состояние.",null,false);
-        out.put("hasProfile",pending);return out;
+        out.put("hasProfile",pending);out.put("searchState","unavailable");return out;
     }
     private void verifyBinding(Journal j)throws Exception{if(!binding.equals(j.binding))throw new Conflict();}
     private Journal known(Journal j,Owned o)throws Exception{
         // Persist newly observed identifiers without ever switching ownership
         // when an identifier was already journaled.
         if(o.tagId>0)j.tag=o.tagId;if(o.proxyId>0)j.proxy=o.proxyId;persist(j);return j;
+    }
+    private static int torrentCount(Snapshot s,boolean onlyEnabled){
+        int count=0;
+        for(JSONObject row:s.indexers.values())if("torrent".equalsIgnoreCase(row.optString("protocol"))&&(!onlyEnabled||row.optBoolean("enable")))count++;
+        return count;
+    }
+    private static void sourceFacts(Map<String,Object> result,Snapshot s){
+        result.put("sourcesTotal",torrentCount(s,false));result.put("sourcesEnabled",torrentCount(s,true));
     }
     private Map<String,Object> off(Snapshot s)throws Exception{
         if(s.hasMarker())throw new Conflict(); // orphan metadata is never adopted or removed
@@ -353,7 +364,13 @@ final class ScopedProxyRoute {
             String host=embeddedHost(row);choice.put("embeddedEligible",engine!=null&&free&&host!=null);
             if(engine!=null&&free&&host!=null)choice.put("embeddedSelection",embeddedSelection(row,host));choices.add(choice);}
         Map<String,Object> out=report("off","Профиль NODE01 не назначен. Другие настройки сети не изменяются.",null,false);
-        out.put("embeddedAvailable",engine!=null);out.put("sources",choices);return out;
+        out.put("embeddedAvailable",engine!=null);out.put("sources",choices);
+        sourceFacts(out,s);
+        boolean selectable=false;
+        for(Map<String,Object> choice:choices)if(Boolean.TRUE.equals(choice.get("eligible"))){selectable=true;break;}
+        out.put("searchState",torrentCount(s,false)==0?"no_sources":torrentCount(s,true)==0?"no_enabled":
+            choices.isEmpty()?"no_eligible":!selectable?"route_unconfirmed":"available");
+        return out;
     }
     private boolean locallyPresent(){
         try{String value=store.read();return value!=null&&!value.isEmpty();}catch(Exception unavailable){return true;}
@@ -375,18 +392,19 @@ final class ScopedProxyRoute {
                 Map<String,Object> out=report("active",j.embedded()?
                     "Встроенный локальный профиль назначен; сессия активна. Prowlarr скрывает пароль. Поиск источника и P2P отдельно не проверены.":
                     "Профиль назначен этому источнику. Доступность самого источника и P2P отдельно не проверена.",j,true);
-                out.put("sourceName",name(o.source));out.put("searchSelection",activeSelection(j));return out;
+                out.put("sourceName",name(o.source));out.put("searchSelection",activeSelection(j));
+                sourceFacts(out,s);out.put("searchState","available");return out;
             }
             Map<String,Object> out=report("pending",j.embedded()&&!live?
                 "Встроенная сессия завершилась или настройка источника изменилась. Откатите только профиль NODE01 перед новым запуском.":
                 "Профиль неполон, источник отключён или маршрут неоднозначен. Можно безопасно убрать только изменения NODE01.",j,true);
-            out.put("sourceName",name(o.source));return out;
+            out.put("sourceName",name(o.source));sourceFacts(out,s);out.put("searchState","route_unconfirmed");return out;
         }catch(Conflict|Refused e){
             Map<String,Object> out=report("conflict","Версия Prowlarr или владение профилем не подтверждены. Изменения заблокированы; проверьте настройки вручную.",j,false);
-            out.put("hasProfile",j!=null||locallyPresent());return out;
+            out.put("hasProfile",j!=null||locallyPresent());out.put("searchState","route_unconfirmed");return out;
         }catch(Exception e){
             Map<String,Object> out=report("unavailable","Не удалось проверить локальный API или журнал. Изменения не подтверждены.",j,false);
-            out.put("hasProfile",j!=null||locallyPresent());return out;
+            out.put("hasProfile",j!=null||locallyPresent());out.put("searchState","unavailable");return out;
         }
     }
     private boolean embeddedLive(Journal j,JSONObject source)throws Exception{
@@ -418,6 +436,9 @@ final class ScopedProxyRoute {
      * about the user's global proxy/VPN. No auto apply, reset or download. */
     private int checkRoute(int source,String scope,String token)throws Exception{
         Journal j=journal();Snapshot snap=new Snapshot();JSONObject row=snap.indexers.get(source);
+        if(torrentCount(snap,false)==0)throw new SearchNotReady("no_sources");
+        if(torrentCount(snap,true)==0||row!=null&&!row.optBoolean("enable"))throw new SearchNotReady("source_disabled");
+        if(row==null)throw new SearchNotReady("source_missing");
         if(!eligible(row))throw new Refused();
         if("direct".equals(scope)){
             if(j!=null||snap.hasMarker()||snap.conflictingProxy(row,0)||!token.equals(selection(row)))throw new Conflict();
@@ -487,6 +508,12 @@ final class ScopedProxyRoute {
                 retry=searchBackoff(source);
                 if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
                 return searchResult(count==0?"empty":"ok",count==0?"Prowlarr вернул корректный пустой ответ поиска.":"Поиск источника вернул результаты.",scope,source,profile,count,started);
+            }catch(SearchNotReady notReady){
+                String detail="no_sources".equals(notReady.status)?"В Prowlarr нет настроенных торрент-источников.":
+                    "source_disabled".equals(notReady.status)?"Выбранный источник выключен. Проверьте список источников.":"Выбранный источник удалён. Обновите список.";
+                return searchResult(notReady.status,detail,scope,source,profile,-1,started);
+            }catch(java.net.ConnectException|java.net.NoRouteToHostException e){
+                return searchResult("unavailable","Локальный API Prowlarr не ответил.",scope,source,profile,-1,started);
             }catch(Conflict|Refused e){
                 return searchResult("stale","Источник или маршрут не подтверждён. Обновите состояние и повторите вручную.",scope,source,profile,-1,started);
             }catch(SocketTimeoutException e){

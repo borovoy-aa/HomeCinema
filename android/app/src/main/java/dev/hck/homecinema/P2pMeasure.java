@@ -15,6 +15,17 @@ final class P2pMeasure {
     static final int NO_ACTIVE=1,MULTIPLE=2,COMPLETE=3,CHANGED=4,UNAVAILABLE=5,ERROR=6,INTERRUPTED=7;
     static final int WAIT_MS=3000, MAX_ROWS=128, MAX_PEERS=100000, MAX_HTTP_BYTES=512*1024;
     static final long MAX_COUNTER=1L<<50;
+    // Additional typed cause keeps the stable status codes used in journals.
+    private static final String[] REASONS={"","no_active","multiple","complete","changed","unavailable","invalid_response",
+        "interrupted","server_stopped","server_starting","wait_network","server_unhealthy","server_deferred",
+        "endpoint_auth","endpoint_unreachable","endpoint_http"};
+    static int reasonCode(Map<String,Object> report){
+        Object reason=report.get("reason");for(int i=1;i<REASONS.length;i++)if(REASONS[i].equals(reason))return i;return 0;
+    }
+    private static final class ProbeFailure extends IOException {
+        final String reason;
+        ProbeFailure(String reason){super("TorrServer probe failed");this.reason=reason;}
+    }
     interface Reader{Sample read()throws Exception;}
     interface Sleeper{void sleep()throws InterruptedException;}
     private P2pMeasure(){}
@@ -76,17 +87,28 @@ final class P2pMeasure {
             byte[] payload="{\"action\":\"list\"}".getBytes(StandardCharsets.UTF_8);
             c.setFixedLengthStreamingMode(payload.length);
             try(OutputStream out=c.getOutputStream()){out.write(payload);}
-            if(c.getResponseCode()!=200)throw new IOException("Local API response");
-            return project(ReadBudget.text(c.getInputStream(),MAX_HTTP_BYTES,ReadBudget.deadline(2500)));
-        }finally{c.disconnect();}
+            int response=c.getResponseCode();
+            if(response==401||response==403)throw new ProbeFailure("endpoint_auth");
+            if(response!=200)throw new ProbeFailure("endpoint_http");
+            try{return project(ReadBudget.text(c.getInputStream(),MAX_HTTP_BYTES,ReadBudget.deadline(2500)));}
+            catch(SocketTimeoutException timeout){throw new ProbeFailure("endpoint_unreachable");}
+            catch(Exception malformed){throw new ProbeFailure("invalid_response");}
+        }catch(ProbeFailure typed){throw typed;}
+        catch(IOException unavailable){throw new ProbeFailure("endpoint_unreachable");}
+        finally{c.disconnect();}
     }
     static Map<String,Object> report(int label,int status,Sample before,Sample after,long elapsed){
-        Map<String,Object> r=new LinkedHashMap<>();r.put("label",label);r.put("status",status);
+        return report(label,status,before,after,elapsed,status>=1&&status<=7?REASONS[status]:"unavailable");
+    }
+    static Map<String,Object> unavailable(int label,String reason){return report(label,UNAVAILABLE,null,null,0,reason);}
+    private static Map<String,Object> report(int label,int status,Sample before,Sample after,long elapsed,String reason){
+        if(!Arrays.asList(REASONS).contains(reason)||reason.isEmpty())reason="unavailable";
+        Map<String,Object> r=new LinkedHashMap<>();r.put("label",label);r.put("status",status);r.put("reason",reason);
         List<Map<String,Object>> rows=new ArrayList<>();r.put("rows",rows);
         Sample observed=after!=null?after:before;
         String summary;
         switch(status){
-            case NO_ACTIVE:summary="Нет активной контрольной раздачи. Откройте один разрешённый тестовый материал и повторите.";break;
+            case NO_ACTIVE:summary="TorrServer отвечает. Сейчас нет активной передачи данных.";break;
             case MULTIPLE:summary="Активно несколько раздач. Для сопоставимого теста оставьте одну.";break;
             case COMPLETE:
                 long delta=after.useful-before.useful;
@@ -98,13 +120,26 @@ final class P2pMeasure {
                 break;
             case CHANGED:summary="Сеть, процесс или контрольная раздача изменились. Сравнение отменено.";break;
             case INTERRUPTED:summary="Проверка прервана.";break;
-            case ERROR:summary="Не удалось получить полный числовой ответ локального TorrServer.";break;
-            default:summary="Собственный TorrServer или текущая сеть недоступны.";
+            case ERROR:
+                if("endpoint_auth".equals(reason))summary="TorrServer отклонил локальную авторизацию.";
+                else if("endpoint_unreachable".equals(reason))summary="Локальный API TorrServer не ответил.";
+                else if("endpoint_http".equals(reason))summary="Локальный API TorrServer вернул ошибку.";
+                else summary="TorrServer вернул неполный или некорректный ответ.";
+                break;
+            default:
+                switch(reason){
+                    case "server_stopped":summary="Сервер NODE01 выключен. Запустите его.";break;
+                    case "server_starting":summary="TorrServer ещё запускается. Дождитесь готовности.";break;
+                    case "wait_network":summary="Нет подтверждённого сетевого подключения.";break;
+                    case "server_unhealthy":summary="TorrServer не готов. Проверьте состояние сервера.";break;
+                    case "server_deferred":summary="Защита ресурсов отложила запуск TorrServer.";break;
+                    default:summary="Готовность TorrServer или сети не подтверждена.";
+                }
         }
         if(status!=COMPLETE&&observed!=null)row(rows,"Активные раздачи",Integer.toString(observed.active),"warn");
         String context=label==1?"Вариант A (метка пользователя)":label==2?"Вариант B (метка пользователя)":"Текущая сеть";
-        r.put("summary",context+" · "+summary);
-        r.put("note","NODE01 не запускает раздачу, не меняет сеть, VPN, роутер или DNS. Метки A/B указывает владелец; режим подключения не определяется автоматически. Только существующий разрешённый материал, одинаковый в двух тестах. Нулевой прирост может быть связан с кэшем, отсутствием пиров или ожиданием данных; это не доказательство блокировки и не тест индексатора.");
+        r.put("summary",label==0?summary:context+" · "+summary);
+        r.put("note","Проверка показывает только уже активную передачу через TorrServer. Она не запускает загрузку и не меняет сеть. Нулевой прирост может быть связан с кэшем или отсутствием пиров; это не проверка поиска.");
         return r;
     }
     private static void row(List<Map<String,Object>> rows,String name,String detail,String level){
@@ -132,7 +167,8 @@ final class P2pMeasure {
         }catch(InterruptedException e){Thread.currentThread().interrupt();return report(label,INTERRUPTED,first,second,0);}
         catch(Exception e){
             if(Thread.currentThread().isInterrupted())return report(label,INTERRUPTED,first,second,0);
-            return report(label,unchanged.getAsBoolean()?ERROR:CHANGED,first,second,0);
+            if(!unchanged.getAsBoolean())return report(label,CHANGED,first,second,0);
+            return report(label,ERROR,first,second,0,e instanceof ProbeFailure?((ProbeFailure)e).reason:"invalid_response");
         }
     }
 }

@@ -12,7 +12,7 @@ public final class RealProwlarrFixture {
         Path journal=Path.of(a[3]);
         ScopedProxyRoute.Lease lease=new ScopedProxyRoute.Lease(port,1,System.getenv("NODE01_TEST_USER"),System.getenv("NODE01_TEST_PASS"),"authorized.example.org");
         ScopedProxyRoute.EmbeddedEngine engine=new ScopedProxyRoute.EmbeddedEngine(){
-            ScopedProxyRoute.Lease live=action.equals("apply")||action.equals("check-direct")||action.equals("check-backoff")?null:lease;
+            ScopedProxyRoute.Lease live=action.equals("apply")||action.equals("check-direct")||action.equals("check-backoff")||action.equals("check-no-sources")?null:lease;
             public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
                 if(profile!=1||!host.equals(lease.host))throw new IOException("Unexpected scope");
                 live=lease;return live;
@@ -26,7 +26,12 @@ public final class RealProwlarrFixture {
                 public void write(String text)throws Exception{Files.writeString(journal,text);}
             },key,engine);
         Map<String,Object> result;
-        if(action.startsWith("check-")){
+        if(action.equals("check-no-sources")){
+            Map<String,Object> status=route.status();
+            if(!"no_sources".equals(status.get("searchState"))||!Objects.equals(0,status.get("sourcesTotal")))throw new IOException("Expected no configured sources");
+            result=route.checkSearch(source,"direct","0".repeat(64),"NODE01 synthetic",true);
+            if(!"no_sources".equals(result.get("status"))||result.containsKey("count"))throw new IOException("Unexpected no-source response");
+        }else if(action.startsWith("check-")){
             Map<String,Object> status=route.status();
             boolean scoped=action.startsWith("check-embedded");
             String token="";

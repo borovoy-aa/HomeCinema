@@ -169,6 +169,9 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
     with log.open('wb') as out:proc=subprocess.Popen([str(EXE),'-nobrowser','-data='+str(data)],env=env,stdout=out,stderr=subprocess.STDOUT)
     try:
         wait_ready()
+        journal=root/'journal.json'
+        java('check-no-sources',1,proxy.server_address[1],journal)
+        assert count(SOURCE,443)==0 and count(SOURCE,4443)==0
         schema=api('GET','indexer/schema')
         profiles=api('GET','appprofile')
         assert profiles
@@ -185,7 +188,6 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         assert result_ok(search(i)) and result_ok(search(j))
         assert count(SOURCE,443)>0 and count(OTHER,443)>0
         print('Pinned real Prowlarr direct synthetic search: selected and independent indexes return one legal fixture item',flush=True)
-        journal=root/'journal.json'
         java('check-direct',i,proxy.server_address[1],journal)
         java('apply',i,proxy.server_address[1],journal)
         # Confirm Prowlarr's actual SOCKS connection validation uses domain form and standard path.

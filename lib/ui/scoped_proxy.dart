@@ -4,72 +4,108 @@ import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 import 'byedpi_profiles.dart';
 
-/// Optional profile for exactly one existing public source. No global route,
-/// no UI credentials or arbitrary proxy hosts. Native readback owns the state;
-/// there is no optimistic toggle.
+/// A single, explicit search workflow. The selected option is not the active
+/// route. All native changes retain the exact source token and user consent.
 class ScopedProxyScreen extends StatefulWidget {
-  const ScopedProxyScreen({super.key,required this.native,this.initialPort,this.embeddedMode=false});
+  const ScopedProxyScreen({super.key,required this.native,this.initialPort,
+    this.embeddedMode=false,this.networkEntry=false,this.openDetails,this.onOpenSources});
   final MethodChannel native;
   final int? initialPort;
-  final bool embeddedMode;
+  final bool embeddedMode,networkEntry;
+  final Future<void> Function(BuildContext)? openDetails;
+  final VoidCallback? onOpenSources;
   @override State<ScopedProxyScreen> createState()=>_ScopedProxyScreenState();
 }
 
-class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
-  Map<String,dynamic> report={};
-  bool busy=false,embedded=false;
-  int profile=1;
-  final queryText=TextEditingController();
-  Map<String,dynamic>? baselineCheck,profileCheck;
-  int? checkedSource;
-  bool checking=false;
-  int? chosen,port;
+class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindingObserver {
+  Map<String,dynamic> report={},readiness={};
+  bool busy=false,checking=false,measuring=false,openingDetails=false;
+  // -1 = ordinary route. 0..4 are the existing native profiles.
+  // 5 = the separately supplied local SOCKS5 proxy.
+  int method=-1;
+  final queryText=TextEditingController(text:'Big Buck Bunny');
+  final searchKey=GlobalKey();
+  final scroll=ScrollController();
+  final Map<String,Map<String,dynamic>> checks={};
+  int? checkedSource,chosen,port;
+  int stamp=0;
+  Map<String,dynamic>? p2p;
   late TextEditingController portText;
-  final ScrollController scroll=ScrollController();
   String get status=>report['status']?.toString()??'unavailable';
+  bool get locked=>busy||checking||measuring||openingDetails;
+  Map get parser=>readiness['parser'] is Map?readiness['parser'] as Map:const {};
+  Map get torrent=>readiness['torrent'] is Map?readiness['torrent'] as Map:const {};
+  int get sourceCount=>report['sourcesEnabled'] is int?report['sourcesEnabled'] as int:
+      readiness['sourcesEnabled'] is int?readiness['sourcesEnabled'] as int:-1;
+  bool get parserReady=>parser['status']=='ready'&&sourceCount!=0;
+  bool get torrentReady=>torrent['status']=='ready';
   List<Map> get sources=>(report['sources'] is List?(report['sources'] as List):const [])
       .whereType<Map>().where((row)=>row['id'] is int).take(512).toList();
   bool get embeddedAvailable=>report['embeddedAvailable']==true;
-  String get choiceKey=>embedded?'embeddedEligible':'eligible';
-  String get selectionKey=>embedded?'embeddedSelection':'selection';
-  bool sourceEligible(Map row)=>row[choiceKey]==true&&row['id'] is int&&row[selectionKey] is String;
+  bool sourceEligible(Map row)=>row['eligible']==true&&row['id'] is int&&row['selection'] is String;
   List<Map> get eligible=>sources.where(sourceEligible).toList();
+  Map? get chosenRow{
+    for(final row in eligible){if(row['id']==chosen)return row;}
+    return null;
+  }
+  bool get canEmbedded=>embeddedAvailable&&chosenRow?['embeddedEligible']==true&&chosenRow?['embeddedSelection'] is String;
+  bool get active=>status=='active';
+  bool get canApply=>parserReady&&status=='off'&&chosenRow!=null&&method>=0&&
+      (method==5?port!=null:canEmbedded);
 
   @override void initState(){
-    super.initState();
-    embedded=widget.embeddedMode;
-    final initial=widget.initialPort;port=initial!=null&&initial>=1&&initial<=65535?initial:null;
+    super.initState();WidgetsBinding.instance.addObserver(this);
+    method=widget.networkEntry?-1:widget.embeddedMode?1:5;
+    final initial=widget.initialPort;
+    port=initial!=null&&initial>=1&&initial<=65535?initial:null;
     portText=TextEditingController(text:port?.toString()??'');refresh();
   }
-  @override void dispose(){scroll.dispose();portText.dispose();queryText.dispose();super.dispose();}
-  void clearChecks(){baselineCheck=null;profileCheck=null;checkedSource=null;}
+  @override void dispose(){
+    WidgetsBinding.instance.removeObserver(this);scroll.dispose();portText.dispose();queryText.dispose();super.dispose();
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.resumed&&!locked)refresh();
+  }
+  void clearChecks(){checks.clear();checkedSource=null;}
+  Future<int> currentStamp()async{
+    try{return await widget.native.invokeMethod<int>('networkRouteStamp')??0;}catch(_){return 0;}
+  }
+  Future<Map<String,dynamic>> readReadiness()async{
+    try{return await widget.native.invokeMapMethod<String,dynamic>('networkReadiness')??{};}
+    catch(_){return {};}
+  }
 
-  Future<void> request(String method,[Map<String,dynamic>? args]) async{
-    if(busy||checking)return;setState(()=>busy=true);
+  Future<void> request(String command,[Map<String,dynamic>? args]) async{
+    if(locked)return;
+    final previousSource=chosen??(report['sourceId'] is int?report['sourceId'] as int:null);
+    setState(()=>busy=true);
     try{
-      final result=await widget.native.invokeMapMethod<String,dynamic>(method,args);
+      final ready=await readReadiness();
+      final current=await currentStamp();
+      final result=await widget.native.invokeMapMethod<String,dynamic>(command,args);
       if(!mounted)return;
-      final before=status;
       setState((){
+        readiness=ready;stamp=current;
         report=result??{'status':'unavailable','message':'Нет подтверждённых данных. Повторите проверку.'};
-        if(!eligible.any((row)=>row['id']==chosen))chosen=null;
+        if(status=='off'){
+          chosen=eligible.any((row)=>row['id']==previousSource)?previousSource:null;
+          if(chosen==null&&eligible.length==1)chosen=eligible.single['id'] as int;
+          if(checkedSource!=null&&checkedSource!=chosen){clearChecks();}
+        }else if(report['sourceId'] is int){chosen=report['sourceId'] as int;}
       });
-      if(method!='scopedProxyStatus'||before!=status)showResult();
     }catch(_){
-      if(mounted){
-        setState(()=>report={'status':'unavailable','message':'Нет подтверждения операции. Откройте проверку ещё раз.'});
-        showResult();
-      }
+      if(mounted)setState(()=>report={'status':'unavailable','message':'Нет подтверждения операции. Обновите состояние.'});
     }finally{if(mounted)setState(()=>busy=false);}
   }
-  void showResult(){
-    // The form changes height when a profile is applied/reverted; always
-    // bring the authoritative post-action status back into view.
+  Future<void> refresh()=>request('scopedProxyStatus');
+  void goToSearch(){
     WidgetsBinding.instance.addPostFrameCallback((_){
-      if(mounted&&scroll.hasClients)scroll.jumpTo(0);
+      if(!mounted)return;
+      final ctx=searchKey.currentContext;
+      if(ctx!=null){Scrollable.ensureVisible(ctx,duration:const Duration(milliseconds:180),alignment:.05);}
+      else if(scroll.hasClients){scroll.animateTo(0,duration:const Duration(milliseconds:180),curve:Curves.easeOut);}
     });
   }
-  Future<void> refresh()=>request('scopedProxyStatus');
 
   Future<bool> confirm(String title,String detail,String action) async{
     return await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
@@ -78,179 +114,324 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
         FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(action)),
       ]))??false;
   }
+  String methodName(int id)=>switch(id){
+    -1=>'Обычное подключение',
+    0=>'Контроль прокси',
+    1=>'Способ 1',
+    2=>'Способ 2',
+    3=>'Способ 3',
+    4=>'Способ 4',
+    5=>'Свой локальный прокси',
+    _=>'Неизвестный способ',
+  };
+  String get activeMethod=>report['mode']=='embedded'&&report['profile'] is int?
+      methodName(report['profile'] as int):methodName(5);
+  String get sourceName=>report['sourceName']?.toString()??chosenRow?['name']?.toString()??'Источник не выбран';
+
   Future<void> apply() async{
-    if(busy||checking||status!='off'||chosen==null||!eligible.any((row)=>row['id']==chosen)||
-        (embedded?!embeddedAvailable:port==null))return;
-    final id=chosen!,targetPort=port;
-    final selectedProfile=profile;final useEmbedded=embedded;
-    final selected=eligible.firstWhere((row)=>row['id']==id);
-    final selection=selected[selectionKey] as String;
-    final agreed=await confirm(useEmbedded?'Запустить встроенный ByeDPI для источника?':'Применить локальный SOCKS5?',
-      useEmbedded?'Источник: ${selected['name']}. Профиль: ${byeDpiProfileName(selectedProfile)}. Подтвердите, что разрешено обращаться к этому источнику. NODE01 запустит отдельную защищённую локальную сессию до 10 минут только для выбранного HTTPS-источника. Prowlarr выполнит штатную проверку прокси. Остальные источники, системная сеть и P2P не изменяются. После истечения сессии или сбоя откатите профиль перед новым запуском.':
-      'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Prowlarr выполнит собственную штатную проверку прокси. NODE01 не меняет системную сеть, DNS, TorrServer и остальные источники. Отключить этот профиль можно здесь.',
+    if(locked||!canApply)return;
+    final id=chosen!,targetPort=port,selectedMethod=method;
+    final useEmbedded=selectedMethod!=5;
+    final selected=chosenRow!;
+    final selection=selected[useEmbedded?'embeddedSelection':'selection'] as String;
+    final agreed=await confirm('Применить выбранное подключение?',
+      useEmbedded?'Источник: ${selected['name']}. ${methodName(selectedMethod)}. Подтвердите, что вам разрешён доступ к этому источнику. NODE01 запустит локальную сессию до 10 минут только для выбранного источника. Поиск проверьте после назначения. Сеть телефона, другие источники и передача файлов не изменятся.':
+      'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Прочие настройки не изменятся.',
       'Применить');
-    if(!mounted||!agreed||busy||status!='off'||chosen!=id||port!=targetPort||embedded!=useEmbedded||profile!=selectedProfile)return;
+    if(!mounted||!agreed||locked||!canApply||chosen!=id||port!=targetPort||method!=selectedMethod)return;
     if(useEmbedded){
-      await request('scopedProxyEmbeddedApply',{'sourceId':id,'profile':selectedProfile,'selection':selection,'confirmed':true});
+      await request('scopedProxyEmbeddedApply',{'sourceId':id,'profile':selectedMethod,'selection':selection,'confirmed':true});
     }else{
       await request('scopedProxyApply',{'sourceId':id,'port':targetPort,'selection':selection,'confirmed':true});
     }
+    if(mounted&&active)goToSearch();
   }
   Future<void> revert() async{
-    if(busy||checking||report['canRevert']!=true)return;
-    if(!await confirm('Убрать профиль NODE01?',
-        'Будут удалены только подтверждённые собственные тег и прокси NODE01, без изменения прочих настроек источника. Если обнаружены чужие изменения, откат остановится.', 'Убрать профиль'))return;
-    if(!mounted||busy||report['canRevert']!=true)return;
+    if(locked||report['canRevert']!=true)return;
+    if(!await confirm('Вернуть обычное подключение?',
+        'NODE01 удалит только собственный профиль и тег. При чужих изменениях откат остановится.', 'Вернуть'))return;
+    if(!mounted||locked||report['canRevert']!=true)return;
     await request('scopedProxyRevert',{'confirmed':true});
   }
 
   Future<void> checkSearch(bool direct)async{
     final query=queryText.text.trim();
-    if(busy||checking||query.isEmpty||query.length>120)return;
+    if(locked||!parserReady||query.isEmpty||query.length>120)return;
     final int? id=direct?chosen:report['sourceId'] as int?;
     if(id==null)return;
     final scope=direct?'direct':report['mode']?.toString()??'';
-    final String? token=direct?eligible.firstWhere((row)=>row['id']==id,orElse:()=>{})['selection'] as String?:
-        report['searchSelection'] as String?;
+    final String? token=direct ? (chosenRow?['selection'] as String?) : (report['searchSelection'] as String?);
     if(token==null||(!direct&&status!='active')||(direct&&status!='off'))return;
-    final agreed=await confirm('Проверить поиск одного источника?',
-      'Будет отправлен только ваш запрос выбранному источнику. NODE01 посчитает ответы без скачивания файлов и открытия ссылок. Настройки маршрута не меняются.', 'Проверить');
-    if(!mounted||!agreed||busy||checking||queryText.text.trim()!=query||
-      (direct?(status!='off'||chosen!=id):(status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
+    final key=direct?'direct':scope=='embedded'?'embedded:${report['profile']}':'external:${report['port']}';
+    final routeName=direct?methodName(-1):activeMethod;
+    final agreed=await confirm('Проверить поиск?',
+      'Выполним один запрос к источнику «$sourceName» и посчитаем результаты. Без скачивания и открытия ссылок. Подтвердите, что вам разрешён доступ к источнику и тестовому материалу.', 'Проверить');
+    if(!mounted||!agreed||locked||queryText.text.trim()!=query||
+      (direct?(status!='off'||chosen!=id||chosenRow?['selection']!=token):
+        (status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
     setState((){
       checking=true;
       if(checkedSource!=id){clearChecks();checkedSource=id;}
-      if(direct){baselineCheck=null;profileCheck=null;}else{profileCheck=null;}
+      checks.remove(key);
     });
+    final before=await currentStamp();
+    Map<String,dynamic> result;
     try{
-      final result=await widget.native.invokeMapMethod<String,dynamic>('scopedProxySearchCheck',
-        {'sourceId':id,'scope':scope,'selection':token,'query':query,'confirmed':true});
-      if(mounted&&queryText.text.trim()==query){
-        setState((){if(direct){baselineCheck=result;}else{profileCheck=result;}});
-      }
-    }catch(_){
-      if(mounted){setState((){
-        final failed=<String,dynamic>{'status':'error','detail':'Ответ проверки не подтверждён.'};
-        if(direct){baselineCheck=failed;}else{profileCheck=failed;}
-      });}
-    }finally{if(mounted){setState(()=>checking=false);}}
+      result=await widget.native.invokeMapMethod<String,dynamic>('scopedProxySearchCheck',
+        {'sourceId':id,'scope':scope,'selection':token,'query':query,'confirmed':true})??
+        {'status':'error','detail':'Результат не получен.'};
+    }catch(_){result={'status':'error','detail':'Ответ проверки не подтверждён.'};}
+    final after=await currentStamp();
+    if(mounted){
+      setState((){
+        checking=false;stamp=after;
+        if(queryText.text.trim()==query){
+          // Keep per-method evidence for this source and query only. No
+          // diagnosis of ISP access, or cross-network comparison, is implied.
+          if(checks.length>=6)checks.remove(checks.keys.first);
+          checks[key]={...result,'_route':routeName,'_stamp':before==after?after:0};
+        }
+      });
+    }
   }
-  bool get hasBackoff=>baselineCheck?['status']=='backoff'||profileCheck?['status']=='backoff';
+
+  Future<void> measureP2p()async{
+    if(locked||!torrentReady)return;
+    if(!await confirm('Измерить текущую передачу?',
+      'Если сейчас открыт один разрешённый материал, измерим его скорость. Ничего нового запускать или скачивать не будем. Если передачи нет, покажем это.', 'Измерить'))return;
+    if(!mounted||locked||!torrentReady)return;
+    setState((){measuring=true;p2p=null;});
+    final before=await currentStamp();
+    Map<String,dynamic> value;
+    try{value=await widget.native.invokeMapMethod<String,dynamic>('p2pMeasure',{'label':0})??{};}
+    catch(_){value={};}
+    final after=await currentStamp();
+    if(mounted)setState((){p2p={...value,'_stamp':before==after?after:0};stamp=after;measuring=false;});
+  }
+
+  bool get hasBackoff=>checks.values.any((r)=>r['status']=='backoff');
   Future<void> openRecovery()async{
-    if(busy||checking)return;
+    if(locked)return;
     final agreed=await confirm('Открыть Prowlarr?',
-      'Если причина паузы точно была сетевой ошибкой, а не ограничением частоты запросов или отказом в доступе, откройте нужный источник и один раз нажмите Test. При успехе Prowlarr сам восстановит источник. При неизвестной причине, 429 или отказе дождитесь окончания паузы. NODE01 не сбрасывает ограничение и не будет повторять запросы автоматически.',
+      'Если причина паузы точно была сетевой ошибкой, а не лимитом запросов или отказом, откройте нужный источник и один раз нажмите Test. Иначе дождитесь окончания паузы. NODE01 не сбрасывает ограничение и не повторяет запросы автоматически.',
       'Открыть');
-    if(!mounted||!agreed||busy||checking)return;
+    if(!mounted||!agreed||locked)return;
     try{await widget.native.invokeMethod('openParser');}
-    catch(_){if(mounted){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Не удалось открыть Prowlarr.')));}}
+    catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Не удалось открыть Prowlarr.')));}
+  }
+
+  String statusLabel(Map service)=>switch(service['status']){
+    'ready'=>'Готов',
+    'stopped'=>'Остановлен',
+    'starting'=>'Запускается',
+    'preparing'=>'Подготовка',
+    'missing'=>'Не установлен',
+    'disabled'=>'Выключен',
+    'deferred'=>'Ожидает запуска',
+    'wait_network'=>'Ожидает сеть',
+    'error'=>'Ошибка',
+    _=>'Не проверен',
+  };
+  Widget serviceRow(String label,Map value)=>ListTile(
+    contentPadding:EdgeInsets.zero,dense:true,
+    leading:Icon(value['status']=='ready'?Icons.check_circle_outline:Icons.info_outline),
+    title:Text('$label · ${statusLabel(value)}'),
+    subtitle:value['detail'] is String?Text(value['detail'] as String):null,
+  );
+  Widget readinessCard()=>nodeCard([
+    nodeSection(Icons.dns_outlined,'Готовность'),
+    if(busy)const LinearProgressIndicator(),
+    serviceRow('Сервис поиска',parser),
+    if(sourceCount>=0)nodeNote(report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Последнее известное число источников: $sourceCount'),
+    serviceRow('Сервис передачи',torrent),
+    if(!parserReady)nodeNote(parser['status']=='ready'?
+      'Нет включённых источников. Добавьте источник в настройках кинотеатра.':
+      readiness.isEmpty?'Готовность сервера не подтверждена. Обновите экран.':
+      parser['status']=='disabled'?'Поиск выключен в профиле. Включите Prowlarr и примените настройки.':
+      'Поиск пока недоступен. Проверьте запуск сервера в разделе «Кино», затем обновите экран.'),
+    if(!parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
+    ExpansionTile(
+      title:const Text('Состояние компонентов'),
+      tilePadding:EdgeInsets.zero,
+      children:[serviceRow('Сервер',readiness['hub'] is Map?readiness['hub'] as Map:{}),
+        serviceRow('Среда Linux',readiness['guest'] is Map?readiness['guest'] as Map:{})],
+    ),
+  ]);
+
+  void goToSources(){
+    if(locked||widget.onOpenSources==null)return;
+    final callback=widget.onOpenSources!;
+    Navigator.of(context).pop();callback();
   }
   String checkLabel(Map<String,dynamic> value)=>switch(value['status']){
     'ok'=>'Найдено: ${value['count']}',
-    'empty'=>'Prowlarr вернул 0 совпадений',
+    'empty'=>'Найдено: 0 (источник ответил)',
     'backoff'=>value['retryAfterSeconds'] is num?
-      'Источник приостановлен · осталось около ${((value['retryAfterSeconds'] as num)/60).ceil()} мин':
-      'Источник временно приостановлен',
-    'timeout'=>'Время ожидания истекло',
-    'stale'=>'Маршрут изменился',
-    _=>'Проверка не подтверждена',
+      'Источник на паузе · осталось около ${((value['retryAfterSeconds'] as num)/60).ceil()} мин':
+      'Источник временно на паузе',
+    'timeout'=>'Нет ответа источника',
+    'stale'=>'Подключение изменилось',
+    'unavailable'=>'Сервис поиска недоступен',
+    'no_sources'=>'Нет включённых источников',
+    'source_disabled'=>'Источник отключён',
+    'source_missing'=>'Источник больше не настроен',
+    _=>'Поиск не подтверждён',
   };
-  Widget checkRow(String title,Map<String,dynamic> value)=>ListTile(
+  bool fresh(Map<String,dynamic> value)=>stamp>0&&value['_stamp']==stamp;
+  bool found(Map<String,dynamic> value)=>value['status']=='ok'&&value['count'] is int&&(value['count'] as int)>0;
+  String? recommendation(){
+    final direct=checks['direct'];
+    if(direct==null||!fresh(direct))return null;
+    if(found(direct))return 'Обычное подключение уже нашло результаты. Для этого запроса дополнительный профиль не нужен.';
+    final alternatives=checks.entries.where((e)=>e.key!='direct'&&fresh(e.value)&&found(e.value)).toList();
+    if(alternatives.isEmpty)return null;
+    return "Результаты нашёл ${alternatives.map((e)=>e.value['_route']).join(', ')}. Обычное подключение не подтвердило результаты. Это вывод только по текущему запросу и сети.";
+  }
+  Widget checkRow(Map<String,dynamic> value)=>ListTile(
     contentPadding:EdgeInsets.zero,dense:true,
-    leading:Icon(value['status']=='ok'?Icons.check_circle_outline:Icons.info_outline),
-    title:Text(title),
-    subtitle:Text("${checkLabel(value)} · ${value['elapsedMs']??0} мс\n${value['detail']??''}"),
+    leading:Icon(found(value)&&fresh(value)?
+      Icons.check_circle_outline:Icons.info_outline),
+    title:Text("${value['_route']} · ${checkLabel(value)}"),
+    subtitle:Text(fresh(value)?'${value['elapsedMs']??0} мс':'Сеть не подтверждена или изменилась. Повторите проверку.'),
   );
-  List<Widget> checkControls(bool direct)=>[
-    nodeSection(Icons.search,'Проверить поиск'),
-    nodeNote(direct?'Сначала проверьте поиск без профиля NODE01. Другие системные и общие настройки Prowlarr не меняются.':
-      'Проверьте тот же запрос с назначенным профилем. Результат не проверяет загрузку и воспроизведение.'),
-    TextField(key:ValueKey(direct?'scoped-query-direct':'scoped-query-profile'),controller:queryText,maxLength:120,
-      enabled:!busy&&!checking,decoration:const InputDecoration(labelText:'Ваш тестовый запрос'),
-      onChanged:(_)=>setState(clearChecks)),
-    nodeButton(direct?'Проверить без профиля':'Проверить с профилем',Icons.network_check,
-      busy||checking||queryText.text.trim().isEmpty||(direct?chosen==null:report['searchSelection']==null)?null:()=>checkSearch(direct)),
-    if(checking)const LinearProgressIndicator(),
-    if(baselineCheck!=null)checkRow('Без профиля NODE01',baselineCheck!),
-    if(profileCheck!=null)checkRow(profileCheck!['profile'] is int?'С профилем ${byeDpiProfileName(profileCheck!['profile'] as int)}':'С назначенным прокси',profileCheck!),
-    if(hasBackoff)...[
-      nodeNote('Пауза Prowlarr не исчезает при смене профиля. При неизвестной причине или лимите запросов дождитесь окончания паузы. Если текущая сессия закончится раньше, уберите профиль и повторите позднее.'),
-      nodeButton('Открыть Prowlarr для проверки',Icons.open_in_new,busy||checking?null:openRecovery),
-    ],
-    if(baselineCheck!=null||profileCheck!=null)nodeNote('Результат последней ручной проверки этого запроса. Не гарантия воспроизведения.'),
-  ];
+
+  Widget searchCard(){
+    final direct=status=='off';
+    final usable=direct||active;
+    final hasSelection=direct?chosenRow!=null:report['searchSelection'] is String;
+    return KeyedSubtree(key:searchKey,child:nodeCard([
+      nodeSection(Icons.search,'Проверка поиска'),
+      if(active)Text('$sourceName · $activeMethod'),
+      if(direct)nodeNote('Сейчас: обычное подключение, без профиля NODE01.'),
+      if(direct)DropdownButtonFormField<int>(
+        key:ValueKey('scoped-source-${chosen??0}'),initialValue:chosen,
+        isExpanded:true,decoration:const InputDecoration(labelText:'Источник'),
+        items:[for(final row in sources)
+          DropdownMenuItem<int>(value:row['id'] as int?,enabled:sourceEligible(row),
+            child:Text(sourceEligible(row)?'${row['name']}':'${row['name']} · недоступен',
+              maxLines:2,overflow:TextOverflow.ellipsis))],
+        onChanged:locked||eligible.isEmpty?null:(value)=>setState((){chosen=value;method=widget.networkEntry?-1:method;clearChecks();}),
+      ),
+      if(direct&&eligible.isEmpty)...[
+        nodeNote(report['searchState']=='no_eligible'?'Включённые источники не подходят для этой проверки.':
+          'Нет доступного для проверки источника. Проверьте настройки источников.'),
+        if(parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
+      ],
+      if(usable&&hasSelection)...[
+        const SizedBox(height:12),
+        TextField(key:const ValueKey('scoped-query'),controller:queryText,maxLength:120,
+          enabled:!locked,decoration:const InputDecoration(labelText:'Тестовый запрос',hintText:'Название разрешённого материала',counterText:''),
+          onChanged:(_)=>setState(clearChecks)),
+        nodeNote('Можно оставить бесплатный тестовый фильм или ввести другой разрешённый запрос.'),
+        nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>checkSearch(direct):null),
+        if(checking)const LinearProgressIndicator(),
+        if(checks.isEmpty&&!checking)nodeNote('Поиск ещё не проверяли.'),
+      ],
+      if(!usable)nodeNote('Сначала восстановите доступ к сервису или верните обычное подключение.'),
+      if(checks.isNotEmpty)...[
+        const Divider(),
+        if(checks['direct']!=null)checkRow(checks['direct']!),
+        for(final entry in checks.entries.where((e)=>e.key!='direct'))checkRow(entry.value),
+        if(recommendation()!=null)nodeNote(recommendation()!),
+        nodeNote('Результаты одного запроса. Поиск не подтверждает воспроизведение.'),
+        ExpansionTile(title:const Text('Подробности проверки'),tilePadding:EdgeInsets.zero,
+          children:[for(final value in checks.values)ListTile(dense:true,title:Text(value['_route']?.toString()??''),subtitle:Text(value['detail']?.toString()??''))]),
+      ],
+      if(hasBackoff)...[
+        nodeNote('Пауза источника не исчезает при смене подключения. Дождитесь окончания, если причина неизвестна или есть лимит запросов.'),
+        nodeButton('Открыть Prowlarr',Icons.open_in_new,!locked?openRecovery:null),
+      ],
+    ],focus:true));
+  }
 
   String headline()=>switch(status){
-    'off'=>'Профиль отключён',
-    'active'=>'Профиль назначен',
-    'pending'=>'Нужно завершить или отменить',
+    'off'=>'Обычное подключение',
+    'active'=>'Последнее состояние: $activeMethod назначен',
+    'pending'=>'Нужно вернуть подключение',
     'conflict'=>'Изменения заблокированы',
-    _=>'Состояние не подтверждено',
+    _=>'Подключение не подтверждено',
   };
-
-  @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:Text(widget.embeddedMode?'ByeDPI для источника':'SOCKS5 для источника'),actions:[
-      IconButton(tooltip:'Обновить профиль',onPressed:busy||checking?null:refresh,icon:const Icon(Icons.refresh)),
-    ]),
-    body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
-      nodeCard([
-        nodeSection(status=='active'?Icons.check_circle_outline:status=='conflict'?Icons.warning_amber_outlined:Icons.lan_outlined,headline()),
-        if(busy)...[const LinearProgressIndicator(),nodeNote('Проверяем локальный API и журнал операции…')],
-        nodeNote(report['message']?.toString()??'Читаем состояние Prowlarr.'),
-        if(report['notice'] is String)Text(report['notice'] as String),
-        if(report['sourceName'] is String)nodeNote('Источник: ${report['sourceName']}'),
-        if(report['mode']=='embedded'&&report['profile'] is int)nodeNote('Профиль: ${byeDpiProfileName(report['profile'] as int)}'),
-        if(report['port'] is int)nodeNote("${report['mode']=='embedded'?'Встроенный профиль':'Локальный SOCKS5'} · 127.0.0.1:${report['port']}"),
-        if(report['canRevert']==true)
-          nodeButton('Убрать профиль NODE01',Icons.undo,busy||checking?null:revert),
-      ],focus:status=='active'),
-      if(status=='active'&&report['searchSelection'] is String)nodeCard(checkControls(false)),
-      if(status=='off')nodeCard([
-        nodeSection(Icons.settings_ethernet,'Назначить одному источнику'),
-        if(embeddedAvailable||embedded)Wrap(spacing:8,children:[
-          ChoiceChip(label:const Text('Встроенный ByeDPI'),selected:embedded,
-            onSelected:busy||checking||!embeddedAvailable?null:(_)=>setState((){embedded=true;chosen=null;clearChecks();})),
-          ChoiceChip(label:const Text('Внешний SOCKS5'),selected:!embedded,
-            onSelected:busy||checking?null:(_)=>setState((){embedded=false;chosen=null;clearChecks();})),
-        ]),
-        nodeNote(embedded?'Встроенная сессия только для настроенного HTTPS-источника. Сначала остановите нейтральный тест ByeDPI, если он запущен. Другой маршрут или произвольный адрес выбрать нельзя.':
-          'Только включённый разрешённый публичный источник Prowlarr. Если у него уже есть другой прокси, NODE01 ничего не изменит.'),
-        if(embedded&&!embeddedAvailable)nodeNote('Встроенный движок сейчас недоступен. Внешний профиль остаётся отдельным вариантом.'),
-        if(eligible.isEmpty)nodeNote(embedded?'Нет совместимого настроенного HTTPS-источника или встроенный движок недоступен.':
-          'Нет подходящих источников. Добавьте разрешённый источник или проверьте настройки Prowlarr.'),
-        DropdownButtonFormField<int>(
-          key:ValueKey('scoped-source-${chosen??0}'),initialValue:chosen,
-          isExpanded:true,decoration:const InputDecoration(labelText:'Источник'),
-          items:[for(final row in sources)
-            DropdownMenuItem<int>(value:row['id'] as int?,enabled:sourceEligible(row),
-              child:Text(sourceEligible(row)?'${row['name']}':'${row['name']} · недоступен',
-                maxLines:2,overflow:TextOverflow.ellipsis))],
-          onChanged:busy||checking||eligible.isEmpty?null:(value)=>setState((){chosen=value;clearChecks();}),
-        ),
-        const SizedBox(height:10),
-        if(chosen!=null)...checkControls(true),
-        if(embedded)...[
-          nodeNote('Локальный порт и одноразовые учётные данные создаются автоматически. Никакие данные не нужно вводить.'),
-          DropdownButtonFormField<int>(
-            key:const ValueKey('scoped-byedpi-profile'),initialValue:profile,isExpanded:true,
-            decoration:const InputDecoration(labelText:'Профиль ByeDPI'),
-            items:[for(final entry in byeDpiProfiles.entries)
-              DropdownMenuItem(value:entry.key,child:Text(entry.value,overflow:TextOverflow.ellipsis))],
-            onChanged:busy||checking?null:(value){if(value!=null){setState(()=>profile=value);}},
-          ),
-          nodeNote(byeDpiProfileDetail(profile)),
-        ]else TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!busy&&!checking,
+  Widget connectionCard()=>nodeCard([
+    nodeSection(Icons.route_outlined,'Подключение'),
+    Text(headline(),style:const TextStyle(fontWeight:FontWeight.w600)),
+    if(active)...[
+      nodeNote('Источник: $sourceName. Проверьте поиск выше.'),
+      if(report['mode']=='embedded')nodeNote('Встроенная сессия ограничена 10 минутами.'),
+    ],
+    if(status!='off'&&!active)nodeNote(report['message']?.toString()??'Обновите состояние.'),
+    if(report['notice'] is String)nodeNote(report['notice'] as String),
+    if(report['canRevert']==true)
+      nodeButton('Вернуть обычное подключение',Icons.undo,locked?null:revert),
+    if(status=='off'&&chosenRow!=null)...[
+      nodeNote('Обычный способ используется сейчас. Если результаты не найдены, выберите один из других способов и проверьте тот же запрос.'),
+      DropdownButtonFormField<int>(
+        key:ValueKey('scoped-method-$method'),initialValue:method,isExpanded:true,
+        decoration:const InputDecoration(labelText:'Выбранный способ'),
+        items:[DropdownMenuItem(value:-1,child:Text(methodName(-1))),
+          for(final m in [1,2,3,4])DropdownMenuItem(value:m,enabled:canEmbedded,child:Text(methodName(m))),
+          if(method==0)DropdownMenuItem(value:0,enabled:canEmbedded,child:Text(methodName(0))),
+          DropdownMenuItem(value:5,child:Text(methodName(5)))],
+        onChanged:locked?null:(m){if(m!=null)setState(()=>method=m);},
+      ),
+      if(!canEmbedded)nodeNote('Встроенные способы недоступны для выбранного источника.'),
+      if(method>=0&&method<5)
+        nodeNote('Не требует ручной настройки. Ни один способ не гарантирует результат: ориентируйтесь на фактическую проверку поиска.'),
+      if(method==5)...[
+        nodeNote('Только если вы уже запустили собственный доверенный SOCKS5 на этом телефоне.'),
+        TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!locked,
           keyboardType:TextInputType.number,
           inputFormatters:[FilteringTextInputFormatter.digitsOnly,LengthLimitingTextInputFormatter(5)],
-          decoration:const InputDecoration(labelText:'Порт локального SOCKS5',hintText:'1–65535',prefixText:'127.0.0.1:'),
+          decoration:const InputDecoration(labelText:'Порт вашего прокси',hintText:'Например, 1080',prefixText:'127.0.0.1:'),
           onChanged:(value){final n=int.tryParse(value);setState(()=>port=n!=null&&n>=1&&n<=65535?n:null);}),
-        nodeButton(embedded?'Запустить и назначить':'Применить профиль',Icons.link,
-          busy||checking||chosen==null||(embedded?!embeddedAvailable:port==null)?null:apply),
+      ],
+      if(method>=0)nodeButton('Применить профиль',Icons.link,!locked&&canApply?apply:null),
+      if(method>=0)ExpansionTile(title:const Text('Как устроен выбранный способ'),tilePadding:EdgeInsets.zero,children:[
+        nodeNote(method==5?'Прокси должен уже работать на 127.0.0.1.':
+          '${byeDpiProfileName(method)}. ${byeDpiProfileDetail(method)}'),
+        nodeNote('Меняется подключение только выбранного источника, не сеть телефона или передача. Когда закончите, верните обычное подключение.'),
       ]),
-      nodeCard([
-        nodeSection(Icons.info_outline,'Что изменится'),
-        nodeNote('NODE01 создаёт уникальный тег и отдельный прокси Prowlarr только для выбранного источника. Встроенная сессия кратковременная и защищённая; внешний профиль требует вашего доверенного локального прокси.'),
-        nodeNote('После назначения проверьте свой источник отдельно. Это не переключатель P2P, VPN или DNS. Не редактируйте этот тег одновременно в браузере. Незавершённая операция сохранится в журнале; при конфликте NODE01 не удаляет чужие настройки.'),
+    ],
+  ]);
+
+  Widget p2pCard(){
+    final r=p2p;
+    final value=r?['bytes'],elapsed=r?['elapsedMs'];
+    final complete=r?['reason']=='complete'||r?['status']==3;
+    final rate=complete&&value is num&&elapsed is num&&elapsed>0?
+      '${(value*8/(elapsed*1000)).toStringAsFixed(2)} Мбит/с':null;
+    return nodeCard([
+      nodeSection(Icons.speed,'Скорость передачи'),
+      nodeNote('Проверяется отдельно от поиска. Измеряется только уже открытый материал.'),
+      nodeButton('Измерить скорость',Icons.speed,!locked&&torrentReady?measureP2p:null),
+      if(!torrentReady)nodeNote('Сервис передачи не готов. Проверьте запуск сервера.'),
+      if(measuring)const LinearProgressIndicator(),
+      if(r!=null)...[
+        if(r['_stamp']!=stamp||stamp==0)nodeNote('Сеть изменилась или не подтверждена.'),
+        if(rate!=null)Text(rate,style:const TextStyle(fontSize:24,fontWeight:FontWeight.w700)),
+        Text(r['summary']?.toString()??'Не удалось получить результат.'),
+      ],
+    ]);
+  }
+
+  Future<void> details()async{
+    if(locked||widget.openDetails==null)return;
+    setState(()=>openingDetails=true);
+    try{await widget.openDetails!(context);}
+    finally{if(mounted){setState(()=>openingDetails=false);await refresh();}}
+  }
+
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:Text(widget.networkEntry?'Сеть и поиск':'Подключение источника'),actions:[
+      IconButton(tooltip:'Обновить состояние',onPressed:locked?null:refresh,icon:const Icon(Icons.refresh)),
+    ]),
+    body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
+      readinessCard(),
+      searchCard(),
+      connectionCard(),
+      if(widget.networkEntry)p2pCard(),
+      if(widget.openDetails!=null)nodeCard([
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.tune),title:const Text('Подробная диагностика'),
+          subtitle:const Text('DNS, HTTPS, контрольные тесты и root'),trailing:const Icon(Icons.chevron_right),onTap:locked?null:details),
       ]),
     ]),
   );

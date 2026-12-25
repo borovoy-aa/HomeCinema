@@ -93,7 +93,7 @@ void main(){
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:SingleChildScrollView(child:EmbeddedByeDpiCard(native:channel,canRun:true)))));
     await tester.pumpAndSettle();
     final entry=find.text('Назначить ByeDPI источнику');await tester.ensureVisible(entry);await tester.tap(entry);await tester.pumpAndSettle();
-    expect(find.text('ByeDPI для источника'),findsOneWidget);expect(statusCalls,1);
+    expect(find.text('Подключение источника'),findsOneWidget);expect(statusCalls,1);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Unconfirmed failed-start process blocks new start until explicit stop',(tester)async{

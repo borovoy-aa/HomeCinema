@@ -400,8 +400,24 @@ public final class ScopedProxyRouteTest {
         assert route.checkSearch(1,"external",scoped,"NODE01 synthetic",true).get("status").equals("ok");
         assert f.searchCalls==5;clean(f,route);
     }
+    static void readinessChecks()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
+        Map<String,Object> state=route.status();String token=selection(route,1);
+        assert state.get("searchState").equals("available")&&state.get("sourcesEnabled").equals(2)&&state.get("sourcesTotal").equals(2);
+        f.indexers.get(1).put("enable",false);
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("source_disabled");
+        f.indexers.get(2).put("enable",false);
+        state=route.status();assert state.get("searchState").equals("no_enabled")&&state.get("sourcesEnabled").equals(0);
+        f.indexers.get(2).put("enable",true);f.indexers.remove(1);
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("source_missing");
+        state=route.status();assert state.get("searchState").equals("route_unconfirmed");
+        f.indexers.clear();
+        state=route.status();assert state.get("searchState").equals("no_sources")&&state.get("sourcesTotal").equals(0);
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("no_sources");
+        assert f.searchCalls==0&&f.mutations.isEmpty();
+    }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();additionalProfiles();countOnlyChecks();
+        roundTrip();interrupted();conflicts();localHttp();embedded();additionalProfiles();countOnlyChecks();readinessChecks();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }
