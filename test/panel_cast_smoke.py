@@ -1,7 +1,14 @@
 """Loopback-only real browser playback of synthetic local video through PanelCast.
 Fixture certificate is self-signed; browser exception is restricted to this fixture."""
-import json, os, subprocess, tempfile, pathlib
+import json, os, subprocess, tempfile, pathlib, time
 from playwright.sync_api import sync_playwright
+
+def played(page,seconds,timeout=20):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        if page.locator('#cast-video').evaluate('v=>v.currentTime')>seconds: return
+        page.wait_for_timeout(100)
+    raise AssertionError('video did not advance: '+page.locator('#cast-result').inner_text())
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -38,9 +45,9 @@ try:
         assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth"),'phone horizontal overflow'
         # Explicit playback, real browser decoder, audio track in synthetic fixture.
         pc.locator('#cast-video').evaluate("v=>{v.muted=true;return v.play()}")
-        pc.wait_for_function("document.querySelector('#cast-video').currentTime > 1",timeout=20000)
+        played(pc,1)
         pc.locator('#cast-video').evaluate("v=>v.currentTime=7")
-        pc.wait_for_function("document.querySelector('#cast-video').currentTime > 7.2",timeout=20000)
+        played(pc,7.2)
         assert pc.locator('#cast-video').evaluate("v=>v.videoWidth===640&&v.videoHeight===360")
         phone.locator('#cast-stop').click()
         pc.locator('#cast-video').wait_for(state='hidden',timeout=6000)
@@ -52,7 +59,7 @@ try:
             phone.locator('#cast-code').fill(pc.locator('#cast-code-output').inner_text());phone.locator('#cast-file').set_input_files(mp4);phone.locator('#cast-join').click()
             pc.locator('#cast-video').wait_for(state='visible',timeout=10000)
             pc.locator('#cast-video').evaluate('v=>{v.muted=true;return v.play()}')
-            pc.wait_for_function("document.querySelector('#cast-video').currentTime > 1",timeout=20000)
+            played(pc,1)
             pc.locator('#cast-stop').click();phone.locator('#cast-stop').wait_for(state='hidden',timeout=6000)
             print('Panel Cast browser: MP4 H.264/AAC actual decode')
         else: print('Panel Cast browser: MP4 codec unavailable in test browser; physical test required')
