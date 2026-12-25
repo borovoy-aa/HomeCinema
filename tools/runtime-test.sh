@@ -58,3 +58,6 @@ java -ea -cp "$d" dev.hck.homecinema.NetworkChangeSignalTest
 
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/PanelRenewal.java test/PanelRenewalTest.java
 java -ea -cp "$d" dev.hck.homecinema.PanelRenewalTest
+
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/PersonalMediaIndex.java test/PersonalMediaIndexTest.java
+java -ea -cp "$d" dev.hck.homecinema.PersonalMediaIndexTest

@@ -329,3 +329,7 @@ Health Guard: реализован на Rust с Java fallback; [Android CI №46
 ### 25 декабря, 03:56 МСК — итог накопительного ночного цикла
 
 [Подробный отчёт и план физической приёмки](NIGHT-BATCH.md). Основной alpha.8/code15 [2aeb277](https://github.com/borovoy-aa/HomeCinema/commit/2aeb277de84c3f05760c56c6f9a15d6191b8f813) прошёл [CI 51694589463](https://github.com/borovoy-aa/HomeCinema/actions/runs/51694589463): 43 Flutter, 16 Rust (1 пропущен), Java/runtime/протокол и реальный синтетический браузерный VAST→HLS. UI-каталог на узком экране, DNS/default-network, публичные диагностические события, ограничение чтения, отзыв LAN-сессий и TLS проверены. Отдельные, не объединённые кандидаты: [Panel 2 и ручной LAN](https://github.com/borovoy-aa/HomeCinema/tree/fix/panel2-review) ([зелёный CI](https://github.com/borovoy-aa/HomeCinema/actions/runs/51694802799)) и [локальная личная медиатека](https://github.com/borovoy-aa/HomeCinema/tree/fix/personal-media-review) ([зелёный CI](https://github.com/borovoy-aa/HomeCinema/actions/runs/51695815862)); решение владельца перед включением. Новый APK не подписан и не опубликован; физические сетевые/видео/производительные сценарии, расширенный TV Toolbox и оставшийся бэклог остаются открытыми.
+
+### 25 декабря, 10:04 МСК — объединение функций в alpha.8
+
+По прямому запросу владельца Panel 2, ручной LAN-тест и личная медиатека включены в общий кандидат вместе с ночным основным пакетом. Общий CI обязателен перед подписью и публикацией; последующая физическая проверка остаётся по плану выше.

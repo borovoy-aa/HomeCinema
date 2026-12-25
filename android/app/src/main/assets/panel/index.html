@@ -13,7 +13,7 @@
     <article class="card service"><h3>Prowlarr</h3><div id="parser" class="value">—</div><p id="parser-detail">Поиск</p><button class="secondary admin" data-command="RETRY_PARSER" hidden>Повторить запуск</button><button class="secondary admin" data-command="RESTART_PARSER" hidden>Перезапустить поиск</button></article>
     <article class="card service"><h3>Lampac</h3><div id="online" class="value">—</div><p id="online-detail">Онлайн-модуль</p><button class="secondary admin" id="start-online" data-command="START_ONLINE" hidden>Запустить онлайн</button><button class="secondary admin" id="stop-online" data-command="STOP_ONLINE" hidden>Остановить онлайн</button><button class="secondary admin" data-command="RESTART_ONLINE" hidden>Перезапустить онлайн</button></article>
   </div>
-  <section class="card"><h2>Телевизоры</h2><div id="tv-list"></div></section>
+  <section class="card" id="tv-overview"><h2>Телевизоры</h2><p id="tv-snapshot" role="status">Ожидаем состояние.</p><div id="tv-list"></div><p class="tv-note">Просмотр данных. Установка, проверка версии и управление выполняются на телефоне.</p></section>
   <section class="card"><h2>Health Guard</h2><strong id="guard-state">Нет свежего замера</strong><p id="guard-reasons"></p><p id="guard-details"></p><p id="guard-deferred" hidden>Новые запуски отложены; работающие процессы не останавливаются системой защиты.</p></section>
   <section class="card"><h2>Ресурсы телефона</h2><p id="sample">Нет свежего измерения</p><div class="grid metrics">
     <div><small>CPU NODE01</small><strong id="cpu">—</strong></div><div><small>RAM телефона</small><strong id="ram">—</strong></div><div><small>RSS NODE01</small><strong id="rss">—</strong></div><div><small>Свободный диск</small><strong id="disk">—</strong></div><div><small>Температура батареи</small><strong id="temp">—</strong></div><div><small>Заряд</small><strong id="battery">—</strong></div>
@@ -32,6 +32,11 @@
     <div class="setting"><div><strong>Автозапуск после перезагрузки</strong><p id="boot-mode">—</p></div><button class="secondary admin" data-command="AUTOBOOT_ON" hidden>Включить</button><button class="secondary admin" data-command="AUTOBOOT_OFF" hidden>Выключить</button></div>
     <div class="setting"><div><strong>Движок метрик</strong><p id="metrics-mode">—</p></div><button class="secondary admin" data-command="METRICS_RUST_ON" hidden>Rust</button><button class="secondary admin" data-command="METRICS_RUST_OFF" hidden>Java</button></div>
     <div class="setting"><div><strong>Метаданные торрентов</strong><p id="torrent-mode">—</p></div><button class="secondary admin" data-command="TORRENT_RUST_ON" hidden>Rust</button><button class="secondary admin" data-command="TORRENT_RUST_OFF" hidden>Java</button></div>
+  </section>
+  <section class="card admin" id="lan-card" hidden><h2>Тест локальной сети</h2>
+    <p>Телефон NODE01 → этот браузер. Один запрос 8 МиБ; до 18 с. Это не скорость интернета и не замер ТВ. На время теста возможна нагрузка на Wi-Fi и воспроизведение.</p>
+    <div class="pulse-controls"><button class="secondary" id="lan-start">Измерить LAN</button><button class="secondary" id="lan-cancel" hidden>Отменить</button></div>
+    <p id="lan-result" role="status" aria-live="polite">Результат появится после полного получения данных.</p>
   </section>
   <div class="card foot"><button class="secondary" id="refresh">Обновить состояние</button><button class="secondary admin" id="logs" hidden>Выгрузить журнал</button><button class="secondary" id="logout">Выйти</button></div>
 </section>

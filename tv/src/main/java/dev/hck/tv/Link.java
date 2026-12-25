@@ -27,7 +27,17 @@ final class Link {
     static final Object ENROLL_LOCK=new Object();
     final SharedPreferences p;
     private final Context ctx;
-    Link(Context c){ctx=c.getApplicationContext();p=c.getSharedPreferences("hc",0);}
+    // Report the real installed package code on existing authenticated requests.
+    // No extra request or polling; old clients simply omit the optional header.
+    private static volatile String clientCode="";
+    Link(Context c){
+        ctx=c.getApplicationContext();p=c.getSharedPreferences("hc",0);
+        try{
+            android.content.pm.PackageInfo info=ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0);
+            long code=android.os.Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode;
+            if(code>0&&code<=999999999)clientCode=Long.toString(code);
+        }catch(Exception ignored){}
+    }
     static String fingerprint(X509Certificate cert)throws Exception{return PinnedTls.fingerprint(cert);}
     private static String get(JSONObject cfg,String path,int rev,String status) throws Exception{return request(cfg,path,rev,status,null);}
     private static String request(JSONObject cfg,String path,int rev,String status,String body) throws Exception{
@@ -47,6 +57,7 @@ final class Link {
         con.setRequestProperty("X-Device",cfg.getString("id"));
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
+        if(!clientCode.isEmpty()&&(path.equals("/profile")||path.equals("/ack")||path.startsWith("/search?")))con.setRequestProperty("X-Node01-Client-Code",clientCode);
         return con;
     }
     private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{

@@ -58,6 +58,18 @@ public final class LanProbeTest {
         };
         try{LanProbe.receive(stuck,start,start,nanos::get);throw new AssertionError("timeout accepted");}
         catch(SocketTimeoutException expected){}
+        java.util.concurrent.CountDownLatch aborted=new java.util.concurrent.CountDownLatch(1);
+        try(InputStream watched=new LanProbe.Gate().open(aborted::countDown,()->true,100)){
+            assert watched!=null&&aborted.await(2,TimeUnit.SECONDS);
+        }
+        java.util.concurrent.atomic.AtomicBoolean allowed=new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.CountDownLatch canceledWatchdog=new java.util.concurrent.CountDownLatch(1);
+        try(InputStream watched=new LanProbe.Gate().open(canceledWatchdog::countDown,allowed::get,300)){
+            assert watched.read()>=0;
+            allowed.set(false);
+            try{watched.read();throw new AssertionError("revoked transfer accepted");}catch(InterruptedIOException expected){}
+        }
+        assert !canceledWatchdog.await(500,TimeUnit.MILLISECONDS):"closed response left watchdog";
         System.out.println("LAN probe: fixed 8 MiB, bounded sender/receiver, cooldown, exact bytes and speed calculation");
     }
 }

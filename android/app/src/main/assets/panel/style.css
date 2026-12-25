@@ -26,3 +26,12 @@ button{background:var(--accent);color:#0b1020;font-weight:700;cursor:pointer;min
 .pulse-row{border:1px solid #35415d;border-left:3px solid #78bdff;border-radius:.7rem;padding:.65rem .8rem;margin:.45rem 0;overflow-wrap:anywhere}
 .pulse-row small,.pulse-row strong{display:block}.pulse-row p{margin:.3rem 0 0}
 .pulse-error{border-left-color:#ff858a}.pulse-warning{border-left-color:#ffd479}
+
+/* Read-only TV snapshots: wrap names and values without changing the panel's poll rate. */
+.tv-row .tv-ok{color:var(--good);font-weight:700}
+.tv-row .tv-muted{color:var(--warning)}
+.tv-row .tv-selected{color:var(--accent);font-weight:600}
+.tv-facts{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:8px 12px;margin:4px 0;padding:10px 12px;border:1px solid var(--edge);background:#0c1120;border-radius:12px;font-size:13px}
+.tv-facts dt{color:var(--dim);overflow-wrap:anywhere}.tv-facts dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.tv-note{margin:12px 0 0}
+@media(max-width:350px){.tv-row{grid-template-columns:minmax(0,1fr)}.tv-facts{grid-template-columns:minmax(0,1fr)}.tv-facts dd{margin-bottom:4px}}

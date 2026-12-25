@@ -12,10 +12,40 @@ final class PanelStatus {
     final long freeMb,ramFreeMb,ramTotalMb,rssMb,batteryPercent;
     final double cpu,batteryTemp;
     static final class Tv {
-        final String name;final boolean linked,recent;final double lanMbps;private final Map<String,Object> toolbox;
-        Tv(String name,boolean linked,boolean recent,double lanMbps){this(name,linked,recent,lanMbps,Collections.emptyMap());}
-        Tv(String name,boolean linked,boolean recent,double lanMbps,Map<String,Object> toolbox){this.name=name;this.linked=linked;this.recent=recent;this.lanMbps=lanMbps;this.toolbox=new LinkedHashMap<>(toolbox);}
-        JSONObject json()throws Exception{return new JSONObject().put("name",name).put("linked",linked).put("recent",recent).put("lanMbps",metricDouble(lanMbps)).put("toolbox",new JSONObject(toolbox));}
+        final String name;final boolean linked,selected;final double lanMbps;
+        private final Map<String,Object> toolbox;private final Presence.TvEvidence evidence;
+        Tv(String name,boolean linked,boolean recent,double lanMbps){
+            this(name,linked,false,lanMbps,Collections.emptyMap(),new Presence.TvEvidence(recent,recent?0:-1,-1,-1,-1,null,-1));
+        }
+        Tv(String name,boolean linked,boolean selected,double lanMbps,Map<String,Object> toolbox,Presence.TvEvidence evidence){
+            this.name=name;this.linked=linked;this.selected=selected;this.lanMbps=lanMbps;this.toolbox=new LinkedHashMap<>(toolbox);this.evidence=evidence;
+        }
+        JSONObject json()throws Exception{
+            JSONObject safeToolbox=new JSONObject();
+            for(String key:new String[]{"brand","model","android","backend"}){
+                Object v=toolbox.get(key);if(v instanceof String){String clean=clean((String)v);if(!clean.isEmpty())safeToolbox.put(key,clean);}
+            }
+            for(String key:new String[]{"sdk","ramTotalKb","ramAvailableKb","diskTotalKb","diskAvailableKb","userCount","systemCount","ageSec"}){
+                Object v=toolbox.get(key);if(v instanceof Number&&((Number)v).longValue()>=0)safeToolbox.put(key,((Number)v).longValue());
+            }
+            if(toolbox.get("truncated") instanceof Boolean)safeToolbox.put("truncated",toolbox.get("truncated"));
+            boolean recent=linked&&evidence.recent();
+            return new JSONObject().put("name",clean(name)).put("selected",selected).put("linked",linked).put("recent",recent)
+                .put("connection",!linked?"unlinked":!evidence.gateway?"unavailable":recent?"recent":evidence.ageMs>=0?"stale":"unknown")
+                .put("seenAgeSec",linked?age(evidence.ageMs):JSONObject.NULL)
+                .put("clientCode",linked?metric(evidence.clientCode):JSONObject.NULL)
+                .put("expectedRevision",metric(evidence.expected))
+                .put("lastAckRevision",linked?metric(evidence.ackRevision):JSONObject.NULL)
+                .put("lastAckAgeSec",linked?age(evidence.ackAgeMs):JSONObject.NULL)
+                .put("profileState",linked?evidence.profileState():"unknown")
+                .put("lanMbps",linked?metricDouble(lanMbps):JSONObject.NULL).put("toolbox",linked?safeToolbox:new JSONObject());
+        }
+        private static Object age(long ms){return ms<0?JSONObject.NULL:ms/1000;}
+        private static String clean(String text){
+            if(text==null)return "";
+            String s=text.replaceAll("[\\p{Cc}\\p{Cf}]"," ").trim();
+            return s.length()>80?s.substring(0,80):s;
+        }
     }
     private final List<Tv> tvs;
     private final JSONArray history;

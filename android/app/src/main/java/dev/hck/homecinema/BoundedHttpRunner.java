@@ -3,6 +3,9 @@ package dev.hck.homecinema;
 import fi.iki.elonen.NanoHTTPD;
 import java.util.HashSet;
 import java.util.Set;
+import java.net.Socket;
+import java.io.InputStream;
+import java.io.IOException;
 
 /**
  * Bound LAN connections before authentication and before request dispatch.
@@ -20,6 +23,21 @@ final class BoundedHttpRunner implements NanoHTTPD.AsyncRunner {
         this.limit = limit;
     }
 
+    private static final ThreadLocal<Socket> CURRENT_SOCKET=new ThreadLocal<>();
+    /** Only the fixed LAN test uses this on-demand abort; no periodic timer per client. */
+    static NanoHTTPD.ClientHandler socketHandler(NanoHTTPD server,Socket socket,InputStream input){
+        return server.new ClientHandler(input,socket){
+            @Override public void run(){
+                CURRENT_SOCKET.set(socket);
+                try{super.run();}finally{CURRENT_SOCKET.remove();}
+            }
+        };
+    }
+    static Runnable currentSocketAbort(){
+        Socket socket=CURRENT_SOCKET.get();
+        if(socket==null)return null;
+        return ()->{try{socket.close();}catch(IOException ignored){}};
+    }
     synchronized int activeCount() {
         return running.size();
     }

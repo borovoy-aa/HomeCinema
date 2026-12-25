@@ -12,6 +12,7 @@ import javax.security.auth.x500.X500Principal;
 import org.bouncycastle.x509.X509V3CertificateGenerator;
 import org.bouncycastle.asn1.x509.*;
 import org.json.JSONObject;
+import dev.hck.diag.LanProbe;
 
 /** Real HTTPS on loopback with an explicit fixture trust store; no disabled verification. */
 public final class PanelHttpTest {
@@ -57,7 +58,7 @@ public final class PanelHttpTest {
         PanelSessions sessions=new PanelSessions(new PanelSessions.Store(){String value="";public String load(){return value;}public boolean save(String s){value=s;return true;}});
         AtomicInteger commands=new AtomicInteger();java.util.concurrent.atomic.AtomicBoolean enabled=new java.util.concurrent.atomic.AtomicBoolean(true);
         PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
-            public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5)),new org.json.JSONArray(),"ready","off","off",true,true,true,Collections.singletonMap("severity","ok"));}
+            public PanelStatus status(){return new PanelStatus(true,true,false,false,false,false,true,1,2,10,1000,700,4000,300,80,3.0,31.0,Arrays.asList(new PanelStatus.Tv("TCL",true,true,45.5,Map.of("host","192.168.1.22","key","fixture-secret"),new Presence.TvEvidence(true,10,15,8,8,"ok",20)),new PanelStatus.Tv("Other",false,false,-1)),new org.json.JSONArray(),"ready","off","off",true,true,true,Collections.singletonMap("severity","ok"));}
             public boolean command(PanelHttp.Command cmd){commands.incrementAndGet();return cmd==PanelHttp.Command.START_ONLINE;}
             public boolean available(){return enabled.get();}
             public byte[] logs(){return "redacted fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8);}
@@ -70,25 +71,58 @@ public final class PanelHttpTest {
             assert page.status==200&&page.csp.contains("frame-ancestors 'none'");
             assert call(client,origin,p+"status","GET",null,null,null,null).status==401;
             assert call(client,origin,p+"pulse","GET",null,null,null,null).status==401;
+            assert call(client,origin,p+"lan-test","GET",null,null,null,null).status==404;
+            assert call(client,origin,p+"lan-test","POST","{}",null,null,origin).status==401;
             String code=sessions.issue(false).code,body=new JSONObject().put("code",code).toString();
             assert call(client,origin,p+"pair","POST",body,null,null,"https://outside.example").status==403;
             String reader=cookie(call(client,origin,p+"pair","POST",body,null,null,origin));
             assert call(client,origin,p+"pair","POST",body,null,null,origin).status==401;
             JSONObject readerStatus=new JSONObject(call(client,origin,p+"status","GET",null,reader,null,null).body);
             assert !readerStatus.getBoolean("admin")&&readerStatus.getLong("rssMb")==300&&readerStatus.getJSONArray("tvs").getJSONObject(0).getString("name").equals("TCL");
+            assert readerStatus.getJSONArray("tvs").length()==2;
+            JSONObject tv=readerStatus.getJSONArray("tvs").getJSONObject(0);
+            assert tv.getString("profileState").equals("confirmed")&&tv.getInt("clientCode")==15&&tv.getBoolean("selected");
+            assert !readerStatus.toString().contains("fixture-secret")&&!readerStatus.toString().contains("192.168.1.22");
+            assert readerStatus.getJSONArray("tvs").getJSONObject(1).getString("connection").equals("unlinked");
             String csrf=readerStatus.getString("csrf");
             String command=new JSONObject().put("command","START_ONLINE").toString();
             assert call(client,origin,p+"command","POST",command,reader,csrf,origin).status==403;
             assert call(client,origin,p+"logs","GET",null,reader,null,null).status==403;
             assert call(client,origin,p+"pulse","GET",null,reader,null,null).status==403;
+            assert call(client,origin,p+"lan-test","POST","{}",reader,csrf,origin).status==403;
             code=sessions.issue(true).code;
             String admin=cookie(call(client,origin,p+"pair","POST",new JSONObject().put("code",code).toString(),null,null,origin));
             JSONObject adminStatus=new JSONObject(call(client,origin,p+"status","GET",null,admin,null,null).body);
-            assert adminStatus.getBoolean("admin");
+            assert adminStatus.getBoolean("admin")&&adminStatus.getJSONArray("tvs").getJSONObject(0).getString("profileState").equals("confirmed");
             assert call(client,origin,p+"logs","GET",null,admin,null,null).body.equals("redacted fixture");
             JSONObject pulse=new JSONObject(call(client,origin,p+"pulse","GET",null,admin,null,null).body);
             assert pulse.getBoolean("available")&&pulse.getJSONArray("events").getJSONObject(0).getString("title").equals("Fixture");
             String access=adminStatus.getString("csrf");
+            assert call(client,origin,p+"lan-test","POST","{}",admin,null,origin).status==403;
+            assert call(client,origin,p+"lan-test","POST","{}",admin,access,"https://outside.example").status==403;
+            assert call(client,origin,p+"lan-test?size=1","POST","{}",admin,access,origin).status==403;
+            assert call(client,origin,p+"lan-test","POST","{\"size\":1}",admin,access,origin).status==400;
+            // Exact streaming bytes, identity encoding, no caching, and shared
+            // cooldown. No string conversion or full-sized allocation needed.
+            HttpsURLConnection lan=(HttpsURLConnection)new URL(origin+p+"lan-test").openConnection(Proxy.NO_PROXY);
+            try{
+                lan.setSSLSocketFactory(client);lan.setConnectTimeout(2500);lan.setReadTimeout(5000);
+                lan.setRequestMethod("POST");lan.setDoOutput(true);lan.setFixedLengthStreamingMode(2);
+                lan.setRequestProperty("Content-Type","application/json");lan.setRequestProperty("Cookie",admin);
+                lan.setRequestProperty("Origin",origin);lan.setRequestProperty("X-Node01-CSRF",access);
+                lan.setRequestProperty("Accept-Encoding","gzip");
+                try(OutputStream out=lan.getOutputStream()){out.write(new byte[]{'{','}'});}
+                assert lan.getResponseCode()==200;
+                assert lan.getContentLengthLong()==LanProbe.BYTES && "identity".equals(lan.getHeaderField("Content-Encoding"));
+                assert "no-store".equals(lan.getHeaderField("Cache-Control"));
+                assert LanProbe.sharedGate().open()==null;
+                int received=0;try(InputStream in=lan.getInputStream()){
+                    byte[] chunk=new byte[32768];
+                    for(int n;(n=in.read(chunk))!=-1;)received+=n;
+                }
+                assert received==LanProbe.BYTES:received;
+            }finally{lan.disconnect();}
+            assert call(client,origin,p+"lan-test","POST","{}",admin,access,origin).status==503;
             assert call(client,origin,p+"command","POST",command,admin,null,origin).status==403;
             assert call(client,origin,p+"command","POST",command,admin,access,"https://outside.example").status==403;
             assert call(client,origin,p+"command","POST","{\"command\":\"SHELL\"}",admin,access,origin).status==400;

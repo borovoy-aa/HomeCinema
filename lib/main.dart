@@ -15,6 +15,7 @@ import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
 import 'ui/oled_monitor.dart';
 import 'ui/github_report.dart';
+import 'ui/personal_media.dart';
 
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
@@ -2953,6 +2954,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> serverSettings() => [
     if (stateFresh) panelCard(),
+    nodeCard([
+      nodeSection(Icons.video_library_outlined, 'Личные медиа'),
+      nodeNote('Эксперимент: локальная папка личных файлов, только чтение и открытие в приложениях телефона. Без передачи на ТВ и фоновой работы.'),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const PersonalMediaScreen(native: native)),
+        ) : null,
+        icon: const Icon(Icons.folder_open),
+        label: const Text('Открыть личную медиапапку'),
+      ),
+    ]),
     nodeCard([
       nodeSection(Icons.palette_outlined, 'Оформление и экран'),
       SwitchListTile(
