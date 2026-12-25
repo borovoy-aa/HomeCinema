@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 Future<void> visible(WidgetTester tester,Finder target) async {
   if(target.evaluate().isEmpty){
-    await tester.scrollUntilVisible(target,180,scrollable:find.byType(Scrollable).last);
+    await tester.scrollUntilVisible(target,180,scrollable:find.byType(Scrollable).first);
   }
   await tester.ensureVisible(target);await tester.pumpAndSettle();
   expect(target.hitTestable(),findsOneWidget);
@@ -121,6 +121,7 @@ void main(){
     await tap(tester,check);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     expect(scopes,['direct','embedded']);expect(find.textContaining('Способ 4 · Найдено: 2'),findsOneWidget);
     expect(find.textContaining('Обычное подключение · Найдено: 0'),findsOneWidget);
+    expect(find.textContaining('Результаты нашёл Способ 4'),findsOneWidget);
     epoch=2;await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     expect(find.textContaining('Сеть не подтверждена или изменилась.'),findsNWidgets(2));
     await tap(tester,find.text('Вернуть обычное подключение'));expect(mutations,['apply']);

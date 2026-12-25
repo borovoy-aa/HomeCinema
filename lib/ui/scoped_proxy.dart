@@ -135,7 +135,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final selected=chosenRow!;
     final selection=selected[useEmbedded?'embeddedSelection':'selection'] as String;
     final agreed=await confirm('Применить выбранное подключение?',
-      useEmbedded?'Источник: ${selected['name']}. ${methodName(selectedMethod)}. Подтвердите, что вам разрешён доступ к этому источнику. NODE01 запустит локальную сессию до 10 минут только для выбранного источника. Поиск проверьте после назначения. Сеть телефона, другие источники и передача файлов не изменятся.': 
+      useEmbedded?'Источник: ${selected['name']}. ${methodName(selectedMethod)}. Подтвердите, что вам разрешён доступ к этому источнику. NODE01 запустит локальную сессию до 10 минут только для выбранного источника. Поиск проверьте после назначения. Сеть телефона, другие источники и передача файлов не изменятся.':
       'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Прочие настройки не изменятся.',
       'Применить');
     if(!mounted||!agreed||locked||!canApply||chosen!=id||port!=targetPort||method!=selectedMethod)return;
@@ -242,16 +242,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     nodeSection(Icons.dns_outlined,'Готовность'),
     if(busy)const LinearProgressIndicator(),
     serviceRow('Сервис поиска',parser),
-    if(sourceCount>=0)nodeNote('Включено источников: $sourceCount'),
+    if(sourceCount>=0)nodeNote(report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Последнее известное число источников: $sourceCount'),
     serviceRow('Сервис передачи',torrent),
     if(!parserReady)nodeNote(parser['status']=='ready'?
       'Нет включённых источников. Добавьте источник в настройках кинотеатра.':
       readiness.isEmpty?'Готовность сервера не подтверждена. Обновите экран.':
       parser['status']=='disabled'?'Поиск выключен в профиле. Включите Prowlarr и примените настройки.':
       'Поиск пока недоступен. Проверьте запуск сервера в разделе «Кино», затем обновите экран.'),
-    if(!parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:(){
-      Navigator.of(context).pop();widget.onOpenSources!();
-    }),
+    if(!parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
     ExpansionTile(
       title:const Text('Состояние компонентов'),
       tilePadding:EdgeInsets.zero,
@@ -260,6 +258,11 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     ),
   ]);
 
+  void goToSources(){
+    if(locked||widget.onOpenSources==null)return;
+    final callback=widget.onOpenSources!;
+    Navigator.of(context).pop();callback();
+  }
   String checkLabel(Map<String,dynamic> value)=>switch(value['status']){
     'ok'=>'Найдено: ${value['count']}',
     'empty'=>'Найдено: 0 (источник ответил)',
@@ -271,12 +274,22 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     'unavailable'=>'Сервис поиска недоступен',
     'no_sources'=>'Нет включённых источников',
     'source_disabled'=>'Источник отключён',
+    'source_missing'=>'Источник больше не настроен',
     _=>'Поиск не подтверждён',
   };
   bool fresh(Map<String,dynamic> value)=>stamp>0&&value['_stamp']==stamp;
+  bool found(Map<String,dynamic> value)=>value['status']=='ok'&&value['count'] is int&&(value['count'] as int)>0;
+  String? recommendation(){
+    final direct=checks['direct'];
+    if(direct==null||!fresh(direct))return null;
+    if(found(direct))return 'Обычное подключение уже нашло результаты. Для этого запроса дополнительный профиль не нужен.';
+    final alternatives=checks.entries.where((e)=>e.key!='direct'&&fresh(e.value)&&found(e.value)).toList();
+    if(alternatives.isEmpty)return null;
+    return "Результаты нашёл ${alternatives.map((e)=>e.value['_route']).join(', ')}. Обычное подключение не подтвердило результаты. Это вывод только по текущему запросу и сети.";
+  }
   Widget checkRow(Map<String,dynamic> value)=>ListTile(
     contentPadding:EdgeInsets.zero,dense:true,
-    leading:Icon(value['status']=='ok'&&value['count'] is int&&(value['count'] as int)>0&&fresh(value)?
+    leading:Icon(found(value)&&fresh(value)?
       Icons.check_circle_outline:Icons.info_outline),
     title:Text("${value['_route']} · ${checkLabel(value)}"),
     subtitle:Text(fresh(value)?'${value['elapsedMs']??0} мс':'Сеть не подтверждена или изменилась. Повторите проверку.'),
@@ -299,7 +312,11 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
               maxLines:2,overflow:TextOverflow.ellipsis))],
         onChanged:locked||eligible.isEmpty?null:(value)=>setState((){chosen=value;method=widget.networkEntry?-1:method;clearChecks();}),
       ),
-      if(direct&&eligible.isEmpty)nodeNote('Нет доступного для проверки источника. Проверьте настройки источников.'),
+      if(direct&&eligible.isEmpty)...[
+        nodeNote(report['searchState']=='no_eligible'?'Включённые источники не подходят для этой проверки.':
+          'Нет доступного для проверки источника. Проверьте настройки источников.'),
+        if(parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
+      ],
       if(usable&&hasSelection)...[
         const SizedBox(height:12),
         TextField(key:const ValueKey('scoped-query'),controller:queryText,maxLength:120,
@@ -313,7 +330,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(!usable)nodeNote('Сначала восстановите доступ к сервису или верните обычное подключение.'),
       if(checks.isNotEmpty)...[
         const Divider(),
-        for(final value in checks.values)checkRow(value),
+        if(checks['direct']!=null)checkRow(checks['direct']!),
+        for(final entry in checks.entries.where((e)=>e.key!='direct'))checkRow(entry.value),
+        if(recommendation()!=null)nodeNote(recommendation()!),
         nodeNote('Результаты одного запроса. Поиск не подтверждает воспроизведение.'),
         ExpansionTile(title:const Text('Подробности проверки'),tilePadding:EdgeInsets.zero,
           children:[for(final value in checks.values)ListTile(dense:true,title:Text(value['_route']?.toString()??''),subtitle:Text(value['detail']?.toString()??''))]),
@@ -327,7 +346,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
 
   String headline()=>switch(status){
     'off'=>'Обычное подключение',
-    'active'=>'Назначен: $activeMethod',
+    'active'=>'Последнее состояние: $activeMethod назначен',
     'pending'=>'Нужно вернуть подключение',
     'conflict'=>'Изменения заблокированы',
     _=>'Подключение не подтверждено',
@@ -344,7 +363,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(report['canRevert']==true)
       nodeButton('Вернуть обычное подключение',Icons.undo,locked?null:revert),
     if(status=='off'&&chosenRow!=null)...[
-      nodeNote('Обычный способ используется сейчас. Если поиск не работает, выберите другой способ.'),
+      nodeNote('Обычный способ используется сейчас. Если результаты не найдены, выберите один из других способов и проверьте тот же запрос.'),
       DropdownButtonFormField<int>(
         key:ValueKey('scoped-method-$method'),initialValue:method,isExpanded:true,
         decoration:const InputDecoration(labelText:'Выбранный способ'),
@@ -356,7 +375,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       ),
       if(!canEmbedded)nodeNote('Встроенные способы недоступны для выбранного источника.'),
       if(method>=0&&method<5)
-        nodeNote('Настраивать адрес или порт не нужно. Результат зависит от источника и текущей сети.'),
+        nodeNote('Не требует ручной настройки. Ни один способ не гарантирует результат: ориентируйтесь на фактическую проверку поиска.'),
       if(method==5)...[
         nodeNote('Только если вы уже запустили собственный доверенный SOCKS5 на этом телефоне.'),
         TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!locked,
