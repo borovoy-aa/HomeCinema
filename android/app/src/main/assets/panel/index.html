@@ -21,7 +21,29 @@
     <article class="card service"><h3>Prowlarr</h3><div id="parser" class="value">—</div><p id="parser-detail">Поиск</p><button class="secondary admin" data-command="RETRY_PARSER" hidden>Повторить запуск</button><button class="secondary admin" data-command="RESTART_PARSER" hidden>Перезапустить поиск</button></article>
     <article class="card service"><h3>Lampac</h3><div id="online" class="value">—</div><p id="online-detail">Онлайн-модуль</p><button class="secondary admin" id="start-online" data-command="START_ONLINE" hidden>Запустить онлайн</button><button class="secondary admin" id="stop-online" data-command="STOP_ONLINE" hidden>Остановить онлайн</button><button class="secondary admin" data-command="RESTART_ONLINE" hidden>Перезапустить онлайн</button></article>
   </div>
-  <section class="card" id="tv-overview" data-views="television"><h2>Телевизоры</h2><p id="tv-snapshot" role="status">Ожидаем состояние.</p><div id="tv-list"></div><p class="tv-note">Это снимок ТВ. Пульт, оптимизацию и установку клиента откройте в Android NODE01 → ТВ. Веб-пульт пока не поддерживается.</p></section>
+  <section class="card remote-card" id="remote-card" data-views="television" hidden>
+    <div class="remote-heading"><div><h2>Пульт ТВ</h2><p id="remote-tv">Ожидаем состояние</p></div><button class="secondary" id="remote-close" hidden>Закрыть</button></div>
+    <div id="remote-setup">
+      <p id="remote-help">Откройте NODE01 на выбранном ТВ, чтобы подтвердить связь.</p>
+      <button id="remote-open" disabled>Открыть пульт</button><button id="remote-refresh" class="secondary">Проверить связь</button>
+    </div>
+    <div id="remote-pad" hidden>
+      <div class="remote-dpad" aria-label="Навигация телевизора">
+        <button class="remote-key" data-key="UP" aria-label="Вверх">↑</button>
+        <button class="remote-key" data-key="LEFT" aria-label="Влево">←</button>
+        <button class="remote-key remote-ok" data-key="OK">OK</button>
+        <button class="remote-key" data-key="RIGHT" aria-label="Вправо">→</button>
+        <button class="remote-key" data-key="DOWN" aria-label="Вниз">↓</button>
+      </div>
+      <div class="remote-actions" aria-label="Управление телевизором">
+        <button class="remote-key" data-key="BACK">Назад</button><button class="remote-key" data-key="HOME">Домой</button><button class="remote-key" data-key="PLAY_PAUSE" aria-label="Воспроизведение или пауза">▶/Ⅱ</button>
+        <button class="remote-key" data-key="VOLUME_DOWN" aria-label="Тише">−</button><button class="remote-key" data-key="MUTE">Без звука</button><button class="remote-key" data-key="VOLUME_UP" aria-label="Громче">+</button>
+      </div>
+    </div>
+    <p id="remote-result" role="status" aria-live="polite"></p>
+  </section>
+  <section class="card tv-reader-note" data-views="television"><h2>Пульт доступен с правом управления</h2><p>Создайте код подключения браузера с правом управления в Android NODE01.</p></section>
+  <section class="card" id="tv-overview" data-views="television"><h2>Телевизоры</h2><p id="tv-snapshot" role="status">Ожидаем состояние.</p><div id="tv-list"></div><p class="tv-note">Только сведения. Выбор ТВ, оптимизация и установка клиента доступны в Android NODE01 → ТВ.</p></section>
   <section class="card" data-views="monitor"><h2>Health Guard</h2><strong id="guard-state">Нет свежего замера</strong><p id="guard-reasons"></p><p id="guard-details"></p><p id="guard-deferred" hidden>Новые запуски отложены; работающие процессы не останавливаются системой защиты.</p></section>
   <section class="card" data-views="monitor"><h2>Ресурсы телефона</h2><p id="sample">Нет свежего измерения</p><div class="grid metrics">
     <div><small>CPU NODE01 · все ядра</small><strong id="cpu">—</strong></div><div><small>Свободная RAM телефона</small><strong id="ram">—</strong></div><div><small>RAM NODE01 · RSS</small><strong id="rss">—</strong></div><div><small>Свободный диск</small><strong id="disk">—</strong></div><div><small>Температура батареи</small><strong id="temp">—</strong></div><div><small>Заряд</small><strong id="battery">—</strong></div>

@@ -36,7 +36,30 @@ try:
         pc,phone,reader=[p for _,p in contexts]
         reader.locator('#cast-card').wait_for(state='hidden')
         assert reader.evaluate("async()=> (await fetch('/panel/api/cast-video')).status")==403
+        reader.locator('[data-panel-view=television]').click()
+        assert reader.locator('#remote-card').is_hidden()
+        phone.locator('[data-panel-view=television]').click()
+        phone.locator('#remote-open').click()
+        phone.locator('#remote-pad').wait_for(state='visible')
+        assert phone.locator('#remote-tv').inner_text()=='Гостиная'
+        assert phone.locator('[data-key=VOLUME_UP]').bounding_box()['y']+phone.locator('[data-key=VOLUME_UP]').bounding_box()['height']<=844
+        old_scroll=phone.evaluate('scrollY')
+        phone.locator('[data-key=OK]').click()
+        phone.get_by_text('Команда принята ТВ',exact=False).wait_for()
+        assert phone.evaluate('scrollY')==old_scroll
+        # Production HTTPS parser, authorized browser and real session state;
+        # transport link is a synthetic ADB fixture, not a physical television.
+        assert phone.evaluate("""async()=> (await fetch('/panel/api/remote-key',{method:'POST',headers:{'content-type':'application/json','x-node01-csrf':csrf},body:JSON.stringify({session:remoteLease.session,seq:1,key:'OK'})})).status""")==409
+        phone.locator('[data-key=DOWN]').click()
+        phone.wait_for_function('remoteLease && remoteLease.next===3')
+        phone.evaluate('refresh()')
+        assert phone.locator('#remote-pad').is_visible() and phone.evaluate('scrollY')==old_scroll
+        phone.screenshot(path='build/panel-remote.png')
+        phone.locator('#remote-close').click()
+        phone.locator('#remote-pad').wait_for(state='hidden')
+        phone.locator('[data-panel-view=streams]').click()
         contexts[2][0].close()
+        print('Panel browser remote: compact one-screen mobile controls, real HTTPS, admin only, ordered keys and duplicate rejection, no refresh/scroll reset; synthetic ADB link')
         pc.locator('#cast-card').wait_for(state='visible');phone.locator('#cast-card').wait_for(state='visible')
         assert pc.evaluate("async()=> (await fetch('/panel/api/cast-create',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status")==403
         failures=[]

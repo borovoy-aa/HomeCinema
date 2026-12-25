@@ -11,7 +11,7 @@ jar nano org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c
 j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
 sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$sdk"
-javac -d "$d" -cp "$cp" test/Protocol.java test/SourceSetupTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/SearchResultsTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/ScopedProxyRouteTest.java test/EmbeddedByeDpiTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java
+javac -d "$d" -cp "$cp" test/Protocol.java test/SourceSetupTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/SearchResultsTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/ScopedProxyRouteTest.java test/EmbeddedByeDpiTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java
 java -ea -cp "$cp" dev.hck.homecinema.Protocol
 java -ea -cp "$cp" dev.hck.homecinema.SourceSetupTest
 java -ea -cp "$cp" dev.hck.homecinema.OnlineRelayTest
@@ -26,6 +26,7 @@ java -ea -cp "$cp" dev.hck.homecinema.BoundedHttpRunnerTest
 java -ea -cp "$cp" dev.hck.homecinema.PanelSessionsTest
 java -ea -cp "$cp" dev.hck.homecinema.PanelCertificatesTest
 java -ea -cp "$cp" dev.hck.homecinema.PanelHttpTest
+java -ea -cp "$cp" dev.hck.homecinema.PanelRemoteTest
 java -ea -cp "$cp" dev.hck.homecinema.PanelHistoryTest
 java -ea -cp "$cp" dev.hck.homecinema.GithubReportTest
 java -ea -cp "$cp" dev.hck.homecinema.TvAppInfoTest

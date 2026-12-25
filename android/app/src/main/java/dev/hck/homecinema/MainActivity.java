@@ -904,7 +904,7 @@ public class MainActivity extends FlutterActivity {
             ScheduledFuture<?> timer=timers.schedule(()->{
                 j.interrupt("Истекло время операции");j.disconnect();
             },change?45:appDetail?35:(toolbox||clientCheck)?25:180,TimeUnit.SECONDS);
-            try(Installer installer=new Installer(getApplicationContext())){
+            try(AdbOperationGate.Lease access=AdbOperationGate.enter();Installer installer=new Installer(getApplicationContext())){
                 j.installer=installer;
                 if(j.stop.get()!=null)throw new InterruptedException();
                 java.util.function.Consumer<String> stage=step->{
@@ -977,7 +977,7 @@ public class MainActivity extends FlutterActivity {
             j.thread=Thread.currentThread();
             ScheduledFuture<?> deadline=null;
             Map<String,Object> reply=null;String error=null;
-            try{
+            try(AdbOperationGate.Lease access=AdbOperationGate.enter()){
                 deadline=timers.schedule(()->{
                     j.interrupt("ТВ не подтвердил кнопку вовремя; повтор не отправлен");
                     j.disconnect();

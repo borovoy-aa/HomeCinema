@@ -348,6 +348,34 @@ public class Hub extends Service {
     private static double panelDouble(Map<String,Object> data,String key){
         Object value=data.get(key);return value instanceof Number?((Number)value).doubleValue():-1;
     }
+    /** Browser remote cannot select or edit a target; require the chosen saved TV
+     * and a recent authenticated NODE01 reply from the same address. */
+    private PanelRemote.Target panelRemoteTarget(){
+        if(!active||destroyed||current!=this||!ready||!PanelManager.enabled(this))return null;
+        SharedPreferences p=prefs(this);
+        try{
+            String raw=p.getString("tvs","[]");if(raw.length()>65536)return null;
+            JSONArray rows=new JSONArray(raw);
+            String id=new JSONObject(p.getString("deviceScope","{}")).optString("id");
+            JSONObject chosen=null;int count=0;
+            for(int i=0;i<Math.min(rows.length(),16);i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row==null||!row.optString("id").matches("[0-9a-f]{32}"))continue;
+                count++;
+                if(id.equals(row.optString("id"))||count==1&&id.isEmpty())chosen=row;
+            }
+            if(chosen==null||count>1&&id.isEmpty())return null;
+            id=chosen.optString("id");
+            ToolboxTarget target=toolboxTarget(this,id);
+            if(target==null)return null;
+            long age=seenAge(id,target.key);
+            if(age<0||age>Presence.TTL_MS||!target.host.equals(seenPeer(id,target.key)))return null;
+            String name=chosen.optString("name","Телевизор").replaceAll("[\\p{Cc}\\p{Cf}]"," ").trim();
+            if(name.isEmpty())name="Телевизор";
+            if(name.length()>80)name=name.substring(0,80);
+            return new PanelRemote.Target(id,target.host,target.port,target.key,name);
+        }catch(Exception ignored){return null;}
+    }
     private List<PanelStatus.Tv> panelTvs(){
         List<PanelStatus.Tv> result=new ArrayList<>();
         SharedPreferences p=prefs(this);
@@ -537,7 +565,21 @@ public class Hub extends Service {
         PhoneTrace.init(this);PhoneTrace.log("phone.start",1,0,0);
         runtime=new ManagedRuntime(this);
         defaultNetworkWatch=new DefaultNetworkWatch(getSystemService(android.net.ConnectivityManager.class));
+        final PanelRemote remote=new PanelRemote(new PanelRemote.Provider(){
+            public PanelRemote.Target current(){return panelRemoteTarget();}
+            public TvRemoteSession.Link<TvToolbox.Key> link(PanelRemote.Target target)throws Exception{
+                final Installer installer=new Installer(Hub.this.getApplicationContext());
+                return new TvRemoteSession.Link<TvToolbox.Key>(){
+                    private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
+                    public void connect()throws Exception{installer.connectRemote(target.host,target.port,step->{});}
+                    public boolean ready(){return !closed.get()&&installer.isConnected();}
+                    public void press(TvToolbox.Key key)throws Exception{installer.pressRemote(key,prefs(Hub.this).getBoolean("nativeMetrics",true));}
+                    public void close()throws Exception{if(closed.compareAndSet(false,true)){try{installer.disconnect();}finally{installer.close();}}}
+                };
+            }
+        },SystemClock::elapsedRealtime);
         panel=new PanelManager(this,new PanelHttp.Backend(){
+            public PanelRemote remote(){return remote;}
             public PanelStatus status(){return panelSnapshot();}
             public boolean command(PanelHttp.Command command){return panelCommand(command);}
             public boolean available(){return active&&!destroyed&&current==Hub.this&&PanelManager.enabled(Hub.this);}
