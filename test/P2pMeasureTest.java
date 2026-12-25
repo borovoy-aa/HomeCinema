@@ -26,7 +26,13 @@ public final class P2pMeasureTest {
         assert run(a,P2pMeasure.project(fixture(101,800010,3))).get("status").equals(P2pMeasure.CHANGED);
         assert run(a,P2pMeasure.project(fixture(100,1,3))).get("status").equals(P2pMeasure.CHANGED);
         assert run(a,a).get("bytes").equals(0L);
-        assert run(P2pMeasure.project("[]"),a).get("status").equals(P2pMeasure.NO_ACTIVE);
+        Map<String,Object> idle=run(P2pMeasure.project("[]"),a);
+        assert idle.get("status").equals(P2pMeasure.NO_ACTIVE)&&idle.get("reason").equals("no_active");
+        for(String cause:Arrays.asList("server_stopped","server_starting","wait_network","server_unhealthy","server_deferred")){
+            Map<String,Object> unavailable=P2pMeasure.unavailable(0,cause);
+            assert unavailable.get("reason").equals(cause)&&P2pMeasure.reasonCode(unavailable)>0;
+            assert unavailable.get("status").equals(P2pMeasure.UNAVAILABLE)&&!unavailable.toString().contains("SECRET");
+        }
         assert run(P2pMeasure.project("[{\"stat\":4},{\"stat\":5}]"),a).get("status").equals(P2pMeasure.NO_ACTIVE);
         assert run(P2pMeasure.project("[{\"stat\":3,\"timestamp\":100},{\"stat\":2,\"timestamp\":101}]"),a).get("status").equals(P2pMeasure.MULTIPLE);
         AtomicInteger reads=new AtomicInteger();
@@ -37,7 +43,8 @@ public final class P2pMeasureTest {
         }
         // Real loopback API: exact read-only action, no query or redirects.
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
-        final AtomicInteger call=new AtomicInteger();
+        final AtomicInteger call=new AtomicInteger(),responseCode=new AtomicInteger(200);
+        final java.util.concurrent.atomic.AtomicBoolean malformed=new java.util.concurrent.atomic.AtomicBoolean();
         server.createContext("/torrents",exchange->{
             assert exchange.getRequestMethod().equals("POST");
             assert exchange.getRequestURI().getQuery()==null;
@@ -45,19 +52,28 @@ public final class P2pMeasureTest {
             String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);
             assert body.equals("{\"action\":\"list\"}");
             call.incrementAndGet();
-            byte[] response=fixture(100,800010,3).getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200,response.length);
+            byte[] response=(malformed.get()?"SECRET-not-json":fixture(100,800010,3)).getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(responseCode.get(),response.length);
             try(java.io.OutputStream out=exchange.getResponseBody()){out.write(response);}
         });
         server.start();
+        URL endpoint=new URL("http","127.0.0.1",server.getAddress().getPort(),"/torrents");
         try{
-            URL endpoint=new URL("http","127.0.0.1",server.getAddress().getPort(),"/torrents");
             P2pMeasure.Sample actual=P2pMeasure.fetch(endpoint,"fixture-password");
             assert actual.useful==800010&&actual.peers==3&&call.get()==1;
             try{P2pMeasure.fetch(new URL(endpoint+"?secret=1"),"fixture-password");throw new AssertionError();}
             catch(java.io.IOException expected){}
             assert call.get()==1;
+            responseCode.set(401);
+            Map<String,Object> auth=P2pMeasure.run(0,()->P2pMeasure.fetch(endpoint,"fixture-password"),()->true);
+            assert auth.get("status").equals(P2pMeasure.ERROR)&&auth.get("reason").equals("endpoint_auth");
+            responseCode.set(503);
+            assert P2pMeasure.run(0,()->P2pMeasure.fetch(endpoint,"fixture-password"),()->true).get("reason").equals("endpoint_http");
+            responseCode.set(200);malformed.set(true);
+            Map<String,Object> invalid=P2pMeasure.run(0,()->P2pMeasure.fetch(endpoint,"fixture-password"),()->true);
+            assert invalid.get("reason").equals("invalid_response")&&!invalid.toString().contains("SECRET");
         }finally{server.stop(0);}
+        assert P2pMeasure.run(0,()->P2pMeasure.fetch(endpoint,"fixture-password"),()->true).get("reason").equals("endpoint_unreachable");
         System.out.println("P2P read-only two-snapshot measurement: numeric projection, zero/changed/multiple states, exact local list POST, no raw content identifiers");
     }
 }

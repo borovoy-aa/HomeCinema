@@ -40,8 +40,10 @@ public class Hub extends Service {
     private long startedAt,lastNetworkProbe;
     private int misses;
     private volatile boolean parserRequested;
-    private boolean parserPending, parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
-    private String torrentIp="", observedIp="", observedNetwork="";
+    private volatile boolean parserPending;
+    private boolean parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
+    private volatile String torrentIp="", observedIp="";
+    private String observedNetwork="";
     private SSLContext tls;
     private volatile NsdManager.RegistrationListener advertisement;
     private static final ArrayDeque<String> journal=new ArrayDeque<>();
@@ -76,11 +78,39 @@ public class Hub extends Service {
     static String guestDnsWarning(){ManagedRuntime r=currentRuntime();return r==null?"":r.dnsWarning();}
     static Map<String,Object> networkDoctor(Context c){return NetworkDoctor.run(c,currentRuntime());}
     static Map<String,Object> localProxyDoctor(Context c,int port){return NetworkDoctor.proxy(c,currentRuntime(),port);}
+    private static boolean live(Hub h){return h!=null&&h.active&&!h.destroyed;}
+    private static boolean waitingNetwork(Hub h){return live(h)&&"Ожидаем домашнюю сеть".equals(h.status);}
+    private static Map<String,Object> torrentReadiness(Hub h){
+        boolean active=live(h);
+        return RuntimeReadiness.torrent(active,active&&h.runtimeStarted,waitingNetwork(h),
+            active&&h.isTorrReady(),active&&h.isRunning(),active&&h.healthDefers(),active?h.torrStatus:"Выключен");
+    }
+    /** Snapshot only existing local service state; no probes/downloads/start side effects. */
+    static Map<String,Object> networkReadiness(Context c){
+        Hub h=current;boolean active=live(h),initialized=active&&h.runtimeStarted;
+        ManagedRuntime r=initialized?h.runtime:null;
+        boolean parserReady=r!=null&&r.ready();
+        boolean busy=r!=null&&r.busy(),onlineBusy=r!=null&&r.onlineProbeBusy();
+        ParserSearch.Sources sources=parserReady?r.indexers():new ParserSearch.Sources(-1,-1);
+        Map<String,Object> data=new LinkedHashMap<>();
+        data.put("hub",RuntimeReadiness.hub(prefs(c).getBoolean("wanted",false),active,initialized,
+            active&&h.ready,active?h.status:"Выключен"));
+        boolean guestPrepared=r!=null&&r.guestPrepared();
+        data.put("guest",RuntimeReadiness.guest(ManagedRuntime.guestInstalled(c),guestPrepared,
+            !guestPrepared&&(busy||onlineBusy)));
+        data.put("parser",RuntimeReadiness.parser(active,initialized,active&&h.parserRequested,waitingNetwork(h),
+            parserReady,busy,active&&h.parserPending,active&&h.healthDefers(),r==null?"Выключен":r.diagnostic()));
+        data.put("torrent",torrentReadiness(h));
+        data.put("sourcesEnabled",sources.enabled);data.put("sourcesTotal",sources.total);
+        return data;
+    }
     static Map<String,Object> p2pMeasure(Context c,int label){
         Hub h=current;
-        if(h==null||!h.active||h.destroyed||!h.isTorrReady())return P2pMeasure.report(label,P2pMeasure.UNAVAILABLE,null,null,0);
+        String reason=RuntimeReadiness.torrentReason(torrentReadiness(h));
+        if(!reason.isEmpty())return traceP2p(label,P2pMeasure.unavailable(label,reason));
         OwnedProcess owned=h.torrent;String address=h.torrentIp;
         NetworkSnapshot network=NetworkSnapshot.read(c);
+        if(network.network==null)return traceP2p(label,P2pMeasure.unavailable(label,"wait_network"));
         java.util.function.BooleanSupplier unchanged=()->current==h&&h.active&&!h.destroyed&&h.isTorrReady()&&
             owned!=null&&owned==h.torrent&&owned.alive()&&address.equals(h.torrentIp)&&
             network.same(NetworkSnapshot.read(c));
@@ -88,9 +118,13 @@ public class Hub extends Service {
             if(!unchanged.getAsBoolean())throw new IOException();
             return P2pMeasure.fetch(new URL("http",address,18090,"/torrents"),prefs(h).getString("tsPass",""));
         },unchanged);
+        return traceP2p(label,report);
+    }
+    private static Map<String,Object> traceP2p(int label,Map<String,Object> report){
         int status=((Number)report.get("status")).intValue();
         long elapsed=report.get("elapsedMs") instanceof Number?((Number)report.get("elapsedMs")).longValue():0;
         PhoneTrace.log("phone.p2p_test",label,status,elapsed);
+        PhoneTrace.log("phone.p2p_reason",label,P2pMeasure.reasonCode(report),0);
         if(status==P2pMeasure.COMPLETE){
             long bytes=((Number)report.get("bytes")).longValue();
             int peers=((Number)report.get("peers")).intValue();

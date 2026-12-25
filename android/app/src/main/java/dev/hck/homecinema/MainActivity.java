@@ -559,12 +559,14 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("byedpi","Операция не выполнена.",null);}return;
             }
             case "networkRouteStamp":result.success(NetworkDoctor.stamp(getApplicationContext()));return;
+            case "networkReadiness":result.success(Hub.networkReadiness(getApplicationContext()));return;
             case "networkDoctor":case "localProxyDoctor":case "p2pMeasure":case "dohDoctor":{
                 final boolean proxy=call.method.equals("localProxyDoctor"),p2p=call.method.equals("p2pMeasure"),doh=call.method.equals("dohDoctor");
                 final int provider=doh?DohProbe.provider(call.argument("provider")):0;
                 if(doh&&provider==0){result.error("network","Выберите доверенный DoH-сервис",null);return;}
                 final int port=proxy?LocalProxyProbe.port(call.argument("port")):0;
-                final int label=p2p?P2pMeasure.label(call.argument("label")):0;
+                final Object rawLabel=call.argument("label");
+                final int label=p2p&&rawLabel!=null?P2pMeasure.label(rawLabel):0;
                 if(proxy&&port==0){result.error("network","Введите порт локального SOCKS5 от 1 до 65535",null);return;}
                 if(p2p&&label<0){result.error("network","Выберите метку текущей сети",null);return;}
                 try{networkDoctorWorker.execute(()->{
@@ -748,7 +750,10 @@ public class MainActivity extends FlutterActivity {
                 try{worker.execute(()->{
                     Map<String,Object> report;
                     try{report=EmbeddedRouteBridge.route(this,p).checkSearch(source,scope,selection,query,confirmed);}
-                    catch(Exception e){report=new LinkedHashMap<>();report.put("status","error");report.put("detail","Локальный API Prowlarr недоступен.");}
+                    catch(Exception e){report=new LinkedHashMap<>();
+                        report.put("status","unavailable");report.put("detail","Локальный API Prowlarr недоступен. Проверьте состояние поиска.");
+                        report.put("mode",scope);report.put("sourceId",source);}
+                    PhoneTrace.scopedSearch(report);
                     final Map<String,Object> value=report;ui.post(()->result.success(value));
                 });}catch(RejectedExecutionException e){result.error("proxy","Проверка недоступна.",null);}
                 return;

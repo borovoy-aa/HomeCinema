@@ -143,7 +143,7 @@ final class NetworkDoctor {
         // Explicit user opt-in still must respect the current system policy;
         // no cleartext guest fallback under VPN, Private DNS or system proxy.
         if(!snapshot.dns.allowed())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,3);
-        if(runtime==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
+        if(runtime==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,8);
         return runtime.localProxyProbe(snapshot,stage,port);
     }
     private static NetworkCheck https(Context context,NetworkSnapshot snapshot,int stage,String url){
@@ -162,7 +162,7 @@ final class NetworkDoctor {
         if(snapshot.network==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,1);
         if(!snapshot.same(NetworkSnapshot.read(context)))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
         if(!snapshot.dns.allowed())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,3);
-        if(runtime==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
+        if(runtime==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,8);
         return runtime.networkProbe(snapshot,stage);
     }
     private static NetworkCheck checked(Context context,NetworkSnapshot snapshot,int stage,int timeout,Callable<NetworkCheck> work){

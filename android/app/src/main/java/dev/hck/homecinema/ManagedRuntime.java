@@ -32,7 +32,7 @@ final class ManagedRuntime {
     private volatile boolean stopping,parserStopping;
     private final RuntimeGate gate=new RuntimeGate();
 
-    private volatile boolean ready;
+    private volatile boolean ready,guestPrepared;
     private volatile String status="Выключен";
     private volatile ParserSearch.Sources indexers=new ParserSearch.Sources(-1,-1);
     private volatile long lastIndexerCheck;
@@ -232,6 +232,14 @@ final class ManagedRuntime {
         return "Неизвестная ошибка среды";
     }
     boolean ready(){OwnedProcess p=process;return ready&&p!=null&&p.alive();}
+    static boolean guestInstalled(Context c){
+        return guestInstalled(new File(c.getFilesDir(),"runtime/alpine"));
+    }
+    private static boolean guestInstalled(File root){
+        return new File(root,".hc-alpine-3.25.0").isFile()&&new File(root,"etc/alpine-release").isFile();
+    }
+    boolean guestPrepared(){return guestPrepared;}
+
     String key(){return prefs.getString("managedParserKey","");}
     String loginPassword(){return prefs.getBoolean("managedParserLoginReady",false)?prefs.getString("managedParserPassword",""):"";}
     boolean busy(){Thread t=thread;return t!=null&&t.isAlive();}
@@ -321,7 +329,7 @@ final class ManagedRuntime {
     private NetworkCheck networkProbe(NetworkSnapshot expected,int stage,int port){
         File out=null;OwnedProcess owned=null;
         try{
-            if(!new File(root,".hc-alpine-3.25.0").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
+            if(!guestInstalled(root))return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
             if(!expected.same(NetworkSnapshot.read(ctx)))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
             if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,4);
             List<String> args=new ArrayList<>();
@@ -407,7 +415,7 @@ final class ManagedRuntime {
             stage(online,"Проверка PRoot");
             if(!probe(online)){cancelled();plainPtrace=true;if(!probe(online))throw new IOException("Linux не запустился на этом Android");}
         });
-        cancelled();requireGuestDns();
+        cancelled();requireGuestDns();guestPrepared=true;
     }
     private boolean probe(boolean online)throws InterruptedException{
         File out=new File(tmp,"probe");OwnedProcess owned=null;
