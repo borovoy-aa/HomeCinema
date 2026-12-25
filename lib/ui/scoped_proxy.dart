@@ -19,6 +19,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
   Map<String,dynamic> report={};
   bool busy=false,embedded=false;
   int profile=1;
+  final queryText=TextEditingController();
+  Map<String,dynamic>? baselineCheck,profileCheck;
+  int? checkedSource;
+  bool checking=false;
   int? chosen,port;
   late TextEditingController portText;
   final ScrollController scroll=ScrollController();
@@ -37,10 +41,11 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
     final initial=widget.initialPort;port=initial!=null&&initial>=1&&initial<=65535?initial:null;
     portText=TextEditingController(text:port?.toString()??'');refresh();
   }
-  @override void dispose(){scroll.dispose();portText.dispose();super.dispose();}
+  @override void dispose(){scroll.dispose();portText.dispose();queryText.dispose();super.dispose();}
+  void clearChecks(){baselineCheck=null;profileCheck=null;checkedSource=null;}
 
   Future<void> request(String method,[Map<String,dynamic>? args]) async{
-    if(busy)return;setState(()=>busy=true);
+    if(busy||checking)return;setState(()=>busy=true);
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>(method,args);
       if(!mounted)return;
@@ -74,7 +79,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
       ]))??false;
   }
   Future<void> apply() async{
-    if(busy||status!='off'||chosen==null||!eligible.any((row)=>row['id']==chosen)||
+    if(busy||checking||status!='off'||chosen==null||!eligible.any((row)=>row['id']==chosen)||
         (embedded?!embeddedAvailable:port==null))return;
     final id=chosen!,targetPort=port;
     final selectedProfile=profile;final useEmbedded=embedded;
@@ -92,12 +97,74 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
     }
   }
   Future<void> revert() async{
-    if(busy||report['canRevert']!=true)return;
+    if(busy||checking||report['canRevert']!=true)return;
     if(!await confirm('Убрать профиль NODE01?',
         'Будут удалены только подтверждённые собственные тег и прокси NODE01, без изменения прочих настроек источника. Если обнаружены чужие изменения, откат остановится.', 'Убрать профиль'))return;
     if(!mounted||busy||report['canRevert']!=true)return;
     await request('scopedProxyRevert',{'confirmed':true});
   }
+
+  Future<void> checkSearch(bool direct)async{
+    final query=queryText.text.trim();
+    if(busy||checking||query.isEmpty||query.length>120)return;
+    final int? id=direct?chosen:report['sourceId'] as int?;
+    if(id==null)return;
+    final scope=direct?'direct':report['mode']?.toString()??'';
+    final String? token=direct?eligible.firstWhere((row)=>row['id']==id,orElse:()=>{})['selection'] as String?:
+        report['searchSelection'] as String?;
+    if(token==null||(!direct&&status!='active')||(direct&&status!='off'))return;
+    final agreed=await confirm('Проверить поиск одного источника?',
+      'Будет отправлен только ваш запрос выбранному источнику. NODE01 посчитает ответы без скачивания файлов и открытия ссылок. Настройки маршрута не меняются.', 'Проверить');
+    if(!mounted||!agreed||busy||checking||queryText.text.trim()!=query||
+      (direct?(status!='off'||chosen!=id):(status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
+    setState((){
+      checking=true;
+      if(checkedSource!=id){clearChecks();checkedSource=id;}
+      if(direct){baselineCheck=null;profileCheck=null;}else{profileCheck=null;}
+    });
+    try{
+      final result=await widget.native.invokeMapMethod<String,dynamic>('scopedProxySearchCheck',
+        {'sourceId':id,'scope':scope,'selection':token,'query':query,'confirmed':true});
+      if(mounted&&queryText.text.trim()==query){
+        setState((){if(direct){baselineCheck=result;}else{profileCheck=result;}});
+      }
+    }catch(_){
+      if(mounted){setState((){
+        final failed=<String,dynamic>{'status':'error','detail':'Ответ проверки не подтверждён.'};
+        if(direct){baselineCheck=failed;}else{profileCheck=failed;}
+      });}
+    }finally{if(mounted){setState(()=>checking=false);}}
+  }
+  String checkLabel(Map<String,dynamic> value)=>switch(value['status']){
+    'ok'=>'Найдено: ${value['count']}',
+    'empty'=>'Источник ответил: 0 совпадений',
+    'backoff'=>value['retryAfterSeconds'] is num?
+      'Источник приостановлен · осталось около ${((value['retryAfterSeconds'] as num)/60).ceil()} мин':
+      'Источник временно приостановлен',
+    'timeout'=>'Время ожидания истекло',
+    'stale'=>'Маршрут изменился',
+    _=>'Проверка не подтверждена',
+  };
+  Widget checkRow(String title,Map<String,dynamic> value)=>ListTile(
+    contentPadding:EdgeInsets.zero,dense:true,
+    leading:Icon(value['status']=='ok'?Icons.check_circle_outline:Icons.info_outline),
+    title:Text(title),
+    subtitle:Text("${checkLabel(value)} · ${value['elapsedMs']??0} мс\n${value['detail']??''}"),
+  );
+  List<Widget> checkControls(bool direct)=>[
+    nodeSection(Icons.search,'Проверить поиск'),
+    nodeNote(direct?'Сначала проверьте поиск без профиля NODE01. Другие системные и общие настройки Prowlarr не меняются.':
+      'Проверьте тот же запрос с назначенным профилем. Результат не проверяет загрузку и воспроизведение.'),
+    TextField(key:ValueKey(direct?'scoped-query-direct':'scoped-query-profile'),controller:queryText,maxLength:120,
+      enabled:!busy&&!checking,decoration:const InputDecoration(labelText:'Ваш тестовый запрос'),
+      onChanged:(_)=>setState(clearChecks)),
+    nodeButton(direct?'Проверить без профиля':'Проверить с профилем',Icons.network_check,
+      busy||checking||queryText.text.trim().isEmpty||(direct?chosen==null:report['searchSelection']==null)?null:()=>checkSearch(direct)),
+    if(checking)const LinearProgressIndicator(),
+    if(baselineCheck!=null)checkRow('Без профиля NODE01',baselineCheck!),
+    if(profileCheck!=null)checkRow(profileCheck!['profile'] is int?'С профилем ${byeDpiProfileName(profileCheck!['profile'] as int)}':'С назначенным прокси',profileCheck!),
+    if(baselineCheck!=null||profileCheck!=null)nodeNote('Результат последней ручной проверки этого запроса. Не гарантия воспроизведения.'),
+  ];
 
   String headline()=>switch(status){
     'off'=>'Профиль отключён',
@@ -109,7 +176,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
 
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(widget.embeddedMode?'ByeDPI для источника':'SOCKS5 для источника'),actions:[
-      IconButton(tooltip:'Обновить профиль',onPressed:busy?null:refresh,icon:const Icon(Icons.refresh)),
+      IconButton(tooltip:'Обновить профиль',onPressed:busy||checking?null:refresh,icon:const Icon(Icons.refresh)),
     ]),
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
       nodeCard([
@@ -121,15 +188,16 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
         if(report['mode']=='embedded'&&report['profile'] is int)nodeNote('Профиль: ${byeDpiProfileName(report['profile'] as int)}'),
         if(report['port'] is int)nodeNote("${report['mode']=='embedded'?'Встроенный профиль':'Локальный SOCKS5'} · 127.0.0.1:${report['port']}"),
         if(report['canRevert']==true)
-          nodeButton('Убрать профиль NODE01',Icons.undo,busy?null:revert),
+          nodeButton('Убрать профиль NODE01',Icons.undo,busy||checking?null:revert),
       ],focus:status=='active'),
+      if(status=='active'&&report['searchSelection'] is String)nodeCard(checkControls(false)),
       if(status=='off')nodeCard([
         nodeSection(Icons.settings_ethernet,'Назначить одному источнику'),
         if(embeddedAvailable||embedded)Wrap(spacing:8,children:[
           ChoiceChip(label:const Text('Встроенный ByeDPI'),selected:embedded,
-            onSelected:busy||!embeddedAvailable?null:(_)=>setState((){embedded=true;chosen=null;})),
+            onSelected:busy||checking||!embeddedAvailable?null:(_)=>setState((){embedded=true;chosen=null;clearChecks();})),
           ChoiceChip(label:const Text('Внешний SOCKS5'),selected:!embedded,
-            onSelected:busy?null:(_)=>setState((){embedded=false;chosen=null;})),
+            onSelected:busy||checking?null:(_)=>setState((){embedded=false;chosen=null;clearChecks();})),
         ]),
         nodeNote(embedded?'Встроенная сессия только для настроенного HTTPS-источника. Сначала остановите нейтральный тест ByeDPI, если он запущен. Другой маршрут или произвольный адрес выбрать нельзя.':
           'Только включённый разрешённый публичный источник Prowlarr. Если у него уже есть другой прокси, NODE01 ничего не изменит.'),
@@ -143,9 +211,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
             DropdownMenuItem<int>(value:row['id'] as int?,enabled:sourceEligible(row),
               child:Text(sourceEligible(row)?'${row['name']}':'${row['name']} · недоступен',
                 maxLines:2,overflow:TextOverflow.ellipsis))],
-          onChanged:busy||eligible.isEmpty?null:(value)=>setState(()=>chosen=value),
+          onChanged:busy||checking||eligible.isEmpty?null:(value)=>setState((){chosen=value;clearChecks();}),
         ),
         const SizedBox(height:10),
+        if(chosen!=null)...checkControls(true),
         if(embedded)...[
           nodeNote('Локальный порт и одноразовые учётные данные создаются автоматически. Никакие данные не нужно вводить.'),
           DropdownButtonFormField<int>(
@@ -153,16 +222,16 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
             decoration:const InputDecoration(labelText:'Профиль ByeDPI'),
             items:[for(final entry in byeDpiProfiles.entries)
               DropdownMenuItem(value:entry.key,child:Text(entry.value,overflow:TextOverflow.ellipsis))],
-            onChanged:busy?null:(value){if(value!=null){setState(()=>profile=value);}},
+            onChanged:busy||checking?null:(value){if(value!=null){setState(()=>profile=value);}},
           ),
           nodeNote(byeDpiProfileDetail(profile)),
-        ]else TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!busy,
+        ]else TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!busy&&!checking,
           keyboardType:TextInputType.number,
           inputFormatters:[FilteringTextInputFormatter.digitsOnly,LengthLimitingTextInputFormatter(5)],
           decoration:const InputDecoration(labelText:'Порт локального SOCKS5',hintText:'1–65535',prefixText:'127.0.0.1:'),
           onChanged:(value){final n=int.tryParse(value);setState(()=>port=n!=null&&n>=1&&n<=65535?n:null);}),
         nodeButton(embedded?'Запустить и назначить':'Применить профиль',Icons.link,
-          busy||chosen==null||(embedded?!embeddedAvailable:port==null)?null:apply),
+          busy||checking||chosen==null||(embedded?!embeddedAvailable:port==null)?null:apply),
       ]),
       nodeCard([
         nodeSection(Icons.info_outline,'Что изменится'),

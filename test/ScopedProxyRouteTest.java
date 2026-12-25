@@ -29,7 +29,8 @@ public final class ScopedProxyRouteTest {
         String version=ScopedProxyRoute.VERSION,failAfter="",failBefore="";
         int foreignNotification=0;
         FakeEngine embedded;
-        boolean stopBeforeRollback;
+        boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch;
+        int searchCalls;
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
             tags.put(5,new JSONObject().put("id",5).put("label","existing-one"));tags.put(6,new JSONObject().put("id",6).put("label","existing-two"));
@@ -66,9 +67,17 @@ public final class ScopedProxyRouteTest {
         @Override public String request(String method,String path,JSONObject body)throws Exception{
             if(method.equals("GET")){
                 assert body==null;
+                if(path.equals(V+"search?query=NODE01+synthetic&type=search&indexerIds=1")){
+                    searchCalls++;
+                    if(blockDuringSearch){searchBlocked=true;throw new IOException("HTTP 400");}
+                    return searchEmpty?"[]":new JSONArray().put(new JSONObject().put("indexerId",searchWrongSource?2:1)
+                        .put("protocol","torrent").put("title","private-results-fixture").put("downloadUrl","https://never-fetch.example.org/")).toString();
+                }
                 switch(path){
                     case V+"system/status":return new JSONObject().put("appName","Prowlarr").put("version",version).toString();
                     case V+"indexer":return new JSONArray(indexers.values()).toString();
+                    case V+"indexerstatus":return searchBlocked?new JSONArray().put(new JSONObject().put("indexerId",1)
+                        .put("disabledTill",java.time.Instant.now().plusSeconds(120).toString())).toString():"[]";
                     case V+"tag":return new JSONArray(tags.values()).toString();
                     case V+"indexerproxy":return new JSONArray(proxies.values()).toString();
                     case V+"tag/detail":
@@ -366,8 +375,33 @@ public final class ScopedProxyRouteTest {
             }
         }
     }
+    static void countOnlyChecks()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
+        String token=selection(route,1);
+        Map<String,Object> denied=route.checkSearch(1,"direct",token,"NODE01 synthetic",false);
+        assert denied.get("status").equals("refused")&&f.searchCalls==0;
+        Map<String,Object> found=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+        assert found.get("status").equals("ok")&&found.get("count").equals(1)&&f.searchCalls==1;
+        assert !found.toString().contains("private-results-fixture")&&!found.toString().contains("NODE01 synthetic")&&!found.toString().contains("never-fetch");
+        f.searchEmpty=true;
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("empty");
+        f.searchEmpty=false;f.searchWrongSource=true;
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("error");
+        f.searchWrongSource=false;f.searchBlocked=true;
+        Map<String,Object> blocked=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+        assert blocked.get("status").equals("backoff")&&blocked.get("retryAfterSeconds") instanceof Number&&f.searchCalls==3;
+        f.searchBlocked=false;f.blockDuringSearch=true;
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("backoff");
+        assert f.searchCalls==4&&f.mutations.isEmpty();
+        f.blockDuringSearch=false;f.searchBlocked=false;
+        Map<String,Object> active=apply(route,1,1080,true);
+        String scoped=String.valueOf(active.get("searchSelection"));
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("stale");
+        assert route.checkSearch(1,"external",scoped,"NODE01 synthetic",true).get("status").equals("ok");
+        assert f.searchCalls==5;clean(f,route);
+    }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();additionalProfiles();
+        roundTrip();interrupted();conflicts();localHttp();embedded();additionalProfiles();countOnlyChecks();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

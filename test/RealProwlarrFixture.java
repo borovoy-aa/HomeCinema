@@ -28,7 +28,7 @@ public final class RealProwlarrFixture {
         Map<String,Object> result;
         if(action.startsWith("check-")){
             Map<String,Object> status=route.status();
-            boolean scoped=action.equals("check-embedded");
+            boolean scoped=action.startsWith("check-embedded");
             String token="";
             if(scoped)token=String.valueOf(status.get("searchSelection"));
             else if(status.get("sources") instanceof List<?>)for(Object v:(List<?>)status.get("sources")){
@@ -37,7 +37,8 @@ public final class RealProwlarrFixture {
                 }
             }
             result=route.checkSearch(source,scoped?"embedded":"direct",token,"NODE01 synthetic",true);
-            String expected=action.equals("check-backoff")?"backoff":"ok";
+            String expected=action.endsWith("backoff")?"backoff":"ok";
+            if("backoff".equals(expected)&&!(result.get("retryAfterSeconds") instanceof Number))throw new IOException("Missing cooldown duration");
             if(!expected.equals(result.get("status"))||"ok".equals(expected)&&!Objects.equals(1,result.get("count")))
                 throw new IOException("Real count-only probe: "+result.get("status")+" / "+result.get("detail")+" / "+result.get("count"));
         }else if(action.equals("apply")){

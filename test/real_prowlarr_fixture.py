@@ -211,9 +211,26 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         java('check-backoff',i,proxy.server_address[1],journal)
         java('apply',i,proxy.server_address[1],journal)
         try:
-            before=count(SOURCE,4443);rows=search(i);after=count(SOURCE,4443)
-            print('Real explicit selected search under existing backoff: proxy hit='+str(after>before)+', synthetic result='+str(result_ok(rows)),flush=True)
-            # Manual interactive Prowlarr may retain or bypass backoff; report observed outcome.
+            before=count(SOURCE,4443)
+            try:
+                rows=search(i)
+                raise AssertionError('Prowlarr unexpectedly searched blocked indexer')
+            except RuntimeError as expected:
+                assert 'HTTP 400' in str(expected) and 'all selected indexers being unavailable' in str(expected),str(expected)
+            assert count(SOURCE,4443)==before
+            print('Real existing backoff blocked search even with assigned route; HTTP 400, no proxy source hit',flush=True)
+            java('check-embedded-backoff',i,proxy.server_address[1],journal)
+            assert count(SOURCE,4443)==before
+            # Only a known synthetic 503 (not 429), with reachable fixture via
+            # profile. Exercise supported manual Test endpoint; no DB writes,
+            # forced Test, Save, automatic retries or cooldown removal.
+            saved=next(row for row in api('GET','indexer') if row['id']==i)
+            api('POST','indexer/test',saved)
+            assert count(SOURCE,4443)>before
+            assert not any(x.get('indexerId')==i for x in api('GET','indexerstatus'))
+            print('Supported Prowlarr Test with same saved definition succeeded via selected SOCKS and cleared synthetic 503 backoff',flush=True)
+            assert result_ok(search(i))
+            java('check-embedded',i,proxy.server_address[1],journal)
         finally:java('revert',i,proxy.server_address[1],journal)
         assert not any(x[1]=='/never-download' for x in hits)
         print('Real Prowlarr authenticated scoped A/B and verified rollback PASS (no real tracker/media or internet)',flush=True)

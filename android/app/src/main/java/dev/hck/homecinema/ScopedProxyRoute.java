@@ -429,16 +429,26 @@ final class ScopedProxyRoute {
         if(!owned.complete()||snap.conflictingProxy(row,owned.proxyId)||j.embedded()&&!embeddedLive(j,row))throw new Conflict();
         return j.embedded()?j.profile:-1;
     }
-    private boolean searchBackoff(int source)throws Exception{
+    /** -1 = not blocked; zero = blocked but remaining time not parsed. */
+    private long searchBackoff(int source)throws Exception{
         JSONArray rows=new JSONArray(api.request("GET",V+"indexerstatus",null));
         if(rows.length()>1024)throw new IOException("Status limit");
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
             int indexer=positive(row.opt("indexerId"),Integer.MAX_VALUE);
             if(indexer==0||!row.has("disabledTill"))throw new IOException("Status shape");
-            if(indexer==source&&!row.isNull("disabledTill"))return true;
+            if(indexer==source&&!row.isNull("disabledTill")){
+                try{return Math.max(1,Math.min(604800,java.time.Duration.between(java.time.Instant.now(),
+                    java.time.Instant.parse(row.getString("disabledTill"))).getSeconds()));}
+                catch(Exception invalidTime){return 0;}
+            }
         }
-        return false;
+        return -1;
+    }
+    private static Map<String,Object> backoffResult(String detail,String scope,int source,int profile,long retry,long start){
+        Map<String,Object> result=searchResult("backoff",detail,scope,source,profile,-1,start);
+        if(retry>0)result.put("retryAfterSeconds",retry);
+        return result;
     }
     Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed){
         synchronized(SourceSetup.MUTATION){
@@ -449,10 +459,21 @@ final class ScopedProxyRoute {
             try{
                 cleanQuery(query);
                 profile=checkRoute(source,scope,token);
-                if(searchBackoff(source))return searchResult("backoff","Prowlarr временно приостановил источник после ошибок. Не изменяем ограничение.",scope,source,profile,-1,started);
+                long retry=searchBackoff(source);
+                if(retry>=0)return backoffResult("Prowlarr временно приостановил источник после ошибок. Дождитесь окончания ограничения.",scope,source,profile,retry,started);
                 String path=V+"search?query="+URLEncoder.encode(query,"UTF-8")+"&type=search&indexerIds="+source;
                 // Never resolve, fetch or return download links, titles, or query text.
-                JSONArray rows=new JSONArray(api.request("GET",path,null));
+                JSONArray rows;
+                try{rows=new JSONArray(api.request("GET",path,null));}
+                catch(Exception failure){
+                    // Prowlarr returns HTTP 400 when all selected sources are
+                    // unavailable. Recheck health; do not read/log response body.
+                    try{if(checkRoute(source,scope,token)==profile){
+                        retry=searchBackoff(source);
+                        if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
+                    }}catch(Exception ignored){}
+                    throw failure;
+                }
                 if(rows.length()>10000)throw new IOException("Search row limit");
                 int count=0;
                 for(int i=0;i<rows.length();i++){
@@ -463,7 +484,8 @@ final class ScopedProxyRoute {
                 }
                 int after=checkRoute(source,scope,token);
                 if(after!=profile)throw new Conflict();
-                if(searchBackoff(source))return searchResult("backoff","Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,-1,started);
+                retry=searchBackoff(source);
+                if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
                 return searchResult(count==0?"empty":"ok",count==0?"Источник ответил, совпадений нет.":"Поиск источника вернул результаты.",scope,source,profile,count,started);
             }catch(Conflict|Refused e){
                 return searchResult("stale","Источник или маршрут не подтверждён. Обновите состояние и повторите вручную.",scope,source,profile,-1,started);

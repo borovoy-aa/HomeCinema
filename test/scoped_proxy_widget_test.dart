@@ -87,7 +87,7 @@ void main(){
   testWidgets('Embedded source consent starts no external-port or credential route and offers rollback', (tester)async{
     tester.view.physicalSize=const Size(360,800);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
-    final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
+    final calls=<String>[],checks=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
     Map<String,dynamic> embeddedOff()=>{'status':'off','message':'Профиль не назначен','canRevert':false,'embeddedAvailable':true,
       'sources':[{'id':1,'name':'Authorized fixture','eligible':true,'selection':'external-token','embeddedEligible':true,'embeddedSelection':'embedded-token'},
         {'id':2,'name':'Unverified fixture','eligible':true,'selection':'two','embeddedEligible':false}]};
@@ -96,7 +96,13 @@ void main(){
         case 'scopedProxyStatus':return embeddedOff();
         case 'scopedProxyEmbeddedApply':
           expect(call.arguments,{'sourceId':1,'profile':4,'selection':'embedded-token','confirmed':true});
-          calls.add('apply');return {...active(),'mode':'embedded'};
+          calls.add('apply');return {...active(),'mode':'embedded','profile':4,'searchSelection':'active-token'};
+        case 'scopedProxySearchCheck':
+          final args=call.arguments as Map;final scope=args['scope'];
+          expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'external-token':'active-token','query':'synthetic fixture','confirmed':true});
+          checks.add(scope as String);
+          return scope=='direct'?{'status':'empty','count':0,'elapsedMs':10,'detail':'Ответ'}:
+            {'status':'ok','count':2,'elapsedMs':20,'profile':4,'detail':'Ответ'};
         case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});calls.add('revert');return embeddedOff();
       }
       return null;
@@ -107,6 +113,11 @@ void main(){
     final dropdown=find.byKey(const ValueKey('scoped-source-0'));await visible(tester,dropdown);
     await tester.tap(dropdown);await tester.pumpAndSettle();
     await tester.tap(find.text('Authorized fixture').last);await tester.pumpAndSettle();
+    final q=find.byKey(const ValueKey('scoped-query-direct'));await visible(tester,q);
+    await tester.enterText(q,'synthetic fixture');await tester.pumpAndSettle();
+    final direct=find.text('Проверить без профиля');await visible(tester,direct);await tester.tap(direct);await tester.pumpAndSettle();
+    expect(checks,isEmpty);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(checks,['direct']);
     final profile=find.byKey(const ValueKey('scoped-byedpi-profile'));await visible(tester,profile);
     await tester.tap(profile);await tester.pumpAndSettle();
     await tester.tap(find.text('TCP + TLS · комбинированный').last);await tester.pumpAndSettle();
@@ -115,6 +126,9 @@ void main(){
     expect(find.text('Запустить встроенный ByeDPI для источника?'),findsOneWidget);expect(calls,isEmpty);
     await tester.tap(find.text('Применить').last);await tester.pumpAndSettle();
     expect(calls,['apply']);expect(find.text('Профиль назначен'),findsOneWidget);
+    final checked=find.text('Проверить с профилем');await visible(tester,checked);await tester.tap(checked);await tester.pumpAndSettle();
+    expect(checks,['direct']);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(checks,['direct','embedded']);expect(find.textContaining('Найдено: 2'),findsOneWidget);
     final revert=find.text('Убрать профиль NODE01');await visible(tester,revert);await tester.tap(revert);await tester.pumpAndSettle();
     expect(calls,['apply']);await tester.tap(find.text('Убрать профиль').last);await tester.pumpAndSettle();
     expect(calls,['apply','revert']);expect(find.text('Профиль отключён'),findsOneWidget);
