@@ -52,7 +52,7 @@ class MockKernel:
     def route(self, uid, address, port, protocol):
         for r in self.rules:
             if (r.uid,r.dest,r.port,r.protocol)==(uid,address,port,protocol):
-                return "queue" if self.queues.get(r.queue)==r.tag else ("direct" if r.bypass else "drop")
+                return "queue" if r.queue in self.queues else ("direct" if r.bypass else "drop")
         return "direct"
 
 class LeaseModel:
@@ -119,6 +119,19 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.k.queues[self.rule.queue],"OTHER")
         self.assertFalse(self.j)
         with self.assertRaises(RuntimeError): self.m.start(self.rule,0,False)
+    def test_stale_rule_queue_reuse_is_real_gate(self):
+        self.m.start(self.rule,0,True)
+        # Model sudden supervisor/listener death: kernel rule is still present.
+        self.k.stop(self.rule)
+        self.assertEqual(self.k.route(12345,"192.0.2.5",443,"tcp"),"direct")
+        # NFQUEUE selects the queue number, not the NODE01 ownership token.
+        # Reuse before cleanup is dangerous even if the old rule was fail-open.
+        self.k.queues[self.rule.queue]="OTHER"
+        self.assertEqual(self.k.route(12345,"192.0.2.5",443,"tcp"),"queue")
+        # Recovery must remove stale owned rule but never the new listener.
+        LeaseModel(self.k,self.j).recover()
+        self.assertEqual(self.k.route(12345,"192.0.2.5",443,"tcp"),"direct")
+        self.assertEqual(self.k.queues[self.rule.queue],"OTHER")
     def test_invalid_scope(self):
         for uid,dest,queue,tag in [(0,"192.0.2.5",23456,self.rule.tag),
           (12345,"0.0.0.0",23456,self.rule.tag),(12345,"192.0.2.0/24",23456,self.rule.tag),
