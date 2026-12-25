@@ -2618,18 +2618,52 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
   }
 
+  String dropSize(int bytes) => bytes >= 1073741824
+      ? '${(bytes / 1073741824).toStringAsFixed(2)} ГиБ'
+      : '${(bytes / 1048576).toStringAsFixed(1)} МиБ';
+
   Future<void> issueDrop() async {
-    if (!await confirm('Разрешить приём одного файла?',
-        'Разрешение действует 2 минуты только для браузера с доступом «Управление» и отдельным кодом. Файл до 64 МиБ останется в закрытом хранилище NODE01. Приём можно отменить на телефоне.', 'Разрешить')) return;
-    if (!mounted) return;
-    final code = await native.invokeMethod<String>('dropIssue');
+    final capacity = (state['dropCapacity'] as num?)?.toInt() ?? 0;
+    if (capacity < 16) { message('Недостаточно места для приёма с учётом резерва.'); return; }
+    final limits = <int>[268435456, 1073741824, 2147483648, 4294967296, 8589934592]
+      .where((n) => n <= capacity).toSet()..add(capacity);
+    final options = limits.toList()..sort();
+    int selected = capacity;
+    final requested = await showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, update) => AlertDialog(
+        title: const Text('Разрешить приём одного файла?'),
+        scrollable: true,
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Доступно: ${dropSize(capacity)} ($capacity байт) с резервом 512 МиБ. Код действует 2 минуты. Выберите максимальный размер файла.'),
+          const SizedBox(height: 12),
+          const Text('Лимит файла'),
+          DropdownButton<int>(
+            key: const Key('drop-quota-selector'),
+            isExpanded: true,
+            value: selected,
+            items: options.map((n) => DropdownMenuItem<int>(value: n, child: Text('До ${dropSize(n)}'))).toList(),
+            onChanged: (n) { if (n != null) update(() => selected = n); },
+          ),
+          const Text('Передача после подготовки может занять до 2 часов; пауза сети более 20 секунд прерывает приём. Файл останется в закрытом хранилище.'),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, selected), child: const Text('Разрешить')),
+        ],
+      )),
+    );
+    if (!mounted || requested == null) return;
+    final consent = await native.invokeMapMethod<String, dynamic>('dropIssue', {'limit': requested});
     await refresh();
-    if (!mounted || code == null) return;
+    if (!mounted || consent == null || consent['code'] is! String || consent['limit'] is! num) return;
+    final code = consent['code'];
+    final actual = (consent['limit'] as num).toInt();
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('NODE Drop · код приёма'),
-        content: SelectableText('$code\n\nВведите код в разделе NODE Drop в подключённом браузере. Действует 2 минуты, затем нужно новое разрешение.'),
+        content: SelectableText('$code\n\nЛимит: ${dropSize(actual)} ($actual байт). Введите код в разделе NODE Drop в подключённом браузере. Код действует 2 минуты; после подготовки действует отдельное время передачи.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Готово')),
         ],
@@ -2644,14 +2678,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final receiving = dropState == 'receiving';
     final received = dropState == 'received';
     final bytes = state['dropBytes'];
+    final capacity = (state['dropCapacity'] as num?)?.toInt() ?? 0;
+    final limit = (state['dropLimit'] as num?)?.toInt() ?? 0;
+    final total = (state['dropTotalBytes'] as num?)?.toInt() ?? 0;
+    final progress = (state['dropProgressBytes'] as num?)?.toInt() ?? 0;
     return nodeCard([
       nodeSection(Icons.folder_outlined, 'NODE Drop'),
-      nodeNote('Приём с iPhone или ПК через HTTPS-панель. Один файл до 64 МиБ: фото, PDF или видео. Не открывается автоматически и не попадает в системную папку.'),
+      nodeNote('Приём с iPhone или ПК через HTTPS-панель. Один файл до 8 ГиБ по свободному месту: фото, PDF или видео. Не открывается автоматически.'),
+      if (!received && !receiving && dropState != 'unavailable')
+        nodeNote('Доступно: ${dropSize(capacity)} ($capacity байт) · резерв 512 МиБ.'),
       if (dropState == 'unavailable')
         nodeNote('Хранилище приёма недоступно.'),
       if (received) ...[
         Text(state['dropName'] as String? ?? 'Принятый файл', style: const TextStyle(fontWeight: FontWeight.w600)),
-        if (bytes is num) Text('${(bytes / 1048576).toStringAsFixed(1)} МиБ', style: const TextStyle(color: dim)),
+        if (bytes is num) Text(dropSize(bytes.toInt()), style: const TextStyle(color: dim)),
         nodeNote('Выберите передачу, чтобы сохранить или отправить файл через системное меню. Проверьте содержимое перед открытием.'),
         button('Передать файл', Icons.share_outlined, () => run('Готовим передачу…', () async { await native.invokeMethod('dropShare'); })),
         TextButton.icon(
@@ -2662,10 +2702,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           icon: const Icon(Icons.delete_outline), label: const Text('Удалить файл'),
         ),
       ] else if (waiting || receiving) ...[
-        nodeNote(receiving ? 'Принимаем файл. Дождитесь подтверждения.' : 'Окно приёма открыто до 2 минут. Передайте код своему устройству.'),
+        nodeNote(receiving ? 'Принимаем файл. Дождитесь подтверждения.' : 'Окно приёма открыто. Передайте код своему устройству.'),
+        if (waiting && limit > 0) nodeNote('Разрешено: ${dropSize(limit)} ($limit байт).'),
+        if (receiving && total > 0) ...[
+          LinearProgressIndicator(value: (progress / total).clamp(0.0, 1.0).toDouble()),
+          nodeNote('${dropSize(progress)} / ${dropSize(total)} записано.'),
+        ],
         button('Отменить приём', Icons.close, () => run('Отменяем приём…', () async { await native.invokeMethod('dropCancel'); await refresh(); })),
-      ] else if (ready && dropState == 'idle')
+      ] else if (ready && dropState == 'idle' && capacity >= 16)
         button('Разрешить приём файла', Icons.download_outlined, () => run('Разрешаем приём…', issueDrop)),
+      if (dropState == 'idle' && capacity < 16) nodeNote('Недостаточно свободного места с учётом резерва.'),
       if (!ready && !received) nodeNote('Сначала включите веб-панель и подключите браузер в режиме управления.'),
     ]);
   }

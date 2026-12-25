@@ -291,8 +291,8 @@ public class Hub extends Service {
         PanelManager.drop(c).cancel();
         return h!=null&&h.panel!=null?h.panel.revoke():PanelManager.sessions(c).revokeAll();
     }
-    static String dropIssue(){
-        Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.issueDrop();
+    static NodeDrop.Consent dropIssue(long limit){
+        Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.issueDrop(limit);
     }
     static File panelCertificate(){
         Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.certificate();

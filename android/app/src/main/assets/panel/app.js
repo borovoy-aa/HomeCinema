@@ -86,6 +86,8 @@ function draw(s){
   $('settings').hidden=!admin;
   $('lan-card').hidden=!admin;
   $('drop-card').hidden=!admin;
+  $('drop-capacity').textContent=admin&&Number.isSafeInteger(s.dropCapacity)?
+    'Доступно: '+dropSize(s.dropCapacity)+' ('+s.dropCapacity+' байт)'+(Number.isSafeInteger(s.dropLimit)&&s.dropLimit>0?' · Разрешено: '+dropSize(s.dropLimit)+' ('+s.dropLimit+' байт)':''):'Размер будет проверен на телефоне перед отправкой.';
   if(!admin){cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';}
   $('drop-send').disabled=!admin||working||!!lanController||!!dropController;
   $('lan-start').disabled=!!lanController||working;
@@ -237,37 +239,77 @@ $('lan-start').addEventListener('click',async()=>{
     schedule();
   }
 });
-// A File is passed directly to fetch, never arrayBuffer/base64. No auto-send,
-// retry, file name in results, or background upload. Cancel is best effort:
-// the receiver may have already committed a completely received file.
-const DROP_MAX=64*1024*1024;
+// Small preflight authorizes exact file/size before sending the File directly.
+// XHR exposes browser-sent bytes without an ArrayBuffer or Base64 conversion.
+// CSP connect-src 'self' keeps network requests on this local panel.
+const DROP_MAX=8*1024*1024*1024,DROP_MAX_MS=2*60*60*1000;
+function dropSize(n){return n>=1073741824?(n/1073741824).toFixed(2)+' ГиБ':(n/1048576).toFixed(1)+' МиБ';}
 function cancelDrop(reason){if(dropController){dropController.reason=reason;dropController.abort();}}
 $('drop-cancel').addEventListener('click',()=>cancelDrop('user'));
+function uploadDrop(ticket,file,session,controller,timeoutMs){
+  return new Promise((resolve,reject)=>{
+    if(controller.signal.aborted){reject(Error('cancelled'));return;}
+    const req=new XMLHttpRequest();controller.xhr=req;
+    req.open('POST',api+'drop');
+    req.responseType='json';req.timeout=timeoutMs+10000;
+    req.setRequestHeader('Content-Type','application/octet-stream');
+    req.setRequestHeader('X-Node01-CSRF',session);req.setRequestHeader('X-Node01-Drop',ticket);
+    req.upload.onprogress=e=>{
+      if(dropController!==controller||controller.signal.aborted)return;
+      const sent=Math.max(0,Math.min(file.size,e.loaded));
+      $('drop-progress').value=sent/file.size;
+      $('drop-result').textContent='Отправлено '+dropSize(sent)+' / '+dropSize(file.size)+' · ожидаем подтверждение телефона';
+    };
+    req.onload=()=>{
+      if(req.status!==200||!req.response||req.response.received!==file.size){reject(Error('unconfirmed'));return;}
+      resolve(req.response);
+    };
+    req.onerror=()=>reject(Error('network'));req.ontimeout=()=>reject(Error('timeout'));req.onabort=()=>reject(Error('cancelled'));
+    req.send(file);
+  });
+}
 $('drop-form').addEventListener('submit',async e=>{
   e.preventDefault();
   if(!admin||!csrf||working||fetching||lanController||dropController||document.hidden||$('drop-send').disabled)return;
   const code=$('drop-code').value||'',file=$('drop-file').files?.[0];
-  if(!/^[0-9]{8}$/.test(code)||!file||file.size<16||file.size>DROP_MAX||!/^.+\.(png|jpe?g|pdf|mp4|mov|mkv|webm)$/i.test(file.name)){
-    $('drop-result').textContent='Проверьте код, тип и размер файла (до 64 МиБ).';return;
+  if(!/^[0-9]{8}$/.test(code)||!file||!Number.isSafeInteger(file.size)||file.size<16||file.size>DROP_MAX||!/^.+\.(png|jpe?g|pdf|mp4|mov|mkv|webm)$/i.test(file.name)){
+    $('drop-result').textContent='Проверьте код, тип и размер файла (до 8 ГиБ по свободному месту).';return;
   }
-  if(typeof AbortController==='undefined'){$('drop-result').textContent='Этот браузер не поддерживает отмену передачи.';return;}
-  const session=csrf,controller=new AbortController();dropController=controller;working=true;
+  if(typeof AbortController==='undefined'||typeof XMLHttpRequest==='undefined'){
+    $('drop-result').textContent='Этот браузер не поддерживает контролируемую передачу.';return;
+  }
+  const session=csrf,prep=new AbortController(),controller={signal:prep.signal,xhr:null,reason:'',abort(){prep.abort();if(this.xhr)this.xhr.abort();}};
+  dropController=controller;working=true;
   $('drop-code').value='';$('drop-file').value='';$('drop-send').disabled=true;$('lan-start').disabled=true;
   $('drop-code').disabled=true;$('drop-file').disabled=true;document.querySelectorAll('.admin').forEach(b=>b.disabled=true);
-  $('drop-cancel').hidden=false;$('drop-result').textContent='Передаём файл и ожидаем сохранение на телефоне…';schedule();
-  const timer=setTimeout(()=>cancelDrop('timeout'),125000);
+  $('drop-progress').hidden=false;$('drop-progress').value=0;$('drop-cancel').hidden=false;
+  $('drop-result').textContent='Проверяем разрешение и место на телефоне…';schedule();
+  const timer=setTimeout(()=>cancelDrop('timeout'),15000);
+  let prepared=false;
   try{
-    const response=await fetch(api+'drop',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Node01-CSRF':session,
-      'X-Node01-Drop':code,'X-Node01-Name':encodeURIComponent(file.name)},credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,body:file});
-    if(!response.ok)throw Error('rejected');
-    const result=await response.json();
-    if(result.received!==file.size||controller.signal.aborted||!admin||csrf!==session)throw Error('unconfirmed');
+    const response=await fetch(api+'drop/prepare',{method:'POST',headers:{'Content-Type':'application/json','X-Node01-CSRF':session,
+      'X-Node01-Drop':code,'X-Node01-Name':encodeURIComponent(file.name),'X-Node01-Size':String(file.size)},
+      credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,body:'{}'});
+    if(!response.ok){
+      // Server errors are short, same-origin messages. Do not show arbitrary body markup.
+      const detail=(await response.text()).slice(0,180);
+      $('drop-result').textContent=detail||'Телефон не разрешил передачу.';
+      return;
+    }
+    const plan=await response.json();
+    if(!/^[A-Za-z0-9_-]{43}$/.test(plan.ticket)||!Number.isSafeInteger(plan.timeoutMs)||plan.timeoutMs<=0||plan.timeoutMs>DROP_MAX_MS||controller.signal.aborted||!admin||csrf!==session)
+      throw Error('unconfirmed');
+    clearTimeout(timer);prepared=true;
+    $('drop-result').textContent='Разрешение подтверждено · отправляем '+dropSize(file.size)+'…';
+    await uploadDrop(plan.ticket,file,session,controller,plan.timeoutMs);
+    if(controller.signal.aborted||!admin||csrf!==session)throw Error('unconfirmed');
+    $('drop-progress').value=1;
     $('drop-result').textContent='Файл принят полностью. Откройте NODE Drop на телефоне для передачи или удаления.';
   }catch(error){
-    if(admin&&csrf===session)$('drop-result').textContent=controller.signal.aborted?'Передача отменена. Если файл уже успел сохраниться, он будет виден на телефоне.':'Приём не подтверждён. Проверьте состояние NODE Drop на телефоне; для повтора создайте новый код.';
+    if(admin&&csrf===session)$('drop-result').textContent=controller.signal.aborted?'Передача отменена. Если файл уже успел сохраниться, он будет виден на телефоне.':prepared?'Приём не подтверждён. Проверьте состояние NODE Drop на телефоне; для повтора создайте новый код.':'Подготовка не подтверждена. Проверьте связь и разрешение на телефоне.';
   }finally{
     clearTimeout(timer);if(dropController===controller)dropController=null;
-    working=false;$('drop-cancel').hidden=true;$('drop-code').disabled=false;$('drop-file').disabled=false;
+    working=false;$('drop-cancel').hidden=true;$('drop-progress').hidden=true;$('drop-code').disabled=false;$('drop-file').disabled=false;
     if(last&&$('connection').textContent==='Связь есть')draw(last);
     const available=admin&&!!csrf&&$('connection').textContent==='Связь есть';
     $('drop-send').disabled=!available;$('lan-start').disabled=!available;schedule();
@@ -282,5 +324,5 @@ $('logout').addEventListener('click',async()=>{
   try{const response=await post('logout',{});if(!response.ok){say(await response.text());return;}csrf='';admin=false;last=null;show(false);schedule();say('Доступ отозван.');}
   catch(e){say('Не удалось подтвердить выход.');}
 });
-document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelLan('hidden');cancelDrop('hidden');schedule();}else refresh();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelLan('hidden');schedule();}else refresh();});
 refresh();

@@ -13,33 +13,68 @@ import java.util.function.LongSupplier;
 
 /** A phone-authorized, single-file receive window. No permanent listener, queue, or scan. */
 final class NodeDrop {
-    static final int MAX_BYTES=64*1024*1024;
-    static final long RESERVE_BYTES=128L*1024*1024;
+    static final long MAX_BYTES=8L*1024*1024*1024;
+    static final long RESERVE_BYTES=512L*1024*1024;
     static final long WINDOW_NS=TimeUnit.MINUTES.toNanos(2);
+    static final long TICKET_NS=TimeUnit.SECONDS.toNanos(45);
+    static final long MAX_TRANSFER_MS=TimeUnit.HOURS.toMillis(2);
+    static final int IDLE_MS=20000;
+    private static final long MIN_TRANSFER_MS=TimeUnit.MINUTES.toMillis(5);
+    // Two minutes setup margin plus time for 0.5 MiB/s, bounded to two hours.
+    static long transferMillis(long size){
+        if(size<16||size>MAX_BYTES)return 0;
+        return Math.min(MAX_TRANSFER_MS,Math.max(MIN_TRANSFER_MS,
+            TimeUnit.MINUTES.toMillis(2)+((size+524287)/524288)*1000));
+    }
+    static long capacity(long available){
+        return available<=RESERVE_BYTES?0:Math.min(MAX_BYTES,available-RESERVE_BYTES);
+    }
+    static long parseSize(String value){
+        if(value==null||!value.matches("[0-9]{1,10}"))return -1;
+        try{long size=Long.parseLong(value);return size>=16&&size<=MAX_BYTES?size:-1;}
+        catch(NumberFormatException invalid){return -1;}
+    }
     private static final byte[] PNG={(byte)137,80,78,71,13,10,26,10};
     private static final ScheduledThreadPoolExecutor DEADLINES=new ScheduledThreadPoolExecutor(1,r->{
         Thread t=new Thread(r,"node01-drop-deadline");t.setDaemon(true);return t;
     });
     static {DEADLINES.setRemoveOnCancelPolicy(true);DEADLINES.setKeepAliveTime(1,TimeUnit.SECONDS);DEADLINES.allowCoreThreadTimeOut(true);}
-    enum Outcome { OK, REJECTED, BAD_FILE, NO_SPACE, BUSY, FAILED }
+    enum Outcome { OK, REJECTED, BAD_FILE, LIMIT, NO_SPACE, BUSY, FAILED }
+    static final class Consent {
+        final String code;final long limit;
+        Consent(String c,long l){code=c;limit=l;}
+        Map<String,Object> values(){Map<String,Object> m=new HashMap<>();m.put("code",code);m.put("limit",limit);return m;}
+    }
+    static final class Prepared {
+        final Outcome outcome;final String ticket;final long timeoutMs;
+        Prepared(Outcome o,String t,long ms){outcome=o;ticket=t;timeoutMs=ms;}
+        static Prepared denied(Outcome o){return new Prepared(o,"",0);}
+    }
+    private static final class Ticket {
+        final byte[] hash;final String session,name;final long count,until;
+        Ticket(byte[] h,String s,String n,long c,long u){hash=h;session=s;name=n;count=c;until=u;}
+    }
     private static final class Transfer {
-        final long deadline;final Runnable abort;
-        boolean cancelled;
-        Transfer(long d,Runnable a){deadline=d;abort=a;}
+        final long deadline,count;final String name;final Runnable abort;
+        volatile long written;boolean cancelled;
+        Transfer(long d,long c,String n,Runnable a){deadline=d;count=c;name=n;abort=a;}
     }
     private final File directory,part;
-    private final LongSupplier mono,free;
+    private final LongSupplier mono,free,activeBudgetMs;
     private final SecureRandom random=new SecureRandom();
     private boolean broken;
     private File received;
     private byte[] codeHash;
-    private long deadline;
+    private long deadline,limit;
     private int attempts;
+    private Ticket pending;
     private Transfer active;
 
     NodeDrop(File dir){this(dir,System::nanoTime,dir::getUsableSpace);}
-    NodeDrop(File dir,LongSupplier mono,LongSupplier free){
-        directory=dir;part=new File(dir,".incoming");this.mono=mono;this.free=free;
+    NodeDrop(File dir,LongSupplier mono,LongSupplier free){this(dir,mono,free,()->0);}
+    // Optional fixed short active budget is test-only; production computes by count.
+    NodeDrop(File dir,LongSupplier mono,LongSupplier free,LongSupplier activeBudgetMs){
+        directory=dir;part=new File(dir,".incoming");this.mono=mono;this.free=free;this.activeBudgetMs=activeBudgetMs;
         try{
             Files.createDirectories(dir.toPath());
             if(!Files.isDirectory(dir.toPath(),LinkOption.NOFOLLOW_LINKS))throw new IOException();
@@ -55,51 +90,82 @@ final class NodeDrop {
             }
         }catch(IOException|RuntimeException failure){broken=true;}
     }
-    synchronized String issue(){
+    synchronized Consent issue(long requested){
         expire();
-        if(broken||received!=null||active!=null||free.getAsLong()<RESERVE_BYTES+1)return null;
+        long cap=Math.min(requested,capacity(free.getAsLong()));
+        if(broken||received!=null||active!=null||pending!=null||requested<16||requested>MAX_BYTES||cap<16)return null;
         String code=String.format(Locale.ROOT,"%08d",random.nextInt(100000000));
-        codeHash=hash(code);deadline=mono.getAsLong()+WINDOW_NS;attempts=0;
-        return code;
+        codeHash=hash(code);deadline=mono.getAsLong()+WINDOW_NS;attempts=0;limit=cap;
+        return new Consent(code,cap);
     }
     void cancel(){
         Runnable abort=null;
-        synchronized(this){clear();if(active!=null){active.cancelled=true;abort=active.abort;}}
+        synchronized(this){clear();pending=null;if(active!=null){active.cancelled=true;abort=active.abort;}}
         if(abort!=null)abort.run();
     }
     synchronized Map<String,Object> info(){
         expire();
         Map<String,Object> map=new HashMap<>();
-        map.put("dropState",broken?"unavailable":active!=null?"receiving":received!=null?"received":codeHash!=null?"waiting":"idle");
+        map.put("dropState",broken?"unavailable":active!=null?"receiving":received!=null?"received":codeHash!=null||pending!=null?"waiting":"idle");
+        map.put("dropCapacity",broken||received!=null||active!=null?0L:capacity(free.getAsLong()));
+        if(codeHash!=null)map.put("dropLimit",limit);
+        if(pending!=null)map.put("dropLimit",pending.count);
+        if(active!=null){map.put("dropTotalBytes",active.count);map.put("dropProgressBytes",active.written);}
         if(received!=null){map.put("dropName",received.getName());map.put("dropBytes",received.length());}
         return map;
     }
+    /** Browser gets only an available capacity / approved limit, never name, code or ticket. */
+    synchronized Map<String,Object> browserInfo(){
+        expire();
+        long capacity=broken||received!=null||active!=null?0L:capacity(free.getAsLong());
+        long approved=codeHash!=null?Math.min(limit,capacity):0L;
+        Map<String,Object> m=new HashMap<>();m.put("dropCapacity",capacity);m.put("dropLimit",approved);return m;
+    }
+    synchronized boolean transferActive(){return active!=null;}
     synchronized File receipt(){return received!=null&&Files.isRegularFile(received.toPath(),LinkOption.NOFOLLOW_LINKS)?received:null;}
     synchronized boolean deleteReceipt(){
         if(active!=null||received==null)return false;
         try{Files.delete(received.toPath());received=null;return true;}catch(IOException|RuntimeException failure){return false;}
     }
-    private synchronized Transfer claim(String code,Runnable abort,BooleanSupplier allowed){
-        expire();
-        if(broken||received!=null||active!=null||codeHash==null||abort==null||!allowed.getAsBoolean())return null;
+    synchronized Prepared prepare(String code,String encodedName,long count,String session,BooleanSupplier allowed){
+        String name=decodeName(encodedName);expire();
+        if(name==null||count<16||count>MAX_BYTES)return Prepared.denied(Outcome.BAD_FILE);
+        if(broken||received!=null||active!=null||pending!=null||codeHash==null||session==null||!allowed.getAsBoolean())
+            return Prepared.denied(Outcome.REJECTED);
         if(code==null||!code.matches("[0-9]{8}")||!MessageDigest.isEqual(codeHash,hash(code))){
             if(++attempts>=5)clear();
-            return null;
+            return Prepared.denied(Outcome.REJECTED);
         }
-        // A correct code is irrevocably consumed, even if later disk/format checks fail.
-        long until=deadline;clear();
-        return active=new Transfer(until,abort);
+        // Capacity failures do not send a data body or consume consent; pick a smaller file.
+        if(count>limit)return Prepared.denied(Outcome.LIMIT);
+        if(count>capacity(free.getAsLong()))return Prepared.denied(Outcome.NO_SPACE);
+        byte[] secret=new byte[32];random.nextBytes(secret);
+        String token=Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        pending=new Ticket(hash(token),session,name,count,mono.getAsLong()+TICKET_NS);
+        clear(); // matching code is consumed before any upload starts
+        return new Prepared(Outcome.OK,token,transferMillis(count));
     }
-    Outcome receive(String code,String encodedName,long count,InputStream input,Runnable abort,BooleanSupplier allowed){
-        String name=decodeName(encodedName);
-        if(name==null||count<16||count>MAX_BYTES||input==null)return Outcome.BAD_FILE;
-        Transfer transfer=claim(code,abort,allowed);
+    private synchronized Transfer claim(String token,String session,long count,Runnable abort,BooleanSupplier allowed){
+        expire();
+        Ticket ticket=pending;
+        if(broken||received!=null||active!=null||ticket==null||abort==null||session==null||!allowed.getAsBoolean()
+            ||token==null||!token.matches("[A-Za-z0-9_-]{43}")||!session.equals(ticket.session)
+            ||count!=ticket.count||!MessageDigest.isEqual(ticket.hash,hash(token)))return null;
+        pending=null;
+        long budget=activeBudgetMs.getAsLong();
+        if(budget<=0)budget=transferMillis(count);
+        return active=new Transfer(mono.getAsLong()+TimeUnit.MILLISECONDS.toNanos(budget),count,ticket.name,abort);
+    }
+    Outcome receive(String token,String session,long count,InputStream input,Runnable abort,BooleanSupplier allowed){
+        if(count<16||count>MAX_BYTES||input==null)return Outcome.BAD_FILE;
+        Transfer transfer=claim(token,session,count,abort,allowed);
         if(transfer==null)return Outcome.REJECTED;
+        String name=transfer.name;
         ScheduledFuture<?> timer=null;
         boolean created=false,committed=false;
         try{
             check(transfer,allowed);
-            if(free.getAsLong()<RESERVE_BYTES+count)return Outcome.NO_SPACE;
+            if(count>capacity(free.getAsLong()))return Outcome.NO_SPACE;
             timer=DEADLINES.schedule(()->timeout(transfer),Math.max(1,transfer.deadline-mono.getAsLong()),TimeUnit.NANOSECONDS);
             Files.createFile(part.toPath());created=true;
             try(FileOutputStream out=new FileOutputStream(part)){
@@ -107,14 +173,14 @@ final class NodeDrop {
                 int prefix=0;
                 while(prefix<16){check(transfer,allowed);int n=input.read(block,prefix,16-prefix);if(n<=0)throw new EOFException();prefix+=n;}
                 if(!header(name,block))return Outcome.BAD_FILE;
-                out.write(block,0,prefix);
+                out.write(block,0,prefix);transfer.written=prefix;
                 long remaining=count-prefix, sinceSpaceCheck=0;
                 while(remaining>0){
                     check(transfer,allowed);
                     int n=input.read(block,0,(int)Math.min(block.length,remaining));
                     if(n<=0)throw new EOFException();
                     check(transfer,allowed);
-                    out.write(block,0,n);remaining-=n;sinceSpaceCheck+=n;
+                    out.write(block,0,n);remaining-=n;sinceSpaceCheck+=n;transfer.written=count-remaining;
                     if(sinceSpaceCheck>=1024*1024){if(free.getAsLong()<RESERVE_BYTES)return Outcome.NO_SPACE;sinceSpaceCheck=0;}
                 }
                 out.getFD().sync();
@@ -146,8 +212,8 @@ final class NodeDrop {
         if(active!=expected||expected.cancelled||expected.deadline-mono.getAsLong()<=0||!allowed.getAsBoolean()||Thread.currentThread().isInterrupted())
             throw new InterruptedIOException("Receive closed");
     }
-    private void clear(){codeHash=null;deadline=0;attempts=0;}
-    private void expire(){if(codeHash!=null&&deadline-mono.getAsLong()<=0)clear();}
+    private void clear(){codeHash=null;deadline=0;limit=0;attempts=0;}
+    private void expire(){long now=mono.getAsLong();if(codeHash!=null&&deadline-now<=0)clear();if(pending!=null&&pending.until-now<=0)pending=null;}
     private static byte[] hash(String code){
         try{return MessageDigest.getInstance("SHA-256").digest(code.getBytes(StandardCharsets.US_ASCII));}
         catch(Exception impossible){throw new IllegalStateException(impossible);}

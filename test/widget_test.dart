@@ -612,6 +612,7 @@ void main() {
     final storage=<String,String>{'config':jsonEncode(defaults())};
     String drop='idle';
     final dropCalls=<String>[];
+    final dropLimits=<int>[];
     int serviceCalls=0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(native,(call) async {
@@ -619,10 +620,11 @@ void main() {
         case 'load':return storage[call.arguments['key']]??'';
         case 'state':return {'ready':true,'active':true,'panelEnabled':true,'panelReady':true,
           'panelStatus':'Доступна по HTTPS','panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':drop,
+          'dropCapacity':3221225472, if(drop=='waiting') 'dropLimit':2147483648,
           if(drop=='received') 'dropName':'fixture.png',
           if(drop=='received') 'dropBytes':2097152};
         case 'metrics':return {'ramFreeMb':1800,'ramTotalMb':4096};
-        case 'dropIssue':dropCalls.add(call.method);drop='waiting';return '12345678';
+        case 'dropIssue':dropCalls.add(call.method);dropLimits.add(call.arguments['limit'] as int);drop='waiting';return {'code':'12345678','limit':2147483648};
         case 'dropCancel':dropCalls.add(call.method);drop='received';return true;
         case 'dropShare':dropCalls.add(call.method);return true;
         case 'dropDelete':dropCalls.add(call.method);drop='idle';return true;
@@ -644,7 +646,12 @@ void main() {
     await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
     expect(dropCalls,isEmpty);
     await tapVisible('Разрешить приём файла');
+    expect(find.textContaining('3221225472 байт'),findsWidgets);
+    final menu=find.byKey(const Key('drop-quota-selector'));
+    await tester.ensureVisible(menu);await tester.pumpAndSettle();await tester.tap(menu);await tester.pumpAndSettle();
+    await tester.tap(find.text('До 2.00 ГиБ').last);await tester.pumpAndSettle();
     await tester.tap(find.text('Разрешить').last);await tester.pumpAndSettle();
+    expect(dropLimits,[2147483648]);
     expect(dropCalls,['dropIssue']);expect(find.text('NODE Drop · код приёма'),findsOneWidget);
     await tester.tap(find.text('Готово').last);await tester.pumpAndSettle();
     await tapVisible('Отменить приём');
