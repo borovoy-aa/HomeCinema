@@ -31,7 +31,7 @@ void main(){
     responses[1].complete({'sent':true,'warm':true,'connectMs':0,'commandMs':70});await tester.pump();
     expect(presses,['UP','RIGHT','OK']);expect(tokens,['session','session','session']);
     responses[2].complete({'sent':true,'warm':true,'connectMs':0,'commandMs':70});await tester.pumpAndSettle();
-    expect(find.textContaining('Ответ ADB'),findsOneWidget);
+    expect(find.textContaining('Ответ ADB ·'),findsOneWidget);
     expect(find.textContaining('команда 70 мс'),findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());await tester.pump();
     expect(closes,['session']);expect(tester.takeException(),isNull);
