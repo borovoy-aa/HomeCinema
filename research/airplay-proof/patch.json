@@ -126,6 +126,18 @@
       [
         "        val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n        val stored = prefs.getString(\"node01_receiver_identity\", null)\n        if (stored != null) return ReceiverPolicy.decodeIdentity(stored) // corrupt identity fails closed\n        return try {\n            val id = ReceiverPolicy.newIdentity(java.security.SecureRandom())",
         "        return try {\n            val prefs = getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)\n            val stored = prefs.getString(\"node01_receiver_identity\", null)\n            if (stored != null) return ReceiverPolicy.decodeIdentity(stored) // corrupt identity fails closed\n            val id = ReceiverPolicy.newIdentity(java.security.SecureRandom())"
+      ],
+      [
+        "    private val receiverLease = ReceiverPolicy()",
+        "    private val trustedKeys by lazy {\n        TrustedKeyStore(object : TrustedKeyStore.Backend {\n            private val prefs = this@AirPlayService.getSharedPreferences(\"node01_trust\", Context.MODE_PRIVATE)\n            override fun load(): String? = prefs.getString(\"public_keys_v1\", null)\n            override fun save(record: String): Boolean = prefs.edit().putString(\"public_keys_v1\", record).commit()\n        })\n    }\n    private val receiverLease = ReceiverPolicy()"
+      ],
+      [
+        "        if (_serverState.value == ServerState.RUNNING) return\n        val effectiveName = name.ifBlank { Prefs.DEF_SERVER_NAME }",
+        "        if (_serverState.value == ServerState.RUNNING) return\n        if (!trustedKeys.healthy()) { _failStart(); return }\n        val effectiveName = name.ifBlank { Prefs.DEF_SERVER_NAME }"
+      ],
+      [
+        "    override fun onDisplayPin(pin: String) {",
+        "    override fun onTrustedKeyRegistered(publicKey: String): Boolean = trustedKeys.remember(publicKey)\n    override fun onTrustedKeyCheck(publicKey: String): Boolean = trustedKeys.trusted(publicKey)\n    fun trustedDeviceCount(): Int = trustedKeys.count()\n    fun forgetTrustedDevices(): Boolean {\n        // Stop native callbacks before changing authorization. No existing stream survives revocation.\n        if (_serverState.value == ServerState.RUNNING) stopServer()\n        return trustedKeys.forgetAll()\n    }\n\n    override fun onDisplayPin(pin: String) {"
       ]
     ]
   },
@@ -184,6 +196,18 @@
       [
         "fun setBootAutoStart(v: Boolean) { _bootAutoStart.value = v; prefs.edit().putBoolean(Prefs.BOOT_AUTO_START, v).apply() }",
         "fun setBootAutoStart(v: Boolean) { _bootAutoStart.value = false }"
+      ],
+      [
+        "    private var service: AirPlayService? = null",
+        "    private var service: AirPlayService? = null\n    private val _trustedCount = MutableStateFlow<Int?>(null)\n    val trustedCount: StateFlow<Int?> = _trustedCount.asStateFlow()\n    private val _trustResult = MutableStateFlow<String?>(null)\n    val trustResult: StateFlow<String?> = _trustResult.asStateFlow()\n\n    fun forgetTrustedDevices() {\n        val svc = service\n        if (svc == null) {\n            _trustResult.value = \"Receiver not connected\"\n            return\n        }\n        val ok = svc.forgetTrustedDevices()\n        _trustedCount.value = svc.trustedDeviceCount()\n        _trustResult.value = if (ok) \"Trusted devices removed. Re-pair with a PIN.\"\n            else \"Could not remove saved trust. Receiver stopped; retry before starting.\"\n    }"
+      ],
+      [
+        "    fun unbindService() {\n        service = null\n    }",
+        "    fun unbindService() {\n        service = null\n        _trustedCount.value = null\n    }"
+      ],
+      [
+        "    fun updateFromService() {\n        service?.let {\n            _serverState.value",
+        "    fun updateFromService() {\n        service?.let {\n            _trustedCount.value = it.trustedDeviceCount()\n            _serverState.value"
       ]
     ]
   },
@@ -230,6 +254,22 @@
       [
         "    for (int i = 0; i < ctx->registered_count; i++) {\n        if (ctx->registered_keys[i] && strcmp(ctx->registered_keys[i], pk_str) == 0) return true;\n    }\n    return false;",
         "    if (!ctx->registry_ready || !pk_str || strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return false;\n    bool found = false;\n    pthread_mutex_lock(&ctx->registry_lock);\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (strcmp(ctx->registered_keys[i], pk_str) == 0) { found = true; break; }\n    }\n    pthread_mutex_unlock(&ctx->registry_lock);\n    return found;"
+      ],
+      [
+        "    ctx->registered_count = 0;\n    memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));\n    ctx->registry_ready = pthread_mutex_init(&ctx->registry_lock, NULL) == 0;",
+        "    /* Trust registry belongs to the Java service's bounded private store. */"
+      ],
+      [
+        "    ctx->on_display_pin = (*env)->GetMethodID(env, cls, \"onDisplayPin\", \"(Ljava/lang/String;)V\");",
+        "    ctx->on_display_pin = (*env)->GetMethodID(env, cls, \"onDisplayPin\", \"(Ljava/lang/String;)V\");\n    ctx->on_trusted_key_registered = (*env)->GetMethodID(env, cls, \"onTrustedKeyRegistered\", \"(Ljava/lang/String;)Z\");\n    ctx->on_trusted_key_check = (*env)->GetMethodID(env, cls, \"onTrustedKeyCheck\", \"(Ljava/lang/String;)Z\");"
+      ],
+      [
+        "    if (ctx->registry_ready) {\n        pthread_mutex_lock(&ctx->registry_lock);\n        memset(ctx->registered_keys, 0, sizeof(ctx->registered_keys));\n        ctx->registered_count = 0;\n        pthread_mutex_unlock(&ctx->registry_lock);\n        pthread_mutex_destroy(&ctx->registry_lock);\n        ctx->registry_ready = 0;\n    }",
+        "    /* Do not clear durable trust on a normal server restart; user controls revocation. */"
+      ],
+      [
+        "static void _register_client(void *cls, const char *device_id, const char *pk_str, const char *name) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    (void)device_id; (void)name;\n    if (!ctx->registry_ready || !pk_str || strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return;\n    pthread_mutex_lock(&ctx->registry_lock);\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (strcmp(ctx->registered_keys[i], pk_str) == 0) {\n            pthread_mutex_unlock(&ctx->registry_lock);\n            return;\n        }\n    }\n    if (ctx->registered_count < 16) {\n        memcpy(ctx->registered_keys[ctx->registered_count++], pk_str, 44);\n    }\n    pthread_mutex_unlock(&ctx->registry_lock);\n}\n\nstatic bool _check_register(void *cls, const char *pk_str) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    if (!ctx->registry_ready || !pk_str || strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return false;\n    bool found = false;\n    pthread_mutex_lock(&ctx->registry_lock);\n    for (int i = 0; i < ctx->registered_count; i++) {\n        if (strcmp(ctx->registered_keys[i], pk_str) == 0) { found = true; break; }\n    }\n    pthread_mutex_unlock(&ctx->registry_lock);\n    return found;\n}\n\n",
+        "/* Never cache an allow decision in native memory: on every new signature handshake\n * the Java registry is queried. Only canonical 44-byte Base64 public keys cross JNI.\n * Device names and addresses are not passed or logged. */\nstatic bool _trust_call(android_callback_ctx_t *ctx, jmethodID method, const char *pk_str) {\n    if (!ctx || !method || !ctx->callback_obj || !pk_str ||\n        strnlen(pk_str, 45) != 44 || pk_str[43] != '=') return false;\n    JNIEnv *env = _get_env(ctx);\n    if (!env) return false;\n    jstring key = (*env)->NewStringUTF(env, pk_str);\n    if (!key || (*env)->ExceptionCheck(env)) {\n        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);\n        if (key) (*env)->DeleteLocalRef(env,key);\n        return false;\n    }\n    jboolean ok = (*env)->CallBooleanMethod(env, ctx->callback_obj, method, key);\n    (*env)->DeleteLocalRef(env,key);\n    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return false; }\n    return ok == JNI_TRUE;\n}\n\nstatic void _register_client(void *cls, const char *device_id, const char *pk_str, const char *name) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    (void)device_id; (void)name;\n    if (ctx) (void)_trust_call(ctx,ctx->on_trusted_key_registered,pk_str);\n}\nstatic bool _check_register(void *cls, const char *pk_str) {\n    android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;\n    return ctx && _trust_call(ctx,ctx->on_trusted_key_check,pk_str);\n}\n\n"
       ]
     ]
   },
@@ -422,6 +462,14 @@
       [
         "        SettingSwitch(\n            title = stringResource(R.string.setting_hls_video),\n            description = stringResource(R.string.setting_hls_video_desc),\n            checked = hlsVideoEnabled,\n            onCheckedChange = { viewModel.setHlsVideoEnabled(it) }\n        )\n\n        if (hlsVideoEnabled) {\n            SettingChoice(\n                title = stringResource(R.string.setting_max_cast_resolution),\n                description = stringResource(R.string.setting_max_cast_resolution_desc),\n                options = listOf(\n                    \"1080\" to stringResource(R.string.res_1080p),\n                    \"1440\" to stringResource(R.string.res_1440p),\n                    \"2160\" to stringResource(R.string.res_4k),\n                    \"auto\" to stringResource(R.string.res_auto)\n                ),\n                value = maxCastResolution,\n                onValueChange = { viewModel.setMaxCastResolution(it) }\n            )\n        }\n\n        SettingSwitch(\n            title = stringResource(R.string.setting_proxy),\n            description = stringResource(R.string.setting_proxy_desc),\n            checked = proxyEnabled,\n            onCheckedChange = { viewModel.setProxyEnabled(it) }\n        )\n\n        if (proxyEnabled) {\n            SettingChoice(\n                title = stringResource(R.string.setting_proxy_type),\n                description = stringResource(R.string.setting_proxy_type_desc),\n                options = listOf(\n                    \"http\" to stringResource(R.string.proxy_http),\n                    \"socks\" to stringResource(R.string.proxy_socks)\n                ),\n                value = proxyType,\n                onValueChange = { viewModel.setProxyType(it) }\n            )\n            TvTextSettingRow(\n                title = stringResource(R.string.setting_proxy_host),\n                description = stringResource(R.string.setting_proxy_host_desc),\n                value = proxyHost,\n                onSave = { viewModel.setProxyHost(it.trim()) }\n            )\n            TvTextSettingRow(\n                title = stringResource(R.string.setting_proxy_port),\n                description = stringResource(R.string.setting_proxy_port_desc),\n                value = proxyPort.toString(),\n                keyboardType = KeyboardType.Number,\n                onSave = { it.toIntOrNull()?.let { p -> if (p in 1..65535) viewModel.setProxyPort(p) } }\n            )\n        }\n\n",
         ""
+      ],
+      [
+        "    val serverName by viewModel.serverName.collectAsState()",
+        "    val serverName by viewModel.serverName.collectAsState()\n    val trustedCount by viewModel.trustedCount.collectAsState()\n    val trustResult by viewModel.trustResult.collectAsState()\n    var confirmForget by remember { mutableStateOf(false) }"
+      ],
+      [
+        "        Text(\"Research receiver: PIN required. Start explicitly; stops when screen closes or idle for five minutes.\", style = MaterialTheme.typography.bodyMedium)",
+        "        Text(\"Research receiver: first connection uses PIN. Start explicitly; stops when screen closes or idle for five minutes.\", style = MaterialTheme.typography.bodyMedium)\n        TvClickableRow(onClick = { if(trustedCount!=null) confirmForget=true }) {\n            Column(modifier=Modifier.weight(1f)) {\n                val count=trustedCount\n                Text(when {\n                    count==null -> \"Trusted devices: receiver not connected\"\n                    count<0 -> \"Trusted device storage unavailable\"\n                    else -> \"Trusted devices: $count\"\n                }, style=MaterialTheme.typography.titleMedium)\n                Text(\"Forget all trusted devices\", style=MaterialTheme.typography.bodySmall)\n            }\n        }\n        trustResult?.let { Text(it, style=MaterialTheme.typography.bodySmall, modifier=Modifier.padding(horizontal=16.dp)) }\n        if(confirmForget) {\n            AlertDialog(\n                onDismissRequest = { confirmForget=false },\n                title = { Text(\"Forget all trusted devices?\") },\n                text = { Text(\"Any active stream stops. Every device will need a new PIN.\") },\n                confirmButton = { TextButton(onClick={ confirmForget=false; viewModel.forgetTrustedDevices() }) { Text(\"Forget all\") } },\n                dismissButton = { TextButton(onClick={ confirmForget=false }) { Text(\"Cancel\") } }\n            )\n        }"
       ]
     ]
   },
@@ -435,6 +483,23 @@
       [
         "    char *registered_keys[16];",
         "    char registered_keys[16][45];\n    pthread_mutex_t registry_lock;\n    int registry_ready;"
+      ],
+      [
+        "#include <pthread.h>\n",
+        ""
+      ],
+      [
+        "    char registered_keys[16][45];\n    pthread_mutex_t registry_lock;\n    int registry_ready;\n    int registered_count;",
+        "    jmethodID on_trusted_key_registered;\n    jmethodID on_trusted_key_check;"
+      ]
+    ]
+  },
+  "app/src/main/kotlin/io/github/seancheung/airplayer/bridge/RaopCallbackHandler.kt": {
+    "blob": "de316649dc5326fa77f3c97eae375158aa427bea",
+    "changes": [
+      [
+        "    fun onDisplayPin(pin: String)",
+        "    fun onDisplayPin(pin: String)\n    fun onTrustedKeyRegistered(publicKey: String): Boolean\n    fun onTrustedKeyCheck(publicKey: String): Boolean"
       ]
     ]
   }

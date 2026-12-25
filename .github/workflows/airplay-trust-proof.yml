@@ -1,0 +1,54 @@
+name: AirPlay durable trust proof (research only)
+on:
+  push:
+    branches: [fix/airplay-trust-proof]
+permissions:
+  contents: read
+jobs:
+  compile:
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: research/airplay-proof
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: '21'
+      - name: Test policy and fetch pinned public source
+        run: |
+          set -euo pipefail
+          SRC="$GITHUB_WORKSPACE/research/airplay-proof"
+          mkdir -p "$RUNNER_TEMP/policy-classes"
+          javac -d "$RUNNER_TEMP/policy-classes" "$SRC/ReceiverPolicy.java" "$SRC/ReceiverPolicyTest.java" "$SRC/TrustedKeyStore.java" "$SRC/TrustedKeyStoreTest.java"
+          java -cp "$RUNNER_TEMP/policy-classes" io.github.seancheung.airplayer.service.ReceiverPolicyTest
+          java -cp "$RUNNER_TEMP/policy-classes" io.github.seancheung.airplayer.service.TrustedKeyStoreTest
+          git init "$RUNNER_TEMP/airplayer"
+          cd "$RUNNER_TEMP/airplayer"
+          git remote add origin https://github.com/seancheung/airplayer.git
+          git fetch --depth=1 origin 374f2545fbb0927c566921e76a03c68827dc93a1
+          git checkout --detach FETCH_HEAD
+          git -c protocol.file.allow=never submodule update --init --recursive --depth=1
+          python3 "$SRC/harden.py" "$RUNNER_TEMP/airplayer"
+          git submodule status --recursive
+      - name: Compile patched source and verify package (no upload)
+        run: |
+          set -eo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+          cd "$RUNNER_TEMP/airplayer"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          bash gradlew --no-daemon assembleDebug
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          "$SDK/build-tools/35.0.0/aapt" dump badging "$APK" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)'
+          "$SDK/build-tools/35.0.0/aapt" dump badging "$APK" | grep -q "package: name='dev.hck.airplay.proof'"
+          "$SDK/build-tools/35.0.0/aapt" dump permissions "$APK" > "$RUNNER_TEMP/airplay-permissions"
+          if grep -E 'android.permission.(WAKE_LOCK|RECEIVE_BOOT_COMPLETED|SYSTEM_ALERT_WINDOW|USE_FULL_SCREEN_INTENT)' "$RUNNER_TEMP/airplay-permissions"; then exit 1; fi
+          unzip -Z1 "$APK" > "$RUNNER_TEMP/airplay-zip"
+          grep -q '^lib/arm64-v8a/libairplay_native.so$' "$RUNNER_TEMP/airplay-zip"
+          grep -q '^lib/armeabi-v7a/libairplay_native.so$' "$RUNNER_TEMP/airplay-zip"
+          sha256sum "$APK"
+          rm "$APK"

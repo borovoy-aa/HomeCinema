@@ -45,11 +45,12 @@ for name, item in files.items():
 # Verify all preconditions before modifying any source file.
 for path, data in result.items():
     path.write_bytes(data)
-dest = ROOT / "app/src/main/java/io/github/seancheung/airplayer/service/ReceiverPolicy.java"
-dest.parent.mkdir(parents=True, exist_ok=True)
-if dest.exists():
-    raise SystemExit("ReceiverPolicy already exists")
-shutil.copyfile(HERE / "ReceiverPolicy.java", dest)
+for cls in ("ReceiverPolicy.java", "TrustedKeyStore.java"):
+    dest = ROOT / "app/src/main/java/io/github/seancheung/airplayer/service" / cls
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        raise SystemExit(f"{cls} already exists")
+    shutil.copyfile(HERE / cls, dest)
 # Source wiring checks, not a substitute for protocol/device tests.
 service = (ROOT / "app/src/main/kotlin/io/github/seancheung/airplayer/service/AirPlayService.kt").read_text()
 native = (ROOT / "app/src/main/cpp/native_bridge.cpp").read_text()
@@ -59,4 +60,8 @@ assert "newWakeLock(" not in service and "setFullScreenIntent(" not in service a
 assert "pin = 1234" not in native and "pin_4 = 1234" not in raop
 assert "node01_pair_verified(conn->session)" in raop and "node01_pin_key_matches(conn->session, pk)" in raop
 assert "hlsVideoPlayer.play(location" not in service
+callbacks = (ROOT / "app/src/main/cpp/android_raop_callbacks.c").read_text()
+assert "onTrustedKeyRegistered" in callbacks and "onTrustedKeyCheck" in callbacks
+assert "registered_keys" not in callbacks and "trustedKeys.remember(publicKey)" in service
+assert "trustedKeys.trusted(publicKey)" in service
 print(f"Patched and verified {len(result)} exact upstream blobs; prototype not deployable")
