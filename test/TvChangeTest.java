@@ -11,7 +11,7 @@ public final class TvChangeTest {
         public void write(String v)throws IOException{if(fail)throw new IOException("disk");value=v;}
     }
     static class Tv implements TvChange.Link{
-        int state;String serial="TVABC123456";boolean failAfterDisable,bad;
+        int state;String serial="TVABC123456",device="BeyondTV4",release="11",defaultHome="com.google.android.apps.tv.launcherx/.Home",defaultSaver="null";boolean failAfterDisable,bad,coreDisabled;
         final Mem journal;final List<String> mutations=new ArrayList<>();
         Tv(Mem journal,int state){this.journal=journal;this.state=state;}
         public String shell(String cmd)throws Exception{
@@ -27,10 +27,10 @@ public final class TvChangeTest {
                 return "ok";
             }
             assert cmd.equals(TvChange.script(PKG));
-            return "NODE01_PACKAGE\n"+PKG+"\nNODE01_CURRENT\n0\nNODE01_BRAND\nTCL\nNODE01_DEVICE\nBeyondTV4\nNODE01_SDK\n30\n"+
-                "NODE01_SERIAL\n"+serial+"\nNODE01_FINGERPRINT\nTCL/fixture/device:11/RP1A.200622.001/release-keys\nNODE01_DREAM\nnull\n"+
-                "NODE01_CORE\npackage:com.android.vending\npackage:com.google.android.gms\nNODE01_SYSTEM\npackage:"+PKG+"\nNODE01_ENABLED\n"+
-                (state==3?"":"package:"+PKG+"\n")+"NODE01_LIST_OK\nNODE01_HOME\ncom.google.android.apps.tv.launcherx/.Home\nNODE01_HOME_OK\nNODE01_DUMP\n"+
+            return "NODE01_PACKAGE\n"+PKG+"\nNODE01_CURRENT\n0\nNODE01_BRAND\nTCL\nNODE01_DEVICE\n"+device+"\nNODE01_SDK\n30\nNODE01_ANDROID\n"+release+"\n"+
+                "NODE01_SERIAL\n"+serial+"\nNODE01_FINGERPRINT\nTCL/fixture/"+device+":"+release+"/RP1A.200622.001/123:user/release-keys\nNODE01_DREAM\nnull\nNODE01_DEFAULT_DREAM\n"+defaultSaver+"\n"+
+                "NODE01_CORE\npackage:com.android.vending\npackage:com.google.android.gms\nNODE01_CORE_ENABLED\npackage:com.android.vending\n"+(coreDisabled?"":"package:com.google.android.gms\n")+"NODE01_CORE_ENABLED_OK\nNODE01_SYSTEM\npackage:"+PKG+"\nNODE01_ENABLED\n"+
+                (state==3?"":"package:"+PKG+"\n")+"NODE01_LIST_OK\nNODE01_HOME\ncom.google.android.apps.tv.launcherx/.Home\nNODE01_HOME_OK\nNODE01_DEFAULT_HOME\n"+defaultHome+"\nNODE01_DEFAULT_HOME_OK\nNODE01_DUMP\n"+
                 "Package ["+PKG+"] (abc):\nuserId=10015\npkgFlags=[ SYSTEM "+(bad?"PERSISTENT":"HAS_CODE")+" ]\n"+
                 "User 0: installed=true hidden=false suspended=false enabled="+state+"\nNODE01_DUMP_OK\nNODE01_END\n";
         }
@@ -46,6 +46,12 @@ public final class TvChangeTest {
         Mem journal=new Mem();Tv tv=new Tv(journal,0);
         assert TvChange.check(tv.shell(TvChange.script(PKG)),false)==-1;
         if(args.length==0){blocked(()->call(tv,journal,TvChange.PREPARE,null,1000,true));assert tv.mutations.isEmpty();return;}
+        tv.device="Unknown";blocked(()->call(tv,journal,TvChange.PREPARE,null,1000,true));tv.device="BeyondTV4";
+        tv.release="12";blocked(()->call(tv,journal,TvChange.PREPARE,null,1000,true));tv.release="11";
+        tv.defaultHome="com.fake.home/.Home";blocked(()->call(tv,journal,TvChange.PREPARE,null,1000,true));tv.defaultHome="com.google.android.apps.tv.launcherx/.Home";
+        tv.defaultSaver=PKG+"/.Dream";blocked(()->call(tv,journal,TvChange.PREPARE,null,1000,true));tv.defaultSaver="null";
+        tv.coreDisabled=true;blocked(()->call(tv,journal,TvChange.PREPARE,null,1000,true));tv.coreDisabled=false;
+        assert tv.mutations.isEmpty()&&journal.value.isEmpty();
         for(int state: new int[]{0,1}){
             Mem m=new Mem();Tv t=new Tv(m,state);
             String proof=(String)call(t,m,TvChange.PREPARE,null,1000,true).get("permit");
@@ -59,7 +65,8 @@ public final class TvChangeTest {
             assert t.state==3&&t.mutations.size()==1;
             blocked(()->call(t,m,TvChange.PREPARE,null,2200,true));
             t.serial="TVOTHER123";blocked(()->call(t,m,TvChange.RESTORE,null,3000,true));t.serial="TVABC123456";
-            assert call(t,m,TvChange.RESTORE,null,3000,true).get("phase").equals("restored");
+            // Do not strand a previously recorded rollback if the new-pilot evidence changes.
+            t.defaultHome="com.fake.home/.Home";assert call(t,m,TvChange.RESTORE,null,3000,true).get("phase").equals("restored");
             assert t.state==state&&t.mutations.get(1).equals(TvChange.restoreCommand(PKG,state));
         }
         String proof=(String)call(tv,journal,TvChange.PREPARE,null,1000,true).get("permit");

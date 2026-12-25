@@ -35,13 +35,17 @@ final class TvChange {
             "printf 'NODE01_BRAND\\n'; getprop ro.product.brand; "+
             "printf 'NODE01_DEVICE\\n'; getprop ro.product.device; "+
             "printf 'NODE01_SDK\\n'; getprop ro.build.version.sdk; "+
+            "printf 'NODE01_ANDROID\\n'; getprop ro.build.version.release; "+
             "printf 'NODE01_SERIAL\\n'; getprop ro.serialno; "+
             "printf 'NODE01_FINGERPRINT\\n'; getprop ro.build.fingerprint; "+
             "printf 'NODE01_DREAM\\n'; settings --user 0 get secure screensaver_components; "+
+            "printf 'NODE01_DEFAULT_DREAM\\n'; settings --user 0 get secure screensaver_default_component; "+
             "printf 'NODE01_CORE\\n'; pm list packages -s --user 0 com.android.vending; pm list packages -s --user 0 com.google.android.gms; "+
+            "printf 'NODE01_CORE_ENABLED\\n'; pm list packages -s -e --user 0 com.android.vending && pm list packages -s -e --user 0 com.google.android.gms && printf 'NODE01_CORE_ENABLED_OK\\n'; "+
             "printf 'NODE01_SYSTEM\\n'; pm list packages -s --user 0 "+pkg+"; "+
             "printf 'NODE01_ENABLED\\n'; pm list packages -s -e --user 0 "+pkg+" && printf 'NODE01_LIST_OK\\n'; "+
             "printf 'NODE01_HOME\\n'; cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME && printf 'NODE01_HOME_OK\\n'; "+
+            "printf 'NODE01_DEFAULT_HOME\\n'; cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME && printf 'NODE01_DEFAULT_HOME_OK\\n'; "+
             "printf 'NODE01_DUMP\\n'; dumpsys package "+pkg+" && printf 'NODE01_DUMP_OK\\n'; printf 'NODE01_END\\n'";
     }
     static String disableCommand(String pkg){if(!allowed(pkg))throw new IllegalArgumentException();return "pm disable-user --user 0 "+pkg;}
@@ -74,10 +78,11 @@ final class TvChange {
         final String identity;final int state;
         Snapshot(String identity,int state){this.identity=identity;this.state=state;}
     }
-    private static Snapshot snapshot(Link link,String pkg,boolean nativeEnabled)throws Exception{
+    private static Snapshot snapshot(Link link,String pkg,boolean nativeEnabled,boolean newPilot)throws Exception{
         String raw=link.shell(script(pkg));
         int state=check(raw,nativeEnabled);
         if(state<0)throw new IOException("Проверка безопасности не пройдена: пакет, права, HOME или состояние не подтверждены");
+        if(newPilot&&!TvToolbox.newPilotBoard(raw,pkg))throw new IOException("Для этой платы, прошивки, домашнего экрана или заставки ручное отключение недоступно. Только просмотр сведений");
         return new Snapshot(identity(raw),state);
     }
     static final class Record{
@@ -121,7 +126,7 @@ final class TvChange {
             if(saved==null||!saved.active()||!saved.binding.equals(binding))
                 throw new IOException("Нет незавершённого изменения для этой привязки");
             stage.accept("Проверяем ТВ и сохранённое состояние");
-            Snapshot before=snapshot(link,saved.pkg,nativeEnabled);
+            Snapshot before=snapshot(link,saved.pkg,nativeEnabled,false);
             if(!saved.identity.equals(before.identity))throw new IOException("ТВ или прошивка изменились. Восстановление требует ручной проверки");
             if(before.state==saved.original){
                 Record done=saved.phase("restored");store.write(done.encode());return done.publicState();
@@ -131,14 +136,14 @@ final class TvChange {
             stage.accept("Возвращаем исходное состояние пакета");
             link.shell(restoreCommand(saved.pkg,saved.original));
             stage.accept("Проверяем результат восстановления");
-            Snapshot after=snapshot(link,saved.pkg,nativeEnabled);
+            Snapshot after=snapshot(link,saved.pkg,nativeEnabled,false);
             if(!after.identity.equals(saved.identity)||after.state!=saved.original)throw new IOException("Восстановление не подтверждено. История сохранена");
             Record done=saved.phase("restored");store.write(done.encode());return done.publicState();
         }
         if(!allowed(pkg))throw new IOException("Этот пакет доступен только для ручного анализа");
         if(saved!=null&&saved.active())throw new IOException("Сначала восстановите предыдущее изменение");
         stage.accept("Проверяем права, HOME и состояние пакета");
-        Snapshot before=snapshot(link,pkg,nativeEnabled);
+        Snapshot before=snapshot(link,pkg,nativeEnabled,true);
         if(before.state!=0&&before.state!=1)throw new IOException("Пакет не включён или состояние не подтверждено");
         if(PREPARE.equals(method)){
             Map<String,Object> out=new LinkedHashMap<>();out.put("package",pkg);out.put("permit",proof(key,pkg,before,now));out.put("original",before.state);return out;
@@ -149,7 +154,7 @@ final class TvChange {
         stage.accept("Отключаем выбранное приложение без удаления данных");
         link.shell(disableCommand(pkg));
         stage.accept("Проверяем результат отключения");
-        Snapshot after=snapshot(link,pkg,nativeEnabled);
+        Snapshot after=snapshot(link,pkg,nativeEnabled,false);
         if(!before.identity.equals(after.identity)||after.state!=3)throw new IOException("Отключение не подтверждено. История сохранена");
         Record done=planned.phase("disabled");store.write(done.encode());return done.publicState();
     }
