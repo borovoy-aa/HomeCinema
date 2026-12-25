@@ -32,7 +32,8 @@ a network filesystem or general-purpose media server.
   certificate, selected gateway, bounded request threads. One volatile offer
   scoped to the exact TV ID and current key; 32-byte random ticket; consumed
   before opening the body. Another validly paired TV receives no filename
-  or token, and cannot claim the offer. No file path from network is accepted.
+  or token, and cannot claim the offer. A TV re-pair or changed server
+  binding cannot send the old offer ticket to the next phone. No file path from network is accepted.
 - Supported PNG/JPEG/MP4/MOV/MKV/WebM only; length and narrow name/header
   validation. Existing PDF can still be shared through the phone's regular
   system share chooser, not the TV viewer. One TV-private receipt with

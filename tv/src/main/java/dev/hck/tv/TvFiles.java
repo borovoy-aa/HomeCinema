@@ -91,7 +91,7 @@ public final class TvFiles extends Activity {
             description.setText(note==null?"Подождите…":note);progress.setVisibility(View.VISIBLE);
             first=add("Отменить",this::cancel);
         }else if(saved!=null){
-            status.setText(saved.getName());description.setText(size(saved.length())+" · Сохранён на телевизоре\n"+(note==null?"Откройте вручную.":note));
+            status.setText(saved.getName());description.setText(size(saved.length())+" · Сохранён на телевизоре\n"+(note==null?"Откройте вручную. Для нового файла сначала удалите эту копию.":note));
             first=add("Открыть",()->open(saved));add("Удалить",()->confirmDelete(saved));add("Назад",this::finish);
         }else if(offered!=null&&task==null){
             status.setText("Файл с телефона");description.setText(offered.name+" · "+size(offered.size)+"\n"+(offered.size>files.capacity()?"Недостаточно свободного места на ТВ.":"Сохранить копию только на этом телевизоре?"));
@@ -115,6 +115,7 @@ public final class TvFiles extends Activity {
             Link.TvFileOffer next=null;String error=null;
             try{next=link.fileOffer(request);}
             catch(Link.RepairRequired e){error="Телевизор ещё не привязан. Подключите его в NODE01 на телефоне.";}
+            catch(Link.Forbidden e){error="Проверьте версию NODE01 на телефоне и привязку ТВ. Телефон не разрешил запрос.";}
             catch(Exception e){error="Нет связи с телефоном. Убедитесь, что оба устройства в домашней сети и NODE01 запущен.";}
             final Link.TvFileOffer result=next;final String reason=error;
             runOnUiThread(()->{if(!current(request))return;task=null;offered=result;
@@ -177,7 +178,7 @@ public final class TvFiles extends Activity {
                     BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
                     if(f.length()>64L*1024*1024||!request.alive())throw new IllegalArgumentException();
                     BitmapFactory.decodeFile(f.getAbsolutePath(),options);
-                    if(options.outWidth<=0||options.outHeight<=0)throw new IllegalArgumentException();
+                    if(options.outWidth<=0||options.outHeight<=0||options.outWidth>32768||options.outHeight>32768)throw new IllegalArgumentException();
                     int sample=1;while(((long)options.outWidth/sample)*((long)options.outHeight/sample)>2304000L&&sample<65536)sample*=2;
                     if(!request.alive())throw new IllegalArgumentException();
                     options.inJustDecodeBounds=false;options.inSampleSize=sample;

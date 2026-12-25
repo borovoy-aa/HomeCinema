@@ -152,11 +152,14 @@ final class Link {
     }
     static final class TvFileOffer {
         final String name,mime,ticket;final long size;
-        TvFileOffer(JSONObject value)throws Exception{
+        private final String id,key,pin,host;
+        TvFileOffer(JSONObject cfg,JSONObject value)throws Exception{
+            id=cfg.getString("id");key=cfg.getString("key");pin=cfg.getString("pin");host=cfg.getString("host");
             name=value.getString("name");mime=value.getString("mime");ticket=value.getString("ticket");size=value.getLong("size");
             if(!dev.hck.diag.TvFileFormat.token(ticket)||!dev.hck.diag.TvFileFormat.size(size)||
                 !mime.equals(dev.hck.diag.TvFileFormat.mime(name)))throw new IOException("Invalid TV file offer");
         }
+        boolean matches(JSONObject cfg){return id.equals(cfg.optString("id"))&&key.equals(cfg.optString("key"))&&pin.equals(cfg.optString("pin"))&&host.equals(cfg.optString("host"));}
     }
     /** One activity-owned, cancellable request; cancellation closes the current pinned socket. */
     static final class TvFileTransfer {
@@ -168,17 +171,21 @@ final class Link {
             connection=next;
         }
         synchronized void clear(HttpsURLConnection expected){if(connection==expected)connection=null;}
-        synchronized void cancel(){cancelled=true;if(connection!=null)connection.disconnect();}
+        synchronized void cancel(){cancelled=true;if(connection!=null)try{connection.disconnect();}catch(RuntimeException ignored){}}
     }
-    TvFileOffer fileOffer(TvFileTransfer transfer)throws Exception{return fileOffer(home(),transfer);}
+    TvFileOffer fileOffer(TvFileTransfer transfer)throws Exception{
+        if(p.contains("request"))throw new RepairRequired();
+        return fileOffer(home(),transfer);
+    }
     static TvFileOffer fileOffer(JSONObject cfg,TvFileTransfer transfer)throws Exception{
         if(!validHome(cfg))throw new RepairRequired();
         HttpsURLConnection con=connect(cfg,"/tv-file/offer",-1,"",6500);
         try{
             transfer.attach(con);
-            if(con.getResponseCode()!=200)throw new IOException("TV file offer unavailable");
+            int status=con.getResponseCode();if(status==403)throw new Forbidden();
+            if(status!=200)throw new IOException("TV file offer unavailable");
             JSONObject value=new JSONObject(ReadBudget.text(con.getInputStream(),1024,ReadBudget.deadline(6500)));
-            return value.length()==0?null:new TvFileOffer(value);
+            return value.length()==0?null:new TvFileOffer(cfg,value);
         }finally{transfer.clear(con);con.disconnect();}
     }
     File receiveFile(TvFileOffer offer,TvFileInbox inbox,TvFileTransfer transfer,java.util.function.LongConsumer progress)throws Exception{
@@ -187,7 +194,7 @@ final class Link {
     }
     static File receiveFile(JSONObject cfg,TvFileOffer offer,TvFileInbox inbox,TvFileTransfer transfer,
         java.util.function.LongConsumer progress,java.util.function.BooleanSupplier authorized)throws Exception{
-        if(!validHome(cfg)||offer==null||!authorized.getAsBoolean())throw new RepairRequired();
+        if(!validHome(cfg)||offer==null||!offer.matches(cfg)||!authorized.getAsBoolean())throw new RepairRequired();
         if(offer.size>inbox.capacity())throw new TvFileInbox.NoSpace();
         HttpsURLConnection con=connect(cfg,"/tv-file/body",-1,"",20000);
         try{

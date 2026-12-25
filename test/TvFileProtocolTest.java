@@ -55,6 +55,11 @@ public final class TvFileProtocolTest {
             Object selected=call(fetch,cfg,token);assert selected!=null;
             File tvDir=new File(root,"tv");
             Object receiver=make(inbox,new Class<?>[]{File.class},tvDir);
+            // The exact TV/phone binding from the offer is retained. A re-pair
+            // or changed target refuses before sending the old random ticket.
+            try{call(receive,other,selected,receiver,make(transfer,new Class<?>[0]),(LongConsumer)n->{},(BooleanSupplier)allowed::get);throw new AssertionError("Stale binding");}
+            catch(IOException expected){}
+            assert tvDir.list().length==0;
             AtomicLong progress=new AtomicLong();
             File committed=(File)call(receive,cfg,selected,receiver,token,(LongConsumer)progress::set,(BooleanSupplier)allowed::get);
             assert committed.length()==source.length()&&progress.get()==source.length()&&hash(committed).equals(hash(source));
