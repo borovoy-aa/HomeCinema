@@ -1,0 +1,210 @@
+package dev.hck.homecinema;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import com.sun.net.httpserver.HttpServer;
+import org.json.*;
+
+public final class ScopedProxyRouteTest {
+    static final String KEY="a".repeat(32),V="/api/v1/";
+    static final class Memory implements ScopedProxyRoute.Store {
+        String value="";public String read(){return value;}public void write(String value){this.value=value;}
+    }
+    static JSONObject index(int id,int tag)throws Exception{
+        return new JSONObject().put("id",id).put("name","Authorized "+id).put("enable",true).put("supportsSearch",true)
+            .put("protocol","torrent").put("privacy","public").put("implementation","Cardigann").put("definitionName","local-fixture")
+            .put("added","2026-01-01T00:00:00Z").put("tags",new JSONArray().put(tag)).put("priority",25)
+            .put("fields",new JSONArray().put(new JSONObject().put("name","apiKey").put("value","private-fixture-secret")));
+    }
+    static Set<Integer> ids(JSONArray a)throws Exception{Set<Integer> out=new HashSet<>();for(int i=0;i<a.length();i++)out.add(a.getInt(i));return out;}
+    static boolean has(JSONObject row,int tag)throws Exception{return ids(row.getJSONArray("tags")).contains(tag);}
+    static final class Fake implements ScopedProxyRoute.Api {
+        final Memory journal;
+        final Map<Integer,JSONObject> indexers=new LinkedHashMap<>(),tags=new LinkedHashMap<>(),proxies=new LinkedHashMap<>();
+        final List<String> mutations=new ArrayList<>();
+        String version=ScopedProxyRoute.VERSION,failAfter="",failBefore="";
+        int foreignNotification=0;
+        Fake(Memory j)throws Exception{
+            journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
+            tags.put(5,new JSONObject().put("id",5).put("label","existing-one"));tags.put(6,new JSONObject().put("id",6).put("label","existing-two"));
+            proxies.put(20,new JSONObject().put("id",20).put("name","Unrelated").put("implementation","Http").put("tags",new JSONArray().put(6)));
+        }
+        JSONObject detail(JSONObject tag)throws Exception{
+            int id=tag.getInt("id");JSONArray i=new JSONArray(),p=new JSONArray();
+            for(JSONObject row:indexers.values())if(has(row,id))i.put(row.getInt("id"));
+            for(JSONObject row:proxies.values())if(has(row,id))p.put(row.getInt("id"));
+            return new JSONObject().put("id",id).put("label",tag.getString("label")).put("indexerIds",i).put("indexerProxyIds",p)
+                .put("applicationIds",new JSONArray()).put("notificationIds",foreignNotification==id?new JSONArray().put(90):new JSONArray());
+        }
+        void durable(String step)throws Exception{
+            assert !journal.value.isEmpty():"Remote mutation without durable journal";
+            JSONObject record=new JSONObject(journal.value);
+            assert record.getString("marker").startsWith("node01-socks5-");
+            assert record.getInt("source")==1&&record.getInt("port")==1080;
+            if(step.equals("proxy"))assert record.getInt("tag")==100;
+            if(step.equals("add")||step.equals("remove"))assert record.getInt("tag")==100&&record.getInt("proxy")==200;
+            if(step.startsWith("delete")||step.equals("remove"))assert record.getString("phase").equals("revert");
+            if(failBefore.equals(step)){failBefore="";throw new IOException("simulated pre-mutation timeout");}
+        }
+        void mutated(String step)throws Exception{
+            mutations.add(step);if(failAfter.equals(step)){failAfter="";throw new IOException("simulated lost response");}
+        }
+        @Override public String request(String method,String path,JSONObject body)throws Exception{
+            if(method.equals("GET")){
+                assert body==null;
+                switch(path){
+                    case V+"system/status":return new JSONObject().put("appName","Prowlarr").put("version",version).toString();
+                    case V+"indexer":return new JSONArray(indexers.values()).toString();
+                    case V+"tag":return new JSONArray(tags.values()).toString();
+                    case V+"indexerproxy":return new JSONArray(proxies.values()).toString();
+                    case V+"tag/detail":
+                        JSONArray details=new JSONArray();for(JSONObject t:tags.values())details.put(detail(t));return details.toString();
+                    default:throw new AssertionError(path);
+                }
+            }
+            if(method.equals("POST")&&path.equals(V+"tag")){
+                durable("tag");assert body.keySet().equals(Collections.singleton("label"));assert !tags.containsKey(100);
+                tags.put(100,new JSONObject(body.toString()).put("id",100));mutated("tag");return "";
+            }
+            if(method.equals("POST")&&path.equals(V+"indexerproxy")){
+                durable("proxy");assert body.keySet().equals(new HashSet<>(Arrays.asList("name","implementation","configContract","fields","tags")));
+                assert body.getString("implementation").equals("Socks5")&&body.getString("configContract").equals("Socks5Settings");
+                assert ids(body.getJSONArray("tags")).equals(Collections.singleton(100));
+                assert body.getString("name").equals(tags.get(100).getString("label"));
+                assert !proxies.containsKey(200);
+                Map<String,Object> fields=new HashMap<>();for(int i=0;i<body.getJSONArray("fields").length();i++){
+                    JSONObject f=body.getJSONArray("fields").getJSONObject(i);fields.put(f.getString("name"),f.get("value"));}
+                assert fields.size()==4&&fields.get("host").equals("127.0.0.1")&&fields.get("port").equals(1080)&&
+                    fields.get("username").equals("")&&fields.get("password").equals("");
+                proxies.put(200,new JSONObject(body.toString()).put("id",200));mutated("proxy");return "";
+            }
+            if(method.equals("PUT")&&path.equals(V+"indexer/bulk")){
+                assert body.keySet().equals(new HashSet<>(Arrays.asList("ids","tags","applyTags")));
+                assert ids(body.getJSONArray("ids")).equals(Collections.singleton(1));
+                assert ids(body.getJSONArray("tags")).equals(Collections.singleton(100));
+                String step=body.getString("applyTags");assert step.equals("add")||step.equals("remove");durable(step);
+                JSONObject target=indexers.get(1);Set<Integer> current=ids(target.getJSONArray("tags"));
+                if(step.equals("add"))current.add(100);else current.remove(100);
+                target.put("tags",new JSONArray(current));mutated(step);return "";
+            }
+            if(method.equals("DELETE")&&path.equals(V+"indexerproxy/200")){
+                durable("delete-proxy");assert body==null&&!has(indexers.get(1),100);proxies.remove(200);mutated("delete-proxy");return "";
+            }
+            if(method.equals("DELETE")&&path.equals(V+"tag/100")){
+                durable("delete-tag");assert body==null&&!proxies.containsKey(200)&&!has(indexers.get(1),100);tags.remove(100);mutated("delete-tag");return "";
+            }
+            throw new AssertionError("Unexpected mutation "+method+" "+path);
+        }
+    }
+    static ScopedProxyRoute engine(Fake f)throws Exception{return new ScopedProxyRoute(f,f.journal,KEY);}
+    static String selection(ScopedProxyRoute route,int chosen){
+        Object raw=route.status().get("sources");
+        if(raw instanceof List<?>)for(Object item:(List<?>)raw)if(item instanceof Map<?,?>){
+            Map<?,?> row=(Map<?,?>)item;if(Objects.equals(row.get("id"),chosen))return String.valueOf(row.get("selection"));
+        }
+        return "a".repeat(64);
+    }
+    static Map<String,Object> apply(ScopedProxyRoute route,int source,int port,boolean confirm){
+        return route.apply(source,port,selection(route,source),confirm);
+    }
+    static void assertState(Map<String,Object> row,String status){
+        assert status.equals(row.get("status")):row;
+        assert !row.toString().contains("private-fixture-secret")&&!row.toString().contains(KEY):"Leaked source data";
+    }
+    static void unchanged(Fake f)throws Exception{
+        assert ids(f.indexers.get(1).getJSONArray("tags")).equals(Collections.singleton(5));
+        assert ids(f.indexers.get(2).getJSONArray("tags")).equals(Collections.singleton(6));
+        assert f.indexers.get(1).getJSONArray("fields").getJSONObject(0).getString("value").equals("private-fixture-secret");
+        assert f.indexers.get(1).getInt("priority")==25;
+        assert f.proxies.size()==1&&f.proxies.containsKey(20)&&f.tags.size()==2;
+    }
+    static void clean(Fake f,ScopedProxyRoute route)throws Exception{
+        assertState(route.revert(true),"off");assert f.journal.value.isEmpty();unchanged(f);
+    }
+    static void roundTrip()throws Exception{
+        Memory m=new Memory();Fake f=new Fake(m);ScopedProxyRoute route=engine(f);
+        Map<String,Object> status=route.status();assertState(status,"off");
+        List<?> choices=(List<?>)status.get("sources");assert choices.size()==2;
+        assert ((Map<?,?>)choices.get(0)).get("eligible").equals(true)&&((Map<?,?>)choices.get(1)).get("eligible").equals(false);
+        apply(route,1,1080,false);apply(route,1,0,true);apply(route,2,1080,true);assert f.mutations.isEmpty();
+        String oldSelection=selection(route,1);
+        f.indexers.get(1).put("name","Changed after selection");
+        assertState(route.apply(1,1080,oldSelection,true),"off");assert f.mutations.isEmpty();
+        f.indexers.get(1).put("name","Authorized 1");
+        assertState(apply(route,1,1080,true),"active");
+        assert has(f.indexers.get(1),100)&&!has(f.indexers.get(2),100);
+        assert f.mutations.equals(Arrays.asList("tag","proxy","add"));
+        assert !m.value.contains("private-fixture-secret")&&!m.value.contains(KEY);
+        route.revert(false);assert f.mutations.size()==3;
+        // App restart uses the durable journal; other fields changed by the user are preserved by bulk Remove.
+        f.indexers.get(1).put("priority",35).put("tags",new JSONArray().put(5).put(100).put(8));
+        f.tags.put(8,new JSONObject().put("label","new unrelated").put("id",8));
+        assertState(engine(f).status(),"active");
+        assertState(engine(f).revert(true),"off");
+        assert f.indexers.get(1).getInt("priority")==35;
+        assert ids(f.indexers.get(1).getJSONArray("tags")).equals(new HashSet<>(Arrays.asList(5,8)));
+        assert f.tags.containsKey(8)&&f.proxies.containsKey(20)&&m.value.isEmpty();
+    }
+    static void interrupted()throws Exception{
+        for(String step:Arrays.asList("tag","proxy","add")){
+            Fake f=new Fake(new Memory());f.failAfter=step;
+            Map<String,Object> result=apply(engine(f),1,1080,true);
+            assertState(result,step.equals("add")?"active":"pending");
+            assert !f.journal.value.isEmpty();clean(f,engine(f));
+        }
+        Fake before=new Fake(new Memory());before.failBefore="tag";
+        assertState(apply(engine(before),1,1080,true),"pending");
+        assert before.mutations.isEmpty();clean(before,engine(before));
+        for(String step:Arrays.asList("remove","delete-proxy","delete-tag")){
+            Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);assertState(apply(route,1,1080,true),"active");
+            f.failAfter=step;assertState(route.revert(true),step.equals("delete-tag")?"off":"pending");
+            clean(f,engine(f));
+        }
+    }
+    static void conflicts()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);assertState(apply(route,1,1080,true),"active");
+        int writes=f.mutations.size();
+        f.indexers.get(2).put("tags",new JSONArray().put(6).put(100));
+        assertState(route.status(),"conflict");assertState(route.revert(true),"conflict");assert f.mutations.size()==writes;
+        f.indexers.get(2).put("tags",new JSONArray().put(6));f.foreignNotification=100;
+        assertState(route.revert(true),"conflict");assert f.mutations.size()==writes;
+        f.foreignNotification=0;
+        JSONObject port=f.proxies.get(200).getJSONArray("fields").getJSONObject(1);port.put("value",9999);
+        assertState(route.revert(true),"conflict");assert f.mutations.size()==writes;
+        port.put("value",1080);assertState(new ScopedProxyRoute(f,f.journal,"b".repeat(32)).revert(true),"conflict");
+        assert f.mutations.size()==writes;clean(f,route);
+        Fake orphan=new Fake(new Memory());orphan.tags.put(100,new JSONObject().put("id",100).put("label","node01-socks5-"+"a".repeat(32)));
+        assertState(engine(orphan).status(),"conflict");assertState(apply(engine(orphan),1,1080,true),"conflict");assert orphan.mutations.isEmpty();
+        Fake wrong=new Fake(new Memory());wrong.version="other";assertState(apply(engine(wrong),1,1080,true),"conflict");assert wrong.mutations.isEmpty();
+        Fake bad=new Fake(new Memory());bad.journal.value="{}";assertState(engine(bad).revert(true),"conflict");assert bad.mutations.isEmpty();
+    }
+    static void localHttp()throws Exception{
+        Memory m=new Memory();Fake mock=new Fake(m);HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/",exchange->{
+            try{
+                assert KEY.equals(exchange.getRequestHeaders().getFirst("X-Api-Key"));
+                assert exchange.getRequestURI().getRawQuery()==null;
+                String method=exchange.getRequestMethod(),path=exchange.getRequestURI().getPath();
+                byte[] bytes=exchange.getRequestBody().readAllBytes();
+                String out=mock.request(method,path,bytes.length==0?null:new JSONObject(new String(bytes,StandardCharsets.UTF_8)));
+                byte[] response=out.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(response.length==0?204:200,response.length==0?-1:response.length);
+                if(response.length>0)exchange.getResponseBody().write(response);
+            }catch(Throwable error){exchange.sendResponseHeaders(400,-1);}
+            finally{exchange.close();}
+        });
+        server.start();
+        try{
+            ScopedProxyRoute route=new ScopedProxyRoute(new ScopedProxyRoute.HttpApi("http://127.0.0.1:"+server.getAddress().getPort(),KEY),m,KEY);
+            assertState(route.status(),"off");assertState(apply(route,1,1080,true),"active");clean(mock,route);
+            boolean denied=false;try{new ScopedProxyRoute.HttpApi("http://example.test:1080",KEY);}catch(IOException rejected){denied=true;}
+            assert denied;
+        }finally{server.stop(0);}
+    }
+    public static void main(String[] args)throws Exception{
+        roundTrip();interrupted();conflicts();localHttp();
+        System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract");
+    }
+}

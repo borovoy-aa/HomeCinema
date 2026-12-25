@@ -75,3 +75,7 @@ java -ea -cp "$d" dev.hck.homecinema.MediaDoctorTest
 # NODE Drop: private single-file gate (real HTTPS path covered by protocol suite).
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NodeDrop.java test/NodeDropTest.java
 java -ea -cp "$d" dev.hck.homecinema.NodeDropTest
+
+# Explicit, unprivileged visibility hints for an existing external rooted module.
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/RootCompatibility.java test/RootCompatibilityTest.java
+java -ea -cp "$d" dev.hck.homecinema.RootCompatibilityTest

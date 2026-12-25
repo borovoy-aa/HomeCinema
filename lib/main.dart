@@ -19,6 +19,7 @@ import 'ui/personal_media.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
 import 'ui/network_routes.dart';
+import 'ui/scoped_proxy.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
 
@@ -2963,6 +2964,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 : null,
             icon: const Icon(Icons.settings_outlined),
             label: const Text('Полные настройки Prowlarr'),
+          ),
+          TextButton.icon(
+            onPressed: operation.isEmpty
+                ? () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const ScopedProxyScreen(native:native)))
+                : null,
+            icon: const Icon(Icons.lan_outlined),
+            label: const Text('Профиль SOCKS5 для источника'),
           ),
           TextButton.icon(
             onPressed: operation.isEmpty

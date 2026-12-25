@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../palette.dart';
 import 'components.dart';
+import 'root_compatibility.dart';
+import 'scoped_proxy.dart';
 
 class _Observation {
   const _Observation(this.report,this.stamp,this.at,this.elapsed);
@@ -116,7 +118,7 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
     body:ListView(padding:const EdgeInsets.all(16),children:[
       nodeCard([
         nodeSection(Icons.route_outlined,'Варианты подключения'),
-        const Text('Выберите проверку, а не глобальный режим. NODE01 не меняет системную сеть, DNS, роутер или источники автоматически.'),
+        const Text('Выберите ручную проверку или отдельный профиль источника. NODE01 не меняет системную сеть, DNS, роутер или источники автоматически.'),
         nodeNote('Основной сценарий без root и VPN. Результат одного контрольного HTTPS-узла не означает доступность всех источников или торрентов. При смене сети обновите состояние; замеры не выполняются в фоне.'),
         if(busy!=null)...[const LinearProgressIndicator(),nodeNote('Выполняется ручной тест…')],
       ],focus:true),
@@ -147,7 +149,9 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
           enabled:canRun,decoration:const InputDecoration(labelText:'Порт SOCKS5',hintText:'1–65535'),
           onChanged:(value){final n=int.tryParse(value);setState(()=>port=n!=null&&n>=1&&n<=65535?n:null);}),
         nodeButton('Сравнить соединения SOCKS5',Icons.network_check,canRun&&port!=null?()=>measure('proxy','localProxyDoctor',{'port':port}):null),
-        nodeNote('После успешной проверки: Сервер → Источники → Прокси источников (Prowlarr). Укажите только отдельный разрешённый источник и его уникальный тег. Откат — удалить только свой тег/прокси. P2P-маршрут не меняется.'),
+        nodeButton('Профиль SOCKS5 для источника',Icons.tune,canRun?()=>Navigator.of(context).push(
+          MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,initialPort:port))):null),
+        nodeNote('Отдельное назначение выбранному разрешённому источнику с подтверждением и откатом. P2P-маршрут не меняется.'),
         observation('proxy'),
       ]),
       nodeCard([
@@ -166,7 +170,9 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
       ]),
       planned('Локальный HTTP-прокси','Prowlarr поддерживает отдельный HTTP-прокси. Собственный профиль и проверка ещё не реализованы.'),
       planned('Встроенный rootless-движок','ByeDPI и сходные решения исследованы; нужен безопасный source-pinned ARM64 компонент без глобального VPN, с явным запуском/остановкой и ограничением назначений. Пока не включается.'),
-      planned('Устройства с root / NFQWS2','Только добровольно на подтверждённом совместимом ядре. NODE01 не запрашивает root при запуске, не устанавливает модули и не меняет firewall.'),
+      RootCompatibilityCard(native:widget.native,canRun:canRun,
+        onNetworkTest:()=>measure('rootExternal','networkDoctor'),
+        networkResult:observation('rootExternal')),
     ]),
   );
 }

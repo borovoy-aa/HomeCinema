@@ -11,7 +11,7 @@ import dev.hck.diag.ReadBudget;
 // validation and storage; never expose its API key or schema fields to Flutter.
 final class SourceSetup {
     private final String base,key;
-    private static final Object MUTATION=new Object();
+    static final Object MUTATION=new Object(); // Shared by scoped proxy transactions.
     // Historical cinema-source preset. Resolve only official public Prowlarr definitions
     // and never bundle third-party URLs, credentials or media.
     static final String[] STARTER_NAMES={"RuTor","NoNaMe Club","BigFANGroup"};
