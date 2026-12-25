@@ -16,6 +16,10 @@ import 'ui/pulse.dart';
 import 'ui/oled_monitor.dart';
 import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
+import 'setup_journey.dart';
+import 'ui/setup_journey.dart';
+
+typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
 
 const native = MethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
@@ -225,7 +229,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   bool tvRecentlyConnected(String id) {
     final age=state['seen.$id'];
-    return stateFresh && running && state['linked.$id']==true && age is int && age<=150;
+    return stateFresh && running && state['linked.$id']==true && age is int && age>=0 && age<=150;
   }
   final Map<String, String> adbChecks = {};
   // A manual, authenticated ADB observation. Do not infer installation state
@@ -236,7 +240,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return stateFresh && running &&
         state['linked.${tv['id']}'] == true &&
         age is int &&
-        age <= 150;
+        age >= 0 && age <= 150;
   }).length;
   bool managedParser = false;
   Timer? timer;
@@ -572,6 +576,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       for (final k in next.keys.toList()) {
         if (k is String && k.startsWith('seen.') && next[k] is int) {
           final age = next[k] as int;
+          if (age < 0) {
+            next.remove(k);
+            continue;
+          }
           next[k] = age > 150
               ? 151
               : age >= 120
@@ -1986,36 +1994,132 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       'Проверить')) await refresh();
   }
 
-  Widget tvPrimaryAction(Json tv) {
+  DashboardAction tvAction(Json tv) {
     final id = tv['id'] as String;
     final package = tvClientChecks[id]?['status'];
-    if (!stateFresh) return button('Обновить состояние', Icons.refresh, refresh);
+    if (!stateFresh) return actionSpec('Обновить состояние', Icons.refresh, refresh);
     if (!running) {
-      if (serverActive) return button('Проверить сервер', Icons.dns_outlined, () => selectPage(1));
-      return button('Запустить сервер', Icons.play_arrow_rounded,
+      if (serverActive) return actionSpec('Проверить сервер', Icons.dns_outlined, openServerOverview);
+      return actionSpec('Запустить сервер', Icons.play_arrow_rounded,
         () => run('Запускаем сервер…', applyServerSettings));
     }
-    if (package == 'absent') return button('Установить Lampa', Icons.install_desktop,
+    if (package == 'absent') return actionSpec('Установить Lampa', Icons.install_desktop,
       () => installWithChoice(tv, 'install'));
-    if (package == 'outdated') return button('Обновить Lampa', Icons.system_update_alt,
+    if (package == 'outdated') return actionSpec('Обновить Lampa', Icons.system_update_alt,
       () => installWithChoice(tv, 'update'));
     if (tvRecentlyConnected(id)) {
       if (state['ack.$id'] == '${config['rev']}:ok') {
-        return button('Управлять расширениями', Icons.extension_outlined,
+        if (!journeyFor(tv).sourcesReady) {
+          return actionSpec('Настроить источники', Icons.movie_filter_outlined,
+            openSourceSettings);
+        }
+        return actionSpec('Управлять расширениями', Icons.extension_outlined,
           () => openTvExtensions(tv));
       }
-      return button('Проверить профиль на ТВ', Icons.open_in_new, () => promptOpenLampa(tv));
+      if (state['ack.$id'] == '${config['rev']}:error') {
+        return actionSpec('Проверить расширения', Icons.extension_outlined,
+          () => openTvExtensions(tv));
+      }
+      return actionSpec('Проверить профиль на ТВ', Icons.open_in_new, () => promptOpenLampa(tv));
     }
     final linkState = currentTvProbe(tv)?['linkState'];
     if (package == 'current' && (state['linked.$id'] != true ||
       ['ticket_failed', 'tls_failed'].contains(linkState))) {
-      return button('Восстановить связь', Icons.link, () => repairTv(tv));
+      return actionSpec('Восстановить связь', Icons.link, () => repairTv(tv));
     }
     if (package != null || tv['installed'] == true || state['linked.$id'] == true) {
-      return button('Открыть Lampa на ТВ', Icons.open_in_new, () => promptOpenLampa(tv));
+      return actionSpec('Открыть Lampa на ТВ', Icons.open_in_new, () => promptOpenLampa(tv));
     }
-    return button('Проверить состояние клиента', Icons.search,
+    return actionSpec('Проверить состояние клиента', Icons.search,
       () => run('Проверяем порт…', () => checkTvClient(tv)));
+  }
+
+
+  DashboardAction actionSpec(String label, IconData icon, VoidCallback press) =>
+      (label:label, icon:icon, press:press);
+
+  Widget tvPrimaryAction(Json tv) {
+    final action=tvAction(tv);
+    return button(action.label,action.icon,action.press);
+  }
+
+  SetupJourney journeyFor(Json? tv) {
+    final id=tv?['id'] as String?;
+    final checked=id==null?null:tvClientChecks[id]?['status'];
+    return viewingJourney(state:state, config:config, fresh:stateFresh,
+      tvId:id, clientStatus:checked is String ? checked : null);
+  }
+
+  void openServerOverview() {
+    selectPage(1);
+    goServerArea(0);
+  }
+
+  void openSourceSettings() {
+    selectPage(1);
+    goServerArea(1);
+  }
+
+  DashboardAction nextSetupAction(SetupJourney journey, Json? tv) {
+    switch(journey.next) {
+      case SetupNext.refresh:
+        return actionSpec('Обновить состояние', Icons.refresh, refresh);
+      case SetupNext.server:
+        return actionSpec('Настроить сервер', Icons.dns_outlined, openServerOverview);
+      case SetupNext.television:
+      case SetupNext.profile:
+        if(tv!=null)return tvAction(tv);
+        return actionSpec('Найти телевизор', Icons.radar,
+          () => run('Ищем ТВ в домашней сети…',discover));
+      case SetupNext.sources:
+        return actionSpec('Настроить источники', Icons.movie_filter_outlined,openSourceSettings);
+      case SetupNext.playback:
+        return actionSpec('Открыть диагностику', Icons.fact_check_outlined, () {
+          selectPage(1);goServerArea(3);
+        });
+    }
+  }
+
+  Future<void> openSetupJourney() async {
+    if(operation.isNotEmpty)return;
+    final tv=selectedTv, journey=journeyFor(selectedTv);
+    final recommended=nextSetupAction(journey,tv);
+    final follow=await showModalBottomSheet<bool>(
+      context:context,isScrollControlled:true,useSafeArea:true,
+      builder:(_)=>SetupJourneySheet(journey:journey,action:recommended.label,
+        tvName:tv?['name']?.toString()));
+    if(!mounted||follow!=true||operation.isNotEmpty)return;
+    // A background state refresh or selection must not silently change the
+    // action the user chose while the guide was visible.
+    final updated=journeyFor(selectedTv), next=nextSetupAction(updated,selectedTv);
+    if(tv?['id']!=selectedTv?['id']||updated.next!=journey.next||next.label!=recommended.label){
+      message('Состояние изменилось. Проверьте следующий шаг ещё раз.');
+      return;
+    }
+    next.press();
+  }
+
+  Widget setupGuideButton() => TextButton.icon(
+    key:const ValueKey('viewing-journey'),
+    onPressed:operation.isEmpty?openSetupJourney:null,
+    icon:const Icon(Icons.route_outlined),label:const Text('Путь к просмотру'));
+
+  Widget firstSetupCard() {
+    final journey=journeyFor(null), action=nextSetupAction(journey,null);
+    return nodeCard([
+      nodeSection(Icons.connected_tv_rounded,'Подключите первый телевизор'),
+      nodeNote('Сервер на телефоне · клиент Lampa на Android TV.'),
+      nodeNote(journey.steps.first.detail),
+      nodeNote('Телефон и ТВ — в одной домашней сети. На доверенном ТВ включите сетевую отладку.'),
+      button(action.label,action.icon,action.press),
+      setupGuideButton(),
+      Wrap(alignment:WrapAlignment.center,spacing:6,children:[
+        if(action.label!='Найти телевизор')
+          TextButton(onPressed:operation.isEmpty ? () => run('Ищем ТВ в домашней сети…',discover) : null,
+            child:const Text('Найти телевизор')),
+        TextButton(onPressed:operation.isEmpty?addTv:null,child:const Text('Добавить по IP')),
+      ]),
+    ],focus:true);
   }
 
   Future<void> editOrForgetTv(Json tv, String action) async {
@@ -2061,8 +2165,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final probe = currentTvProbe(tv);
     final primaryCheck = stateFresh && running && package == null &&
       tv['installed'] != true && state['linked.$id'] != true;
-    final primaryExtensions = recent && ack == '${config['rev']}:ok' &&
-      package != 'absent' && package != 'outdated';
+    final profileObserved=recent && package!='absent' && package!='outdated' &&
+      ['${config['rev']}:ok','${config['rev']}:error'].contains(ack);
+    final primaryExtensions=profileObserved &&
+      (ack=='${config['rev']}:error' || journeyFor(tv).sourcesReady);
     return nodeCard([
       Row(children: [
         const Icon(Icons.tv, color: accent, size: 24),
@@ -2104,6 +2210,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeNote(tvProfileNote(tv)),
       const SizedBox(height: 8),
       tvPrimaryAction(tv),
+      setupGuideButton(),
       const Divider(),
       if (!primaryExtensions)
         ListTile(
@@ -2113,7 +2220,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: operation.isEmpty ? () => openTvExtensions(tv) : null,
         ),
-      if (primaryExtensions)
+      if (profileObserved)
         nodeNote(managedExtensionSummary(config, id, ack is String ? ack : null)),
       ListTile(
         dense: true, contentPadding: EdgeInsets.zero,
@@ -2187,18 +2294,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> televisions() => [
-    if (tvs.isEmpty) nodeCard([
-      nodeSection(Icons.connected_tv_rounded,'Подключите первый телевизор'),
-      nodeNote('Управляйте Android TV и клиентом Lampa с телефона.'),
-      const SizedBox(height: 8),
-      nodeNote('1. Подключите телефон и ТВ к одной домашней сети.'),
-      nodeNote('2. Включите сетевую отладку на ТВ.'),
-      nodeNote('3. Найдите ТВ и установите клиент.'),
-      button('Найти телевизор', Icons.radar, () => run('Ищем ТВ в домашней сети…', discover)),
-      TextButton(onPressed:operation.isEmpty?addTv:null,child:const Text('Добавить по IP')),
-      if(!running) TextButton.icon(onPressed:()=>selectPage(1),
-        icon:const Icon(Icons.dns_outlined),label:const Text('Настроить сервер')),
-    ],focus:true),
+    if (tvs.isEmpty) firstSetupCard(),
     if (selectedTv != null) ...[
       televisionCard(selectedTv!),
       if (tvs.length == 1)
