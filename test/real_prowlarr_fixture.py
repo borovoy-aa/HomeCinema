@@ -112,20 +112,29 @@ def native_owns_connection(client,server):
         def endpoint(pair):
             return socket.inet_aton(pair[0])[::-1].hex().upper()+':'+format(pair[1],'04X')
         local,remote=endpoint(client),endpoint(server)
-        inodes=set();matches=[]
-        for row in pathlib.Path('/proc',str(pid),'net','tcp').read_text().splitlines()[1:]:
-            fields=row.split()
-            if fields[1]==local and fields[2]==remote and fields[3]!='0A' and fields[9]!='0':
-                inodes.add(fields[9]);matches.append(fields[3])
         owned=set()
         for fd in pathlib.Path('/proc',str(pid),'fd').iterdir():
             try:target=os.readlink(fd)
             except FileNotFoundError:continue
             if target.startswith('socket:['):owned.add(target[8:-1])
-        if inodes & owned:return True
+        # Linux may present an IPv4-mapped socket in tcp6, particularly
+        # when an implementation uses a dual-stack listener internally.
+        def normalize(value):
+            addr,port=value.split(':')
+            if len(addr)==32 and addr.startswith('0000000000000000FFFF0000'):addr=addr[-8:]
+            return addr+':'+port
+        matches=[];observed=[]
+        for table in ('tcp','tcp6'):
+            for row in pathlib.Path('/proc',str(pid),'net',table).read_text().splitlines()[1:]:
+                fields=row.split()
+                pair=(normalize(fields[1]),normalize(fields[2]))
+                if fields[9] in owned:observed.append((table,*pair,fields[3]))
+                if pair==(local,remote):
+                    matches.append((table,fields[3],fields[9] in owned))
+                    if fields[3]!='0A' and fields[9] in owned:return True
         # Fixture-only diagnostic: all endpoints are synthetic in our netns.
         if native_profile is not None:
-            print(f'Fixture socket check not native: profile={native_profile} pair={local}->{remote} state={matches} matched={len(inodes)} owned={len(owned)}',flush=True)
+            print(f'Fixture socket check not native: profile={native_profile} pair={local}->{remote} matched={matches} owned={observed}',flush=True)
     except (OSError,ValueError) as error:
         print(f'Fixture socket observation unavailable: {type(error).__name__}',flush=True)
     return False
