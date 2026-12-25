@@ -129,6 +129,8 @@ void main(){
     final checked=find.text('Проверить с профилем');await visible(tester,checked);await tester.tap(checked);await tester.pumpAndSettle();
     expect(checks,['direct']);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     expect(checks,['direct','embedded']);expect(find.textContaining('Найдено: 2'),findsOneWidget);
+    // The rollback control is above the newly displayed check results.
+    tester.widget<ListView>(find.byType(ListView)).controller!.jumpTo(0);await tester.pumpAndSettle();
     final revert=find.text('Убрать профиль NODE01');await visible(tester,revert);await tester.tap(revert);await tester.pumpAndSettle();
     expect(calls,['apply']);await tester.tap(find.text('Убрать профиль').last);await tester.pumpAndSettle();
     expect(calls,['apply','revert']);expect(find.text('Профиль отключён'),findsOneWidget);
