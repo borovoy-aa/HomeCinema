@@ -25,7 +25,21 @@ import 'omni_navigation.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
 
-const native = MethodChannel('homecinema/android');
+// Parent correlation lives only in the asynchronous user action.
+const _traceZone = #node01ActionTrace;
+class TracedMethodChannel extends MethodChannel {
+  const TracedMethodChannel(super.name);
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) {
+    final parent = Zone.current[_traceZone];
+    if (parent is int && parent > 0 && !method.startsWith('trace') &&
+        (arguments == null || arguments is Map)) {
+      arguments = <Object?, Object?>{if (arguments is Map) ...arguments, '_traceParent': parent};
+    }
+    return super.invokeMethod<T>(method, arguments);
+  }
+}
+const native = TracedMethodChannel('homecinema/android');
 void main() => runApp(const HomeCinema());
 
 class HomeCinema extends StatelessWidget {
@@ -313,10 +327,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   void afterNavigation(OmniPage previous) {
     if (previous == currentPage) return;
-    if (previous.tab != currentPage.tab) {
-      native.invokeMethod('tracePage', {'page': currentPage.tab.traceCode})
-          .catchError((_) => null);
-    }
+    native.invokeMethod('tracePage', {'page': currentPage.tab.traceCode, 'detail': currentPage.index + 1})
+        .catchError((_) => null);
     // One trailing sample when a monitor entry races an in-flight state call.
     // No additional recurring timer; old values are never presented as fresh.
     if(currentPage.needsMetrics&&!previous.needsMetrics){
@@ -636,23 +648,31 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       'Останавливаем онлайн', 'Запускаем онлайн', 'Запускаем сервер',
       'Открываем источники', 'Проверяем систему', 'Сохраняем',
       'Восстанавливаем', 'Загружаем расширение', 'Экспорт', 'Импорт',
-      'Применяем профиль', 'Готовим журнал', 'Проверяем обновление',
+      'Применяем профиль', 'Готовим журнал', 'Проверяем обновление', 'Запрашиваем журнал ТВ',
     ];
     final action = actions.indexWhere((prefix) => text.startsWith(prefix)) + 1;
-    native.invokeMethod('traceAction', {'action': action}).catchError((_) => null);
     operation = text;
     scheduleRefresh();
     cancelBatch = false;
     render();
+    int trace = 0, outcome = 1;
+    try { trace = await native.invokeMethod<int>('traceActionBegin', {'action': action, 'id': selectedTvId}) ?? 0; } catch (_) {}
     try {
-      await task();
+      await runZoned(task, zoneValues: {_traceZone: trace});
+      if (cancelBatch) outcome = 3;
     } on PlatformException catch (e) {
+      outcome = e.code == 'cancelled' || e.code == 'canceled' ? 3 : 2;
       message(e.message ?? 'Проверьте подключение');
     } on FormatException catch (e) {
+      outcome = 2;
       message(e.message);
     } catch (_) {
+      outcome = 2;
       message('Действие не выполнено. Проверьте адрес и сеть.');
     } finally {
+      if (trace > 0) {
+        try { await native.invokeMethod('traceActionEnd', {'id': trace, 'outcome': outcome}); } catch (_) {}
+      }
       operation = '';
       scheduleRefresh();
       await refresh();
@@ -745,25 +765,30 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
   }
 
-  Future<bool> confirm(String heading, String body, String action) async =>
-      await showDialog<bool>(
+  Future<bool> confirm(String heading, String body, String action) async {
+    int trace = 0, outcome = 2;
+    try { trace = await native.invokeMethod<int>('traceActionBegin', {'action': 22, 'id': selectedTvId}) ?? 0; } catch (_) {}
+    try {
+      if (!mounted) { outcome=3; return false; }
+      final accepted = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(heading),
           content: Text(body),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(action),
-            ),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
           ],
         ),
-      ) ??
-      false;
+      ) ?? false;
+      outcome = accepted ? 8 : 3;
+      return accepted;
+    } finally {
+      if (trace > 0) {
+        try { await native.invokeMethod('traceActionEnd', {'id': trace, 'outcome': outcome}); } catch (_) {}
+      }
+    }
+  }
   Future<String?> backupPassword(bool exporting) async {
     String pass = '', repeated = '', error = '';
     final result = await showDialog<String>(
@@ -3097,12 +3122,28 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.copy_outlined),
         label: const Text('Скопировать диагностику'),
       ),
+      nodeNote('Журнал действий телефона и ТВ записывается автоматически, без режима отслеживания. Содержимое поиска, файлы и ключи не записываются. Хранятся последние события в ограниченном локальном журнале.'),
+      if (stateFresh) ...[
+        if ((state['traceRequestedAt'] as num? ?? 0) == 0)
+          nodeNote('Свежий журнал ТВ ещё не запрошен. При выгрузке доступны только ранее полученные события.'),
+        if ((state['traceRequestedAt'] as num? ?? 0) > 0)
+          nodeNote('Синхронизация ТВ: ${state['traceReceived'] ?? 0} из ${state['traceExpected'] ?? 0}. ${state['tracePending'] == true ? 'Ожидаем ответ ТВ при штатной проверке (до 3 минут).' : (state['traceReceived'] == state['traceExpected'] ? 'Запрос завершён.' : 'Не все ТВ ответили; доступны только ранее полученные данные.')}'),
+        if ((state['traceCompletedAt'] as num? ?? 0) > 0)
+          nodeNote('Последний завершённый запрос: ${DateTime.fromMillisecondsSinceEpoch((state['traceCompletedAt'] as num).toInt()).toLocal().toString().substring(0,16)}'),
+        if (!serverActive) nodeNote('Запустите сервер, чтобы запросить свежий журнал ТВ.'),
+        if (serverActive && state['tracePending'] != true)
+          button('Запросить журнал с ТВ', Icons.sync, () => run('Запрашиваем журнал ТВ…', () async {
+          await native.invokeMethod('requestTvLogs');
+          await refresh();
+          message('Запрос создан. Оставьте NODE01 на ТВ открытым и дождитесь ответа.');
+        })),
+      ],
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
           await native.invokeMethod('exportLogs');
         }) : null,
         icon: const Icon(Icons.download_outlined),
-        label: const Text('Выгрузить журнал телефона и ТВ'),
+        label: const Text('Выгрузить доступный журнал'),
       ),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => Navigator.of(context).push(
@@ -3115,12 +3156,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]),
     if (stateFresh) ...[
       nodeCard([
-        nodeSection(Icons.science_outlined, 'Сессия испытаний'),
+        nodeSection(Icons.science_outlined, 'Метки проверки (не режим записи)'),
         nodeNote((state['testStartedAt'] as num? ?? 0) > 0
-            ? 'Начало отмечено в журнале. После проверки нажмите «Завершить тест» и выгрузите журнал.'
-            : 'Отметьте начало и завершение проверки, чтобы отделить события теста в журнале. Дополнительных фоновых задач нет.'),
+            ? 'Начало отмечено в журнале. После проверки нажмите «Отметить завершение» и выгрузите журнал.'
+            : 'Запись уже работает автоматически. Метки лишь отделяют события конкретной проверки; включать запись не нужно.'),
         button((state['testStartedAt'] as num? ?? 0) > 0
-            ? 'Завершить тест' : 'Начать тест',
+            ? 'Отметить завершение' : 'Отметить начало',
           Icons.flag_outlined, () => run('Отмечаем тест…', () async {
             await native.invokeMethod('testMark', {
               'start': (state['testStartedAt'] as num? ?? 0) == 0,

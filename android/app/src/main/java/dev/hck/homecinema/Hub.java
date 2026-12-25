@@ -791,7 +791,11 @@ public class Hub extends Service {
                     if(size<=0||size>24576)return deny();
                     Map<String,String> body=new HashMap<>();req.parseBody(body);
                     JSONArray batch=new JSONArray(body.getOrDefault("postData","[]"));
-                    if(batch.length()<1||batch.length()>128)return deny();
+                    if(batch.length()>128)return deny();
+                    if(batch.length()==0){String token=req.getHeaders().get("x-result");
+                        if(token==null||!token.matches("[1-9][0-9]{0,14}")||!PhoneTrace.traceComplete(id,Long.parseLong(token)))return deny();
+                        return json(new JSONObject().put("accepted",0).toString());
+                    }
                     List<String> rows=new ArrayList<>();
                     for(int i=0;i<batch.length();i++)rows.add(batch.getString(i));
                     dev.hck.diag.Journal.appendRemote(PhoneTrace.files,PhoneTrace.slot(p,id),rows);
@@ -842,9 +846,12 @@ public class Hub extends Service {
                 String last=req.getHeaders().getOrDefault("x-result","");
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");
                 boolean hadTorr=!last.endsWith(".no-torr"); // old client assumes its last TorrServer was available
-                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag."))return json("{}");
+                long traceRequest=PhoneTrace.traceOffer(id);
+                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag."))
+                    return json(traceRequest>0?new JSONObject().put("traceRequest",traceRequest).toString():"{}");
                 // Filter only when sending a changed profile, never during ACK or search.
                 ProfileProjection.apply(profile,id,online);
+                if(traceRequest>0)profile.put("traceRequest",traceRequest);
                 profile.put("torr",torr?"http://"+boundHost+":18090":"").put("pass",torr?p.getString("tsPass",""):"");
                 return json(profile.toString());
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}

@@ -224,7 +224,7 @@ public class MainActivity extends FlutterActivity {
         Hub.Snapshot hub=Hub.snapshot();
         s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
         s.put("testStartedAt",p.getLong("testStartedAt",0));
-        s.putAll(Hub.panelInfo(this));s.put("castSupported",true);
+        s.putAll(Hub.panelInfo(this));s.putAll(PhoneTrace.traceSyncStatus());s.put("castSupported",true);
         s.put("health",Hub.healthInfo(this));
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
@@ -275,14 +275,24 @@ public class MainActivity extends FlutterActivity {
         return s;
     }
     private void handle(MethodCall call,MethodChannel.Result result){
-        int code=PhoneTrace.method(call.method);long started=System.nanoTime();
-        if(code==0){handleInner(call,result);return;}
-        PhoneTrace.log("phone.method",code,0,0);
-        handleInner(call,new MethodChannel.Result(){
-            public void success(Object value){PhoneTrace.log("phone.ok",code,(System.nanoTime()-started)/1000000,0);result.success(value);}
-            public void error(String error,String msg,Object details){PhoneTrace.log("phone.error",code,(System.nanoTime()-started)/1000000,0);result.error(error,msg,details);}
-            public void notImplemented(){PhoneTrace.log("phone.error",code,0,1);result.notImplemented();}
-        });
+        int code=PhoneTrace.method(call.method);
+        long parent=PhoneTrace.parent(call.arguments instanceof Map?call.argument("_traceParent"):null);
+        if(code==0||parent==0&&PhoneTrace.passive(call.method)){handleInner(call,result);return;}
+        dev.hck.diag.ActionTrace span=dev.hck.diag.ActionTrace.begin(PhoneTrace::log,dev.hck.diag.ActionTrace.Channel.PHONE_CALL,code,parent);
+        try{if(call.arguments instanceof Map)span.target(PhoneTrace.targetSlot(Hub.prefs(this),call.argument("id")));}catch(RuntimeException ignored){}
+        try{handleInner(call,new MethodChannel.Result(){
+            public void success(Object value){
+                int outcome=Boolean.FALSE.equals(value)?dev.hck.diag.ActionTrace.REJECTED:
+                    value==null&&Arrays.asList("personalMediaChoose","profileBackupExport","profileBackupImport").contains(call.method)?
+                    dev.hck.diag.ActionTrace.CANCELLED:dev.hck.diag.ActionTrace.RETURNED;
+                span.end(outcome);result.success(value);
+            }
+            public void error(String error,String msg,Object details){
+                span.end("cancelled".equals(error)||"canceled".equals(error)?dev.hck.diag.ActionTrace.CANCELLED:dev.hck.diag.ActionTrace.ERROR);
+                result.error(error,msg,details);
+            }
+            public void notImplemented(){span.end(dev.hck.diag.ActionTrace.NOT_IMPLEMENTED);result.notImplemented();}
+        });}catch(RuntimeException failure){span.end(dev.hck.diag.ActionTrace.ERROR);throw failure;}
     }
     private void handleInner(MethodCall call,MethodChannel.Result result){
         SharedPreferences p=Hub.prefs(this);
@@ -301,12 +311,22 @@ public class MainActivity extends FlutterActivity {
             case "torrentMode":{
                 boolean enabled=Boolean.TRUE.equals(call.argument("enabled"));p.edit().putBoolean("nativeTorrent",enabled).apply();NativeTorrent.setEnabled(enabled);result.success(true);return;
             }
+            case "traceActionBegin":{
+                Number action=call.argument("action");int kind=action==null?0:action.intValue();
+                result.success(PhoneTrace.beginAction(kind,PhoneTrace.targetSlot(p,call.argument("id"))));return;
+            }
+            case "traceActionEnd":{
+                Number id=call.argument("id"),outcome=call.argument("outcome");
+                if(id!=null&&outcome!=null)PhoneTrace.endAction(id.longValue(),outcome.intValue());
+                result.success(true);return;
+            }
+            case "requestTvLogs":result.success(PhoneTrace.requestTvLogs(p));return;
             case "traceAction":{
                 Number n=call.argument("action");if(n!=null&&n.intValue()>=0&&n.intValue()<64)PhoneTrace.log("phone.action",n.intValue(),0,0);
                 result.success(true);return;
             }
             case "tracePage":{
-                Number n=call.argument("page");if(n!=null&&n.intValue()>=0&&n.intValue()<5)PhoneTrace.log("phone.page",n.intValue(),0,0);
+                Number n=call.argument("page"),detail=call.argument("detail");if(n!=null&&n.intValue()>=0&&n.intValue()<5)PhoneTrace.log("phone.page",n.intValue(),detail!=null&&detail.intValue()>0&&detail.intValue()<64?detail.intValue():0,0);
                 result.success(true);return;
             }
             case "personalMediaStatus":mediaTask(result,PersonalMediaLibrary::status);return;
@@ -1061,5 +1081,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();try{EmbeddedByeDpi.stop();}catch(RuntimeException ignored){}timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();try{EmbeddedByeDpi.stop();}catch(RuntimeException ignored){}timers.shutdown();super.onDestroy();}
 }
