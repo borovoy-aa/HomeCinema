@@ -1,0 +1,21 @@
+name: Zapret2 isolated source proof
+on:
+  push:
+    branches: ['fix/zapret2-source-proof']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up NDK 27
+        run: |
+          sdkmanager 'ndk;27.2.12479018'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Build exact pinned upstream source (not distributed)
+        run: bash tools/zapret2-source-proof.sh
+      - name: Verify official ARM64 reference archive
+        run: python3 tools/zapret2-proof.py
