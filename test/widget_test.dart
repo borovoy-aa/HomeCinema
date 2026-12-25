@@ -704,8 +704,13 @@ void main() {
           case 'tvInspect':
             expect(call.arguments['id'],id);expect(call.arguments['host'],isNull);
             commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':2,'systemCount':20,'apps':['com.example.app','com.netflix.ninja'],'backend':'rust','device':'BeyondTV4','build':'fixture','optimizationProfile':'tcl_beyondtv4_30','optimization':[{'package':'com.tcl.bi','reason':'telemetry','action':'REVIEW'},{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
+          case 'tvRemoteOpen':
+            expect(call.arguments['id'],id);expect(call.arguments['host'],isNull);return 'fixture-session';
+          case 'tvRemoteClose':
+            expect(call.arguments['session'],'fixture-session');return true;
           case 'tvKey':
-            expect(call.arguments['id'],id);commands.add(call.arguments['key'] as String);return true;
+            expect(call.arguments['id'],id);expect(call.arguments['session'],'fixture-session');expect(call.arguments['host'],isNull);
+            commands.add(call.arguments['key'] as String);return {'sent':true,'warm':false,'connectMs':100,'commandMs':30};
           case 'tvAppInfo':
             expect(call.arguments['id'],id);expect(call.arguments['pkg'],'com.netflix.ninja');
             commands.add('info');return {'package':'com.netflix.ninja','versionName':'14.3.1','enabledState':'enabled','canOpen':true,'apkBytes':1048576};
