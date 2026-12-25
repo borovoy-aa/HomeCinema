@@ -106,7 +106,7 @@ final class PanelHttp extends NanoHTTPD {
     }
     /** File input bypasses NanoHTTPD parseBody (which spools large bodies to temp files).
      * Never allocate or read a user file before role/CSRF/origin/size validation. */
-    private Response receiveDrop(IHTTPSession r){
+    private Response receiveDrop(IHTTPSession r)throws Exception{
         String token=cookie(r);
         PanelSessions.Session session=sessions.authenticate(token);
         if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
