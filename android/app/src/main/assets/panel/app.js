@@ -56,7 +56,7 @@ function draw(s){
   $('torrent-detail').textContent=s.torrentDetail||'Воспроизведение';$('parser-detail').textContent=s.parserDetail||'Поиск';$('online-detail').textContent=s.onlineDetail||'Онлайн';
   const tvs=Array.isArray(s.tvs)?s.tvs:[];
   const list=$('tv-list');list.textContent='';
-  $('tv-snapshot').textContent=tvs.length?'Сохранено: '+tvs.length+' · ответы и профиль проверяются независимо':'Телевизоры пока не добавлены. Добавьте ТВ на телефоне.';
+  $('tv-snapshot').textContent=tvs.length?'Сохранено: '+tvs.length+(tvs.length>1&&!tvs.some(tv=>tv.selected===true)?' · Выберите нужный ТВ в NODE01 на телефоне':' · ответы и профиль проверяются независимо'):'Телевизоры пока не добавлены. Добавьте ТВ на телефоне.';
   if(!tvs.length){const empty=document.createElement('p');empty.textContent='Нет сохранённых ТВ';list.append(empty);}
   for(const tv of tvs){
     const row=document.createElement('div');row.className='tv-row';
@@ -346,7 +346,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){releaseRem
 
 // Browser remote: explicit lease, no key repeat, no optimistic command success.
 // The keypad is never recreated by the ordinary 15s dashboard refresh.
-let remoteOffer=null,remoteLease=null,remoteGeneration=0,remotePending=false,remoteHelp='Ожидаем состояние телевизоров.';
+let remoteOffer=null,remoteLease=null,remoteGeneration=0,remotePending=false,remoteLabel='',remoteHelp='Ожидаем состояние телевизоров.';
 const remoteKeys=Array.from(document.querySelectorAll('[data-key]'));
 function remotePaint(){
   const connected=admin&&!!csrf&&$('connection').textContent==='Связь есть';
@@ -358,7 +358,7 @@ function remotePaint(){
   $('remote-open').hidden=!remoteOffer;
   $('remote-refresh').hidden=!!remoteOffer;
   $('remote-help').textContent=remoteOffer?'Управление выбранным на телефоне телевизором.':remoteHelp;
-  $('remote-tv').textContent=remoteLease?.name||remoteOffer?.name||'Телевизор не подтверждён';
+  $('remote-tv').textContent=connected?(remoteLease?.name||remoteOffer?.name||(remoteLabel?'Выбран: '+remoteLabel:'Телевизор не выбран')):'Текущий ТВ неизвестен';
   remoteKeys.forEach(b=>b.disabled=!connected||!remoteLease||remotePending);
 }
 function remoteCloseRequest(lease,access){
@@ -377,6 +377,7 @@ function syncRemote(s){
   if(remoteOffer?.revision!==offer?.revision&&(remoteLease||remotePending))releaseRemote('Выбранный ТВ или связь изменились. Откройте пульт заново.');
   remoteOffer=offer;
   const tvs=Array.isArray(s.tvs)?s.tvs:[],selected=tvs.find(tv=>tv.selected===true);
+  remoteLabel=typeof selected?.name==='string'?selected.name:'';
   remoteHelp=!tvs.length?'Добавьте телевизор в NODE01 на телефоне.':!selected?'Выберите ТВ в NODE01 на телефоне.':!selected.linked?'Подключите выбранный ТВ в приложении NODE01.':'Откройте NODE01 на выбранном ТВ и проверьте связь.';
   remotePaint();
 }

@@ -43,7 +43,7 @@ public class Hub extends Service {
     private volatile boolean parserPending;
     private boolean parserRecoveryUsed, parserNetworkLost, dnsRefreshPending;
     private volatile String torrentIp="", observedIp="";
-    private String observedNetwork="";
+    private volatile String observedNetwork="";
     private SSLContext tls;
     private volatile NsdManager.RegistrationListener advertisement;
     private static final ArrayDeque<String> journal=new ArrayDeque<>();
@@ -354,26 +354,32 @@ public class Hub extends Service {
         if(!active||destroyed||current!=this||!ready||!PanelManager.enabled(this))return null;
         SharedPreferences p=prefs(this);
         try{
+            String lan=observedIp,network=observedNetwork;Presence evidence=session;
+            // A physical LAN can change while retaining the same private IPv4.
+            // Require the same currently present Android network and gateway generation.
+            if(evidence==null||lan.isEmpty()||network.isEmpty()||!network.equals(networkIdentity(this,lan)))return null;
             String raw=p.getString("tvs","[]");if(raw.length()>65536)return null;
             JSONArray rows=new JSONArray(raw);
-            String id=new JSONObject(p.getString("deviceScope","{}")).optString("id");
-            JSONObject chosen=null;int count=0;
+            String preferred="";
+            try{preferred=new JSONObject(p.getString("deviceScope","{}")).optString("id");}catch(Exception ignored){}
+            Map<String,JSONObject> choices=new LinkedHashMap<>();
             for(int i=0;i<Math.min(rows.length(),16);i++){
                 JSONObject row=rows.optJSONObject(i);
                 if(row==null||!row.optString("id").matches("[0-9a-f]{32}"))continue;
-                count++;
-                if(id.equals(row.optString("id"))||count==1&&id.isEmpty())chosen=row;
+                choices.putIfAbsent(row.optString("id"),row);
             }
-            if(chosen==null||count>1&&id.isEmpty())return null;
-            id=chosen.optString("id");
+            String id=PanelStatus.selectedId(choices.keySet(),preferred);
+            JSONObject chosen=choices.get(id);
+            if(chosen==null)return null;
             ToolboxTarget target=toolboxTarget(this,id);
             if(target==null)return null;
-            long age=seenAge(id,target.key);
-            if(age<0||age>Presence.TTL_MS||!target.host.equals(seenPeer(id,target.key)))return null;
+            long age=evidence.age(id,target.key);
+            if(age<0||age>Presence.TTL_MS||!target.host.equals(evidence.peer(id,target.key))||evidence!=session||
+               !lan.equals(observedIp)||!network.equals(observedNetwork)||!ready)return null;
             String name=chosen.optString("name","Телевизор").replaceAll("[\\p{Cc}\\p{Cf}]"," ").trim();
             if(name.isEmpty())name="Телевизор";
             if(name.length()>80)name=name.substring(0,80);
-            return new PanelRemote.Target(id,target.host,target.port,target.key,name);
+            return new PanelRemote.Target(id,target.host,target.port,target.key,name,evidence.generation);
         }catch(Exception ignored){return null;}
     }
     private List<PanelStatus.Tv> panelTvs(){
@@ -388,7 +394,7 @@ public class Hub extends Service {
             String selected="";int rev=-1;
             try{selected=new JSONObject(p.getString("deviceScope","{}")).optString("id");}catch(Exception ignored){}
             try{rev=new JSONObject(p.getString("config","{}")).optInt("rev",-1);}catch(Exception ignored){}
-            if(!ids.contains(selected)&&!ids.isEmpty())selected=ids.iterator().next();
+            selected=PanelStatus.selectedId(ids,selected);
             Presence observed=session;long now=Presence.now();
             for(int i=0;i<Math.min(rows.length(),16);i++){
                 JSONObject row=rows.optJSONObject(i);if(row==null)continue;

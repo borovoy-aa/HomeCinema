@@ -34,6 +34,12 @@ public final class PanelRemoteTest {
         }
     }
     public static void main(String[] args)throws Exception{
+        assert PanelStatus.selectedId(java.util.List.of("one","two"),"two").equals("two");
+        assert PanelStatus.selectedId(java.util.List.of("one","two"),"old").isEmpty();
+        assert PanelStatus.selectedId(java.util.List.of("one","two"),null).isEmpty();
+        assert PanelStatus.selectedId(java.util.List.of("one"),null).equals("one");
+        assert PanelStatus.selectedId(java.util.List.of("one"),"old").equals("one");
+        assert PanelStatus.selectedId(java.util.List.of(),null).isEmpty();
         Fixture f=new Fixture();Object owner=new Object(),second=new Object();
         String rev=f.revision();
         assert !f.remote.snapshot().toString().contains("never-expose-tv-key");
@@ -56,6 +62,9 @@ public final class PanelRemoteTest {
         f.target.set(new PanelRemote.Target("fixture-two","192.168.1.89",5555,"other","Кухня"));
         assert f.remote.press(owner,token,5,TvToolbox.Key.HOME).status==409&&f.keys.get()==4;
         assert f.remote.open(owner,rev,f.permitted::get).status==409;
+        String networkLease=f.open(owner);
+        f.target.set(new PanelRemote.Target("fixture-two","192.168.1.89",5555,"other","Кухня",1));
+        assert f.remote.press(owner,networkLease,1,TvToolbox.Key.OK).status==409;
         String next=f.open(owner);f.permitted.set(false);
         assert f.remote.press(owner,next,1,TvToolbox.Key.OK).status==409&&f.keys.get()==4;
         f.permitted.set(true);String competing=f.open(owner);

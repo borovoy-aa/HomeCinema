@@ -11,6 +11,11 @@ final class PanelStatus {
     final long sampleAgeSec;
     final long freeMb,ramFreeMb,ramTotalMb,rssMb,batteryPercent;
     final double cpu,batteryTemp;
+    /** Remote and read-only panel agree: one TV is implicit, multiple require a saved explicit choice. */
+    static String selectedId(Collection<String> ids,String preferred){
+        if(preferred!=null&&ids.contains(preferred))return preferred;
+        return ids.size()==1?ids.iterator().next():"";
+    }
     static final class Tv {
         final String name;final boolean linked,selected;final double lanMbps;
         private final Map<String,Object> toolbox;private final Presence.TvEvidence evidence;

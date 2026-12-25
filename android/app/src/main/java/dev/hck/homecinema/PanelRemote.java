@@ -12,11 +12,12 @@ import org.json.JSONObject;
 final class PanelRemote {
     static final long LEASE_MS=120000;
     static final class Target {
-        final String id,host,key,name;final int port;
-        Target(String id,String host,int port,String key,String name){
-            this.id=id;this.host=host;this.port=port;this.key=key;this.name=name;
+        final String id,host,key,name;final int port;final long gatewayGeneration;
+        Target(String id,String host,int port,String key,String name){this(id,host,port,key,name,0);}
+        Target(String id,String host,int port,String key,String name,long gatewayGeneration){
+            this.id=id;this.host=host;this.port=port;this.key=key;this.name=name;this.gatewayGeneration=gatewayGeneration;
         }
-        boolean same(Target other){return other!=null&&id.equals(other.id)&&host.equals(other.host)&&port==other.port&&key.equals(other.key)&&name.equals(other.name);}
+        boolean same(Target other){return other!=null&&id.equals(other.id)&&host.equals(other.host)&&port==other.port&&key.equals(other.key)&&name.equals(other.name)&&gatewayGeneration==other.gatewayGeneration;}
     }
     interface Provider {
         Target current();
