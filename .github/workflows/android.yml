@@ -67,6 +67,14 @@ jobs:
           python3 test/panel_cast_smoke.py
       - uses: actions/upload-artifact@v4
         with:
+          name: NODE01-panel-previews
+          path: |
+            build/panel-monitor.png
+            build/panel-tv.png
+            build/panel-mobile.png
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
           name: HomeCinema-test-arm64
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
