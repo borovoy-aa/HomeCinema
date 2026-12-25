@@ -750,7 +750,7 @@ void main() {
           case 'state':return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0};
           case 'tvInspect':
             expect(call.arguments['id'],id);expect(call.arguments['host'],isNull);
-            commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':2,'systemCount':20,'apps':['com.example.app','com.netflix.ninja'],'backend':'rust','device':'BeyondTV4','build':'fixture','optimizationProfile':'tcl_beyondtv4_30','optimization':[{'package':'com.tcl.bi','reason':'telemetry','action':'REVIEW'},{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
+            commands.add('inspect');return {'brand':'TCL','model':'Fixture','android':'11','sdk':'30','abi':'arm64-v8a','size':'1920x1080','density':'320','ramAvailableKb':1024000,'ramTotalKb':2048000,'diskAvailableKb':2048000,'diskTotalKb':4096000,'userCount':2,'systemCount':20,'apps':['com.example.app','com.netflix.ninja'],'backend':'rust','device':'BeyondTV4','build':'fixture','optimizationProfile':'tcl_beyondtv4_30','optimizationEvidence':'board','optimizationPilot':true,'optimization':[{'package':'com.tcl.bi','reason':'telemetry','action':'REVIEW'},{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
           case 'tvRemoteOpen':
             expect(call.arguments['id'],id);expect(call.arguments['host'],isNull);return 'fixture-session';
           case 'tvRemoteClose':
@@ -841,6 +841,7 @@ void main() {
     final id='0123456789abcdef0123456789abcdef';
     const pkg='com.google.android.youtube.tvmusic';
     Map<String,dynamic> history={};
+    bool verifiedBoard=false;
     final commands=<String>[];
     final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
       {'id':id,'name':'TCL','host':'192.168.1.20','port':5555,'installed':true}])};
@@ -850,7 +851,8 @@ void main() {
           case 'load':return storage[call.arguments['key']]??'';
           case 'state':return {'ready':true,'active':true,'linked.$id':true,'seen.$id':0};
           case 'tvChangeHistory':return history;
-          case 'tvInspect':return {'brand':'TCL','model':'Fixture','android':'11','optimizationProfile':'generic',
+          case 'tvInspect':return {'brand':'TCL','model':'Fixture','android':'11','optimizationProfile':verifiedBoard?'tcl_beyondtv4_30':'generic',
+            'optimizationEvidence':verifiedBoard?'board':'generic','optimizationPilot':verifiedBoard,
             'optimization':[{'package':pkg,'reason':'unused_app','action':'REVIEW'}],'backend':'rust'};
           case 'tvChangePrepare':
             expect(call.arguments['id'],id);expect(call.arguments['pkg'],pkg);
@@ -871,6 +873,13 @@ void main() {
     final scan=find.text('Обновить диагностику');
     await tester.ensureVisible(scan);await tester.pumpAndSettle();await tester.tap(scan);await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(ChoiceChip,'Оптимизация'));await tester.pumpAndSettle();
+    expect(find.text('Проверить отключение'),findsNothing);
+    expect(find.textContaining('Доступны только сведения о приложениях'),findsOneWidget);
+    expect(commands,isEmpty);
+    verifiedBoard=true;
+    final refresh=find.text('Обновить диагностику');
+    await tester.scrollUntilVisible(refresh,180,scrollable:find.byType(Scrollable).last);
+    await tester.ensureVisible(refresh);await tester.pumpAndSettle();await tester.tap(refresh);await tester.pumpAndSettle();
     final check=find.text('Проверить отключение');
     await tester.scrollUntilVisible(check,180,scrollable:find.byType(Scrollable).last);
     await tester.ensureVisible(check);await tester.pumpAndSettle();
@@ -910,7 +919,8 @@ void main() {
             return {'brand':'TCL','model':'Smart TV Pro','android':'11','sdk':'30',
               'device':'BeyondTV4','build':'fixture','ramAvailableKb':431*1024,'ramTotalKb':2048*1024,
               'diskAvailableKb':-1,'diskTotalKb':-1,'userCount':13,'systemCount':91,
-              'apps':['com.example.app'],'optimizationProfile':'tcl_beyondtv4_30','backend':'rust',
+              'apps':['com.example.app'],'optimizationProfile':'tcl_beyondtv4_30','optimizationEvidence':'board','optimizationPilot':true,'backend':'rust',
+              'firmwareId':inspections<3?'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa':'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
               'optimization':[{'package':'com.tcl.channelplus','reason':'inputs','action':'KEEP'}]};
           default:return null;
         }
@@ -955,6 +965,13 @@ void main() {
     expect(inspections,2);
     expect(find.text('Доступная RAM: 0 МБ'),findsOneWidget);
     expect(find.textContaining('Свободно на диске:'),findsNothing);
+    // Same display build but a changed actual fingerprint must reset the baseline.
+    for(var i=0;i<8&&scan.hitTestable().evaluate().isEmpty;i++){
+      await tester.drag(toolboxList,const Offset(0,-140));await tester.pumpAndSettle();
+    }
+    await tester.tap(scan.hitTestable());await tester.pumpAndSettle();
+    expect(inspections,3);
+    expect(find.text('Доступная RAM: 0 МБ'),findsNothing);
     expect(tester.takeException(),isNull);
     await tester.tap(find.byTooltip('Закрыть'));await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());

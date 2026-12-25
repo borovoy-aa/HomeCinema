@@ -27,8 +27,13 @@ final class TvToolbox {
         "printf 'NODE01_SYSTEM\\n'; pm list packages -s --user 0 && printf 'NODE01_SYSTEM_OK\\n'; "+
         "printf 'NODE01_DEVICE\\n'; getprop ro.product.device; "+
         "printf 'NODE01_BUILD\\n'; getprop ro.build.display.id; "+
+        "printf 'NODE01_CURRENT\\n'; am get-current-user; "+
+        "printf 'NODE01_FINGERPRINT\\n'; getprop ro.build.fingerprint; "+
+        "printf 'NODE01_DREAM\\n'; settings --user 0 get secure screensaver_components; "+
+        "printf 'NODE01_DEFAULT_DREAM\\n'; settings --user 0 get secure screensaver_default_component; "+
         "printf 'NODE01_ENABLED\\n'; pm list packages -e -s --user 0 && printf 'NODE01_ENABLED_OK\\n'; "+
         "printf 'NODE01_HOME\\n'; cmd package query-activities --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME && printf 'NODE01_HOME_OK\\n'; "+
+        "printf 'NODE01_DEFAULT_HOME\\n'; cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME && printf 'NODE01_DEFAULT_HOME_OK\\n'; "+
         "printf 'NODE01_END\\n'";
     enum Key {
         UP(19),DOWN(20),LEFT(21),RIGHT(22),OK(23),BACK(4),HOME(3),VOLUME_UP(24),VOLUME_DOWN(25),MUTE(164),PLAY_PAUSE(85);
@@ -81,6 +86,82 @@ final class TvToolbox {
                 data.put(section.toLowerCase(Locale.ROOT),clean(line));
         }
         return data;
+    }
+    /** Raw firmware is never put into the UI/report/cache. The digest is local
+     * evidence for comparing two measurements, not a device credential. */
+    private static List<String> section(String raw,String marker){
+        List<String> lines=new ArrayList<>();boolean seen=false,in=false;
+        for(String origin:raw.split("\\R")){
+            String line=origin.trim();
+            if(line.startsWith("NODE01_")){
+                in=line.equals(marker);if(in){if(seen)return null;seen=true;}continue;
+            }
+            if(in&&!line.isEmpty())lines.add(line);
+        }
+        return seen?lines:null;
+    }
+    private static String one(String raw,String marker){
+        List<String> lines=section(raw,marker);return lines!=null&&lines.size()==1?lines.get(0):"";
+    }
+    private static boolean marker(String raw,String label){
+        List<String> lines=section(raw,label);return lines!=null&&lines.isEmpty();
+    }
+    private static boolean word(String s){return s!=null&&s.matches("[A-Za-z0-9_.-]{1,128}");}
+    private static boolean xiaomi(String s){return "mi".equalsIgnoreCase(s)||"xiaomi".equalsIgnoreCase(s);}
+    static String firmwareId(String raw){
+        String fingerprint=one(raw,"NODE01_FINGERPRINT"),brand=one(raw,"NODE01_BRAND"),
+            device=one(raw,"NODE01_DEVICE"),release=one(raw,"NODE01_ANDROID");
+        if(!word(brand)||!word(device)||!word(release)||fingerprint.length()>256)return "";
+        String[] halves=fingerprint.split(":",2);if(halves.length!=2)return "";
+        String[] prefix=halves[0].split("/",-1),rest=halves[1].split("/",-1);
+        if(prefix.length!=3||rest.length!=4||!word(prefix[0])||!word(prefix[1])||!word(prefix[2])||
+            !(brand.equalsIgnoreCase(prefix[0])||xiaomi(brand)&&xiaomi(prefix[0]))||
+            !device.equalsIgnoreCase(prefix[2])||!release.equals(rest[0])||!word(rest[1])||!"release-keys".equals(rest[3]))return "";
+        String[] build=rest[2].split(":",-1);
+        if(build.length!=2||!word(build[0])||!"user".equals(build[1]))return "";
+        try{
+            byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(fingerprint.getBytes(StandardCharsets.UTF_8));
+            StringBuilder out=new StringBuilder(64);for(byte n:hash)out.append(String.format(Locale.ROOT,"%02x",n&255));return out.toString();
+        }catch(java.security.NoSuchAlgorithmException impossible){return "";}
+    }
+    private static String componentPackage(String component){
+        String[] pair=component.split("/",-1);
+        return pair.length==2&&packageName(pair[0])&&pair[1].matches("[A-Za-z0-9_.$]{1,256}")?pair[0]:null;
+    }
+    private static Set<String> homePackages(String raw,String label){
+        List<String> rows=section(raw,label);
+        if(rows==null||!marker(raw,label+"_OK"))return null;
+        Set<String> packages=new HashSet<>();
+        for(String row:rows){
+            String p=componentPackage(row);if(p!=null){packages.add(p);if(packages.size()>512)return null;}
+            else if(row.contains("/"))return null;
+        }
+        return packages;
+    }
+    private static boolean validSaver(String value,String candidate){
+        if("null".equals(value))return true;
+        if(value.isEmpty())return false;
+        for(String part:value.split(",",-1)){
+            String p=componentPackage(part.trim());if(p==null||p.equals(candidate))return false;
+        }
+        return true;
+    }
+    static boolean pilotProfile(String profile){
+        return Arrays.asList("tcl_beyondtv4_30","xiaomi_machuca_30","xiaomi_nino_28").contains(profile);
+    }
+    /** Adds restrictions to a NEW manual pilot. The separate Rust change gate
+     * still checks installed state, permissions and the full dumpsys response. */
+    static boolean newPilotBoard(String raw,String candidate){
+        String brand=one(raw,"NODE01_BRAND").toLowerCase(Locale.ROOT),device=one(raw,"NODE01_DEVICE").toLowerCase(Locale.ROOT),sdk=one(raw,"NODE01_SDK");
+        boolean known=brand.equals("tcl")&&device.equals("beyondtv4")&&sdk.equals("30")||
+            xiaomi(brand)&&(device.equals("machuca")&&sdk.equals("30")||device.equals("nino")&&sdk.equals("28"));
+        if(!known||firmwareId(raw).isEmpty()||!"0".equals(one(raw,"NODE01_CURRENT")))return false;
+        Set<String> homes=homePackages(raw,"NODE01_HOME"),effective=homePackages(raw,"NODE01_DEFAULT_HOME");
+        if(homes==null||effective==null||effective.size()!=1||!homes.containsAll(effective)||homes.contains("com.mitv.tvhome")||homes.contains(candidate))return false;
+        if(!effective.contains("com.google.android.tvlauncher")&&!effective.contains("com.google.android.apps.tv.launcherx"))return false;
+        List<String> core=section(raw,"NODE01_CORE_ENABLED");
+        if(core==null||!marker(raw,"NODE01_CORE_ENABLED_OK")||!core.contains("package:com.android.vending")||!core.contains("package:com.google.android.gms"))return false;
+        return validSaver(one(raw,"NODE01_DREAM"),candidate)&&validSaver(one(raw,"NODE01_DEFAULT_DREAM"),candidate);
     }
     private static long[] dfRow(String[] fields){
         // The filesystem column can wrap onto the previous line. Match the
@@ -158,10 +239,11 @@ final class TvToolbox {
         result.put("truncated",rows[6].equals("1"));
         List<String> apps=new ArrayList<>();
         // The advisory is intentionally unavailable on Java fallback; it never guesses.
-        String profile="unavailable";
+        String profile="unavailable", evidence="native_unavailable";
         List<Map<String,String>> recommendations=new ArrayList<>();
         Set<String> profiles=new HashSet<>(Arrays.asList("unavailable","protected_firmware","generic",
             "tcl_beyondtv4_30","xiaomi_machuca_30","xiaomi_nino_28","sony_vh22_31","philips_ta_34","hisense_u8h_30"));
+        Set<String> evidenceCodes=new HashSet<>(Arrays.asList("board","generic","inventory","owner","firmware","google","home","screensaver","native_unavailable"));
         Set<String> reasons=new HashSet<>(Arrays.asList("feedback","telemetry","acr","promo","unused_app",
             "inputs","home","updates","standby","system","screensaver","cast","voice"));
         for(int i=7;i<rows.length;i++){
@@ -169,6 +251,7 @@ final class TvToolbox {
             if(packageName(row)&&apps.size()<LIMIT){apps.add(row);continue;}
             String[] parts=row.split("\\t",-1);
             if(parts.length==2&&parts[0].equals("OPT")&&profiles.contains(parts[1]))profile=parts[1];
+            if(parts.length==2&&parts[0].equals("OPT_REASON")&&evidenceCodes.contains(parts[1]))evidence=parts[1];
             if(parts.length==3&&(parts[0].equals("REVIEW")||parts[0].equals("KEEP"))&&packageName(parts[1])
                 &&reasons.contains(parts[2])&&recommendations.size()<64){
                 Map<String,String> entry=new LinkedHashMap<>();
@@ -176,8 +259,12 @@ final class TvToolbox {
                 recommendations.add(entry);
             }
         }
-        if(profile.equals("unavailable")||profile.equals("protected_firmware"))recommendations.clear();
-        result.put("optimizationProfile",profile);result.put("optimization",recommendations);
+        boolean confirmed=evidence.equals("board")&&!profile.equals("generic")||evidence.equals("generic")&&profile.equals("generic");
+        if(!confirmed||profile.equals("unavailable")||profile.equals("protected_firmware"))recommendations.clear();
+        if(!confirmed&&!profile.equals("protected_firmware"))profile="unavailable";
+        result.put("optimizationProfile",profile);result.put("optimizationEvidence",evidence);
+        result.put("optimizationPilot",confirmed&&pilotProfile(profile));
+        String firmware=firmwareId(raw);if(!firmware.isEmpty())result.put("firmwareId",firmware);result.put("optimization",recommendations);
         result.put("apps",apps);result.put("backend",backend);
         return result;
     }

@@ -52,22 +52,46 @@ public final class TvToolboxTest {
         assert TvToolbox.setting("CLEAR")==null;
         boolean rejectedCommand=false;try{TvToolbox.settingsCommand(TvToolbox.Settings.APP,"com.foo; pm clear x");}catch(IllegalArgumentException e){rejectedCommand=true;}assert rejectedCommand;
         boolean rejected=false;try{TvToolbox.parse("NODE01_RAM\nMemTotal: 100 kB",true);}catch(IllegalArgumentException e){rejected=true;}assert rejected;
-        String inventory="package:com.android.vending\npackage:com.google.android.gms\npackage:com.tcl.bi\npackage:com.tcl.channelplus\npackage:com.google.android.youtube.tvmusic\n";
-        String optimization="NODE01_BRAND\nTCL\nNODE01_DEVICE\nBeyondTV4\nNODE01_SDK\n30\nNODE01_SYSTEM\n"+inventory+
-            "NODE01_SYSTEM_OK\nNODE01_ENABLED\n"+inventory+"NODE01_ENABLED_OK\nNODE01_HOME\ncom.google.android.apps.tv.launcherx/.Home\nNODE01_HOME_OK\nNODE01_END\n";
+        String inventory="package:com.android.vending\npackage:com.google.android.gms\npackage:com.google.android.apps.tv.launcherx\npackage:com.tcl.bi\npackage:com.tcl.channelplus\npackage:com.google.android.youtube.tvmusic\n";
+        String optimization="NODE01_BRAND\nTCL\nNODE01_DEVICE\nBeyondTV4\nNODE01_SDK\n30\nNODE01_ANDROID\n11\nNODE01_CURRENT\n0\n"+
+            "NODE01_FINGERPRINT\nTCL/fixture/BeyondTV4:11/ID/123:user/release-keys\nNODE01_DREAM\nnull\nNODE01_DEFAULT_DREAM\nnull\n"+
+            "NODE01_SYSTEM\n"+inventory+"NODE01_SYSTEM_OK\nNODE01_ENABLED\n"+inventory+"NODE01_ENABLED_OK\n"+
+            "NODE01_HOME\ncom.google.android.apps.tv.launcherx/.Home\nNODE01_HOME_OK\n"+
+            "NODE01_DEFAULT_HOME\ncom.google.android.apps.tv.launcherx/.Home\nNODE01_DEFAULT_HOME_OK\nNODE01_END\n";
         Map<String,Object> plan=TvToolbox.parse(optimization,true);
         assert plan.get("optimizationProfile").equals(rust?"tcl_beyondtv4_30":"unavailable");
+        assert plan.get("optimizationEvidence").equals(rust?"board":"native_unavailable");
+        assert plan.get("optimizationPilot").equals(rust);
+        assert ((String)plan.get("firmwareId")).matches("[0-9a-f]{64}")&&!plan.toString().contains("TCL/fixture");
+        assert !plan.get("firmwareId").equals(TvToolbox.parse(optimization.replace("ID/123","ID/124"),true).get("firmwareId"));
         assert TvToolbox.parse(optimization,false).get("optimization").equals(Collections.emptyList());
         List<?> entries=(List<?>)plan.get("optimization");
         if(rust){
             assert entries.contains(Map.of("package","com.tcl.bi","reason","telemetry","action","REVIEW"));
             assert entries.contains(Map.of("package","com.tcl.channelplus","reason","inputs","action","KEEP"));
+            assert entries.contains(Map.of("package","com.google.android.apps.tv.launcherx","reason","home","action","KEEP"));
             assert !entries.contains(Map.of("package","com.tcl.channelplus","reason","inputs","action","REVIEW"));
-            assert TvToolbox.parse(optimization.replace("NODE01_HOME_OK","NODE01_UNKNOWN"),true).get("optimization").equals(Collections.emptyList());
+            Map<String,Object> unknown=TvToolbox.parse(optimization.replace("BeyondTV4","Other"),true);
+            assert unknown.get("optimizationProfile").equals("generic")&&unknown.get("optimizationPilot").equals(false);
+            assert ((List<?>)unknown.get("optimization")).contains(Map.of("package","com.google.android.youtube.tvmusic","reason","unused_app","action","REVIEW"));
+            for(String bad:List.of(
+                optimization.replace("NODE01_HOME_OK","NODE01_UNKNOWN"),
+                optimization.replace("NODE01_CURRENT\n0","NODE01_CURRENT\n10"),
+                optimization.replace("BeyondTV4:11","Other:11"),
+                optimization.replace("NODE01_DEFAULT_HOME\ncom.google.android.apps.tv.launcherx/.Home","NODE01_DEFAULT_HOME\ncom.fake.home/.Home"),
+                optimization.replace("NODE01_DEFAULT_DREAM\nnull","NODE01_DEFAULT_DREAM\ninvalid"),
+                optimization.replace("NODE01_ENABLED_OK","package:com.fake.active\nNODE01_ENABLED_OK")
+            )){
+                Map<String,Object> blocked=TvToolbox.parse(bad,true);
+                assert blocked.get("optimization").equals(Collections.emptyList())&&!Boolean.TRUE.equals(blocked.get("optimizationPilot")):blocked;
+            }
+            Map<String,Object> protectedPlan=TvToolbox.parse(optimization.replace("NODE01_DEFAULT_DREAM\nnull","NODE01_DEFAULT_DREAM\ncom.google.android.youtube.tvmusic/.Dream"),true);
+            assert ((List<?>)protectedPlan.get("optimization")).contains(Map.of("package","com.google.android.youtube.tvmusic","reason","screensaver","action","KEEP"));
+            assert !((List<?>)protectedPlan.get("optimization")).contains(Map.of("package","com.google.android.youtube.tvmusic","reason","unused_app","action","REVIEW"));
         }
         TvToolboxCache cache=new TvToolboxCache();
         cache.put("one","a",plan,1000);
-        assert !cache.get("one","a",1001).containsKey("apps")&&!cache.get("one","a",1001).containsKey("optimization");
+        assert !cache.get("one","a",1001).containsKey("apps")&&!cache.get("one","a",1001).containsKey("optimization")&&!cache.get("one","a",1001).containsKey("firmwareId");
         assert cache.get("one","bad",1001).isEmpty()&&cache.get("one","a",601000).isEmpty();
         for(int i=0;i<16;i++)cache.put("other"+i,"x",m,1100);
         assert cache.get("one","a",1200).isEmpty();

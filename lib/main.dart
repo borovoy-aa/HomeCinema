@@ -1170,7 +1170,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   ['rust', 'java'].contains(response['backend'])) {
                 sampleNumber++;
                 final sameDevice = baseline != null &&
-                    ['brand', 'device', 'build'].every((key) =>
+                    ['brand', 'device', 'firmwareId'].every((key) =>
                         response[key] is String &&
                         (response[key] as String).trim().isNotEmpty &&
                         baseline?[key] == response[key]);
@@ -1339,7 +1339,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           return v is num && v.isFinite && v >= 0 ? v : null;
         }
         String? delta(String key) {
-          if (baselineNumber == sampleNumber) return null;
+          if (baselineNumber == sampleNumber || report?['firmwareId'] is! String ||
+              (report?['firmwareId'] as String).isEmpty || baseline?['firmwareId'] != report?['firmwareId']) return null;
           final first = baseline?[key], last = value(key);
           if (first is! num || !first.isFinite || first < 0 || last == null) return null;
           final mb = ((last - first) / 1024).round();
@@ -1402,6 +1403,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         final candidates = optimization.where((e) => e['action'] == 'REVIEW').toList();
         final protected = optimization.where((e) => e['action'] == 'KEEP').toList();
         final profile = field('optimizationProfile');
+        final evidence = field('optimizationEvidence');
+        final pilotAllowed = report?['optimizationPilot'] == true;
+        const evidenceNotes={
+          'inventory':'ТВ не вернул полный согласованный список системных приложений и домашних экранов.',
+          'owner':'Сейчас активен другой пользователь телевизора. Изменения недоступны.',
+          'firmware':'Не удалось сопоставить отпечаток сборки с платой и версией Android. Рекомендации скрыты.',
+          'google':'Сервисы Google или Play Store не подтверждены во включённом состоянии.',
+          'home':'Не подтверждён штатный домашний экран Google; чтобы не нарушить его работу, рекомендации скрыты.',
+          'screensaver':'Не удалось проверить текущую и штатную заставку. Рекомендации скрыты.',
+          'native_unavailable':'Нативная проверка недоступна. Показываем только обычную диагностику.',
+          'generic':'Плата не входит в проверяемые семейства. Только сведения об известных необязательных приложениях; отключение через NODE01 недоступно.',
+          'board':'Плата, заявленный отпечаток сборки и штатный HOME согласованы. Это не подтверждение безопасности отключения на конкретной прошивке.',
+        };
         const profileNames = {
           'generic': 'Общий профиль Google TV / Android TV',
           'protected_firmware': 'Осторожный режим: прошивка не подтверждена',
@@ -1437,7 +1451,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           'screensaver': 'Заставка', 'cast': 'Трансляция', 'voice': 'Голосовой ввод',
         };
         final advisoryAvailable = profileNames.containsKey(profile) &&
-            profile != 'unavailable' && profile != 'protected_firmware';
+            profile != 'unavailable' && profile != 'protected_firmware' && ['board','generic'].contains(evidence);
         Widget recommendation(Map entry, bool review) {
           final pkg = entry['package'];
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1449,7 +1463,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               trailing: review && pkg is String ? IconButton(
                 onPressed: busy ? null : () => showAppInfo(pkg),
                 icon: const Icon(Icons.settings_outlined), tooltip: 'Сведения в телефоне') : null),
-            if (review && pkg is String && pilotPackages.contains(pkg))
+            if (review && pilotAllowed && pkg is String && pilotPackages.contains(pkg))
               TextButton.icon(onPressed: busy || historyUnavailable || !snapshotFresh || changeHistory['active'] == true
                 ? null : () => changePackage(pkg), icon: const Icon(Icons.verified_user_outlined),
                 label: const Text('Проверить отключение')),
@@ -1515,6 +1529,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   nodeNote('SDK: ${field('sdk')} · ABI: ${field('abi')}'),
                   nodeNote('Экран: ${field('size')} · ${field('density')}'),
                   nodeNote('Плата: ${field('device')} · сборка: ${field('build')}'),
+                  nodeNote(report?['firmwareId'] is String ? 'Отпечаток сборки получен для сравнения замеров.' : 'Отпечаток сборки не подтверждён; сравнение замеров недоступно.'),
                   nodeNote('Разбор: ${field('backend') == 'rust' ? 'Rust' : field('backend') == 'java' ? 'Java' : 'нет данных'}'),
                   if (value('diskAvailableKb') == null)
                     nodeNote('Команды df/stat не вернули распознаваемые данные раздела /data. Повторите мобильную диагностику; штатные настройки ТВ доступны в разделе «Пульт».'),
@@ -1531,13 +1546,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               if (!snapshotFresh) nodeNote('Предыдущий замер. Обновите сведения перед отключением.'),
               if (!advisoryAvailable) ...[
                 const Text('Оценка недоступна', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w700)),
-                nodeNote(profileNames[profile] ?? 'Недостаточно подтверждённых данных о ТВ.'),
+                nodeNote(evidenceNotes[evidence] ?? profileNames[profile] ?? 'Недостаточно подтверждённых данных о ТВ.'),
               ] else if (candidates.isEmpty) ...[
                 const Text('Нет кандидатов', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w700)),
                 nodeNote('По текущим подтверждённым данным нет приложений из проверяемого списка, которые предлагается отключить.'),
               ] else ...[
                 Text('На проверку: ${candidates.length}', style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700)),
                 nodeNote('Проверьте каждое приложение отдельно. Размеры и прирост RAM не измерены.'),
+                if (!pilotAllowed) nodeNote('Доступны только сведения о приложениях. Отключение через NODE01 для этого ТВ не предлагается.'),
                 for (final entry in candidates) recommendation(entry, true),
               ],
               if (protected.isNotEmpty) ExpansionTile(
@@ -1551,7 +1567,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 tilePadding: EdgeInsets.zero, title: const Text('О проверке'),
                 children: [
                   nodeNote(profileNames[profile] ?? 'Профиль не подтверждён'),
-                  nodeNote('Совпадение семейства не гарантирует совместимости прошивки. Ручной пилот только для разрешённых пакетов; NODE01 не удаляет данные и не меняет HOME.'),
+                  nodeNote(evidenceNotes[evidence] ?? 'Совпадение семейства не гарантирует совместимости прошивки.'),
+                  nodeNote('NODE01 не меняет HOME, входы, обновления или сетевые службы. Ручной пилот только после проверки безопасного состояния отдельного разрешённого пакета.'),
                 ],
               ),
             ], focus: true),
@@ -1562,7 +1579,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               if (delta('diskAvailableKb') != null)
                 Text('Свободно на диске: ${delta('diskAvailableKb')}'),
               nodeNote(delta('ramAvailableKb') == null && delta('diskAvailableKb') == null
-                ? 'Нужно два валидных замера одной прошивки. Обновите диагностику для сравнения.'
+                ? 'Нужно два валидных замера с одним отпечатком прошивки. Обновите диагностику для сравнения.'
                 : 'Разница с начальным замером, не доказательство эффекта оптимизации.'),
               const SizedBox(height: 8),
               inspectButton(),
