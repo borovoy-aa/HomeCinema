@@ -90,3 +90,7 @@ java -ea -cp "$d" dev.hck.homecinema.TvRemoteSessionTest
 # Native foreground notification: pure status projection, no Android runtime needed.
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/ServerNotice.java test/ServerNoticeTest.java
 java -ea -cp "$d" dev.hck.homecinema.ServerNoticeTest
+
+# Activity-only idle worker and external parser return gating
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/IdleSerialExecutor.java android/app/src/main/java/dev/hck/homecinema/ParserReturnGate.java test/IdleSerialExecutorTest.java
+java -ea -cp "$d" dev.hck.homecinema.IdleSerialExecutorTest

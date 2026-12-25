@@ -247,6 +247,29 @@ public class Protocol {
             assert !selected.has("tvOverrides")&&!inherited.has("tvOverrides")&&!selected.toString().contains(secondId)&&!inherited.toString().contains(id);
             request(cfg,"/ack",13);request(second,"/ack",13);
             assert "13:ok".equals(values.get("ack."+id))&&"13:ok".equals(values.get("ack."+secondId));
+            // The real TV poll/ACK route used to parse the complete JSON tree
+            // on every call. Warm one large synthetic profile, then prove that
+            // forty unchanged authenticated operations allocate no new tree.
+            String large=new JSONObject(oldProfile).put("rev",14).put("plugins",new JSONArray().put(
+                new JSONObject().put("url","https://example.test/large.js").put("source","x".repeat(48*1024)))).toString();
+            values.put("config",large);
+            assert new JSONObject(request(cfg,"/profile",12)).getInt("rev")==14;
+            long cachedHeaders=Hub.profileReads.headerParseCount(),cachedFull=Hub.profileReads.fullParseCount();
+            for(int i=0;i<20;i++){
+                assert request(cfg,"/profile",14).equals("{}");
+                assert request(cfg,"/ack",14).equals("{}");
+            }
+            assert Hub.profileReads.headerParseCount()==cachedHeaders&&Hub.profileReads.fullParseCount()==cachedFull;
+            // Cache invalidates on exact content, even if an external edit keeps
+            // the same revision. A stale enabled flag must not authorize search.
+            values.put("config",new JSONObject(large).put("managedParser",false).toString());
+            denied(cfg,"/search?query=example");
+            assert queries.get()==0;
+            assert Hub.profileReads.headerParseCount()==cachedHeaders+1&&Hub.profileReads.fullParseCount()==cachedFull;
+            values.put("config","{broken");
+            denied(cfg,"/profile");denied(cfg,"/profile");
+            assert Hub.profileReads.headerParseCount()==cachedHeaders+2&&Hub.profileReads.fullParseCount()==cachedFull;
+            System.out.println("Profile polling: 40 authenticated unchanged requests / ACKs, 0 header and 0 full JSON parses after warmup; same-revision flag edit and malformed profile fail closed");
             values.put("config",oldProfile);
             hasSources.set(false);
             try{request(cfg,"/search?query=example&categories=2000",-1);throw new AssertionError("Expected no sources");}

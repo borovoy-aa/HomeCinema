@@ -749,6 +749,49 @@ void main() {
     await tapVisible('Отменить передачу на ТВ');expect(calls,[b,'cancel']);
     expect(services,0);await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Unchanged phone status does not rebuild dashboard; pause has no polls', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    const id='0123456789abcdef0123456789abcdef';
+    final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
+      {'id':id,'name':'TCL','host':'192.168.1.20','port':5555,'installed':true}
+    ])};
+    var states=0,sourceReturnChecks=0;bool ready=true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async {
+      switch(call.method){
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':
+          states++;
+          return {'ready':ready,'active':true,'linked.$id':true,'seen.$id':states,
+            'link.$id':{'linkState':'confirmed','profileAge':states,'gatewayIp':'192.168.1.2'},
+            'health':{'sampleAgeSec':states*15,'reasons':['battery']},'wifiRssi':-states-40};
+        case 'metrics':return {'ramFreeMb':3000,'sampleMs':1000};
+        case 'checkSources':
+          expect(call.arguments['onlyIfReturned'],true);
+          sourceReturnChecks++;return false; // native one-shot gate: no external parser launch
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    final title=find.byWidgetPredicate((w)=>w is Text&&w.data=='Телевизоры'&&w.style?.fontSize==31);
+    expect(title,findsOneWidget);
+    final Widget first= tester.widget(title);
+    final before=states;
+    await tester.pump(const Duration(seconds:15));await tester.pumpAndSettle();
+    expect(states,greaterThan(before));expect(identical(tester.widget(title),first),isTrue);
+    ready=false;
+    await tester.pump(const Duration(seconds:15));await tester.pumpAndSettle();
+    expect(identical(tester.widget(title),first),isFalse);
+    final pausedAt=states, returnChecksBefore=sourceReturnChecks;
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.paused);await tester.pump();
+    await tester.pump(const Duration(seconds:60));expect(states,pausedAt);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);await tester.pumpAndSettle();
+    expect(states,pausedAt+1);expect(sourceReturnChecks,returnChecksBefore+1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('An in-flight metrics result is ignored after dashboard disposal', (tester) async {
     final pending = Completer<Map<String, Object>>();
     final storage = <String, String>{'config': jsonEncode(defaults())};

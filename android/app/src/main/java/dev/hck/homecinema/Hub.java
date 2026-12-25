@@ -16,6 +16,7 @@ import static fi.iki.elonen.NanoHTTPD.Response.Status.*;
 
 public class Hub extends Service {
     static final int PORT = 18761;
+    static final ProfileReadCache profileReads=new ProfileReadCache();
     // Lifecycle callbacks are short; every slow gateway/process transition is
     // serialized on one worker, also across Service stop/start.
     private static final ServiceWork MONITOR=new ServiceWork();
@@ -199,7 +200,7 @@ public class Hub extends Service {
         if(h==null||!h.active||h.destroyed||!h.ready||session==null)return Collections.emptyMap();
         SharedPreferences p=prefs(c);
         try{
-            int rev=new JSONObject(p.getString("config","{}")).optInt("rev",0);
+            int rev=profileReads.header(p.getString("config","{}")).revision;
             String key=p.getString("key."+id,"");
             if(!key.matches("[0-9a-f]{64}"))return Collections.emptyMap();
             Map<String,Object> evidence=session.linkEvidence(id,key,rev,since);
@@ -412,7 +413,7 @@ public class Hub extends Service {
             }
             String selected="";int rev=-1;
             try{selected=new JSONObject(p.getString("deviceScope","{}")).optString("id");}catch(Exception ignored){}
-            try{rev=new JSONObject(p.getString("config","{}")).optInt("rev",-1);}catch(Exception ignored){}
+            try{rev=profileReads.header(p.getString("config","{}")).revisionOrUnknown;}catch(Exception ignored){}
             selected=PanelStatus.selectedId(ids,selected);
             Presence observed=session;long now=Presence.now();
             for(int i=0;i<Math.min(rows.length(),16);i++){
@@ -930,7 +931,10 @@ public class Hub extends Service {
                 if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,1,0);
                 if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
                     presence.record(id,key,req.getRemoteIpAddress(),req.getHeaders().get("x-node01-client-code"));
-                JSONObject profile=new JSONObject(p.getString("config","{}"));
+                // Capture one exact preferences value. Status, ACK, and search
+                // do not need to allocate the complete plugin tree on every call.
+                String profileRaw=p.getString("config","{}");
+                ProfileReadCache.Header header=profileReads.header(profileRaw);
                 boolean online=onlineAvailable.getAsBoolean();
                 if(req.getUri().startsWith("/online/")){
                     if(!online){PhoneTrace.log("phone.online_request",dev.hck.diag.Journal.onlineRoute(req.getUri().substring(7)),0,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
@@ -940,16 +944,10 @@ public class Hub extends Service {
                     catch(OnlineRelay.Busy busy){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,429);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","ONLINE_BUSY");}
                     catch(Exception unavailable){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
                 }
-                profile.put("online",online);
-                profile.put("diagnosticMedia",diagnosticMedia!=null);
-                String apiKey=p.getString("managedParserKey","");
-                profile.remove("apiKey");
-                profile.put("parser",profile.optBoolean("managedParser")?managedBase:"");
-                profile.put("embedded",true);profile.remove("torr");
-                int rev=profile.optInt("rev",0);
+                int rev=header.revision;
                 if(searchRequest){
                     long ts=System.nanoTime();
-                    try{Response response=search(profile,apiKey,req);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
+                    try{Response response=search(header.managedParser,p.getString("managedParserKey",""),req);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
                     finally{if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,2,Math.min(100000,(System.nanoTime()-searchArrived)/1000000));}
                 }
                 if(req.getUri().equals("/ack")){
@@ -970,16 +968,23 @@ public class Hub extends Service {
                 long traceRequest=PhoneTrace.traceOffer(id);
                 if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag."))
                     return json(traceRequest>0?new JSONObject().put("traceRequest",traceRequest).toString():"{}");
-                // Filter only when sending a changed profile, never during ACK or search.
+                // Full profile is request-local. No projected settings or plugin
+                // arrays are shared across authenticated TV clients.
+                JSONObject profile=profileReads.full(profileRaw);
+                profile.put("online",online);
+                profile.put("diagnosticMedia",diagnosticMedia!=null);
+                profile.remove("apiKey");
+                profile.put("parser",header.managedParser?managedBase:"");
+                profile.put("embedded",true);profile.remove("torr");
                 ProfileProjection.apply(profile,id,online);
                 if(traceRequest>0)profile.put("traceRequest",traceRequest);
                 profile.put("torr",torr?"http://"+boundHost+":18090":"").put("pass",torr?p.getString("tsPass",""):"");
                 return json(profile.toString());
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}
         }
-        Response search(JSONObject profile,String key,IHTTPSession req)throws Exception{
+        Response search(boolean managedParser,String key,IHTTPSession req)throws Exception{
             String base=managedBase,q=req.getParms().get("query");
-            if(!profile.optBoolean("managedParser")||q==null||q.length()>256||q.isEmpty())return deny();
+            if(!managedParser||q==null||q.length()>256||q.isEmpty())return deny();
             long started=System.nanoTime();
             if(key.isEmpty()||!parserAvailable.getAsBoolean()){
                 lastSearch="Локальный Prowlarr не готов";
