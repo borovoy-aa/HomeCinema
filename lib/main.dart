@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'domain.dart';
@@ -21,6 +20,7 @@ import 'ui/setup_journey.dart';
 import 'ui/network_routes.dart';
 import 'ui/remote_pad.dart';
 import 'omni_navigation.dart';
+import 'dashboard_refresh.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
 
@@ -263,7 +263,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }).length;
   bool managedParser = false;
   Timer? timer;
-  bool foreground = true, refreshing = false, metricsRefreshPending = false;
+  bool foreground = true, refreshing = false, refreshPending = false;
+  int visibilityEpoch=0;
   List get plugins => config['plugins'];
   bool get running => state['ready'] == true;
   bool get serverActive => running || state['active'] == true;
@@ -332,7 +333,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     // No additional recurring timer; old values are never presented as fresh.
     if(currentPage.needsMetrics&&!previous.needsMetrics){
       setState(()=>metricsFresh=false);
-      if(refreshing){metricsRefreshPending=true;return;}
+      if(refreshing){refreshPending=true;return;}
     }
     unawaited(refresh());
   }
@@ -365,32 +366,42 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!mounted || !foreground) return;
     timer = Timer.periodic(
       Duration(seconds: adbInstalling ? 1 : 15),
-      (_) => refresh(),
+      (_) => refresh(queueIfBusy:false),
     );
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
-    foreground = lifecycle == AppLifecycleState.resumed;
-    if (!foreground && oledMonitorOpen) {
-      oledAwake = false;
-      oledDimmed = false;
-      monitorRevision.value++;
-      unawaited(setOledAwake(false));
+    final visible=lifecycle==AppLifecycleState.resumed;
+    if(foreground==visible)return; // inactive → paused is one visibility loss
+    foreground=visible;
+    visibilityEpoch++;
+    if(!foreground){
+      refreshPending=false;
+      stateFresh=false;
+      metricsFresh=false;
+      if(oledMonitorOpen){
+        oledAwake=false;
+        oledDimmed=false;
+        monitorRevision.value++;
+        unawaited(setOledAwake(false));
+      }
     }
     scheduleRefresh();
-    if (foreground) {
-      // A resumed monitor may dim again, but never silently resume holding.
-      if (oledMonitorOpen) unawaited(setOledAwake(false));
-      refresh();
-      refreshSources();
+    if(foreground) {
+      render(); // do not briefly present the old snapshot as current
+      if(oledMonitorOpen)unawaited(setOledAwake(false));
+      unawaited(refresh());
+      // Native gate consumes a real successful external Prowlarr launch.
+      // Normal resume performs no Prowlarr API call and no second state read.
+      unawaited(refreshSources(onlyIfReturned:true));
     }
   }
 
-  Future<void> refreshSources() async {
+  Future<void> refreshSources({bool onlyIfReturned=false}) async {
     try {
-      await native.invokeMethod('checkSources');
-      await refresh();
+      final checked=await native.invokeMethod<bool>('checkSources',{'onlyIfReturned':onlyIfReturned});
+      if(!onlyIfReturned||checked==true) await refresh();
     } catch (_) {
       // The server can be stopped while the app is in the background.
     }
@@ -534,90 +545,70 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> refresh() async {
-    if (refreshing || !mounted) return;
-    refreshing = true;
+  Future<void> refresh({bool queueIfBusy=true}) async {
+    if(!mounted||!foreground)return;
+    if(refreshing){
+      if(queueIfBusy)refreshPending=true;
+      return;
+    }
+    refreshing=true;
+    final epoch=visibilityEpoch;
+    bool current()=>mounted&&foreground&&epoch==visibilityEpoch;
     try {
-      final raw = await native.invokeMethod('state');
-      if (!mounted) return;
-      if (raw is! Map || raw['ready'] is! bool) {
-        throw const FormatException('Состояние недоступно');
-      }
-      final next = Map.of(raw);
-      final recovered = !stateFresh;
-      bool changed = recovered;
-      if (foreground && currentPage.needsMetrics) {
-        try {
-          final rawMetrics = await native.invokeMethod('metrics');
-          if (!mounted) return;
-          if (rawMetrics is! Map || rawMetrics.isEmpty) {
-            throw const FormatException('Показатели недоступны');
+      final raw=await native.invokeMethod('state');
+      if(!current())return;
+      if(raw is! Map||raw['ready'] is! bool)throw const FormatException('Состояние недоступно');
+      final next=normalizeDashboardState(raw);
+      final recovered=!stateFresh;
+      bool changed=recovered;
+      if(currentPage.needsMetrics){
+        try{
+          final rawMetrics=await native.invokeMethod('metrics');
+          if(!current())return;
+          // The user may have left the monitor while its worker was busy.
+          if(currentPage.needsMetrics){
+            if(rawMetrics is! Map||rawMetrics.isEmpty)throw const FormatException('Показатели недоступны');
+            final sample=Map.of(rawMetrics);
+            final ts=sample['sampleMs'];
+            final appended=loadHistory.add(ts is int?ts:sampleClock.elapsedMilliseconds,sample);
+            if(!metricsFresh||!dashboardDataEqual(metrics,sample)||appended){
+              metrics=sample;
+              metricsFresh=true;
+              changed=true;
+            }
           }
-          final sample = Map.of(rawMetrics);
-          final ts = sample['sampleMs'];
-          final appended = loadHistory.add(ts is int ? ts : sampleClock.elapsedMilliseconds, sample);
-          if (!metricsFresh || !mapEquals(metrics, sample) || appended) {
-            metrics = sample;
-            metricsFresh = true;
-            changed = true;
-          }
-        } catch (_) {
-          if (!mounted) return;
-          if (metricsFresh) {
-            metricsFresh = false;
-            changed = true;
+        }catch(_){
+          if(!current())return;
+          if(currentPage.needsMetrics&&metricsFresh){
+            metricsFresh=false;
+            changed=true;
           }
         }
       }
-      // Coarse buckets retain evidence of response age without a live clock.
-      for (final k in next.keys.toList()) {
-        if (k is String && k.startsWith('seen.') && next[k] is int) {
-          final age = next[k] as int;
-          if (age < 0) {
-            next.remove(k);
-            continue;
-          }
-          next[k] = age > 150
-              ? 151
-              : age >= 120
-              ? 120
-              : age >= 60
-              ? 60
-              : 0;
-        }
-      }
-      // Nested health snapshot otherwise compares by map identity after each channel
-      // call. Reuse equal values and bucket the age to avoid needless screen rebuilds.
-      if (next['health'] is Map) {
-        final health = Map.of(next['health'] as Map);
-        final age = health['sampleAgeSec'];
-        if (age is int && age >= 0) health['sampleAgeSec'] = (age ~/ 15) * 15;
-        final prior = state['health'];
-        next['health'] = prior is Map && mapEquals(prior, health) ? prior : health;
-      }
-      stateFresh = true;
-      if (recovered || !mapEquals(state, next)) {
-        state = next;
-        changed = true;
-      }
-      if (changed) {
+      stateFresh=true;
+      if(recovered||!dashboardVisibleEqual(state,next,
+          showHealth:currentPage==OmniPage.phoneResources||currentPage==OmniPage.advanced,
+          showWifi:currentPage==OmniPage.phoneResources))changed=true;
+      // Hidden telemetry stays current without causing unrelated tab rebuilds.
+      state=next;
+      if(changed){
         monitorRevision.value++;
         render();
       }
-    } catch (_) {
-      // Retain last values, but never label a stale snapshot as current.
-      if (!mounted) return;
-      if (stateFresh || metricsFresh) {
-        stateFresh = false;
-        metricsFresh = false;
+    }catch(_){
+      if(!current())return;
+      if(stateFresh||metricsFresh){
+        stateFresh=false;
+        metricsFresh=false;
         monitorRevision.value++;
         render();
       }
-    } finally {
-      refreshing = false;
-      if(metricsRefreshPending){
-        metricsRefreshPending=false;
-        if(mounted&&foreground&&currentPage.needsMetrics)unawaited(refresh());
+    }finally{
+      refreshing=false;
+      // Coalesce genuine navigation/action/resume changes, not periodic ticks.
+      if(refreshPending){
+        refreshPending=false;
+        if(mounted&&foreground)unawaited(refresh());
       }
     }
   }

@@ -2,7 +2,7 @@ name: TV hub emulator proof
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13']
+    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13']
 permissions:
   contents: read
 jobs:
@@ -27,6 +27,21 @@ jobs:
           "$S" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator"
           (cd android && gradle --no-daemon :tv:assembleRelease :tv:assembleDebug :tv:assembleDebugAndroidTest -x lintVitalRelease)
           python3 test/tv_hub_contract.py
+          if [ -f test/TvPhotoPlanTest.java ]; then
+            mkdir -p build/tv-photo-plan
+            javac -d build/tv-photo-plan tv/src/main/java/dev/hck/tv/TvPhotoPlan.java test/TvPhotoPlanTest.java
+            java -ea -cp build/tv-photo-plan dev.hck.tv.TvPhotoPlanTest
+          fi
+      - name: Build exact pre-optimization TV APK for comparison
+        if: github.ref == 'refs/heads/fix/tv-memory-alpha13'
+        run: |
+          baseline="$RUNNER_TEMP/node01-memory-baseline"
+          git fetch --depth=1 origin be62f94c7b5175a09bd7bd9838c8662f64c416a0
+          git worktree add --detach "$baseline" be62f94c7b5175a09bd7bd9838c8662f64c416a0
+          mkdir -p "$baseline/tv/generated/assets" build
+          cp -a tv/generated/assets/. "$baseline/tv/generated/assets/"
+          (cd "$baseline/android" && gradle --no-daemon :tv:assembleDebug -x lintVitalRelease)
+          cp "$baseline/tv/build/outputs/apk/debug/tv-debug.apk" build/tv-memory-baseline.apk
       - name: Select official Android TV emulator image
         run: |
           S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -84,10 +99,13 @@ jobs:
             bash -c '
               set -euo pipefail
               adb start-server
-              emulator -avd node01_tv -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on >build/tv-hub-emulator/emulator.log 2>&1 &
+              memory_args=""
+              if [ -f build/tv-memory-baseline.apk ]; then memory_args="-memory 2048"; fi
+              emulator -avd node01_tv -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on $memory_args >build/tv-hub-emulator/emulator.log 2>&1 &
               emu=$!
               trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
               timeout 180 adb wait-for-device
+              if [ -f build/tv-memory-baseline.apk ]; then python3 test/tv-memory-benchmark.py; fi
               python3 test/tv-hub-emulator-smoke.py
             '
       - uses: actions/upload-artifact@v4

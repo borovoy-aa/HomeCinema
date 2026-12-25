@@ -16,6 +16,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import android.webkit.WebView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -32,6 +33,8 @@ public final class HubInstrumentation extends Instrumentation {
     private boolean tvImage=true;
     private String stage="setup";
     private boolean filesChecked;
+    private final StringBuilder memoryProof=new StringBuilder();
+    private boolean memoryChecked;
     @Override public void onCreate(Bundle args){
         super.onCreate(args);tvImage=args==null||!"aosp".equals(args.getString("node01Kind"));start();
     }
@@ -213,8 +216,101 @@ public final class HubInstrumentation extends Instrumentation {
             key(KeyEvent.KEYCODE_BACK);await(()->windowFocused(hub),"second Back did not restore hub");
         }catch(Exception error){throw new AssertionError("Files local fixture",error);}
         finally{if(created&&fixture.exists())require(fixture.delete(),"fixture cleanup failed");}
+        try{memoryPhoto(hub,folder,fixture);}catch(Exception e){throw new AssertionError("adaptive photo",e);}
         for(int j=0;j<6&&!focus(hub).startsWith("Кинотеатр");j++)key(KeyEvent.KEYCODE_DPAD_UP);
         require(focus(hub).startsWith("Кинотеатр"),"Files exit did not restore route navigation");filesChecked=true;
+    }
+    private Object field(Activity activity,String name){
+        AtomicReference<Object> value=new AtomicReference<>();AtomicReference<Throwable> failure=new AtomicReference<>();
+        runOnMainSync(()->{try{Field f=activity.getClass().getDeclaredField(name);f.setAccessible(true);value.set(f.get(activity));}catch(Throwable e){failure.set(e);}});
+        if(failure.get()!=null)throw new AssertionError("read test field "+name,failure.get());
+        return value.get();
+    }
+    private Object bridge(Activity cinema,WebView owner){
+        try{
+            Class<?> type=Class.forName("dev.hck.tv.Cinema$TraceBridge");
+            java.lang.reflect.Constructor<?> c=type.getDeclaredConstructor(cinema.getClass(),WebView.class);
+            c.setAccessible(true);return c.newInstance(cinema,owner);
+        }catch(Exception e){throw new AssertionError("trace bridge fixture",e);}
+    }
+    private void playerEvent(Object bridge,int type,int a){
+        try{bridge.getClass().getMethod("event",int.class,int.class,int.class,int.class).invoke(bridge,type,a,0,0);}
+        catch(Exception e){throw new AssertionError("player control state",e);}
+    }
+    private void memoryLifecycle(Activity cinema){
+        stage="memory: wait real WebView";
+        await(()->field(cinema,"web") instanceof WebView,"Cinema did not create real WebView");
+        WebView original=(WebView)field(cinema,"web");
+        Object traceBridge=bridge(cinema,original);
+        // Saturate the diagnostic rate window, then use the actual bridge's
+        // synthetic player transition: busy must survive log suppression.
+        for(int i=0;i<25;i++)playerEvent(traceBridge,2,1);
+        playerEvent(traceBridge,8,1);
+        require(Boolean.TRUE.equals(field(cinema,"playbackBusy")),"rate limiting suppressed playback guard");
+        stage="memory: background and active guard";
+        shell("input keyevent 3");
+        await(()->Boolean.TRUE.equals(field(cinema,"stopped"))&&!windowFocused(cinema),"Cinema did not stop on Android Home");
+        runOnMainSync(()->cinema.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        require(field(cinema,"web")==original,"active playback guard lost WebView under trim");
+        playerEvent(traceBridge,8,4);
+        require(Boolean.FALSE.equals(field(cinema,"playbackBusy")),"player destroy transition suppressed");
+        stage="memory: hidden idle release";
+        runOnMainSync(()->cinema.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN));
+        require(field(cinema,"web")==null&&field(cinema,"active")==null,"hidden idle WebView/profile still retained");
+        // A delayed initial-open callback must not create a hidden renderer.
+        SystemClock.sleep(1200);require(field(cinema,"web")==null,"background renderer recreated");
+        stage="memory: foreground re-open";
+        directReopen();await(()->windowFocused(cinema)&&field(cinema,"web") instanceof WebView,"Cinema did not restore after trim");
+        require(field(cinema,"web")!=original,"stale WebView reused");
+        // Actual renderer termination on multiprocess API29+ when available,
+        // followed by explicit native retry. No test-only production intents.
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            AtomicReference<Boolean> terminated=new AtomicReference<>(false);
+            runOnMainSync(()->{
+                WebView view=(WebView)fieldOnMain(cinema,"web");
+                android.webkit.WebViewRenderProcess renderer=view.getWebViewRenderProcess();
+                if(renderer!=null)terminated.set(renderer.terminate());
+            });
+            if(terminated.get()){
+                stage="memory: Chromium renderer death";
+                await(()->field(cinema,"web")==null&&onScreen(cinema,"Кинотеатр остановлен системой."),"renderer death was not handled");
+                await(()->focus(cinema).startsWith("Открыть кинотеатр"),"retry action not focused");
+                key(KeyEvent.KEYCODE_DPAD_CENTER);
+                await(()->field(cinema,"web") instanceof WebView,"explicit retry did not reopen WebView");
+                memoryProof.append("NODE01 TV memory: real renderer termination recovered via explicit native retry\n");
+            }else memoryProof.append("NODE01 TV memory: renderer termination handle unavailable; idle lifecycle still checked\n");
+        }
+        memoryChecked=true;
+        memoryProof.append("NODE01 TV memory: active guard preserved WebView, hidden idle trim released it, foreground rebuilt; no hidden reopen\n");
+    }
+    private Object fieldOnMain(Activity activity,String name){
+        try{Field f=activity.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(activity);}
+        catch(Exception e){throw new AssertionError("test field "+name,e);}
+    }
+    private void memoryPhoto(Activity hub,File folder,File fixture)throws Exception{
+        require(!fixture.exists()&&fixture.createNewFile(),"large fixture collision");
+        try{
+            Bitmap source=Bitmap.createBitmap(3840,2160,Bitmap.Config.ARGB_8888);
+            try(FileOutputStream out=new FileOutputStream(fixture)){source.eraseColor(0xff45357f);require(source.compress(Bitmap.CompressFormat.PNG,100,out),"large fixture encode");}
+            finally{source.recycle();}
+            Activity saved=enterFiles(hub);
+            await(()->onScreen(saved,"Сохранён на телевизоре"),"large local receipt unavailable");
+            AtomicReference<int[]> viewport=new AtomicReference<>();
+            runOnMainSync(()->viewport.set(new int[]{saved.getWindow().getDecorView().getWidth(),saved.getWindow().getDecorView().getHeight()}));
+            key(KeyEvent.KEYCODE_DPAD_CENTER);
+            await(()->field(saved,"photo") instanceof Bitmap,"large fixture did not decode");
+            Bitmap image=(Bitmap)field(saved,"photo");
+            int w=image.getWidth(),h=image.getHeight();long allocation=image.getAllocationByteCount();
+            int[] ui=viewport.get();
+            double scale=Math.min(Math.min(ui[0]/3840d,ui[1]/2160d),Math.sqrt(2304000d/(3840d*2160d)));
+            int targetW=Math.max(1,(int)Math.floor(3840*scale)),targetH=Math.max(1,(int)Math.floor(2160*scale));
+            if(android.os.Build.VERSION.SDK_INT>=28)require(w==targetW&&h==targetH,"decoder did not target measured UI: "+w+"x"+h+" vs "+targetW+"x"+targetH);
+            require((long)w*h<=2304000L,"photo pixel bound");
+            memoryProof.append("NODE01 TV memory photo: synthetic PNG 3840x2160, UI "+ui[0]+"x"+ui[1]+", decoded "+w+"x"+h+", actual allocation "+allocation+" bytes; legacy ARGB8888 reference 1920x1080 = 8294400 bytes\n");
+            key(KeyEvent.KEYCODE_BACK);await(()->onScreen(saved,"Сохранён на телевизоре"),"large photo Back failed");
+            require(field(saved,"photo")==null&&field(saved,"photoView")==null,"viewer retains image after Back");
+            key(KeyEvent.KEYCODE_BACK);await(()->windowFocused(hub),"large photo route did not restore hub");
+        }finally{if(fixture.exists())require(fixture.delete(),"large fixture cleanup failed");}
     }
     private void checkRoutes(){
         String systemHome=androidHomePackage();
@@ -226,7 +322,13 @@ public final class HubInstrumentation extends Instrumentation {
         require(focus(hub).startsWith("На главный экран ТВ"),"exit is unreachable by D-pad");
         for(int i=0;i<6&&!focus(hub).startsWith("Кинотеатр");i++)key(KeyEvent.KEYCODE_DPAD_UP);
         require(focus(hub).startsWith("Кинотеатр"),"Cinema focus did not restore");
-        stage="hub Cinema entry";Activity cinema=enterCinema(hub);
+        stage="hub Cinema entry";
+        android.content.SharedPreferences cache=getTargetContext().getSharedPreferences("hc",0);
+        String oldProfile=cache.getString("profile",null);
+        require(cache.edit().putString("last","obsolete synthetic cache").commit(),"seed legacy cache");
+        Activity cinema=enterCinema(hub);
+        await(()->!cache.contains("last"),"unused duplicate profile cache was not removed");
+        require(java.util.Objects.equals(oldProfile,cache.getString("profile",null)),"current profile must survive cache cleanup");
         require("HUB".equals(exitTarget(cinema)),"hub-origin navigation not retained");
         stage="hub-origin native exit";confirmedExit(cinema);
         await(()->windowFocused(hub),"confirmed Lampa native exit did not return to hub");
@@ -234,7 +336,7 @@ public final class HubInstrumentation extends Instrumentation {
         // Phone/ADB direct reopen while in hub-origin Cinema must reset only the exit hint.
         stage="second Cinema entry";Activity reopened=enterCinema(hub);
         require("HUB".equals(exitTarget(reopened)),"second hub launch lost origin");
-        stage="direct ADB reopen";directReopen();
+        stage="direct ADB reopen";memoryLifecycle(reopened);
         await(()->"ANDROID_HOME".equals(exitTarget(reopened)),"explicit direct reopen did not reset origin");
         stage="direct-origin native exit";confirmedExit(reopened);
         await(()->topActivity().contains(systemHome+"/"),"direct Cinema exit did not restore Android Home");
@@ -256,7 +358,8 @@ public final class HubInstrumentation extends Instrumentation {
         try {
             checkRoutes();
             result.putString("stream","\nNODE01 TV hub real Activity/D-pad/exit tests PASSED\n"+
-                (filesChecked?"NODE01 TV Files offline + PNG + D-pad Back tests PASSED\n":""));
+                (filesChecked?"NODE01 TV Files offline + PNG + D-pad Back tests PASSED\n":"")+
+                (memoryChecked?"NODE01 TV memory lifecycle PASSED\n":"")+memoryProof);
             finish(Activity.RESULT_OK,result);
         }catch(Throwable failure){
             result.putString("stream","\nNODE01 TV hub test FAILED at "+stage+": "+failure+"\n");

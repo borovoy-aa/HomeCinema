@@ -302,9 +302,10 @@ final class Link {
     private JSONObject acceptProfile(JSONObject cfg,JSONObject profile,String expected)throws Exception{
         synchronized(ENROLL_LOCK){
             if(!unchangedRequest(expected))throw new IOException("New enrollment pending");
-            JSONObject old=home(),previous=current();
-            if(!sameIdentity(old,cfg))previous=new JSONObject();
-            if(!p.edit().putString("home",cfg.toString()).putString("last",previous.toString())
+            // "last" was a second complete copy of the profile without any
+            // reader/recovery path. Preserve actual credentials and current
+            // profile; retire only that unused cache.
+            if(!p.edit().putString("home",cfg.toString()).remove("last")
                 .putString("profile",profile.toString()).remove("request").remove("requestAt")
                 .remove("previousHome").remove("forceProfile").commit())throw new IOException("Unable to save profile");
             return profile;
@@ -320,6 +321,7 @@ final class Link {
         }
     }
     JSONObject poll() throws Exception{
+        if(p.contains("last"))p.edit().remove("last").apply();
         String request=p.getString("request","");
         JSONObject cfg=home();
         if(!request.isEmpty()){
@@ -356,7 +358,8 @@ final class Link {
             }
         }
         if(!validHome(cfg))throw new RepairRequired();
-        JSONObject previous=current();
+        String previousRaw=p.getString("profile","{}");
+        JSONObject previous=decoded(previousRaw);
         boolean forced=p.getBoolean("forceProfile",false);
         int revision=forced||!previous.has("diagnosticMedia")?-1:previous.optInt("rev",-1);
         String version=(previous.optBoolean("online")?"online":"offline")+(previous.optBoolean("diagnosticMedia")?".diag":"")+(previous.optString("torr").isEmpty()?".no-torr":".torr");
@@ -389,6 +392,7 @@ final class Link {
             return acceptProfile(cfg,candidate,"");
         }
         if(forced||revision==-1)throw new IOException("Invalid profile");
-        return current();
+        String latest=p.getString("profile","{}");
+        return previousRaw.equals(latest)?previous:decoded(latest);
     }
 }

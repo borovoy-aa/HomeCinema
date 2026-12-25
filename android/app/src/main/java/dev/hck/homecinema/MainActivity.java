@@ -39,9 +39,9 @@ public class MainActivity extends FlutterActivity {
         }
         return true;
     }
-    private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
-    private final ExecutorService reportWorker=Executors.newSingleThreadExecutor();
+    private final ExecutorService worker=IdleSerialExecutor.create("node01-ui-commands");
+    private final ExecutorService metricsWorker=IdleSerialExecutor.create("node01-ui-metrics");
+    private final ExecutorService reportWorker=IdleSerialExecutor.create("node01-ui-report");
     // Manual network checks must not delay start/stop or other TV operations.
     private final ExecutorService networkDoctorWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
     private final ExecutorService mediaWorker=new ThreadPoolExecutor(0,1,5,TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>());
@@ -93,6 +93,7 @@ public class MainActivity extends FlutterActivity {
     }
     private ProfileHistory history(){return new ProfileHistory(new File(getFilesDir(),"profile-history"));}
     private final AppUpdater updater=new AppUpdater(this);
+    private final ParserReturnGate parserReturn=new ParserReturnGate();
     private final DeviceMetrics deviceMetrics=new DeviceMetrics();
     private final Handler ui=new Handler(Looper.getMainLooper());
     private static ScheduledThreadPoolExecutor timerPool(){
@@ -823,6 +824,7 @@ public class MainActivity extends FlutterActivity {
                 });
                 return;
             case "checkSources":
+                if(!parserReturn.check(Boolean.TRUE.equals(call.argument("onlyIfReturned")))){result.success(false);return;}
                 if(!Hub.parserReady()){result.success(false);return;}
                 worker.execute(()->{
                     Hub.refreshIndexers();
@@ -833,8 +835,8 @@ public class MainActivity extends FlutterActivity {
                 result.success(Hub.parserLogin());return;
             case "openParser":case "openParserProxy":
                 if(!Hub.parserReady()){result.error("parser","Prowlarr ещё не готов",null);return;}
-                try{Intent browser=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(ManagedRuntime.BASE+("openParserProxy".equals(call.method)?"/settings/indexers":"")));browser.addCategory(Intent.CATEGORY_BROWSABLE);startActivity(browser);result.success(true);}
-                catch(Exception e){result.error("browser","Нет браузера. Адрес "+ManagedRuntime.BASE,null);}
+                try{Intent browser=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(ManagedRuntime.BASE+("openParserProxy".equals(call.method)?"/settings/indexers":"")));browser.addCategory(Intent.CATEGORY_BROWSABLE);parserReturn.opening();startActivity(browser);result.success(true);}
+                catch(Exception e){parserReturn.failed();result.error("browser","Нет браузера. Адрес "+ManagedRuntime.BASE,null);}
                 return;
             case "discover":discover(result);return;
             case "checkTv":{

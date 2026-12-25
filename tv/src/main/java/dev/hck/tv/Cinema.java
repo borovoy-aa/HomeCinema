@@ -18,8 +18,16 @@ public class Cinema extends Activity {
         try{hubNavigation.launch(intent==null?null:intent.getStringExtra(TvHubNavigation.EXTRA_ORIGIN));}
         catch(RuntimeException invalidExtra){hubNavigation.launch(null);}
     }
-    final ExecutorService worker=Executors.newSingleThreadExecutor();
-    final ExecutorService logWorker=Executors.newSingleThreadExecutor();
+    // Same serial workers, but an idle stopped Activity no longer retains
+    // two Java thread stacks. Existing loading/sync gates bound work creation.
+    private static ExecutorService idleWorker(String name){
+        return new ThreadPoolExecutor(0,1,15,TimeUnit.SECONDS,new LinkedBlockingQueue<>(),r->{
+            Thread t=new Thread(r,name);t.setDaemon(true);return t;
+        });
+    }
+    final ExecutorService worker=idleWorker("node01-tv-link");
+    final ExecutorService logWorker=idleWorker("node01-tv-logs");
+    private final java.util.concurrent.atomic.AtomicBoolean flushing=new java.util.concurrent.atomic.AtomicBoolean();
     final java.util.concurrent.atomic.AtomicBoolean syncing=new java.util.concurrent.atomic.AtomicBoolean();
     private void syncTrace(){syncTrace(false);}
     private void syncTrace(boolean manual){
@@ -34,7 +42,9 @@ public class Cinema extends Activity {
         });}catch(RejectedExecutionException e){syncing.set(false);if(span!=null)span.end(ActionTrace.CANCELLED);}
     }
     private void flushTrace(){
-        try{if(journal!=null&&!logWorker.isShutdown())logWorker.execute(()->{try{journal.flush();}catch(IOException ignored){}});}catch(RejectedExecutionException ignored){}
+        if(journal==null||logWorker.isShutdown()||!flushing.compareAndSet(false,true))return;
+        try{logWorker.execute(()->{try{journal.flush();}catch(IOException ignored){}finally{flushing.set(false);}});}
+        catch(RejectedExecutionException ignored){flushing.set(false);}
     }
     final Handler ui=new Handler(Looper.getMainLooper());
     private final java.util.concurrent.atomic.AtomicLong lastOnlineNotice=new java.util.concurrent.atomic.AtomicLong(-8000);
@@ -85,10 +95,20 @@ public class Cinema extends Activity {
         if(!match)return 0;
         long id=pendingClick.id;finishClick(outcome);return id;
     }
-    WebView web;
+    volatile WebView web;
     FrameLayout root;
+    private boolean stopped=true,trimPending,webPaused,rendererFailed;
+    private WebView checkingView;
+    private int checkSequence;
     volatile JSONObject active;
     volatile boolean visible;boolean loading,reopenRequested,lanTesting,lanPrompt;
+    private final Runnable initialOpen=()->{
+        if(visible&&!rendererFailed&&web==null&&!isDestroyed()&&!isFinishing())open(link.current());
+    };
+    private final Runnable profileTick=()->{
+        WebView view=web;JSONObject c=active;
+        if(view!=null&&c!=null)check(view,c.optInt("rev",-1));
+    };
     volatile String applied="";
     int checks=0;
     String notified="";
@@ -100,11 +120,32 @@ public class Cinema extends Activity {
         link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());dev.hck.diag.Journal.installCrashHandler("tv.crash");log("tv.start",Build.VERSION.SDK_INT,0,0);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff0a0d17);
+        showPlaceholder(false);setContentView(root);
+    }
+    private void showPlaceholder(boolean retry){
+        root.removeAllViews();
+        LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER);content.setPadding(32,24,32,24);
         TextView welcome=new TextView(this);
-        welcome.setText("NODE01   /   Lampa");welcome.setTextSize(27);
-        welcome.setGravity(Gravity.CENTER);welcome.setTextColor(0xffa4b0ff);
-        root.addView(welcome);setContentView(root);
-        ui.postDelayed(()->{if(active==null&&!isDestroyed())open(link.current());},6500);
+        welcome.setText(retry?"Кинотеатр остановлен системой.":"NODE01   /   Lampa");
+        welcome.setTextSize(27);welcome.setGravity(Gravity.CENTER);welcome.setTextColor(0xffa4b0ff);
+        content.addView(welcome);
+        if(retry){
+            TextView note=new TextView(this);note.setText("Откройте заново. Настройки и привязка сохранены.");
+            note.setTextSize(17);note.setTextColor(0xffeff2fa);note.setGravity(Gravity.CENTER);content.addView(note);
+            Button button=new Button(this);button.setText("Открыть кинотеатр");button.setAllCaps(false);
+            button.setOnClickListener(v->{
+                if(!visible||isDestroyed()||isFinishing()||web!=null)return;
+                rendererFailed=false;showPlaceholder(false);scheduleInitial();refresh(true);
+            });
+            content.addView(button);button.requestFocus();
+            root.addView(content,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+            button.requestFocus();
+        }else root.addView(content,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
+    }
+    private void scheduleInitial(){
+        ui.removeCallbacks(initialOpen);
+        if(visible&&web==null&&!rendererFailed)ui.postDelayed(initialOpen,6500);
     }
     private static volatile java.lang.ref.WeakReference<Cinema> resumed=new java.lang.ref.WeakReference<>(null);
     static boolean refreshIfVisible(){
@@ -112,7 +153,14 @@ public class Cinema extends Activity {
         c.ui.post(()->{if(c.visible&&!c.isDestroyed()&&!c.isFinishing())c.refresh(true);});
         return true;
     }
-    @Override protected void onResume(){super.onResume();visible=true;resumed=new java.lang.ref.WeakReference<>(this);refresh(true);}
+    @Override protected void onResume(){
+        super.onResume();visible=true;stopped=false;trimPending=false;resumed=new java.lang.ref.WeakReference<>(this);
+        if(web!=null){
+            if(webPaused){try{web.onResume();}catch(RuntimeException ignored){}webPaused=false;}
+            if(applied.isEmpty()&&active!=null&&LocalResourcePolicy.localIndex(web.getUrl()))check(web,active.optInt("rev",-1));
+        }else{showPlaceholder(rendererFailed);scheduleInitial();}
+        refresh(true);
+    }
     @Override protected void onNewIntent(android.content.Intent intent){
         super.onNewIntent(intent);setIntent(intent);acceptOrigin(intent);refresh(true);
     }
@@ -120,16 +168,60 @@ public class Cinema extends Activity {
         state.putBoolean(TvHubNavigation.SAVED_RETURN,hubNavigation.save());
         super.onSaveInstanceState(state);
     }
-    @Override protected void onPause(){if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();ui.removeCallbacks(tick);super.onPause();}
+    @Override protected void onPause(){
+        if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
+        ui.removeCallbacks(tick);ui.removeCallbacks(initialOpen);ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;super.onPause();
+    }
+    @Override protected void onStop(){
+        stopped=true;
+        // Do not interrupt an active/paused/buffering player or an external player.
+        // A hidden idle WebView can yield disposable UI resources.
+        if(web!=null&&!playbackBusy){
+            try{web.onPause();webPaused=true;}catch(RuntimeException ignored){}
+            ActivityManager manager=getSystemService(ActivityManager.class);
+            if(trimPending||manager!=null&&manager.isLowRamDevice())releaseHiddenIdle();
+        }
+        super.onStop();
+    }
+    @Override public void onTrimMemory(int level){
+        super.onTrimMemory(level);
+        if(!visible&&level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW){trimPending=true;releaseHiddenIdle();}
+    }
+    @Override public void onLowMemory(){super.onLowMemory();if(!visible){trimPending=true;releaseHiddenIdle();}}
+    private void releaseHiddenIdle(){
+        final WebView old;
+        synchronized(this){
+            if(!stopped||visible||playbackBusy||web==null)return;
+            old=web;web=null; // atomically reject late state transitions from this bridge
+        }
+        disposeDetached(old);active=null;applied="";notified="";recoveryPending=false;
+    }
+    private void disposeWeb(){
+        final WebView old;
+        synchronized(this){old=web;web=null;}
+        disposeDetached(old);
+    }
+    private void disposeDetached(WebView old){
+        ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;webPaused=false;
+        if(old==null)return;
+        android.view.ViewParent parent=old.getParent();
+        if(parent instanceof ViewGroup)((ViewGroup)parent).removeView(old);
+        try{old.stopLoading();}catch(RuntimeException ignored){}
+        try{old.removeJavascriptInterface("HomeCinemaExit");old.removeJavascriptInterface("Node01Trace");old.removeJavascriptInterface("Node01Diagnostics");}catch(RuntimeException ignored){}
+        // No clearCache/clearHistory, no global pauseTimers and no System.gc:
+        // other process resources, persistent user data and active viewing stay intact.
+        try{old.destroy();}catch(RuntimeException ignored){}
+    }
     final Runnable tick=()->refresh(false);
     void refresh(boolean allowOpen){
-        if(isDestroyed()||isFinishing())return;
+        if(isDestroyed()||isFinishing()||!visible||rendererFailed)return;
         if(loading){reopenRequested|=allowOpen;return;}
         loading=true;
         worker.execute(()->{
             boolean failed=false,unchanged=false,recovered=linkState==0;
+            JSONObject current=null;
             try{
-                JSONObject current=link.poll();
+                current=link.poll();
                 repairRequired=false;
                 if(linkState!=1){linkState=1;log("tv.link",1,0,0);}
                 if(link.hasTraceRequest())syncTrace();
@@ -144,10 +236,13 @@ public class Cinema extends Activity {
                 if(linkState!=0){linkState=0;log("tv.link",0,repairRequired?1:0,0);}
             }
             boolean error=failed,noContentChange=unchanged;
-            JSONObject c=link.current();
+            // poll() already returns the persisted profile. Do not parse the
+            // same potentially multi-MiB script bundle a second time.
+            JSONObject c=current!=null&&!failed?current:link.current();
             ui.post(()->{
                 loading=false;if(isDestroyed()||isFinishing())return;
                 boolean applyNow=allowOpen||reopenRequested;reopenRequested=false;
+                if(!visible||rendererFailed)return;
                 int n=c.optInt("rev",-1);
                 if(recovered&&!error)recoveryPending=true;
                 if(active==null)open(c);
@@ -177,15 +272,19 @@ public class Cinema extends Activity {
     }
     // Only an exit command, no general native access or sensitive data.
     public final class ExitBridge {
-        @JavascriptInterface public void exit(){ui.post(()->exitToHome());}
+        private final WebView owner;
+        ExitBridge(WebView owner){this.owner=owner;}
+        @JavascriptInterface public void exit(){ui.post(()->{if(owner==web)exitToHome();});}
     }
     // Explicit remote-control action. Reuse the existing link worker; never
     // run in the background automatically or allocate the full test payload.
     public final class DiagnosticsBridge {
-        @JavascriptInterface public void lanTest(){ui.post(()->runLanTest());}
-        @JavascriptInterface public void syncLogs(){ui.post(()->{if(visible&&!isDestroyed()&&web!=null&&LocalResourcePolicy.localIndex(web.getUrl()))syncTrace(true);});}
+        private final WebView owner;
+        DiagnosticsBridge(WebView owner){this.owner=owner;}
+        @JavascriptInterface public void lanTest(){ui.post(()->{if(owner==web)runLanTest();});}
+        @JavascriptInterface public void syncLogs(){ui.post(()->{if(owner==web&&visible&&!isDestroyed()&&LocalResourcePolicy.localIndex(owner.getUrl()))syncTrace(true);});}
         @JavascriptInterface public void profileStatus(String status){
-            if(status!=null&&status.length()<=1024)ui.post(()->showProfileStatus(status));
+            if(status!=null&&status.length()<=1024)ui.post(()->{if(owner==web)showProfileStatus(status);});
         }
     }
     private static String addonState(int code){
@@ -277,19 +376,24 @@ public class Cinema extends Activity {
         finishAndRemoveTask();
     }
     void open(JSONObject config){
+        if(!visible||isFinishing()||isDestroyed()||rendererFailed)return;
+        ui.removeCallbacks(initialOpen);disposeWeb();
         log("tv.profile",config.optInt("rev",-1),config.optBoolean("online")?1:0,0);
         active=config;checks=0;applied="";notified="";playbackBusy=false;recoveryPending=false;
-        root.removeAllViews();if(web!=null)web.destroy();
-        web=new WebView(this);web.setBackgroundColor(0xff0a0d17);
+        root.removeAllViews();
+        try{web=new WebView(this);}
+        catch(RuntimeException unavailable){rendererFailed=true;active=null;showPlaceholder(true);return;}
+        final WebView owner=web;web.setBackgroundColor(0xff0a0d17);
         WebSettings settings=web.getSettings();
         settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
         settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        web.addJavascriptInterface(new ExitBridge(),"HomeCinemaExit");
-        web.addJavascriptInterface(new TraceBridge(),"Node01Trace");
-        web.addJavascriptInterface(new DiagnosticsBridge(),"Node01Diagnostics");
+        web.addJavascriptInterface(new ExitBridge(owner),"HomeCinemaExit");
+        web.addJavascriptInterface(new TraceBridge(owner),"Node01Trace");
+        web.addJavascriptInterface(new DiagnosticsBridge(owner),"Node01Diagnostics");
         web.setWebChromeClient(new WebChromeClient(){
             @Override public boolean onConsoleMessage(ConsoleMessage msg){
+                if(owner!=web)return true;
                 if(msg.messageLevel()==ConsoleMessage.MessageLevel.ERROR){
                     log("tv.js_error",1,0,0);
                     // Chromium may expose CORS/TLS/media errors only in the console.
@@ -315,14 +419,24 @@ public class Cinema extends Activity {
                 return r.isForMainFrame()&&!r.getUrl().toString().equals(ORIGIN+"/index.html");
             }
             @Override public void onReceivedError(WebView w,WebResourceRequest req,WebResourceError error){
+                if(w!=web)return;
                 log("tv.web_error",error.getErrorCode(),req.isForMainFrame()?1:0,0);
                 int kind=mediaRequestKind(req);if(kind!=0)mediaEvent("tv.media_http",error.getErrorCode(),kind,mediaRequestFlags(req)|4);
             }
             @Override public void onReceivedHttpError(WebView w,WebResourceRequest req,WebResourceResponse res){
+                if(w!=web)return;
                 if(req.isForMainFrame()||res.getStatusCode()>=500)log("tv.web_error",res.getStatusCode(),req.isForMainFrame()?1:0,1);
                 int kind=mediaRequestKind(req);if(kind!=0)mediaEvent("tv.media_http",res.getStatusCode(),kind,mediaRequestFlags(req));
             }
+            @Override public boolean onRenderProcessGone(WebView w,RenderProcessGoneDetail detail){
+                if(w!=web)return true;
+                log("tv.web_error",detail.didCrash()?1:2,1,2);
+                rendererFailed=true;disposeWeb();playbackBusy=false;active=null;applied="";
+                if(visible&&!isFinishing()&&!isDestroyed())showPlaceholder(true);
+                return true;
+            }
             public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest request){
+                if(w!=web)return new WebResourceResponse("text/plain","utf-8",410,"Old page",null,new ByteArrayInputStream(new byte[0]));
                 Uri u=request.getUrl();
                 if(!"localhost".equals(u.getHost())||!"http".equals(u.getScheme())||u.getPort()!=-1)return null;
                 String path=u.getPath();
@@ -414,17 +528,20 @@ public class Cinema extends Activity {
         root.addView(web);web.requestFocus();web.loadUrl(ORIGIN+"/index.html");
     }
     void check(WebView view,int n){
-        if(isDestroyed()||isFinishing()||view!=web||n<0)return;
-        view.evaluateJavascript("window.hcResult||'loading'",r->{
-            if(isDestroyed()||isFinishing()||view!=web)return;
-            if("\"loading\"".equals(r)&&checks++<40){ui.postDelayed(()->check(view,n),1000);return;}
+        if(!visible||isDestroyed()||isFinishing()||view!=web||n<0||checkingView!=null)return;
+        ui.removeCallbacks(profileTick);checkingView=view;final int sequence=++checkSequence;
+        try{view.evaluateJavascript("window.hcResult||'loading'",r->{
+            if(checkingView!=view||sequence!=checkSequence)return;
+            checkingView=null;
+            if(!visible||isDestroyed()||isFinishing()||view!=web)return;
+            if("\"loading\"".equals(r)&&checks++<40){ui.postDelayed(profileTick,1000);return;}
             boolean ok="\"ok\"".equals(r);
             applied=ok?"ok":"error";
             int currentRevision=active==null?n:active.optInt("rev",n);
             log("tv.profile",currentRevision,ok?1:0,1);
             worker.execute(()->link.ack(currentRevision,ok?"ok":"error"));
             if(!ok)Toast.makeText(this,"Проверьте расширения в NODE01",Toast.LENGTH_LONG).show();
-        });
+        });}catch(RuntimeException unavailable){if(checkingView==view&&sequence==checkSequence)checkingView=null;}
     }
     private long mediaEventWindow;private int mediaEventCount;
     private synchronized void mediaEvent(String event,int a,int b,int c){
@@ -448,10 +565,21 @@ public class Cinema extends Activity {
         return ("https".equals(u.getScheme())?2:0)|(!"localhost".equals(u.getHost())||u.getPort()!=-1?1:0);
     }
     public final class TraceBridge{
+        private final WebView owner;
+        TraceBridge(WebView owner){this.owner=owner;}
         private long window;private int count;
         @JavascriptInterface public synchronized void event(int type,int a,int b,int c){
+            if(owner!=web||a<0||a>100000||b<0||b>100000||c<0||c>100000)return;
+            // Control state is not telemetry: a busy log burst must not lose
+            // a player start/destroy transition and cause an idle eviction.
+            synchronized(Cinema.this){
+                if(owner!=web)return;
+                if(type==8&&a>=1&&a<=5&&b==0&&c==0)playbackBusy=a!=4;
+                if(type==11&&a>=1&&a<=6&&b<=3&&c<=63)playbackBusy=true; // includes embedded/external media route
+                if(type==3&&(a==1||a==3||a==4||a==6||a==7||a==8)&&c<=4)playbackBusy=true;
+            }
             long now=SystemClock.elapsedRealtime();if(now-window>=1000){window=now;count=0;}
-            if(++count>20||a<0||a>100000||b<0||b>100000||c<0||c>100000)return;
+            if(++count>20)return;
             if(type==1&&(a>14||b>1||c!=0)||type==2&&(a>6||b!=0||c!=0)||
                type==3&&(a<1||a>12||c>4)||type==4&&(a>16384||b>16384||c!=0)||
                type==5&&(a>2||b!=0||c!=0)||type==6&&(a<1||a>3||c<1||c>3)||
@@ -460,11 +588,6 @@ public class Cinema extends Activity {
                type==10&&(a<1||a>3||b!=0&&(b<100||b>599)||c>6||(c&1)!=0)||
                type==11&&(a<1||a>6||b>3||c>63)||type==12&&(a>4||b>5||c!=0))return;
             String code=type==1?"tv.click":type==2?"tv.screen":type==3?"tv.media":type==4?"tv.playquality":type==5?"tv.js_error":type==6?"tv.buffer":type==7?"tv.quality_requested":type==8?"tv.player_phase":type==9?"tv.hls_error":type==10?"tv.hls_stage":type==11?"tv.play_route":type==12?"tv.media_error":null;
-            if(type==8){
-                if(a==4)playbackBusy=false;
-                else playbackBusy=true;
-            }
-            if(type==3&&(a==1||a==3||a==4||a==6||a==7||a==8))playbackBusy=true;
             if(type==1&&a>0)beginClick(a);
             if(type==2&&a>0)observeClick(1,ActionTrace.OBSERVED);
             if(type==8&&(a==1||a==2||a==3||a==5))observeClick(2,ActionTrace.OBSERVED);
@@ -492,6 +615,6 @@ public class Cinema extends Activity {
     }
     @Override protected void onDestroy(){
         log("tv.stop",1,0,0);finishClick(ActionTrace.UNOBSERVED);flushTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
-        root.removeAllViews();if(web!=null)web.destroy();super.onDestroy();
+        disposeWeb();active=null;root.removeAllViews();super.onDestroy();
     }
 }
