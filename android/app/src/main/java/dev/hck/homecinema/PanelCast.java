@@ -58,6 +58,7 @@ final class PanelCast {
         if(session!=receiver&&session!=sender)return new JSONObject().put("state","busy");
         if(session==receiver)receiverSeen=clock.getAsLong();else senderSeen=clock.getAsLong();
         JSONObject out=new JSONObject().put("state",sender==null?"waiting":"ready").put("role",session==receiver?"receiver":"sender");
+        if(session==receiver&&sender!=null)out.put("type",type);
         if(session==sender&&pending!=null&&pending.bytes==null)out.put("id",pending.id).put("offset",pending.offset).put("length",pending.length);
         return out;
     }

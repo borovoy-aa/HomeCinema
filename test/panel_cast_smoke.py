@@ -38,6 +38,11 @@ try:
         contexts[2][0].close()
         pc.locator('#cast-card').wait_for(state='visible');phone.locator('#cast-card').wait_for(state='visible')
         assert pc.evaluate("async()=> (await fetch('/panel/api/cast-create',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status")==403
+        failures=[]
+        def one_transient(route):
+            if not failures: failures.append(1);route.abort()
+            else: route.continue_()
+        phone.route('**/panel/api/cast-status',one_transient)
         pc.locator('#cast-create').click()
         pc.locator('#cast-code-output').wait_for(state='visible')
         code=pc.locator('#cast-code-output').inner_text()
@@ -46,10 +51,15 @@ try:
         pc.locator('#cast-video').wait_for(state='visible',timeout=10000)
         assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth"),'phone horizontal overflow'
         # Explicit playback, real browser decoder, audio track in synthetic fixture.
+        startup=time.monotonic()
         pc.locator('#cast-video').evaluate("v=>{v.muted=true;return v.play()}")
         played(pc,1)
+        assert failures==[1],"induced transient request not exercised"
+        print("Panel Cast browser: loopback startup to 1s advanced: %.0f ms (includes 1s playback)"%((time.monotonic()-startup)*1000))
+        seek=time.monotonic()
         pc.locator('#cast-video').evaluate("v=>v.currentTime=7")
         played(pc,7.2)
+        print('Panel Cast browser: loopback seek to 7.2s: %.0f ms'%((time.monotonic()-seek)*1000))
         assert pc.locator('#cast-video').evaluate("v=>v.videoWidth===640&&v.videoHeight===360")
         phone.locator('#cast-stop').click()
         pc.locator('#cast-video').wait_for(state='hidden',timeout=6000)

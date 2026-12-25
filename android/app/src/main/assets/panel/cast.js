@@ -11,12 +11,12 @@
    role='';file=null;session='';busy=false;failures=0;video.pause();video.removeAttribute('src');video.load();video.hidden=true;
    el('cast-code-output').hidden=true;el('cast-code-output').textContent='';
    el('cast-code').value='';el('cast-file').value='';el('cast-stop').hidden=true;
-   el('cast-create').disabled=false;el('cast-join').disabled=!supported;
+   el('cast-create').disabled=false;el('cast-create').hidden=false;el('cast-join-form').hidden=false;el('cast-join').disabled=!supported;
    if(message)say(message);
  }
  async function call(path,data,token,signal,headers={}){
    const payload=data instanceof ArrayBuffer?data:JSON.stringify(data);
-   const response=await fetch('/panel/api/cast-'+path,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'content-type':data instanceof ArrayBuffer?'application/octet-stream':'application/json','x-node01-csrf':token,...headers},body:payload,signal});
+   const response=await fetch('/panel/api/cast-'+path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'content-type':data instanceof ArrayBuffer?'application/octet-stream':'application/json','x-node01-csrf':token,...headers},body:payload,signal});
    if(!response.ok)throw new Error('session unavailable');return response.json();
  }
  async function request(path,data,token,headers){
@@ -30,7 +30,7 @@
    if(token)call('stop',{},token,undefined).catch(()=>{});
  }
  function setup(kind,token){
-   role=kind;session=token;el('cast-stop').hidden=false;el('cast-create').disabled=true;el('cast-join').disabled=true;
+   role=kind;session=token;el('cast-stop').hidden=false;el('cast-create').disabled=true;el('cast-create').hidden=true;el('cast-join-form').hidden=true;el('cast-join').disabled=true;
    pollTimer=setTimeout(()=>poll(serial),0);
  }
  async function poll(generation){
@@ -41,7 +41,7 @@
      if(status.state==='idle'||status.state==='busy'||status.role!==role){stop('Сеанс завершён. Начните новый.');return;}
      if(role==='receiver'&&status.state==='ready'&&video.hidden){
        el('cast-code-output').hidden=true;video.hidden=false;video.src='/panel/api/cast-video';
-       say('Видео подключено. Нажмите ▶, чтобы начать просмотр со звуком.');
+       say(video.canPlayType(status.type||'')?'Видео подключено. Нажмите ▶, чтобы начать просмотр со звуком.':'Формат может не поддерживаться браузером. Попробуйте ▶; при ошибке выберите MP4 H.264/AAC.');
      }else if(role==='sender'){
        if(!file)throw Error('no file');
        if(Number.isSafeInteger(status.id)){
@@ -54,11 +54,11 @@
          say('Передаём нужные фрагменты. Оставьте Safari открытым.');
        }
      }
-     failures=0;pollTimer=setTimeout(()=>poll(generation),role==='sender'?75:1000);
-   }catch(e){if(generation===serial){if(++failures>=3)stop('Связь потеряна или сеанс закончился. Начните трансляцию заново.');else pollTimer=setTimeout(()=>poll(generation),300);}}
+     failures=0;pollTimer=setTimeout(()=>poll(generation),role==='sender'?(Number.isSafeInteger(status.id)?25:250):1000);
+   }catch(e){if(generation===serial){if(++failures>=3)stop('Связь потеряна или сеанс закончился. Начните трансляцию заново.');else{say('Связь прервалась. Повторяем запрос…');pollTimer=setTimeout(()=>poll(generation),300);}}}
  }
  el('cast-create').addEventListener('click',async()=>{
-   if(!admin||!csrf||role||busy)return;busy=true;const token=csrf,generation=serial;
+   if(!admin||!csrf||role||busy)return;busy=true;say('Создаём одноразовый код…');const token=csrf,generation=serial;
    try{
      const answer=await request('create',{},token);
      if(generation!==serial||!admin||token!==csrf)return;
@@ -75,7 +75,7 @@
    const extension=(selected.name.split('.').pop()||'').toLowerCase();
    const type=({mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm'})[extension];
    if(!type){say('Выберите MP4, MOV или WebM.');return;}
-   const token=csrf,generation=serial;busy=true;
+   const token=csrf,generation=serial;busy=true;say('Проверяем код и подключаем видео…');
    try{
      await request('join',{code,bytes:selected.size,type},token);
      if(generation!==serial||!admin||token!==csrf)return;
@@ -84,6 +84,9 @@
    finally{if(generation===serial)busy=false;}
  });
  el('cast-stop').addEventListener('click',()=>stop());
+ const quality=()=>video.videoWidth&&video.videoHeight?'Воспроизведение: '+video.videoWidth+' × '+video.videoHeight+' · исходное качество, без перекодирования.':'Воспроизведение без перекодирования.';
+ video.addEventListener('playing',()=>{if(role==='receiver')say(quality());});
+ video.addEventListener('waiting',()=>{if(role==='receiver'&&!video.paused)say('Буферизация… Проверьте, открыт ли Safari на отправителе.');});
  video.addEventListener('error',()=>{if(role==='receiver')stop('Браузер не смог воспроизвести видео. Проверьте формат/кодек и связь. Попробуйте MP4 H.264/AAC.');});
  window.nodeCast={sync(allowed){
    root.hidden=!allowed;
