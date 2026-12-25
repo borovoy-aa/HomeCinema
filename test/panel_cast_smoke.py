@@ -35,6 +35,8 @@ try:
         pc,phone,reader=[p for _,p in contexts]
         reader.locator('#cast-card').wait_for(state='hidden')
         assert reader.evaluate("async()=> (await fetch('/panel/api/cast-video')).status")==403
+        contexts[2][0].close()
+        pc.locator('#cast-card').wait_for(state='visible');phone.locator('#cast-card').wait_for(state='visible')
         assert pc.evaluate("async()=> (await fetch('/panel/api/cast-create',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status")==403
         pc.locator('#cast-create').click()
         pc.locator('#cast-code-output').wait_for(state='visible')

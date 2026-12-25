@@ -54,8 +54,7 @@ final class PanelHttp extends NanoHTTPD {
         String path=r.getUri();
         if(r.getMethod()==Method.GET){
             if("/".equals(path)||"/panel".equals(path)||"/panel/".equals(path))return asset("index.html","text/html; charset=utf-8");
-            if("/panel/app.js".equals(path))return asset("app.js","application/javascript; charset=utf-8");
-            if("/panel/cast.js".equals(path))return asset("cast.js","application/javascript; charset=utf-8");
+            if("/panel/app.js".equals(path))return scriptAsset();
             if("/panel/api/cast-video".equals(path))return castVideo(r);
             if("/panel/style.css".equals(path))return asset("style.css","text/css; charset=utf-8");
             if(!"/panel/api/status".equals(path)&&!"/panel/api/logs".equals(path)&&!"/panel/api/pulse".equals(path))return message(NOT_FOUND,"Не найдено");
@@ -177,6 +176,18 @@ final class PanelHttp extends NanoHTTPD {
         String raw=parsed.get("postData");
         if(raw==null||raw.getBytes(StandardCharsets.UTF_8).length!=content)throw new IOException("Invalid body");
         return new JSONObject(raw);
+    }
+    /** Bundle the two small scripts into one HTTP response; a busy 4-socket
+     * listener cannot accidentally send the dashboard without its cast module. */
+    private Response scriptAsset()throws Exception{
+        try(InputStream app=assets.open("app.js");InputStream module=assets.open("cast.js");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] buffer=new byte[8192];
+            for(InputStream in:new InputStream[]{app,module}){
+                for(int n;(n=in.read(buffer))!=-1;){if(out.size()+n>256*1024)throw new IOException("Asset limit");out.write(buffer,0,n);}
+                out.write('\n');
+            }
+            byte[] data=out.toByteArray();return newFixedLengthResponse(OK,"application/javascript; charset=utf-8",new ByteArrayInputStream(data),data.length);
+        }
     }
     private Response asset(String name,String type)throws Exception{
         try(InputStream in=assets.open(name);ByteArrayOutputStream out=new ByteArrayOutputStream()){
