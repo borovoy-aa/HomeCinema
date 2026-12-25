@@ -50,7 +50,7 @@ final class PanelCast {
         if(!session.admin||!valid()||session==receiver||sender!=null)return null;
         if(++attempts>5||!code.equals(offered)){if(attempts>=5)cancel();return null;}
         if(bytes<=0||bytes>MAX_FILE||!("video/mp4".equals(mime)||"video/webm".equals(mime)||"video/quicktime".equals(mime)))return null;
-        sender=session;senderSeen=receiverSeen=clock.getAsLong();size=bytes;type=mime;code=null;expires=clock.getAsLong()+TimeUnit.MINUTES.toNanos(45);
+        sender=session;senderSeen=receiverSeen=clock.getAsLong();size=bytes;type=mime;code=null;expires=clock.getAsLong()+TimeUnit.HOURS.toNanos(3);
         return new JSONObject().put("role","sender");
     }
     synchronized JSONObject status(PanelSessions.Session session)throws Exception{

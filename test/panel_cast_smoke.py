@@ -49,12 +49,20 @@ try:
         phone.locator('#cast-code').fill(code);phone.locator('#cast-file').set_input_files(video_path)
         phone.locator('#cast-join').click()
         pc.locator('#cast-video').wait_for(state='visible',timeout=10000)
+        # Actual stale-ID request to the production route, before intercepting anything.
+        assert phone.evaluate("""async()=> (await fetch('/panel/api/cast-chunk',{method:'POST',headers:{'content-type':'application/octet-stream','x-node01-csrf':csrf,'x-node01-cast-id':'999999999999'},body:new Uint8Array([1])})).status""")==409
+        conflicts=[]
+        def one_stale_ack(route):
+            if not conflicts: conflicts.append(1);route.fulfill(status=409,content_type='text/plain',body='stale fixture')
+            else: route.continue_()
+        phone.route('**/panel/api/cast-chunk',one_stale_ack)
         assert phone.evaluate("document.documentElement.scrollWidth<=innerWidth"),'phone horizontal overflow'
         # Explicit playback, real browser decoder, audio track in synthetic fixture.
         startup=time.monotonic()
         pc.locator('#cast-video').evaluate("v=>{v.muted=true;return v.play()}")
         played(pc,1)
         assert failures==[1],"induced transient request not exercised"
+        assert conflicts==[1],"stale acknowledgement recovery not exercised"
         print("Panel Cast browser: loopback startup to 1s advanced: %.0f ms (includes 1s playback)"%((time.monotonic()-startup)*1000))
         seek=time.monotonic()
         pc.locator('#cast-video').evaluate("v=>v.currentTime=7")
