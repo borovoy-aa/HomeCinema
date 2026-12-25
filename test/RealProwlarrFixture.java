@@ -12,7 +12,7 @@ public final class RealProwlarrFixture {
         Path journal=Path.of(a[3]);
         ScopedProxyRoute.Lease lease=new ScopedProxyRoute.Lease(port,1,System.getenv("NODE01_TEST_USER"),System.getenv("NODE01_TEST_PASS"),"authorized.example.org");
         ScopedProxyRoute.EmbeddedEngine engine=new ScopedProxyRoute.EmbeddedEngine(){
-            ScopedProxyRoute.Lease live=action.equals("apply")?null:lease;
+            ScopedProxyRoute.Lease live=action.equals("apply")||action.equals("check-direct")||action.equals("check-backoff")?null:lease;
             public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
                 if(profile!=1||!host.equals(lease.host))throw new IOException("Unexpected scope");
                 live=lease;return live;
@@ -26,7 +26,21 @@ public final class RealProwlarrFixture {
                 public void write(String text)throws Exception{Files.writeString(journal,text);}
             },key,engine);
         Map<String,Object> result;
-        if(action.equals("apply")){
+        if(action.startsWith("check-")){
+            Map<String,Object> status=route.status();
+            boolean scoped=action.equals("check-embedded");
+            String token="";
+            if(scoped)token=String.valueOf(status.get("searchSelection"));
+            else if(status.get("sources") instanceof List<?>)for(Object v:(List<?>)status.get("sources")){
+                if(v instanceof Map<?,?>){Map<?,?> row=(Map<?,?>)v;
+                    if(Objects.equals(row.get("id"),source)&&Boolean.TRUE.equals(row.get("eligible")))token=String.valueOf(row.get("selection"));
+                }
+            }
+            result=route.checkSearch(source,scoped?"embedded":"direct",token,"NODE01 synthetic",true);
+            String expected=action.equals("check-backoff")?"backoff":"ok";
+            if(!expected.equals(result.get("status"))||"ok".equals(expected)&&!Objects.equals(1,result.get("count")))
+                throw new IOException("Real count-only probe: "+result.get("status")+" / "+result.get("detail")+" / "+result.get("count"));
+        }else if(action.equals("apply")){
             Map<String,Object> status=route.status();
             String selection="";
             Object choices=status.get("sources");

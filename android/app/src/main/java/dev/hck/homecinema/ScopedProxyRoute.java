@@ -83,13 +83,14 @@ final class ScopedProxyRoute {
             this.base=base;this.key=key;
         }
         @Override public String request(String method,String path,JSONObject body)throws Exception{
-            boolean valid="GET".equals(method)&&(path.equals(V+"system/status")||path.equals(TAG)||path.equals(DETAIL)||path.equals(INDEX)||path.equals(PROXY))
+            boolean search=path.matches(V+"search\\?query=[A-Za-z0-9_.%*+\\-]{1,1800}&type=search&indexerIds=[1-9][0-9]{0,9}");
+            boolean valid="GET".equals(method)&&(path.equals(V+"system/status")||path.equals(TAG)||path.equals(DETAIL)||path.equals(INDEX)||path.equals(PROXY)||path.equals(V+"indexerstatus")||search)
                 ||"POST".equals(method)&&(path.equals(TAG)||path.equals(PROXY))
                 ||"PUT".equals(method)&&path.equals(INDEX+"/bulk")
                 ||"DELETE".equals(method)&&(path.matches(PROXY+"/[1-9][0-9]{0,9}")||path.matches(TAG+"/[1-9][0-9]{0,9}"));
             if(!valid||(("POST".equals(method)||"PUT".equals(method))!=(body!=null)))throw new IOException("Invalid local request");
             HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(java.net.Proxy.NO_PROXY);
-            boolean mutate=!"GET".equals(method);int timeout=mutate?25000:5000;
+            boolean mutate=!"GET".equals(method);int timeout=mutate?25000:search?17000:5000;
             c.setConnectTimeout(2000);c.setReadTimeout(timeout);c.setRequestMethod(method);
             c.setInstanceFollowRedirects(false);c.setRequestProperty("X-Api-Key",key);
             try{
@@ -102,7 +103,7 @@ final class ScopedProxyRoute {
                 int code=c.getResponseCode();
                 if(code<200||code>=300)throw new IOException("Local API refused");
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only
-                return ReadBudget.text(c.getInputStream(),8*1024*1024,ReadBudget.deadline(timeout));
+                return ReadBudget.text(c.getInputStream(),search?4*1024*1024:8*1024*1024,ReadBudget.deadline(timeout));
             }finally{c.disconnect();}
         }
     }
@@ -374,7 +375,7 @@ final class ScopedProxyRoute {
                 Map<String,Object> out=report("active",j.embedded()?
                     "Встроенный локальный профиль назначен; сессия активна. Prowlarr скрывает пароль. Поиск источника и P2P отдельно не проверены.":
                     "Профиль назначен этому источнику. Доступность самого источника и P2P отдельно не проверена.",j,true);
-                out.put("sourceName",name(o.source));return out;
+                out.put("sourceName",name(o.source));out.put("searchSelection",activeSelection(j));return out;
             }
             Map<String,Object> out=report("pending",j.embedded()&&!live?
                 "Встроенная сессия завершилась или настройка источника изменилась. Откатите только профиль NODE01 перед новым запуском.":
@@ -391,6 +392,87 @@ final class ScopedProxyRoute {
     private boolean embeddedLive(Journal j,JSONObject source)throws Exception{
         String host=embeddedHost(source);
         return host!=null&&j.hostHash.equals(hash(host))&&engine!=null&&j.matches(engine.current());
+    }
+    private static String activeSelection(Journal j)throws Exception{
+        return hash(j.marker+"\n"+j.sourceKey+"\n"+j.binding+"\n"+j.profile);
+    }
+    private static String cleanQuery(String query)throws Exception{
+        if(query==null||query.length()>120||query.isEmpty()||!query.equals(query.trim()))throw new Refused();
+        for(int i=0;i<query.length();){int cp=query.codePointAt(i);
+            if(Character.isISOControl(cp)||Character.getType(cp)==Character.FORMAT||Character.getType(cp)==Character.SURROGATE)
+                throw new Refused();
+            i+=Character.charCount(cp);
+        }
+        return query;
+    }
+    private static Map<String,Object> searchResult(String state,String detail,String scope,int source,int profile,int count,long start){
+        Map<String,Object> result=new LinkedHashMap<>();
+        result.put("status",state);result.put("detail",detail);result.put("mode",scope);result.put("sourceId",source);
+        if(profile>=0)result.put("profile",profile);
+        if(count>=0)result.put("count",count);
+        result.put("elapsedMs",java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));
+        return result;
+    }
+    /** Validate exact authorized source and route state both before and after a
+     * count-only search. A direct baseline means no NODE01 proxy, not a claim
+     * about the user's global proxy/VPN. No auto apply, reset or download. */
+    private int checkRoute(int source,String scope,String token)throws Exception{
+        Journal j=journal();Snapshot snap=new Snapshot();JSONObject row=snap.indexers.get(source);
+        if(!eligible(row))throw new Refused();
+        if("direct".equals(scope)){
+            if(j!=null||snap.hasMarker()||snap.conflictingProxy(row,0)||!token.equals(selection(row)))throw new Conflict();
+            return -1;
+        }
+        if(j==null||j.source!=source||!"active".equals(j.phase)||!scope.equals(j.embedded()?"embedded":"external")||
+            !token.equals(activeSelection(j)))throw new Conflict();
+        verifyBinding(j);Owned owned=new Owned(snap,j);
+        if(!owned.complete()||snap.conflictingProxy(row,owned.proxyId)||j.embedded()&&!embeddedLive(j,row))throw new Conflict();
+        return j.embedded()?j.profile:-1;
+    }
+    private boolean searchBackoff(int source)throws Exception{
+        JSONArray rows=new JSONArray(api.request("GET",V+"indexerstatus",null));
+        if(rows.length()>1024)throw new IOException("Status limit");
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            int indexer=positive(row.opt("indexerId"),Integer.MAX_VALUE);
+            if(indexer==0||!row.has("disabledTill"))throw new IOException("Status shape");
+            if(indexer==source&&!row.isNull("disabledTill"))return true;
+        }
+        return false;
+    }
+    Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed){
+        synchronized(SourceSetup.MUTATION){
+            long started=System.nanoTime();int profile=-1;
+            if(!confirmed||source<=0||!Arrays.asList("direct","embedded","external").contains(scope)||
+                    token==null||!token.matches("[0-9a-f]{64}"))
+                return searchResult("refused","Выберите и подтвердите источник и запрос.","",0,-1,-1,started);
+            try{
+                cleanQuery(query);
+                profile=checkRoute(source,scope,token);
+                if(searchBackoff(source))return searchResult("backoff","Prowlarr временно приостановил источник после ошибок. Не изменяем ограничение.",scope,source,profile,-1,started);
+                String path=V+"search?query="+URLEncoder.encode(query,"UTF-8")+"&type=search&indexerIds="+source;
+                // Never resolve, fetch or return download links, titles, or query text.
+                JSONArray rows=new JSONArray(api.request("GET",path,null));
+                if(rows.length()>10000)throw new IOException("Search row limit");
+                int count=0;
+                for(int i=0;i<rows.length();i++){
+                    JSONObject row=rows.getJSONObject(i);
+                    if(positive(row.opt("indexerId"),Integer.MAX_VALUE)!=source||!"torrent".equalsIgnoreCase(row.optString("protocol")))
+                        throw new IOException("Unexpected search scope");
+                    count++;
+                }
+                int after=checkRoute(source,scope,token);
+                if(after!=profile)throw new Conflict();
+                if(searchBackoff(source))return searchResult("backoff","Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,-1,started);
+                return searchResult(count==0?"empty":"ok",count==0?"Источник ответил, совпадений нет.":"Поиск источника вернул результаты.",scope,source,profile,count,started);
+            }catch(Conflict|Refused e){
+                return searchResult("stale","Источник или маршрут не подтверждён. Обновите состояние и повторите вручную.",scope,source,profile,-1,started);
+            }catch(SocketTimeoutException e){
+                return searchResult("timeout","Prowlarr не завершил проверку за отведённое время.",scope,source,profile,-1,started);
+            }catch(Exception e){
+                return searchResult("error","Prowlarr не подтвердил корректный ответ поиска или состояние источника.",scope,source,profile,-1,started);
+            }
+        }
     }
     Map<String,Object> status(){synchronized(SourceSetup.MUTATION){return statusLocked();}}
     private Map<String,Object> failed(boolean rollback){

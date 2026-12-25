@@ -716,6 +716,23 @@ public class MainActivity extends FlutterActivity {
                         else result.error("probe",Hub.healthDeferred()?"Health Guard отложил запуск: проверьте ресурсы телефона":"Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);
                     });
                 });return;
+            case "scopedProxySearchCheck":{
+                final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final Object rawScope=call.argument("scope"),rawToken=call.argument("selection"),rawQuery=call.argument("query");
+                final String scope=rawScope instanceof String?(String)rawScope:"",selection=rawToken instanceof String?(String)rawToken:"",
+                    query=rawQuery instanceof String?(String)rawQuery:"";
+                final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                if(source==0||!confirmed||query.isEmpty()||query.length()>120||!selection.matches("[0-9a-f]{64}")){
+                    result.error("proxy","Подтвердите источник и запрос.",null);return;
+                }
+                try{worker.execute(()->{
+                    Map<String,Object> report;
+                    try{report=EmbeddedRouteBridge.route(this,p).checkSearch(source,scope,selection,query,confirmed);}
+                    catch(Exception e){report=new LinkedHashMap<>();report.put("status","error");report.put("detail","Локальный API Prowlarr недоступен.");}
+                    final Map<String,Object> value=report;ui.post(()->result.success(value));
+                });}catch(RejectedExecutionException e){result.error("proxy","Проверка недоступна.",null);}
+                return;
+            }
             case "scopedProxyStatus":case "scopedProxyApply":case "scopedProxyEmbeddedApply":case "scopedProxyRevert":{
                 final String method=call.method;
                 final int port=ScopedProxyRoute.positive(call.argument("port"),65535);

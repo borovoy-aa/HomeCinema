@@ -170,9 +170,11 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
     try:
         wait_ready()
         schema=api('GET','indexer/schema')
+        profiles=api('GET','appprofile')
+        assert profiles
         def add(name,host):
             row=next(x for x in schema if x.get('name')==name)
-            row['name']=name;row['enable']=True;row['tags']=[]
+            row['name']=name;row['enable']=True;row['tags']=[];row['appProfileId']=profiles[0]['id']
             for field in row['fields']:
                 if field['name']=='baseUrl':field['value']='https://'+host+'/'
             return api('POST','indexer',row)
@@ -184,6 +186,7 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         assert count(SOURCE,443)>0 and count(OTHER,443)>0
         print('Pinned real Prowlarr direct synthetic search: selected and independent indexes return one legal fixture item',flush=True)
         journal=root/'journal.json'
+        java('check-direct',i,proxy.server_address[1],journal)
         java('apply',i,proxy.server_address[1],journal)
         # Confirm Prowlarr's actual SOCKS connection validation uses domain form and standard path.
         assert (VALID,443) in proxy_hits,proxy_hits
@@ -193,6 +196,7 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         assert count(SOURCE,4443)>p and count(SOURCE,443)==d
         assert (SOURCE,443) in proxy_hits and not any(x[0]=='NON_DOMAIN' for x in proxy_hits),proxy_hits
         assert result_ok(search(j)) and count(OTHER,443)>o and (OTHER,443) not in proxy_hits
+        java('check-embedded',i,proxy.server_address[1],journal)
         print('REAL provider validation and selected search used authenticated SOCKS DOMAIN form, no unrelated index route',flush=True)
         java('revert',i,proxy.server_address[1],journal)
         assert not journal.read_text()
@@ -204,6 +208,7 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         affected=[x for x in status if x.get('indexerId')==i]
         print('Real direct failure status: indexer backoff row='+str(bool(affected)),flush=True)
         assert affected and any(x.get('disabledTill') for x in affected),affected
+        java('check-backoff',i,proxy.server_address[1],journal)
         java('apply',i,proxy.server_address[1],journal)
         try:
             before=count(SOURCE,4443);rows=search(i);after=count(SOURCE,4443)
