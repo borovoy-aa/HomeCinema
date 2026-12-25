@@ -478,10 +478,11 @@ final class ScopedProxyRoute {
     Map<String,Object> stopEmbedded(boolean confirmed){
         synchronized(SourceSetup.MUTATION){
             if(!confirmed)return failed(true);
-            try{Journal j=journal();if(j!=null&&j.embedded())revert(true);}catch(Exception ignored){}
             boolean stopped=true;
+            // Process first; local API may be unavailable or take many seconds.
             try{if(engine!=null)engine.stop();}catch(Exception e){stopped=false;}
             try{if(engine!=null&&engine.current()!=null)stopped=false;}catch(Exception e){stopped=false;}
+            try{Journal j=journal();if(j!=null&&j.embedded())revert(true);}catch(Exception ignored){}
             Map<String,Object> out=statusLocked();
             out.put("engineStopped",stopped);
             if(!stopped)out.put("notice","Остановка встроенного процесса не подтверждена.");

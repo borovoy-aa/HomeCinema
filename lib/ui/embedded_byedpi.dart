@@ -13,7 +13,7 @@ class EmbeddedByeDpiCard extends StatefulWidget {
   @override State<EmbeddedByeDpiCard> createState()=>_EmbeddedByeDpiCardState();
 }
 class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBindingObserver {
-  bool available=false,running=false,scoped=false,busy=false;
+  bool available=false,running=false,scoped=false,busy=false,cleanupPending=false;
   int profile=1,remaining=0;
   String message='';
   Map<String,dynamic>? report;
@@ -27,6 +27,7 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
     available=value['available']==true;
     running=value['running']==true;
     scoped=value['scoped']==true;
+    cleanupPending=value['cleanupPending']==true;
     if(running){profile=value['profile']==0?0:1;}
     remaining=(value['remainingSeconds'] as num?)?.toInt()??0;
     expiry?.cancel();
@@ -71,17 +72,21 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
       nodeNote('Rootless · встроенный локальный движок · без VPN и роутера'),
       const Text('Ручная сессия не дольше 10 минут. Не меняет системную сеть и не перенаправляет P2P. Доступ только к согласованному узлу через закрытый локальный SOCKS5.'),
       if(!available)nodeNote('Движок недоступен в этой сборке или состояние не подтверждено.'),
-      DropdownButton<int>(value:profile,isExpanded:true,onChanged:enabled&&!running?(v){if(v!=null)setState(()=>profile=v);}:null,
+      DropdownButton<int>(value:profile,isExpanded:true,onChanged:enabled&&!running&&!cleanupPending?(v){if(v!=null)setState(()=>profile=v);}:null,
         items:const[
           DropdownMenuItem(value:0,child:Text('Контроль · без изменения потока')),
           DropdownMenuItem(value:1,child:Text('TLS · разделение потока')),
         ]),
-      SwitchListTile(key:const Key('byedpi-switch'),value:running,onChanged:enabled?toggle:null,contentPadding:EdgeInsets.zero,
+      SwitchListTile(key:const Key('byedpi-switch'),value:running,onChanged:enabled&&!cleanupPending?toggle:null,contentPadding:EdgeInsets.zero,
         title:Text(running?'Движок запущен':'Движок выключен'),subtitle:Text(running?(scoped?'Отдельный источник · сессия ограничена':'Контрольный маршрут · сессия ограничена'):'По умолчанию выключен')),
+      if(cleanupPending)...[
+        nodeNote('Предыдущий запуск не завершён. Сначала закройте процесс.'),
+        nodeButton('Завершить незакрытую сессию',Icons.stop,enabled?()=>toggle(false):null),
+      ],
       if(busy)const LinearProgressIndicator(),
       if(message.isNotEmpty)Text(message),
-      nodeButton('Проверить ByeDPI',Icons.network_check,enabled&&running?test:null),
-      nodeButton('Назначить ByeDPI источнику',Icons.link,enabled&&(!running||scoped)?() async{
+      nodeButton('Проверить ByeDPI',Icons.network_check,enabled&&running&&!cleanupPending?test:null),
+      nodeButton('Назначить ByeDPI источнику',Icons.link,enabled&&!cleanupPending&&(!running||scoped)?() async{
         await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,embeddedMode:true)));
         if(mounted)await refresh();
       }:null),

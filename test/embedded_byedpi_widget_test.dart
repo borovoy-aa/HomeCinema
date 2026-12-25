@@ -57,4 +57,22 @@ void main(){
     expect(find.text('ByeDPI для источника'),findsOneWidget);expect(statusCalls,1);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Unconfirmed failed-start process blocks new start until explicit stop',(tester)async{
+    tester.view.physicalSize=const Size(820,2400);tester.view.devicePixelRatio=2;
+    const channel=MethodChannel('node01/byedpi-cleanup');
+    bool pending=true;int stops=0,starts=0;
+    Map<String,dynamic> state()=>{'available':true,'running':false,'cleanupPending':pending};
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel,(c)async{
+      if(c.method=='byeDpiStart')starts++;
+      if(c.method=='byeDpiStop'){pending=false;stops++;}
+      return state();
+    });
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:SingleChildScrollView(child:EmbeddedByeDpiCard(native:channel,canRun:true)))));
+    await tester.pumpAndSettle();
+    final toggle=find.byKey(const Key('byedpi-switch'));
+    expect(tester.widget<SwitchListTile>(toggle).onChanged,isNull);
+    final cleanup=find.text('Завершить незакрытую сессию');await tester.ensureVisible(cleanup);await tester.tap(cleanup);await tester.pumpAndSettle();
+    expect(stops,1);expect(starts,0);expect(tester.widget<SwitchListTile>(toggle).onChanged,isNotNull);
+    expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
