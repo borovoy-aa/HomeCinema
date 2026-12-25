@@ -2898,7 +2898,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         button('Проверить всё', Icons.fact_check_outlined, () => run('Проверяем систему…', runDoctor)),
       button('Проверить сеть Android и Linux', Icons.network_check,
         () => run('Проверяем сеть…', runNetworkDoctor)),
-      nodeNote('Разовая проверка DNS и HTTPS официального Alpine CDN; без проверки индексаторов, фильма или смены сети.'),
+      nodeNote('Разовая проверка DNS и HTTPS Alpine; при ошибке сравнение с независимым HTTPS-контролем. Без проверки источников, фильма или смены сети.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
           await native.invokeMethod('exportLogs');

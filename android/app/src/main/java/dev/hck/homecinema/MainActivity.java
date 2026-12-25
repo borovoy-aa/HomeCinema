@@ -42,6 +42,8 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService metricsWorker=Executors.newSingleThreadExecutor();
     private final ExecutorService reportWorker=Executors.newSingleThreadExecutor();
+    // Manual network checks must not delay start/stop or other TV operations.
+    private final ExecutorService networkDoctorWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
     private final ExecutorService mediaWorker=new ThreadPoolExecutor(0,1,5,TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>());
     private PersonalMediaLibrary personalMedia;
     private MethodChannel.Result mediaPicker;
@@ -406,10 +408,10 @@ public class MainActivity extends FlutterActivity {
             });return;
             case "state":result.success(state());return;
             case "networkDoctor":
-                worker.execute(()->{
+                try{networkDoctorWorker.execute(()->{
                     try{Map<String,Object> report=Hub.networkDoctor(getApplicationContext());ui.post(()->result.success(report));}
                     catch(Exception e){ui.post(()->result.error("network","Проверка сети не завершилась",null));}
-                });return;
+                });}catch(RejectedExecutionException e){result.error("network","Проверка сети уже выполняется",null);}return;
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
             case "starterDigest":{
                 String value=call.argument("text");
@@ -785,5 +787,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

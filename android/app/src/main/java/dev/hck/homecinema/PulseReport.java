@@ -101,7 +101,7 @@ final class PulseReport {
             case 23:
                 if(a==0){title="Сеть Linux · политика DNS";detail=GuestDnsPlan.blocked((int)b).label();}
                 else{
-                    String[] stages={"","Android DNS","Android HTTPS","Linux DNS","Linux HTTPS","Linux IPv4 HTTPS","Linux IPv6 HTTPS"};
+                    String[] stages={"","Android DNS","Android HTTPS","Linux DNS","Linux HTTPS","Linux IPv4 HTTPS","Linux IPv6 HTTPS","Android independent HTTPS","Linux independent HTTPS"};
                     if(a<1||a>=stages.length)return null;
                     title="Проверка сети · "+stages[(int)a];detail=new NetworkCheck((int)a,(int)b,(int)c).description();
                 }

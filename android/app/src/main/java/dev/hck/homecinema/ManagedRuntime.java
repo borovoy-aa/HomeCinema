@@ -315,19 +315,20 @@ final class ManagedRuntime {
         File out=null;OwnedProcess owned=null;
         try{
             if(!new File(root,".hc-alpine-3.25.0").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
+            if(!expected.same(NetworkSnapshot.read(ctx)))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
             if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,4);
             List<String> args=new ArrayList<>();
             if(stage==3){
                 if(!new File(root,"bin/busybox").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,5);
                 // Do not expose resolver/server addresses. BusyBox prints its resolver
                 // first; count only answer records following a Name line.
-                args.addAll(Arrays.asList("/bin/sh","-c","/bin/busybox nslookup "+NetworkDoctor.HOST+
-                    " 2>/dev/null | /bin/busybox awk '/^Name:[[:space:]]/{answer=1;next} answer && /^Address(:| [0-9]+:)/{if($NF ~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/)v4=1;else if($NF ~ /^[0-9A-Fa-f:]+$/ && $NF ~ /:/)v6=1} END{print v4+2*v6}'"));
+                args.addAll(Arrays.asList("/bin/sh","-c","{ /bin/busybox nslookup "+NetworkDoctor.HOST+
+                    " 2>/dev/null; printf '\\nHC_STATUS:%s\\n' \"$?\"; } | /bin/busybox awk '"+NetworkCheck.DNS_FILTER+"'"));
             }else{
-                if(stage<4||stage>6||!new File(root,"usr/bin/curl").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,5);
-                args.addAll(Arrays.asList("/usr/bin/curl","--head","--silent","--output","/dev/null","--write-out","%{http_code}","--connect-timeout","2","--max-time","4","--proto","=https"));
+                if(!NetworkCheck.guestHttps(stage)||!new File(root,"usr/bin/curl").isFile())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,5);
+                args.addAll(Arrays.asList("/usr/bin/curl","--disable","--head","--silent","--output","/dev/null","--write-out",NetworkCheck.CURL_FORMAT,"--connect-timeout","2","--max-time","4","--proto","=https"));
                 if(stage==5)args.add("--ipv4");else if(stage==6)args.add("--ipv6");
-                args.add(NetworkDoctor.URL);
+                args.add(stage==NetworkCheck.GUEST_CONTROL?NetworkDoctor.CONTROL_URL:NetworkDoctor.URL);
             }
             out=File.createTempFile("net-doctor-",".tmp",tmp);
             if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
@@ -338,7 +339,7 @@ final class ManagedRuntime {
                 if(System.nanoTime()>=deadline)return new NetworkCheck(stage,NetworkCheck.TIMEOUT,0);
             }
             if(!probeDnsMatches(expected))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
-            String output=out.length()<=64?new String(Files.readAllBytes(out.toPath()),StandardCharsets.UTF_8).trim():"";
+            String output=out.length()<=128?new String(Files.readAllBytes(out.toPath()),StandardCharsets.UTF_8).trim():"";
             return stage==3?NetworkCheck.guestDns(owned.process.exitValue(),output):NetworkCheck.curl(stage,owned.process.exitValue(),output);
         }catch(InterruptedException e){Thread.currentThread().interrupt();return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,6);}
         catch(Exception e){return new NetworkCheck(stage,NetworkCheck.OTHER,0);}

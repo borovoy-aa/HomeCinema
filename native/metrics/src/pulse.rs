@@ -15,9 +15,12 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
         "phone.network" if phone&&(0..=31).contains(&a)=>(1,1,if a&1!=0&&a&2==0{1}else{0}),
         "phone.net_doctor" if phone&&a==0&&(1..=8).contains(&b)&&(0..=127).contains(&c)=>
             (23,1,if b==1{0}else{1}),
-        "phone.net_doctor" if phone&&(1..=6).contains(&a)&&(1..=10).contains(&b)&&
-            ((b==1&&((matches!(a,1|3)&&(1..=3).contains(&c))||(matches!(a,2|4|5|6)&&(200..=299).contains(&c))))||
-             (b==7&&(c==0||(100..=599).contains(&c)))||(b==2&&(0..=6).contains(&c))||(b!=1&&b!=2&&b!=7&&c==0))=>
+        "phone.net_doctor" if phone&&(1..=8).contains(&a)&&(1..=10).contains(&b)&&
+            ((b==1&&((matches!(a,1|3)&&(1..=3).contains(&c))||(matches!(a,2|4|5|6|7|8)&&(200..=299).contains(&c))))||
+             (b==7&&!matches!(a,1|3)&&(c==0||((100..=599).contains(&c)&&!(200..=299).contains(&c))))||
+             (b==2&&((1..=6).contains(&c)||(matches!(a,5|6)&&c==7)))||
+             (matches!(b,5|8)&&matches!(a,4|5|6|8)&&(0..=4).contains(&c))||
+             (b!=1&&b!=2&&b!=7&&c==0))=>
             (23,1,if b==1{0}else if matches!(b,2|9|10){1}else{2}),
         "tv.link" if !phone&&(0..=1).contains(&a)=>(2,1,if a==0{2}else{0}),
         "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
@@ -125,6 +128,15 @@ mod tests{
         let out=parse("TV\n1\t10001\t9000\t2\ttv.request\t1\t150\t206\n1\t10002\t9000\t3\ttv.media_http\t206\t1\t0\n",11000);
         assert!(out.starts_with("PULSE1\t11000\t10001\t2\t1\t0\t0\t0\n"),"{out}");
         assert!(out.contains("10001\t1\t4\t2\t1\t1\t150\t206"));
+    }
+    #[test] fn network_doctor_strict_checkpoint_and_control_rows(){
+        assert_eq!(classify("phone.net_doctor",0,8,5,2),Some((23,1,2)));
+        assert_eq!(classify("phone.net_doctor",0,7,1,204),Some((23,1,0)));
+        assert_eq!(classify("phone.net_doctor",0,6,2,7),Some((23,1,1)));
+        assert_eq!(classify("phone.net_doctor",0,4,8,4),Some((23,1,2)));
+        for (a,b,c) in [(2,5,2),(1,8,4),(7,2,7),(8,5,5),(3,7,403),(4,7,200),(9,1,200)]{
+            assert_eq!(classify("phone.net_doctor",0,a,b,c),None);
+        }
     }
     #[test] fn bounded_latest(){
         let mut s="PHONE\n".to_owned();for i in 1..=150{s.push_str(&format!("{i}\t{i}\tphone.search_result\t0\t1\t25\n"));}
