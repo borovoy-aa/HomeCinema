@@ -63,7 +63,7 @@ SetupJourney viewingJourney({
               ? const SetupMilestone('Сервер на телефоне', SetupMark.waiting,
                   'Служба запущена, но шлюз ещё не готов. Проверьте сервер.')
               : const SetupMilestone('Сервер на телефоне', SetupMark.attention,
-                  'Откройте раздел «Сервер» и запустите его, когда будете готовы.');
+                  'Откройте «Кино» и запустите сервер, когда будете готовы.');
 
   final television = tvId == null
       ? const SetupMilestone('Телевизор и связь', SetupMark.attention,

@@ -13,19 +13,31 @@ import 'dart:io';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
-Future<void> goServerSection(WidgetTester tester,String title) async {
-  final back = find.text('Назад к серверу');
-  if (back.hitTestable().evaluate().isNotEmpty) {
-    await tester.tap(back);
-    await tester.pumpAndSettle();
+Future<void> selectOmniTab(WidgetTester tester, String tab) async {
+  await tester.tap(find.byKey(ValueKey('omni:$tab')));
+  await tester.pumpAndSettle();
+}
+
+Future<void> goServerSection(WidgetTester tester, String title) async {
+  if (title == 'Обзор') { await selectOmniTab(tester, 'cinema'); return; }
+  if (title == 'Файлы') { await selectOmniTab(tester, 'files'); return; }
+  final cinema = title == 'Расширения' || title == 'Источники';
+  await selectOmniTab(tester, cinema ? 'cinema' : 'settings');
+  final section = find.widgetWithText(ListTile, title == 'Нагрузка' ? 'Нагрузка телефона' : title);
+  if (section.hitTestable().evaluate().isEmpty) {
+    await tester.scrollUntilVisible(section, 220, scrollable: find.byType(Scrollable).first);
   }
-  if (title == 'Обзор') return;
-  final section = find.widgetWithText(ListTile, title);
-  await tester.scrollUntilVisible(section, 220, scrollable: find.byType(Scrollable).first);
   await tester.ensureVisible(section);
   await tester.pumpAndSettle();
   await tester.tap(section);
   await tester.pumpAndSettle();
+}
+
+Future<void> openShot(WidgetTester tester, String screen) async {
+  const tabs = {'Телевизоры':'television', 'Кино':'cinema', 'Файлы':'files',
+    'Трансляции':'streams', 'Настройки':'settings'};
+  if (screen == 'Расширения') { await goServerSection(tester, screen); return; }
+  await selectOmniTab(tester, tabs[screen]!);
 }
 
 void main() {
@@ -285,9 +297,7 @@ void main() {
     expect(managedExtensionSummary(active,'tv','${active['rev']}:error'),contains('ошибка применения'));
   });
   testWidgets('Install, server and catalog on a small screen', (tester) async {
-    tester.view.physicalSize = Platform.environment.containsKey('HC_SHOTS')
-        ? const Size(780, 1740)
-        : const Size(720, 1560);
+    tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;
     final storage = <String, String>{};
     const previewTv = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -307,7 +317,9 @@ void main() {
                 'onlineReady':true,'wantedOnline':true,'indexersEnabled':2,
                 'indexerStatus':'Индексаторы: 2 из 2 включено',
                 'linked.$previewTv':true,'seen.$previewTv':0,'ack.$previewTv':'2:ok',
-                'version':'0.2.0-alpha.2','ip':'192.168.0.6',
+                'version':'0.2.0-alpha.9','ip':'192.168.0.6',
+                'castSupported':true,'panelEnabled':true,'panelReady':true,
+                'panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':'idle',
               };
             case 'metrics':
               sample++;
@@ -367,8 +379,8 @@ void main() {
     await tester.pumpWidget(RepaintBoundary(key: boundary, child: app));
     await tester.pumpAndSettle();
     expect(find.text('Найти телевизор'), findsOneWidget);
-    for (final screen in ['Телевизоры', 'Сервер', 'Расширения']) {
-      await tester.tap(find.text(screen).last);
+    for (final screen in ['Телевизоры', 'Кино', 'Файлы', 'Трансляции', 'Настройки', 'Расширения']) {
+      await openShot(tester, screen);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       if (Platform.environment.containsKey('HC_SHOTS')) {
@@ -403,8 +415,8 @@ void main() {
       storage['config'] = jsonEncode({...current,'managedParser':true});
       await tester.pumpWidget(RepaintBoundary(key: boundary, child: app));
       await tester.pumpAndSettle();
-      for (final screen in ['Телевизоры', 'Сервер', 'Расширения']) {
-        await tester.tap(find.text(screen).last);
+      for (final screen in ['Телевизоры', 'Кино', 'Файлы', 'Трансляции', 'Настройки', 'Расширения']) {
+        await openShot(tester, screen);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         await tester.runAsync(() async {
@@ -415,7 +427,7 @@ void main() {
           img.dispose();
         });
       }
-      await tester.tap(find.text('Сервер').last);
+      await selectOmniTab(tester, 'cinema');
       await tester.pumpAndSettle();
       await goServerSection(tester,'Нагрузка');await tester.pumpAndSettle();
       for(int i=0;i<5;i++){
@@ -468,7 +480,7 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await selectOmniTab(tester, 'cinema');await tester.pumpAndSettle();
     final hint=find.textContaining('нет включённых источников');
     await tester.scrollUntilVisible(hint,150,scrollable:find.byType(Scrollable).first);
     expect(hint,findsWidgets);
@@ -512,7 +524,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     final start = find.text('Запустить сервер');
     expect(start.hitTestable(), findsOneWidget);
@@ -564,7 +576,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await selectOmniTab(tester, 'cinema');await tester.pumpAndSettle();
     await goServerSection(tester,'Диагностика'); await tester.pumpAndSettle();
     final begin=find.text('Начать тест');
     await tester.scrollUntilVisible(begin,300,scrollable:find.byType(Scrollable).first);
@@ -595,8 +607,8 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
-    await goServerSection(tester,'Настройки'); await tester.pumpAndSettle();
+    await selectOmniTab(tester, 'cinema');await tester.pumpAndSettle();
+    await goServerSection(tester,'Подключение браузера'); await tester.pumpAndSettle();
     final pair=find.text('Подключить браузер');
     await tester.scrollUntilVisible(pair,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(pair);await tester.pumpAndSettle();
@@ -633,8 +645,8 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
-    await goServerSection(tester,'Настройки');await tester.pumpAndSettle();
+    await selectOmniTab(tester, 'cinema');await tester.pumpAndSettle();
+    await goServerSection(tester,'Файлы');await tester.pumpAndSettle();
     Future<void> tapVisible(String title) async {
       final f=find.text(title);
       await tester.scrollUntilVisible(f,250,scrollable:find.byType(Scrollable).first);
@@ -681,7 +693,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await goServerSection(tester, 'Нагрузка');
     await tester.pumpAndSettle();
     expect(requested, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -720,6 +732,18 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    final quickRemote=find.byKey(const ValueKey('tv-remote-entry'));
+    await tester.scrollUntilVisible(quickRemote,180,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(quickRemote);await tester.pumpAndSettle();
+    await tester.tap(quickRemote);await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip,'Пульт')).selected,isTrue);
+    await tester.binding.handlePopRoute();await tester.pumpAndSettle();
+    final quickOptimize=find.byKey(const ValueKey('tv-optimization-entry'));
+    await tester.scrollUntilVisible(quickOptimize,180,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(quickOptimize);await tester.pumpAndSettle();
+    await tester.tap(quickOptimize);await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip,'Оптимизация')).selected,isTrue);
+    await tester.binding.handlePopRoute();await tester.pumpAndSettle();
     final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
@@ -920,7 +944,7 @@ void main() {
       });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
     final toggle = find.text('Защита от новых запусков');
@@ -954,7 +978,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
     final rss = find.text('RAM процессов NODE01');
@@ -991,7 +1015,7 @@ void main() {
       });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
     final oled=find.text('OLED-монитор');
@@ -1008,7 +1032,7 @@ void main() {
     await tester.tap(find.byTooltip('Закрыть монитор'));
     await tester.pumpAndSettle();
     expect(screens,[[true,false],[true,true],[false,false]]);
-    await goServerSection(tester,'Настройки');await tester.pumpAndSettle();
+    await goServerSection(tester,'Оформление и экран');await tester.pumpAndSettle();
     final reduced=find.text('Уменьшить движение');
     await tester.scrollUntilVisible(reduced,350,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(reduced);
@@ -1028,8 +1052,8 @@ void main() {
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
-  testWidgets('Top-level tabs preserve local sections, and Android back returns up the hierarchy', (tester) async {
-    tester.view.physicalSize = const Size(640, 1440);
+  testWidgets('Goal navigation exposes update, tools and cross-feature back on narrow screens', (tester) async {
+    tester.view.physicalSize = const Size(720, 1480);
     tester.view.devicePixelRatio = 2;
     tester.platformDispatcher.textScaleFactorTestValue = 1.3;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
@@ -1042,43 +1066,46 @@ void main() {
           switch (call.method) {
             case 'load': return '';
             case 'save': return true;
-            case 'state': return {'ready': false, 'active': false};
+            case 'state': return {'ready': false, 'active': false,
+              'castSupported':true, 'panelReady':false};
             default: return null;
           }
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(NavigationDestination, 'Телевизоры'), findsOneWidget);
-    await tester.tap(find.widgetWithText(NavigationDestination, 'Сервер'));
-    await tester.pumpAndSettle();
+    for (final key in ['cinema','television','files','streams']) {
+      expect(find.byKey(ValueKey('omni:$key')).hitTestable(), findsOneWidget);
+      await selectOmniTab(tester,key);
+      await selectOmniTab(tester,'settings');
+      expect(find.text('Проверить обновление').hitTestable(), findsOneWidget);
+    }
     await goServerSection(tester, 'Нагрузка');
-    expect(find.text('Назад к серверу').hitTestable(), findsOneWidget);
-    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.byIcon(Icons.widgets_outlined)));
+    expect(find.text('Назад к настройкам').hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
+    expect(find.text('Проверить обновление').hitTestable(), findsOneWidget);
+    await selectOmniTab(tester,'streams');
+    expect(find.text('Видео с iPhone или ПК'), findsOneWidget);
+    await selectOmniTab(tester,'files');
+    final shortcut = find.text('Настроить подключение браузера');
+    await tester.scrollUntilVisible(shortcut, 150, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(shortcut); await tester.pumpAndSettle();
+    await tester.tap(shortcut); await tester.pumpAndSettle();
+    expect(find.text('Назад к файлам').hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute(); await tester.pumpAndSettle();
     expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 2);
-    expect(find.text('Открыть каталог').hitTestable(), findsOneWidget);
+    await goServerSection(tester,'Расширения');
     await tester.tap(find.text('Открыть каталог').hitTestable());
     await tester.pumpAndSettle();
     expect(find.text('Назад к расширениям').hitTestable(), findsOneWidget);
-    expect(find.text('ДОБАВЛЕННЫЕ РАСШИРЕНИЯ'), findsNothing);
-    await tester.tap(find.widgetWithText(NavigationDestination, 'Сервер'));
-    await tester.pumpAndSettle();
-    expect(find.text('Назад к серверу').hitTestable(), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(find.text('Запустить сервер').hitTestable(), findsOneWidget);
-    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.byIcon(Icons.widgets_outlined)));
-    await tester.pumpAndSettle();
-    expect(find.text('Назад к расширениям').hitTestable(), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute(); await tester.pumpAndSettle();
     expect(find.text('Открыть каталог').hitTestable(), findsOneWidget);
     expect(calls, isNot(contains('start')));
     expect(calls, isNot(contains('deploy')));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
-
+ 
   testWidgets('Narrow screen with larger text keeps launch action visible', (tester) async {
     tester.view.physicalSize = const Size(640, 1440);
     tester.view.devicePixelRatio = 2;
@@ -1095,7 +1122,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     expect(find.text('Запустить сервер').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -1131,9 +1158,9 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
-    await goServerSection(tester,'Настройки'); await tester.pumpAndSettle();
+    await goServerSection(tester,'Резервные копии'); await tester.pumpAndSettle();
     final target = find.text('История настроек / откат расширений');
     await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
     await tester.ensureVisible(target);
@@ -1228,7 +1255,7 @@ void main() {
     expect(scope['global'], false);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await tester.tap(find.text('Расширения').last);await tester.pumpAndSettle();
+    await goServerSection(tester, 'Расширения');await tester.pumpAndSettle();
     expect(find.text('Xiaomi'), findsOneWidget);
     expect((tester.widget(find.byKey(const ValueKey('extensions-device'))) as ChoiceChip).selected, true);
     await tester.tap(find.byKey(const ValueKey('extensions-global')));
@@ -1277,7 +1304,7 @@ void main() {
     await tester.tap(open);await tester.pumpAndSettle();
     expect(find.text('Откройте Lampa на TCL'),findsOneWidget);
     await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await selectOmniTab(tester, 'cinema');await tester.pumpAndSettle();
     final waiting=find.textContaining('Локальный шлюз уже работает.');
     await tester.scrollUntilVisible(waiting,120,scrollable:find.byType(Scrollable).first);
     expect(waiting,findsOneWidget);
@@ -1440,7 +1467,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Расширения').last);
+    await goServerSection(tester, 'Расширения');
     await tester.pumpAndSettle();
     final target = find.byKey(const ValueKey('extension-menu:built:Крупные подписи'));
     await tester.scrollUntilVisible(target, 300, scrollable: find.byType(Scrollable).first);
@@ -1483,9 +1510,9 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);
+    await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
-    await goServerSection(tester,'Настройки'); await tester.pumpAndSettle();
+    await goServerSection(tester,'Резервные копии'); await tester.pumpAndSettle();
     final target = find.text('Восстановить из файла');
     await tester.scrollUntilVisible(target, 400, scrollable: find.byType(Scrollable).first, maxScrolls: 30);
     await tester.ensureVisible(target);

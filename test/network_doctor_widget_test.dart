@@ -33,7 +33,7 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('omni:settings')));await tester.pumpAndSettle();
     final section=find.widgetWithText(ListTile,'Диагностика');await visible(tester,section);
     await tester.tap(section);await tester.pumpAndSettle();
     final entry=find.text('Сетевые маршруты и тесты');await visible(tester,entry);

@@ -126,12 +126,13 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     final source=find.text('Настроить источники');
+    if(source.hitTestable().evaluate().isEmpty) await tester.scrollUntilVisible(source,150,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(source);await tester.tap(source);await tester.pumpAndSettle();
-    expect(find.text('Назад к серверу'),findsOneWidget);
+    expect(find.text('Назад к телевизорам'),findsOneWidget);
     expect(find.text('Источники'),findsOneWidget);
     expect(calls.where((s)=>['start','stop','discover','deploy','checkTv','startOnlineProbe','sourceCatalog'].contains(s)),isEmpty);
     online=true;
-    await tester.tap(find.text('Телевизоры').last);await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('omni:television')));await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds:16));await tester.pumpAndSettle();
     expect(find.text('Управлять расширениями'),findsOneWidget);
     expect(find.text('Настроить источники'),findsNothing);
