@@ -20,6 +20,7 @@ import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
 import 'ui/network_routes.dart';
 import 'ui/scoped_proxy.dart';
+import 'omni_navigation.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
 
@@ -76,7 +77,7 @@ class HomeCinema extends StatelessWidget {
         backgroundColor: navigationSurface,
         indicatorColor: accent.withValues(alpha: .16),
         labelTextStyle: WidgetStateProperty.resolveWith(
-          (s) => TextStyle(fontSize: 11.5, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+          (s) => TextStyle(fontSize: 10, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
               color: s.contains(WidgetState.selected) ? accent : dim),
         ),
         elevation: 0,
@@ -98,8 +99,9 @@ class Dashboard extends StatefulWidget {
 }
 
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
-  int page = 0, serverArea = 0;
-  bool catalogOpen = false;
+  final OmniNavigation navigation = OmniNavigation();
+  OmniPage get currentPage => navigation.current;
+  bool get catalogOpen => currentPage == OmniPage.catalog;
   bool loading = true, mask = true, stateFresh = false, metricsFresh = false;
   String operation = '';
   bool adbInstalling = false, cancelBatch = false;
@@ -307,16 +309,34 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     render();
   }
 
+  void afterNavigation(OmniPage previous) {
+    if (previous == currentPage) return;
+    if (previous.tab != currentPage.tab) {
+      native.invokeMethod('tracePage', {'page': currentPage.tab.traceCode})
+          .catchError((_) => null);
+    }
+    // Reuse the existing bounded state refresh. Detailed resource sampling
+    // is requested only on the two phone-resource screens.
+    unawaited(refresh());
+  }
+
   void selectPage(int index) {
-    setState(() {
-      if (page == index) {
-        if (index == 1) serverArea = 0;
-        if (index == 2) catalogOpen = false;
-      }
-      page = index;
-    });
-    native.invokeMethod('tracePage', {'page': index}).catchError((_) => null);
-    if (index == 1) refresh();
+    final previous = currentPage;
+    setState(() => navigation.select(OmniTab.values[index]));
+    afterNavigation(previous);
+  }
+
+  void openPage(OmniPage next, {bool rememberOrigin = false}) {
+    final previous = currentPage;
+    setState(() => navigation.open(next, rememberOrigin: rememberOrigin));
+    afterNavigation(previous);
+  }
+
+  void backPage() {
+    if (navigation.backTarget == null) return;
+    final previous = currentPage;
+    setState(() { navigation.back(); });
+    afterNavigation(previous);
   }
 
   void fields() {
@@ -509,7 +529,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final next = Map.of(raw);
       final recovered = !stateFresh;
       bool changed = recovered;
-      if (foreground && page == 1) {
+      if (foreground && currentPage.needsMetrics) {
         try {
           final rawMetrics = await native.invokeMethod('metrics');
           if (!mounted) return;
@@ -1872,8 +1892,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void openTvExtensions(Json tv) {
     selectedTvId=tv['id'] as String;
     allTvDefaults=false;
-    catalogOpen=false;
-    selectPage(2);
+    openPage(OmniPage.extensions, rememberOrigin: true);
     unawaited(persistDeviceScope());
   }
 
@@ -2010,15 +2029,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       tvId:id, clientStatus:checked is String ? checked : null);
   }
 
-  void openServerOverview() {
-    selectPage(1);
-    goServerArea(0);
-  }
+  void openServerOverview() => openPage(OmniPage.cinema);
 
-  void openSourceSettings() {
-    selectPage(1);
-    goServerArea(1);
-  }
+  void openSourceSettings() => openPage(OmniPage.sources, rememberOrigin: currentPage.tab != OmniTab.cinema);
 
   DashboardAction nextSetupAction(SetupJourney journey, Json? tv) {
     switch(journey.next) {
@@ -2035,7 +2048,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         return actionSpec('Настроить источники', Icons.movie_filter_outlined,openSourceSettings);
       case SetupNext.playback:
         return actionSpec('Открыть диагностику', Icons.fact_check_outlined, () {
-          selectPage(1);goServerArea(3);
+          openPage(OmniPage.diagnostics, rememberOrigin: true);
         });
     }
   }
@@ -2156,6 +2169,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       ]),
+      // Independent entrances open the actual toolbox sections for this TV.
+      // Do not run a diagnostic or change the selected device just to navigate.
       ListTile(
         dense: true, contentPadding: EdgeInsets.zero,
         leading: Icon(recent ? Icons.check_circle_outline : Icons.info_outline,
@@ -2171,6 +2186,27 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       const SizedBox(height: 8),
       tvPrimaryAction(tv),
       setupGuideButton(),
+      if (stateFresh && state['linked.$id'] == true) ...[
+        ListTile(
+          key: const ValueKey('tv-remote-entry'),
+          dense: true, contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.gamepad_outlined, color: accent),
+          title: const Text('Пульт'),
+          subtitle: const Text('Клавиши и громкость'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: operation.isEmpty ? () => tvToolbox(tv, initialSection: 3) : null,
+        ),
+        ListTile(
+          key: const ValueKey('tv-optimization-entry'),
+          dense: true, contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.speed_outlined, color: accent),
+          title: const Text('Оптимизация ТВ'),
+          subtitle: const Text('Проверка и безопасные изменения'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: operation.isEmpty ? () => tvToolbox(tv, initialSection: 1) : null,
+        ),
+        const Divider(),
+      ],
       const Divider(),
       if (!primaryExtensions)
         ListTile(
@@ -2184,20 +2220,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         nodeNote(managedExtensionSummary(config, id, ack is String ? ack : null)),
       ListTile(
         dense: true, contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.settings_remote, color: accent),
+        leading: const Icon(Icons.info_outline, color: accent),
         title: const Text('Управление телевизором'),
-        subtitle: const Text('Память, приложения, оптимизация'),
+        subtitle: const Text('Сведения о ТВ и приложения'),
         trailing: const Icon(Icons.chevron_right),
         onTap: operation.isEmpty && stateFresh && state['linked.$id'] == true
           ? () => tvToolbox(tv) : null,
-      ),
-      ListTile(
-        dense: true, contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.gamepad_outlined, color: accent),
-        title: const Text('Пульт'),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: operation.isEmpty && stateFresh && state['linked.$id'] == true
-          ? () => tvToolbox(tv, initialSection: 3) : null,
       ),
       ExpansionTile(
         key: const ValueKey('tv-details'),
@@ -2726,13 +2754,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]);
   }
 
-  static const serverSections = ['Обзор', 'Источники', 'Нагрузка', 'Диагностика', 'Настройки'];
-
-  void goServerArea(int index) {
-    if (serverArea == index) return;
-    setState(() => serverArea = index);
-  }
-
   Widget sectionBack(String label, VoidCallback onTap) => Align(
     alignment: Alignment.centerLeft,
     child: TextButton.icon(
@@ -2742,15 +2763,42 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ),
   );
 
-  List<Widget> server() {
-    switch (serverArea) {
-      case 1: return serverSources();
-      case 2: return serverResources();
-      case 3: return serverDiagnostics();
-      case 4: return serverSettings();
-      default: return serverOverview();
-    }
-  }
+  String backLabel(OmniPage target) => switch (target) {
+    OmniPage.cinema => 'Назад к кино',
+    OmniPage.extensions => 'Назад к расширениям',
+    OmniPage.televisions => 'Назад к телевизорам',
+    OmniPage.files => 'Назад к файлам',
+    OmniPage.streams => 'Назад к трансляциям',
+    OmniPage.settings => 'Назад к настройкам',
+    _ => 'Назад',
+  };
+
+  Widget toolLink(IconData icon, String title, String detail, OmniPage destination,
+      {bool rememberOrigin = false}) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    leading: Icon(icon, color: accent),
+    title: Text(title),
+    subtitle: Text(detail),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () => openPage(destination, rememberOrigin: rememberOrigin),
+  );
+
+  List<Widget> pageContent() => switch (currentPage) {
+    OmniPage.cinema => serverOverview(),
+    OmniPage.sources => serverSources(),
+    OmniPage.extensions || OmniPage.catalog => storePage(),
+    OmniPage.televisions => televisions(),
+    OmniPage.files => filesPage(),
+    OmniPage.streams => streamsPage(),
+    OmniPage.settings => settingsOverview(),
+    OmniPage.browser => browserSettings(),
+    OmniPage.phoneResources => serverResources(),
+    OmniPage.diagnostics => serverDiagnostics(),
+    OmniPage.appearance => appearanceSettings(),
+    OmniPage.recovery => recoverySettings(),
+    OmniPage.backup => backupSettings(),
+    OmniPage.advanced => advancedSettings(),
+  };
 
   List<Widget> serverOverview() => [
     nodeCard([
@@ -2772,7 +2820,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       else if (!running)
         button('Обновить состояние', Icons.refresh, refresh)
       else
-        button('Управление источниками', Icons.tune, () => goServerArea(1)),
+        button('Управление источниками', Icons.tune, openSourceSettings),
       if (stateFresh && serverActive)
         TextButton.icon(onPressed: operation.isEmpty ? () => run('Останавливаем сервисы…', stopServer) : null,
           icon: const Icon(Icons.stop_circle_outlined), label: const Text('Остановить сервер')),
@@ -2782,27 +2830,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           leading: const Icon(Icons.tv, color: dim),
           title: const Text('Не все ТВ ответили'),
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
-          trailing: const Icon(Icons.chevron_right), onTap: () => selectPage(0)),
+          trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
     ], focus: true),
     if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
       nodeCard([
         nodeSection(Icons.warning_amber_outlined, 'Сеть Linux'),
         Text(state['guestDnsWarning'].toString()),
-        TextButton.icon(onPressed: () => goServerArea(3),
+        TextButton.icon(onPressed: () => openPage(OmniPage.diagnostics, rememberOrigin: true),
           icon: const Icon(Icons.fact_check_outlined), label: const Text('Перейти к диагностике')),
       ]),
     nodeCard([
-      nodeSection(Icons.dashboard_outlined, 'Управление'),
-      for (final item in const [
-        (1, Icons.movie_filter_outlined, 'Источники', 'Онлайн, поиск и воспроизведение'),
-        (2, Icons.speed_outlined, 'Нагрузка', 'Ресурсы телефона, графики и OLED'),
-        (3, Icons.fact_check_outlined, 'Диагностика', 'Проверки, отчёты и журнал событий'),
-        (4, Icons.settings_outlined, 'Настройки', 'Веб-панель, обновление, резервные копии'),
-      ]) ListTile(
-        contentPadding: EdgeInsets.zero, leading: Icon(item.$2, color: accent),
-        title: Text(item.$3), subtitle: Text(item.$4),
-        trailing: const Icon(Icons.chevron_right), onTap: () => goServerArea(item.$1),
-      ),
+      nodeSection(Icons.movie_outlined, 'Настройка просмотра'),
+      toolLink(Icons.movie_filter_outlined, 'Источники',
+        'Онлайн, поиск и воспроизведение', OmniPage.sources),
+      toolLink(Icons.extension_outlined, 'Расширения',
+        'Общий профиль или профиль выбранного ТВ', OmniPage.extensions),
+      setupGuideButton(),
     ]),
     if (stateFresh) nodeCard([
       nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
@@ -2842,7 +2885,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeCard([
         nodeSection(Icons.warning_amber_outlined, 'Сеть Linux'),
         Text(state['guestDnsWarning'].toString()),
-        TextButton.icon(onPressed: () => goServerArea(3),
+        TextButton.icon(onPressed: () => openPage(OmniPage.diagnostics, rememberOrigin: true),
           icon: const Icon(Icons.fact_check_outlined), label: const Text('Перейти к диагностике')),
       ]),
     if (stateFresh) ...[
@@ -2993,7 +3036,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> serverResources() => [
     nodeCard([
-      nodeSection(Icons.monitor_outlined, 'Монитор'),
+      nodeSection(Icons.monitor_outlined, 'Монитор телефона'),
       if(metricsFresh) Wrap(spacing:8,runSpacing:8,children:[
         metricPill(Icons.speed, 'CPU ${metricNumber(metrics,'appCpu',digits:1)}%'),
         metricPill(Icons.memory, 'RSS ${metricNumber(metrics,'appRssMb')} МБ'),
@@ -3016,6 +3059,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         MaterialPageRoute<void>(builder: (_) => const NetworkRoutesScreen(native:native)),
       )),
       nodeNote('Штатная сеть, защищённый DNS, локальный SOCKS5 и отдельный P2P-замер. Ручные проверки не меняют настройки.'),
+      TextButton.icon(
+        onPressed: () async {
+          final report = await native.invokeMethod<String>('diagnostics') ?? '';
+          if (report.isEmpty) {
+            message('Диагностика недоступна');
+            return;
+          }
+          await Clipboard.setData(ClipboardData(text: report));
+          message('Диагностика скопирована без ключей и адресов.');
+        },
+        icon: const Icon(Icons.copy_outlined),
+        label: const Text('Скопировать диагностику'),
+      ),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
           await native.invokeMethod('exportLogs');
@@ -3069,12 +3125,44 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]),
   ];
 
-  List<Widget> serverSettings() => [
-    if (stateFresh) panelCard(),
-    if (stateFresh && state['dropState'] is String) dropCard(),
+  Widget connectionShortcut() {
+    final ready = stateFresh && state['panelReady'] == true;
+    final url = state['panelUrl'];
+    return nodeCard([
+      nodeSection(Icons.language_rounded, 'Подключение к станции'),
+      nodeNote(!stateFresh ? 'Состояние не проверено.' : ready
+          ? 'Веб-панель доступна. Откройте её на своём iPhone или ПК в домашней сети.'
+          : 'Для файлов и трансляций нужна локальная HTTPS-панель. Настройте её один раз.'),
+      if (ready && url is String) ...[
+        SelectableText(url,
+          style: const TextStyle(color: accent, fontWeight: FontWeight.w600)),
+        TextButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: url));
+            message('Адрес скопирован');
+          },
+          icon: const Icon(Icons.copy), label: const Text('Копировать адрес'),
+        ),
+      ],
+      TextButton.icon(
+        onPressed: () => openPage(OmniPage.browser, rememberOrigin: true),
+        icon: const Icon(Icons.settings_outlined), label: const Text('Настроить подключение браузера'),
+      ),
+    ]);
+  }
+
+  List<Widget> filesPage() => [
+    if (stateFresh && state['dropState'] is String) dropCard()
+    else nodeCard([
+      nodeSection(Icons.folder_outlined, 'Приём файлов'),
+      nodeNote(!stateFresh ? 'Состояние приёма неизвестно. Обновите данные.'
+          : 'Служба приёма файлов недоступна. Проверьте подключение к станции.'),
+      if (!stateFresh) button('Обновить состояние', Icons.refresh, refresh),
+    ]),
+    connectionShortcut(),
     nodeCard([
       nodeSection(Icons.video_library_outlined, 'Личные медиа'),
-      nodeNote('Эксперимент: локальная папка личных файлов, только чтение и открытие в приложениях телефона. Без передачи на ТВ и фоновой работы.'),
+      nodeNote('Локальная папка личных файлов: просмотр метаданных видео и открытие в приложениях телефона. Без передачи на ТВ и фоновой работы.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => Navigator.of(context).push(
           MaterialPageRoute<void>(builder: (_) => const PersonalMediaScreen(native: native)),
@@ -3083,6 +3171,74 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         label: const Text('Открыть личную медиапапку'),
       ),
     ]),
+  ];
+
+  List<Widget> streamsPage() => [
+    if (stateFresh && state['castSupported'] == true) ...[
+      nodeCard([
+        nodeSection(Icons.cast, 'Видео с iPhone или ПК'),
+        nodeNote('Откройте HTTPS-панель NODE01 на ПК и iPhone. Подключите оба браузера с доступом «Управление».'),
+        nodeNote('1. На ПК выберите «Принимать видео».'),
+        nodeNote('2. На iPhone выберите локальный видеофайл и введите код с ПК.'),
+        nodeNote('Видео передаётся по локальной сети без сохранения на станции. Совместимость зависит от формата и браузера. Это не зеркалирование экрана и не AirPlay.'),
+      ], focus: true),
+      connectionShortcut(),
+    ] else nodeCard([
+      nodeSection(Icons.cast, 'Трансляции видео'),
+      nodeNote(!stateFresh ? 'Не удалось подтвердить доступность трансляций.'
+          : 'Трансляции в этой сборке недоступны. Передача готовых файлов остаётся в разделе «Файлы».'),
+      if (!stateFresh) button('Обновить состояние', Icons.refresh, refresh),
+    ]),
+  ];
+
+  List<Widget> settingsOverview() => [
+    nodeCard([
+      nodeSection(Icons.system_update_alt, 'Обновление NODE01'),
+      nodeNote('Версия: ${state['version'] ?? '—'}. Проверяем GitHub только по запросу. После обновления телефона обновите клиент ТВ через NODE01.'),
+      if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
+        nodeNote('Скачано ${((state['updateBytes'] as num? ?? 0) / 1048576).floor()} из ${((state['updateTotal'] as num) / 1048576).ceil()} МБ'),
+      button(
+        'Проверить обновление',
+        Icons.system_update_alt,
+        () => run('Проверяем обновление…', updateApp),
+      ),
+    ], focus: true),
+    nodeCard([
+      nodeSection(Icons.hub_outlined, 'Станция'),
+      toolLink(Icons.language_rounded, 'Подключение браузера',
+        'NODE Panel, доверие и доступ устройств', OmniPage.browser),
+      toolLink(Icons.speed_outlined, 'Нагрузка телефона',
+        'Ресурсы станции, графики и OLED', OmniPage.phoneResources),
+      toolLink(Icons.fact_check_outlined, 'Диагностика',
+        'Сетевые маршруты, журналы и тесты', OmniPage.diagnostics),
+    ]),
+    nodeCard([
+      nodeSection(Icons.settings_outlined, 'Приложение'),
+      toolLink(Icons.palette_outlined, 'Оформление и экран',
+        'Анимации и показатели на экране блокировки', OmniPage.appearance),
+      toolLink(Icons.restart_alt, 'Восстановление',
+        'Автозапуск и восстановление службы', OmniPage.recovery),
+      toolLink(Icons.lock_outline, 'Резервные копии',
+        'Зашифрованный профиль, история и откат', OmniPage.backup),
+      toolLink(Icons.memory, 'Дополнительно',
+        'Режимы производительности', OmniPage.advanced),
+    ]),
+  ];
+
+  List<Widget> browserSettings() => [
+    if (stateFresh) panelCard()
+    else nodeCard([
+      nodeNote('Нет свежего состояния веб-панели.'),
+      button('Обновить состояние', Icons.refresh, refresh),
+    ]),
+    if (stateFresh && !serverActive)
+      nodeCard([
+        nodeNote('Для веб-панели нужен общий локальный шлюз. Его можно запустить в «Кино».'),
+        button('К запуску сервера', Icons.play_arrow, openServerOverview),
+      ]),
+  ];
+
+  List<Widget> appearanceSettings() => [
     nodeCard([
       nodeSection(Icons.palette_outlined, 'Оформление и экран'),
       SwitchListTile(
@@ -3105,19 +3261,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           setState(() => lockMetrics = v);
         }) : null,
       ),
-      nodeNote('OLED-монитор открывается из панели нагрузки. Он не подменяет системный Always-on Display.'),
+      nodeNote('OLED-монитор открывается из раздела «Нагрузка телефона». Он не подменяет системный Always-on Display.'),
     ]),
-    nodeCard([
-      nodeSection(Icons.system_update_alt, 'Обновление NODE01'),
-      nodeNote('Версия: ${state['version'] ?? '—'}. Проверяем GitHub только по запросу. После обновления телефона обновите клиент ТВ через NODE01.'),
-      if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
-        nodeNote('Скачано ${((state['updateBytes'] as num? ?? 0) / 1048576).floor()} из ${((state['updateTotal'] as num) / 1048576).ceil()} МБ'),
-      button(
-        'Проверить обновление',
-        Icons.system_update_alt,
-        () => run('Проверяем обновление…', updateApp),
-      ),
-    ]),
+  ];
+
+  List<Widget> recoverySettings() => [
     nodeCard([
       nodeSection(Icons.restart_alt, 'Восстановление'),
       SwitchListTile(
@@ -3136,20 +3284,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         'Служба ожидает Wi-Fi и ограничивает повторные запуски при ошибке. ТВ ищет знакомый сервер в локальной сети.',
       ),
       TextButton.icon(
-        onPressed: () async {
-          final report = await native.invokeMethod<String>('diagnostics') ?? '';
-          if (report.isEmpty) {
-            message('Диагностика недоступна');
-            return;
-          }
-          await Clipboard.setData(ClipboardData(text: report));
-          message('Диагностика скопирована без ключей и адресов.');
-        },
-        icon: const Icon(Icons.copy_outlined),
-        label: const Text('Скопировать диагностику'),
+        onPressed: () => openPage(OmniPage.diagnostics),
+        icon: const Icon(Icons.fact_check_outlined),
+        label: const Text('Открыть диагностику'),
       ),
-      nodeNote('Журнал выгружается в разделе «Диагностика». Последние события ТВ синхронизируются по домашней сети; после теста подождите около минуты перед выгрузкой.'),
     ]),
+  ];
+
+  List<Widget> backupSettings() => [
     nodeCard([
       nodeSection(Icons.lock_outline, 'Резервная копия'),
       nodeNote('Сохраните зашифрованный файл с набором и кодом расширений и настройкой поиска. Ключи, привязки ТВ, журналы и данные серверных модулей в него не входят.'),
@@ -3181,6 +3323,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         label: const Text('История настроек / откат расширений'),
       ),
     ]),
+  ];
+
+  List<Widget> advancedSettings() => [
     nodeCard([
       nodeSection(Icons.memory, 'Расширенные настройки производительности'),
       SwitchListTile(
@@ -3212,9 +3357,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         }) : null,
       ),
     ]),
-    nodeNote(
-      'Изменения профиля применяются при следующем открытии Lampa. Пользовательские настройки ТВ сохраняются.',
-    ),
   ];
 
   Future<void> togglePlugin(Map plugin, bool enabled) async {
@@ -3360,7 +3502,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return [
       if (!catalogOpen) ...[
         button('Открыть каталог', Icons.extension_outlined,
-          () => setState(() => catalogOpen = true)),
+          () => openPage(OmniPage.catalog)),
         const SizedBox(height: 12),
       ],
       extensionScopePicker(),
@@ -3375,7 +3517,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             title:Text(applied ? 'Профиль подтверждён на ТВ' : pending ? 'Ожидает открытия Lampa' : 'ТВ ещё не подтвердил профиль'),
             subtitle:Text(!tvRecentlyConnected(id) ? 'Нет свежей связи с $tvName' : 'Версия настроек № ${config['rev']}'),
             trailing:applied ? null : const Icon(Icons.chevron_right),
-            onTap:applied ? null : () => selectPage(0),
+            onTap:applied ? null : () => openPage(OmniPage.televisions),
           )
         else
           nodeNote('Действует для всех ТВ без индивидуальных настроек. Выберите ТВ отдельно, чтобы изменить только его профиль.'),
@@ -3466,15 +3608,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ]),
         ]),
       ],
-      if (!catalogOpen) nodeNote('На ТВ управление набором доступно через NODE01 · Настройка. Штатный каталог Lampa не показывает управляемые расширения.'),
+      if (!catalogOpen) ...[
+        nodeNote('Изменения профиля применяются при следующем открытии Lampa. Пользовательские настройки ТВ сохраняются.'),
+        nodeNote('На ТВ управление набором доступно через NODE01 · Настройка. Штатный каталог Lampa не показывает управляемые расширения.'),
+      ],
     ];
   }
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !(page == 1 && serverArea != 0 || page == 2 && catalogOpen),
+    canPop: navigation.backTarget == null,
     onPopInvokedWithResult: (didPop, _) {
-      if (!didPop && page == 1 && serverArea != 0) goServerArea(0);
-      else if (!didPop && page == 2 && catalogOpen) setState(() => catalogOpen = false);
+      if (!didPop) backPage();
     },
     child: Scaffold(
     body: SafeArea(
@@ -3505,7 +3649,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                     ),
                     Flexible(
                       child: InkWell(
-                        onTap: () => selectPage(1),
+                        onTap: openServerOverview,
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
@@ -3561,12 +3705,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   ),
                 ),
               ],
-              if (!loading && page == 1 && serverArea != 0)
+              if (!loading && navigation.backTarget != null)
                 Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: sectionBack('Назад к серверу', () => goServerArea(0))),
-              if (!loading && page == 2 && catalogOpen)
-                Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: sectionBack('Назад к расширениям', () => setState(() => catalogOpen = false))),
+                  child: sectionBack(backLabel(navigation.backTarget!), backPage)),
               Expanded(
                 child: loading
                     ? const Center(child: CircularProgressIndicator())
@@ -3580,11 +3721,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           opacity: animation, child: child,
                         ),
                         child: ListView(
-                        key: ValueKey(page == 1 ? 10 + serverArea : page == 2 && catalogOpen ? 20 : page),
+                        key: ValueKey(currentPage),
                         padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
                         children: [
                           Text(
-                            page == 1 ? (serverArea == 0 ? 'Сервер' : serverSections[serverArea]) : page == 2 && catalogOpen ? 'Каталог' : ['Телевизоры', 'Сервер', 'Расширения'][page],
+                            currentPage.title,
                             style: const TextStyle(
                               fontSize: 31,
                               letterSpacing: -1.1,
@@ -3592,7 +3733,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                             ),
                           ),
                           const SizedBox(height: 18),
-                          ...[televisions, server, storePage][page](),
+                          ...pageContent(),
 
                         ],
                       ),
@@ -3606,7 +3747,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     bottomNavigationBar: SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+        padding: EdgeInsets.fromLTRB(MediaQuery.sizeOf(context).width < 400 ? 4 : 14, 0,
+            MediaQuery.sizeOf(context).width < 400 ? 4 : 14, 8),
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(26),
@@ -3618,19 +3760,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             child: NavigationBar(
             height: 70,
             backgroundColor: Colors.transparent,
-            selectedIndex: page,
+            selectedIndex: currentPage.tab.index,
             animationDuration: motion ? const Duration(milliseconds: 200) : Duration.zero,
             onDestinationSelected: selectPage,
             destinations: const [
-              NavigationDestination(icon: Icon(Icons.tv), label: 'Телевизоры'),
-              NavigationDestination(
-                icon: Icon(Icons.dns_outlined),
-                label: 'Сервер',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.widgets_outlined),
-                label: 'Расширения',
-              ),
+              NavigationDestination(key: ValueKey('omni:cinema'),
+                icon: Icon(Icons.movie_outlined), label: 'Кино'),
+              NavigationDestination(key: ValueKey('omni:television'),
+                icon: Icon(Icons.tv), label: 'ТВ'),
+              NavigationDestination(key: ValueKey('omni:files'),
+                icon: Icon(Icons.folder_outlined), label: 'Файлы'),
+              NavigationDestination(key: ValueKey('omni:streams'),
+                icon: Icon(Icons.cast), label: 'Эфир', tooltip: 'Трансляции'),
+              NavigationDestination(key: ValueKey('omni:settings'),
+                icon: Icon(Icons.settings_outlined), label: 'Настройки'),
             ],
           ),
         ),
