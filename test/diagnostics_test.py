@@ -14,4 +14,7 @@ assert "Lampac: 400 MiB RSS, 7% CPU, 3 observed" in label({"code":"phone.online_
 assert "CPU unavailable" in label({"code":"phone.torr_load","a":-1,"b":-1,"c":-1},{})
 assert "335.5 Mbps" in label({"code":"tv.lan_test","a":8388608,"b":200,"c":10},{})
 assert "test start" in label({"code":"phone.test_mark","a":1,"b":7,"c":2},{})
+assert "completed checkpoint=TCP" in label({"code":"phone.net_doctor","a":8,"b":5,"c":2},{})
+assert "Alpine DNS family not observed" in label({"code":"phone.net_doctor","a":6,"b":2,"c":7},{})
+assert "Android independent HTTPS" in label({"code":"phone.net_doctor","a":7,"b":1,"c":204},{})
 print("Diagnostic timeline parser: phone/TV timestamps, labels, invalid lines")
