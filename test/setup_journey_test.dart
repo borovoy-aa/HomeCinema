@@ -88,7 +88,7 @@ void main() {
     }
     expect(guide.hitTestable(),findsOneWidget);
     await tester.tap(guide);await tester.pumpAndSettle();
-    expect(find.text('Путь к просмотру'),findsWidgets);
+    expect(find.text('Проверить готовность просмотра'),findsWidgets);
     expect(find.text('Сервер на телефоне'),findsOneWidget);
     final playback=find.text('Воспроизведение');
     await tester.scrollUntilVisible(playback,150,scrollable:find.byType(Scrollable).last);
@@ -134,7 +134,7 @@ void main() {
     online=true;
     await tester.tap(find.byKey(const ValueKey('omni:television')));await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds:16));await tester.pumpAndSettle();
-    expect(find.text('Управлять расширениями'),findsOneWidget);
+    expect(find.text('Как начать просмотр на ТВ'),findsOneWidget);
     expect(find.text('Настроить источники'),findsNothing);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);

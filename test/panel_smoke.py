@@ -14,9 +14,9 @@ def intercept(route):
     req=route.request
     if not req.url.startswith(base+"/"):return route.abort()
     path=req.url[len(base):]
-    if path in ("/panel/","/panel/app.js","/panel/style.css"):
+    if path in ("/panel/","/panel/app.js","/panel/style.css","/panel/onest.ttf"):
         name="index.html" if path=="/panel/" else path.rsplit("/",1)[-1]
-        mime={"index.html":"text/html","app.js":"application/javascript","style.css":"text/css"}[name]
+        mime={"index.html":"text/html","app.js":"application/javascript","style.css":"text/css","onest.ttf":"font/ttf"}[name]
         data=(Path("android/app/src/main/assets/panel")/name).read_bytes() if source_mode else apk.read("assets/panel/"+name)
         return route.fulfill(body=data,content_type=mime)
     if path=="/panel/api/pair":
@@ -58,7 +58,7 @@ def intercept(route):
 
 with sync_playwright() as pw:
     with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox"]) as browser:
-        page=browser.new_page(viewport={"width":390,"height":844},device_scale_factor=2)
+        page=browser.new_page(viewport={"width":360,"height":780},device_scale_factor=2)
         errors=[]
         page.on("pageerror",lambda e:errors.append(str(e)))
         page.route("**/*",intercept)
@@ -68,6 +68,12 @@ with sync_playwright() as pw:
         page.locator("#code").fill("12345678")
         page.get_by_role("button",name="Подключиться").click()
         page.get_by_role("heading",name="Станция в сети").wait_for()
+        page.evaluate("document.fonts.ready")
+        assert page.evaluate("document.fonts.check('16px Onest', 'Ёё0123') && Array.from(document.fonts).some(f => f.family === 'Onest' && f.status === 'loaded')")
+        assert page.get_by_text("CPU NODE01 · все ядра",exact=True).is_visible()
+        page.screenshot(path="build/panel-monitor.png",full_page=True)
+        page.locator("[data-panel-view=television]").click()
+        assert not page.get_by_text("CPU NODE01 · все ядра",exact=True).is_visible()
         assert page.get_by_text("<img> TCL",exact=True).is_visible()
         assert page.locator("#tv-list img").count()==0
         assert page.get_by_text("Выбран в приложении",exact=True).is_visible()
@@ -80,6 +86,8 @@ with sync_playwright() as pw:
         assert page.get_by_text("RAM доступно 1000 МБ / 2000 МБ",exact=False).is_visible()
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         assert pulse_requests==[]
+        page.screenshot(path="build/panel-tv.png",full_page=True)
+        page.locator("[data-panel-view=settings]").click()
         page.get_by_role("button",name="Обновить Pulse").click()
         page.get_by_text("Буферизация",exact=True).wait_for()
         assert page.get_by_text("Ошибка запроса Prowlarr",exact=True).is_visible()
@@ -87,6 +95,7 @@ with sync_playwright() as pw:
         assert page.get_by_text("Буферизация",exact=True).count()==0
         assert pulse_requests==[1]
         page.screenshot(path="build/panel-mobile.png",full_page=True)
+        page.locator("[data-panel-view=cinema]").click()
         page.get_by_role("button",name="Запустить онлайн").click()
         page.get_by_role("button",name="Остановить онлайн").wait_for()
         assert commands==["START_ONLINE"]
@@ -94,6 +103,7 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Остановить онлайн").click()
         page.get_by_role("button",name="Запустить онлайн").wait_for()
         assert commands==["START_ONLINE","STOP_ONLINE"]
+        page.locator("[data-panel-view=settings]").click()
         page.get_by_role("button",name="Выключить",exact=True).click()
         page.get_by_role("button",name="Включить",exact=True).wait_for()
         assert commands[-1]=="AUTOBOOT_OFF"
@@ -101,24 +111,27 @@ with sync_playwright() as pw:
         page.get_by_role("button",name="Выключить защиту").wait_for()
         assert commands[-1]=="HEALTH_ON"
         state["critical"]=True
+        page.locator("[data-panel-view=monitor]").click()
         page.get_by_role("button",name="Обновить состояние").click()
         page.get_by_text("Критическая нагрузка",exact=True).wait_for()
-        assert page.get_by_role("button",name="Запустить онлайн").is_disabled()
+        assert page.locator("[data-command=START_ONLINE]").is_disabled()
         assert page.get_by_text("Критично: Температура батареи").is_visible()
+        page.locator("[data-panel-view=settings]").click()
         page.get_by_role("button",name="Выключить защиту").click()
         page.get_by_role("button",name="Включить защиту").wait_for()
         assert commands[-1]=="HEALTH_OFF"
-        assert page.get_by_role("button",name="Запустить онлайн").is_enabled()
+        assert page.locator("[data-command=START_ONLINE]").is_enabled()
         state["critical"]=False
         with page.expect_download() as download:
             page.get_by_role("button",name="Выгрузить журнал").click()
         assert download.value.suggested_filename=="NODE01-diagnostics.txt"
 
         state["fail"]=True
+        page.locator("[data-panel-view=television]").click()
         page.get_by_role("button",name="Обновить состояние").click()
         page.get_by_text("Нет связи",exact=True).wait_for()
         assert page.get_by_text("Снимок устарел: текущая связь и профиль неизвестны.").is_visible()
-        assert page.get_by_role("button",name="Запустить онлайн").is_disabled()
+        assert page.locator("[data-command=START_ONLINE]").is_disabled()
         state["fail"]=False
         page.get_by_role("button",name="Обновить состояние").click()
         page.get_by_text("Связь есть",exact=True).wait_for()
@@ -131,11 +144,16 @@ with sync_playwright() as pw:
         state["admin"]=False
         page.locator("#code").fill("12345678")
         page.get_by_role("button",name="Подключиться").click()
-        page.get_by_text("Только просмотр",exact=True).wait_for()
+        page.locator("#role").wait_for()
+        assert page.locator("#role").inner_text()=="Только просмотр"
         assert page.get_by_role("button",name="Запустить онлайн").count()==0
+        page.locator("[data-panel-view=television]").click()
         assert page.get_by_text("Подтверждён",exact=True).is_visible()
         assert page.locator("#tv-list button").count()==0
         assert not page.get_by_role("button",name="Включить защиту").is_visible()
+        page.locator("[data-panel-view=files]").click()
+        assert page.locator(".reader-note").is_visible() and not page.locator("#drop-card").is_visible()
+        page.locator("[data-panel-view=settings]").click()
         assert not page.locator("#pulse-card").is_visible() and pulse_requests==[1]
         assert not errors,errors
         print("Panel UI: responsive mobile viewport, explicit login, TV metrics, command and confirmation, stale controls, logout and read-only role")

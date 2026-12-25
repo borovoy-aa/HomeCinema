@@ -21,9 +21,13 @@ Future<void> selectOmniTab(WidgetTester tester, String tab) async {
 Future<void> goServerSection(WidgetTester tester, String title) async {
   if (title == 'Обзор') { await selectOmniTab(tester, 'cinema'); return; }
   if (title == 'Файлы') { await selectOmniTab(tester, 'files'); return; }
+  if (title == 'Нагрузка') {
+    await tester.tap(find.byKey(const ValueKey('station-monitor-entry')));
+    await tester.pumpAndSettle(); return;
+  }
   final cinema = title == 'Расширения' || title == 'Источники';
   await selectOmniTab(tester, cinema ? 'cinema' : 'settings');
-  final section = find.widgetWithText(ListTile, title == 'Нагрузка' ? 'Нагрузка телефона' : title);
+  final section = find.widgetWithText(ListTile, title);
   if (section.hitTestable().evaluate().isEmpty) {
     await tester.scrollUntilVisible(section, 220, scrollable: find.byType(Scrollable).first);
   }
@@ -319,7 +323,7 @@ void main() {
                 'linked.$previewTv':true,'seen.$previewTv':0,'ack.$previewTv':'2:ok',
                 'version':'0.2.0-alpha.9','ip':'192.168.0.6',
                 'castSupported':true,'panelEnabled':true,'panelReady':true,
-                'panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':'idle',
+                'panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':'idle','dropCapacity':3221225472,
               };
             case 'metrics':
               sample++;
@@ -340,11 +344,8 @@ void main() {
             "${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts";
         Future<ByteData> font(String name) async =>
             ByteData.sublistView(await File('$fonts/$name').readAsBytes());
-        await (FontLoader('Roboto')
-              ..addFont(font('Roboto-Regular.ttf'))
-              ..addFont(font('Roboto-Medium.ttf'))
-              ..addFont(font('Roboto-Bold.ttf')))
-            .load();
+        await (FontLoader('Onest')..addFont(File('android/app/src/main/assets/panel/onest.ttf')
+              .readAsBytes().then(ByteData.sublistView))).load();
         await (FontLoader(
           'MaterialIcons',
         )..addFont(font('MaterialIcons-Regular.otf'))).load();
@@ -366,7 +367,7 @@ void main() {
               filledButtonTheme: FilledButtonThemeData(
                 style: style.copyWith(
                   textStyle: WidgetStatePropertyAll(
-                    label.copyWith(fontFamily: 'Roboto'),
+                    label.copyWith(fontFamily: 'Onest'),
                   ),
                 ),
               ),
@@ -434,6 +435,12 @@ void main() {
         await tester.pump(const Duration(seconds:16));
         await tester.pumpAndSettle();
       }
+      await tester.runAsync(() async {
+        final img=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final bytes=await img.toByteData(format:ui.ImageByteFormat.png);
+        File('build/monitor.png').writeAsBytesSync(bytes!.buffer.asUint8List()); img.dispose();
+      });
+      await tester.tap(find.text('Графики'));await tester.pumpAndSettle();
       final graph = find.text('Динамика нагрузки');
       await tester.scrollUntilVisible(graph, 400, scrollable: find.byType(Scrollable).first);
       await tester.ensureVisible(graph);
@@ -447,7 +454,7 @@ void main() {
       await tester.pumpAndSettle();
       await goServerSection(tester,'Нагрузка');
       await tester.pumpAndSettle();
-      final oled=find.text('OLED-монитор');
+      final oled=find.text('OLED');
       await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
       await tester.ensureVisible(oled);
       await tester.pumpAndSettle();
@@ -461,6 +468,18 @@ void main() {
       });
       await tester.tap(find.byTooltip('Закрыть монитор'));
       await tester.pumpAndSettle();
+      await selectOmniTab(tester,'television');
+      final quick=find.byKey(const ValueKey('tv-remote-entry'));
+      await tester.scrollUntilVisible(quick,150,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(quick);await tester.pumpAndSettle();
+      await tester.tap(quick);await tester.pumpAndSettle();
+      expect(find.byType(Scrollable),findsNothing);
+      await tester.runAsync(() async {
+        final img=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final bytes=await img.toByteData(format:ui.ImageByteFormat.png);
+        File('build/remote.png').writeAsBytesSync(bytes!.buffer.asUint8List()); img.dispose();
+      });
+      await tester.binding.handlePopRoute();await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
     }
   });
@@ -623,6 +642,7 @@ void main() {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
     final storage=<String,String>{'config':jsonEncode(defaults())};
     String drop='idle';
+    var capacityKnown=false;
     final dropCalls=<String>[];
     final dropLimits=<int>[];
     int serviceCalls=0;
@@ -632,7 +652,7 @@ void main() {
         case 'load':return storage[call.arguments['key']]??'';
         case 'state':return {'ready':true,'active':true,'panelEnabled':true,'panelReady':true,
           'panelStatus':'Доступна по HTTPS','panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':drop,
-          'dropCapacity':3221225472, if(drop=='waiting') 'dropLimit':2147483648,
+          if(capacityKnown) 'dropCapacity':3221225472, if(drop=='waiting') 'dropLimit':2147483648,
           if(drop=='received') 'dropName':'fixture.png',
           if(drop=='received') 'dropBytes':2097152};
         case 'metrics':return {'ramFreeMb':1800,'ramTotalMb':4096};
@@ -653,6 +673,11 @@ void main() {
       await tester.ensureVisible(f);await tester.pumpAndSettle();
       expect(f.hitTestable(),findsOneWidget);await tester.tap(f);await tester.pumpAndSettle();
     }
+    expect(find.textContaining('Доступный объём не проверен'),findsOneWidget);
+    expect(find.text('Разрешить приём файла'),findsNothing);
+    expect(find.textContaining('Недостаточно свободного места'),findsNothing);
+    capacityKnown=true;
+    await tapVisible('Обновить состояние');
     await tapVisible('Разрешить приём файла');
     expect(dropCalls,isEmpty);
     await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
@@ -792,9 +817,8 @@ void main() {
     final up=find.text('Вверх');await tester.ensureVisible(up);await tester.pumpAndSettle();
     await tester.tap(up);await tester.pumpAndSettle();
     expect(commands,['inspect','info','UP']);
+    await tester.tap(find.byTooltip('Дополнительные действия'));await tester.pumpAndSettle();
     final storageButton=find.text('Открыть настройки хранилища на ТВ');
-    await tester.scrollUntilVisible(storageButton,180,scrollable:find.byType(Scrollable).last);
-    await tester.ensureVisible(storageButton);await tester.pumpAndSettle();
     await tester.tap(storageButton);await tester.pumpAndSettle();
     expect(commands,['inspect','info','UP','STORAGE']);
     expect(tester.takeException(),isNull);
@@ -947,6 +971,10 @@ void main() {
     await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
+    final guardSettings=find.text('Настройка защиты');
+    await tester.scrollUntilVisible(guardSettings,250,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(guardSettings);await tester.pumpAndSettle();
+    await tester.tap(guardSettings);await tester.pumpAndSettle();
     final toggle = find.text('Защита от новых запусков');
     await tester.scrollUntilVisible(toggle, 300, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(toggle);
@@ -960,6 +988,34 @@ void main() {
     expect(guard, false);
     expect(find.textContaining('Новые запуски модулей отложены'), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Monitor entry racing state refresh never labels old metrics current', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);
+    tester.view.devicePixelRatio=2;
+    Completer<Map<String,dynamic>>? pending;
+    var samples=0;
+    var cpu=3.0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'load':return '';
+        case 'save':return true;
+        case 'state':return pending!=null?pending.future:{'ready':true,'active':true};
+        case 'metrics':samples++;return {'sampleMs':samples*15000,'appCpu':cpu,'ramFreeMb':1500};
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await goServerSection(tester,'Нагрузка');expect(find.text('3.0 %'),findsOneWidget);
+    pending=Completer<Map<String,dynamic>>();cpu=9.0;
+    await tester.tap(find.byKey(const ValueKey('omni:files')));await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('station-monitor-entry')));await tester.pump();
+    expect(find.text('3.0 %'),findsNothing);
+    expect(find.textContaining('Нет свежего замера'),findsWidgets);
+    final done=pending;pending=null;done.complete({'ready':true,'active':true});
+    await tester.pumpAndSettle();
+    expect(find.text('9.0 %'),findsOneWidget);
+    expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Resource panel distinguishes device RAM and visible process RSS', (tester) async {
@@ -981,6 +1037,12 @@ void main() {
     await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
+    final lowMemory=find.text('Android сообщает о нехватке памяти');
+    await tester.scrollUntilVisible(lowMemory,200,scrollable:find.byType(Scrollable).first);
+    expect(lowMemory,findsOneWidget);
+    await selectOmniTab(tester,'cinema');await goServerSection(tester,'Нагрузка');
+    await tester.ensureVisible(find.text('Модули'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Модули'));await tester.pumpAndSettle();
     final rss = find.text('RAM процессов NODE01');
     await tester.scrollUntilVisible(rss, 320, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(rss);
@@ -991,7 +1053,6 @@ void main() {
     expect(find.textContaining('Общие страницы могут учитываться'), findsOneWidget);
     expect(find.text('CPU: 5.5% · RAM: 128 МБ · процессов: 2'), findsOneWidget);
     expect(find.text('Нет измерения группы'), findsNWidgets(2));
-    expect(find.text('Android сообщает о нехватке памяти'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1018,7 +1079,7 @@ void main() {
     await selectOmniTab(tester, 'cinema');
     await tester.pumpAndSettle();
     await goServerSection(tester,'Нагрузка'); await tester.pumpAndSettle();
-    final oled=find.text('OLED-монитор');
+    final oled=find.text('OLED');
     await tester.scrollUntilVisible(oled,400,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(oled);
     await tester.pumpAndSettle();
@@ -1079,8 +1140,13 @@ void main() {
       await selectOmniTab(tester,'settings');
       expect(find.text('Проверить обновление').hitTestable(), findsOneWidget);
     }
+    expect(tester.getSize(find.byKey(const ValueKey('station-monitor-entry'))).height,greaterThanOrEqualTo(48));
     await goServerSection(tester, 'Нагрузка');
     expect(find.text('Назад к настройкам').hitTestable(), findsOneWidget);
+    expect(find.text('Графики').hitTestable(),findsOneWidget);
+    await tester.tap(find.text('Графики'));await tester.pumpAndSettle();
+    expect(find.text('Назад к монитору').hitTestable(),findsOneWidget);
+    await tester.binding.handlePopRoute();await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Проверить обновление').hitTestable(), findsOneWidget);

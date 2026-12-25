@@ -27,23 +27,13 @@ Widget nodeNote(String s) => Padding(
 );
 Widget nodeCard(List<Widget> children, {bool focus = false}) => Container(
   margin: const EdgeInsets.only(bottom: 14),
-  padding: const EdgeInsets.all(18),
+  padding: const EdgeInsets.all(16),
   decoration: BoxDecoration(
-    borderRadius: BorderRadius.circular(22),
+    borderRadius: BorderRadius.circular(18),
     border: Border.all(
       color: focus ? focusEdge : edge,
     ),
-    gradient: focus
-        ? const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [glow, focusMid, surface],
-          )
-        : const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [cardHighlight, surface],
-          ),
+    color: focus ? focusMid : surface,
   ),
   child: Material(
     type: MaterialType.transparency,
@@ -68,15 +58,15 @@ Widget nodeLabel(String t) => Padding(
 Widget nodeSection(IconData icon, String name, [Widget? action]) => Row(
   children: [
     Container(
-      width: 38, height: 38,
+      width: 34, height: 34,
       decoration: BoxDecoration(
         color: accent.withValues(alpha: .09),
-        borderRadius: BorderRadius.circular(13),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(color: accent.withValues(alpha: .16)),
       ),
       child: Icon(icon, color: accent, size: 20),
     ),
-    const SizedBox(width: 12),
+    const SizedBox(width: 10),
     Expanded(child: nodeTitle(name)),
     ?action,
   ],

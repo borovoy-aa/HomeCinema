@@ -3,27 +3,40 @@ const $=id=>document.getElementById(id);
 let csrf='', admin=false, timer=null, fetching=false, working=false, last=null;
 let pulse=null,pulseBusy=false;
 let lanController=null,dropController=null;
+let panelView='monitor';
+function selectPanelView(value){
+  if(!['monitor','cinema','television','files','streams','settings'].includes(value))return;
+  panelView=value;const dashboard=$('dashboard');if(dashboard?.dataset)dashboard.dataset.view=value;
+  document.querySelectorAll('[data-panel-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.panelView===value)));
+  if(value==='monitor'&&last)drawCharts(last);
+}
+function drawCharts(s){
+  if(panelView!=='monitor')return;
+  const history=Array.isArray(s.history)?s.history:[];
+  chart('cpu-chart',history,'cpu','#a4b0ff',100);chart('rss-chart',history,'rssMb','#76dffc',0);
+}
 const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
-function show(active){if(!active){window.nodeCast?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
+function show(active){if(!active){selectPanelView('monitor');window.nodeCast?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
-function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits)+' '+suffix:'—';}
+function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)&&value>=0?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
-  const canvas=$(id),width=Math.max(1,canvas.clientWidth),height=112,dpr=Math.min(2,window.devicePixelRatio||1);
+  const canvas=$(id);if(!canvas||canvas.clientWidth<2)return;
+  const width=canvas.clientWidth,height=112,dpr=Math.min(2,window.devicePixelRatio||1);
   canvas.width=Math.round(width*dpr);canvas.height=Math.round(height*dpr);
   const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);ctx.clearRect(0,0,width,height);
   ctx.strokeStyle='#29334b';ctx.lineWidth=1;
   for(let i=0;i<=4;i++){const y=4+(height-8)*i/4;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(width,y);ctx.stroke();}
   const maxAge=Math.max(60,...points.map(p=>typeof p.ageSec==='number'?p.ageSec:0));
-  const valid=points.filter(p=>typeof p[key]==='number'&&Number.isFinite(p[key]));
+  const valid=points.filter(p=>typeof p[key]==='number'&&Number.isFinite(p[key])&&p[key]>=0);
   const limit=maxValue||Math.max(256,...valid.map(p=>p[key]*1.15));
   if(!valid.length){ctx.fillStyle='#a1abc8';ctx.font='12px system-ui';ctx.fillText('Нет замеров',8,22);return;}
-  ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2;ctx.beginPath();let active=false;
+  ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=2;ctx.beginPath();let active=false,lastAge=null;
   for(const point of points){
-    if(typeof point[key]!=='number'||!Number.isFinite(point[key])||!Number.isFinite(point.ageSec)){active=false;continue;}
+    if(typeof point[key]!=='number'||!Number.isFinite(point[key])||point[key]<0||!Number.isFinite(point.ageSec)){active=false;continue;}
     const x=Math.max(0,width-2-point.ageSec/maxAge*(width-4));
     const y=height-4-Math.min(limit,Math.max(0,point[key]))/limit*(height-8);
-    if(active)ctx.lineTo(x,y);else ctx.moveTo(x,y);active=true;
+    if(active&&lastAge!==null&&Math.abs(lastAge-point.ageSec)<=100)ctx.lineTo(x,y);else ctx.moveTo(x,y);active=true;lastAge=point.ageSec;
   }
   ctx.stroke();
   if(valid.length===1){
@@ -34,6 +47,7 @@ function chart(id,points,key,color,maxValue){
 function visible(command,show){document.querySelector('[data-command="'+command+'"]').hidden=!show;}
 function draw(s){
   csrf=s.csrf;admin=s.admin===true;last=s;show(true);
+  if($('dashboard')?.dataset)$('dashboard').dataset.role=admin?'admin':'reader';
   $('role').textContent=admin?'Управление':'Только просмотр';
   $('headline').textContent=s.gateway?'Станция в сети':'Ожидаем сервисы';
   $('health').textContent='ТВ недавно ответили: '+s.freshTvs+' / '+s.linkedTvs;
@@ -72,9 +86,11 @@ function draw(s){
     }
     list.append(row);
   }
-  $('sample').textContent=typeof s.sampleAgeSec==='number'?'Последний фоновый замер '+s.sampleAgeSec+' с назад':'Нет свежего измерения';
-  $('cpu').textContent=number(s.cpu,'%');$('ram').textContent=typeof s.ramFreeMb==='number'&&typeof s.ramTotalMb==='number'?Math.round(s.ramFreeMb)+' / '+Math.round(s.ramTotalMb)+' МБ':'—';
-  $('rss').textContent=number(s.rssMb,'МБ');$('disk').textContent=number(s.freeMb,'МБ');$('temp').textContent=number(s.batteryTemp,'°C',1);$('battery').textContent=number(s.batteryPercent,'%');
+  const fresh=Number.isFinite(s.sampleAgeSec)&&s.sampleAgeSec>=0&&s.sampleAgeSec<=120;
+  $('sample').textContent=fresh?'Фоновый замер '+s.sampleAgeSec+' с назад':'Нет свежего замера; текущие значения неизвестны.';
+  const m=fresh?s:{};
+  $('cpu').textContent=number(m.cpu,'%',1);$('ram').textContent=typeof m.ramFreeMb==='number'&&typeof m.ramTotalMb==='number'?Math.round(m.ramFreeMb)+' / '+Math.round(m.ramTotalMb)+' МБ':'—';
+  $('rss').textContent=number(m.rssMb,'МБ');$('disk').textContent=number(m.freeMb,'МБ');$('temp').textContent=number(m.batteryTemp,'°C',1);$('battery').textContent=number(m.batteryPercent,'%');
   document.querySelectorAll('.admin').forEach(b=>{b.hidden=!admin;b.disabled=working;});
   $('start-online').hidden=!admin||s.online||s.onlineBusy;
   $('stop-online').hidden=!admin||(!s.online&&!s.onlineBusy&&!s.onlineWanted);
@@ -109,9 +125,8 @@ function draw(s){
   $('guard-mode').textContent=guard.enabled?'Защита включена':'Только предупреждения';
   visible('HEALTH_ON',admin&&!guard.enabled);visible('HEALTH_OFF',admin&&guard.enabled);
   if(guard.deferred===true)document.querySelectorAll('[data-command="START_ONLINE"],[data-command^="RETRY_"],[data-command^="RESTART_"]').forEach(b=>b.disabled=true);
-  const history=Array.isArray(s.history)?s.history:[];
-  $('cpu-last').textContent=number(s.cpu,'%');$('rss-last').textContent=number(s.rssMb,'МБ');
-  chart('cpu-chart',history,'cpu','#a4b0ff',100);chart('rss-chart',history,'rssMb','#76dffc',0);
+  $('cpu-last').textContent=number(m.cpu,'%',1);$('rss-last').textContent=number(m.rssMb,'МБ');
+  drawCharts(s);
 
 }
 async function post(path,body,auth=true){
@@ -131,9 +146,10 @@ async function refresh(){
     if(response.status===401){csrf='';admin=false;last=null;show(false);return;}
     if(!response.ok)throw Error('Недоступно');
     draw(await response.json());say('');
-  }catch(e){$('connection').textContent='Нет связи';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';for(const el of document.querySelectorAll('#tv-list .tv-status')){el.className='tv-status tv-muted';el.textContent='Текущий статус неизвестен';}say('Не удалось обновить состояние. Последние показатели не являются текущими.');document.querySelectorAll('.admin').forEach(b=>b.disabled=true);$('lan-start').disabled=true;$('drop-send').disabled=true;}
+  }catch(e){$('connection').textContent='Нет связи';$('sample').textContent='Нет свежего состояния; предыдущие показания не актуальны.';for(const id of ['cpu','ram','rss','disk','temp','battery','cpu-last','rss-last'])$(id).textContent='—';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';for(const el of document.querySelectorAll('#tv-list .tv-status')){el.className='tv-status tv-muted';el.textContent='Текущий статус неизвестен';}say('Не удалось обновить состояние. Последние показатели не являются текущими.');document.querySelectorAll('.admin').forEach(b=>b.disabled=true);$('lan-start').disabled=true;$('drop-send').disabled=true;}
   finally{fetching=false;schedule();}
 }
+document.querySelectorAll('[data-panel-view]').forEach(button=>button.addEventListener('click',()=>selectPanelView(button.dataset.panelView)));
 $('pairform').addEventListener('submit',async e=>{
   e.preventDefault();if(working)return;working=true;
   const b=e.currentTarget.querySelector('button');b.disabled=true;

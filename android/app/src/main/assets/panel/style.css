@@ -1,14 +1,15 @@
-:root{color-scheme:dark;--bg:#0a0d17;--surface:#141a2b;--edge:#2b344d;--ink:#f3f5ff;--dim:#a1abc8;--accent:#a4b0ff;--cyan:#76dffc;--good:#76d5a2;--warning:#ffc978;font:16px system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-*{box-sizing:border-box}body{margin:0;color:var(--ink);background:radial-gradient(ellipse at top left,#202a4b 0,transparent 38%),var(--bg);min-height:100dvh}
+@font-face{font-family:Onest;src:url('/panel/onest.ttf') format('truetype');font-display:swap;font-weight:100 900;font-style:normal}
+:root{color-scheme:dark;--bg:#0a0d17;--surface:#141a2b;--edge:#2b344d;--ink:#f3f5ff;--dim:#a1abc8;--accent:#a4b0ff;--cyan:#76dffc;--good:#76d5a2;--warning:#ffc978;font:16px Onest,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--bg);min-height:100dvh}
 main{width:min(100%,900px);margin:auto;padding:24px max(16px,env(safe-area-inset-left)) 28px}header{display:flex;gap:12px;align-items:center;margin-bottom:24px}
-.logo{background:linear-gradient(145deg,#273555,#151b2e);color:var(--cyan);border:1px solid var(--edge);border-radius:17px;display:grid;place-items:center;width:54px;height:54px;font:bold 25px system-ui;letter-spacing:-3px;padding-right:3px}
+.logo{background:linear-gradient(145deg,#273555,#151b2e);color:var(--cyan);border:1px solid var(--edge);border-radius:17px;display:grid;place-items:center;width:54px;height:54px;font:bold 25px Onest,system-ui;letter-spacing:-3px;padding-right:3px}
 h1{font-size:25px;letter-spacing:-1px;margin:0}h1 span{color:var(--accent)}h2{font-size:21px;letter-spacing:-.4px;margin:0 0 10px}h3{margin:0 0 8px;font-size:17px}
 p{color:var(--dim);margin:4px 0 12px;line-height:1.45;font-size:14px}header p{margin:2px 0 0}
 .tag,.badge{border:1px solid var(--edge);color:var(--accent);border-radius:999px;padding:7px 11px;font-size:12px;white-space:nowrap}.tag{margin-left:auto} 
-.card{background:linear-gradient(150deg,#1c253b,#121827 70%);border:1px solid var(--edge);border-radius:20px;padding:20px;margin-bottom:14px}.hero{display:flex;gap:14px;justify-content:space-between;align-items:flex-start}
+.card{background:var(--surface);border:1px solid var(--edge);border-radius:20px;padding:20px;margin-bottom:14px}.hero{display:flex;gap:14px;justify-content:space-between;align-items:flex-start}
 .eyebrow{color:var(--cyan);letter-spacing:1.2px;font-size:11px;font-weight:bold}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.grid .card{margin-bottom:0}
 #services{margin-bottom:14px}.value{font-size:20px;font-weight:700;color:var(--dim)}.value.good{color:var(--good)}.value.warn{color:var(--warning)}.service p{min-height:2em}
-.metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.metrics div{background:#0c1120;border:1px solid #252e44;border-radius:12px;padding:12px;min-width:0}.metrics small{display:block;font-size:12px;color:var(--dim);line-height:1.4}.metrics strong{display:block;margin-top:8px;font-size:19px;overflow-wrap:anywhere}
+.metrics{grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.metrics div{background:#0c1120;border:1px solid #252e44;border-radius:12px;padding:12px;min-width:0}.metrics small{display:block;font-size:12px;color:var(--dim);line-height:1.4}.metrics strong{font-variant-numeric:tabular-nums;display:block;margin-top:8px;font-size:19px;overflow-wrap:anywhere}
 button,input{font:inherit;border:1px solid var(--edge);border-radius:12px;padding:12px 15px}
 button{background:var(--accent);color:#0b1020;font-weight:700;cursor:pointer;min-height:44px}button.secondary{background:#202b44;color:var(--ink);font-size:14px}button:disabled{opacity:.48;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid var(--cyan);outline-offset:3px}input{background:#0d1323;color:var(--ink);width:100%;letter-spacing:3px;font-size:22px}label{display:block;color:var(--dim);font-size:13px;margin:12px 0 6px}form button{width:100%;margin-top:12px}.foot{display:flex;gap:12px;justify-content:space-between}
 #message{min-height:1.5em;color:var(--warning)}footer{color:var(--dim);font-size:12px;text-align:center;margin-top:18px}
@@ -41,3 +42,19 @@ button{background:var(--accent);color:#0b1020;font-weight:700;cursor:pointer;min
 #drop-progress{width:100%;margin-top:12px;accent-color:var(--accent)}
 
 #cast-video{display:block;width:100%;max-height:65vh;aspect-ratio:16/9;background:#000;border-radius:.75rem;margin:.8rem 0}#cast-video[hidden]{display:none}#cast-card form{margin-top:1rem}#cast-code-output{letter-spacing:.14em;font-variant-numeric:tabular-nums}
+
+/* Goal-based navigation. Group visibility is separate from native role gating. */
+#panel-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin:0 0 18px;padding:6px;background:#151b2c;border:1px solid var(--edge);border-radius:17px}
+.panel-tab{font-size:13px;line-height:1.2;padding:10px 4px;border:1px solid transparent;background:transparent;color:var(--dim);min-height:44px;border-radius:11px;font-weight:600;overflow-wrap:anywhere}
+.panel-tab[aria-pressed=true]{background:#2a3455;color:var(--ink);border-color:#4e5a85}
+#dashboard[data-role="admin"] .reader-note{display:none}
+#dashboard:not([data-view="settings"]) #logs{display:none}
+#dashboard[data-view="monitor"] > [data-views]:not([data-views~="monitor"]){display:none!important}
+#dashboard[data-view="cinema"] > [data-views]:not([data-views~="cinema"]){display:none!important}
+#dashboard[data-view="television"] > [data-views]:not([data-views~="television"]){display:none!important}
+#dashboard[data-view="files"] > [data-views]:not([data-views~="files"]){display:none!important}
+#dashboard[data-view="streams"] > [data-views]:not([data-views~="streams"]){display:none!important}
+#dashboard[data-view="settings"] > [data-views]:not([data-views~="settings"]){display:none!important}
+#dashboard[data-view="monitor"] .hero{margin-bottom:14px}
+@media(max-width:620px){#panel-nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.panel-tab{font-size:13px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}

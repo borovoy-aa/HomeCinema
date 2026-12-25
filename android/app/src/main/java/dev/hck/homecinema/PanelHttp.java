@@ -44,7 +44,7 @@ final class PanelHttp extends NanoHTTPD {
         response.addHeader("X-Frame-Options","DENY");
         response.addHeader("Referrer-Policy","no-referrer");
         response.addHeader("Cross-Origin-Resource-Policy","same-origin");
-        response.addHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+        response.addHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; media-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
         return response;
     }
     private Response dispatch(IHTTPSession r)throws Exception{
@@ -57,6 +57,7 @@ final class PanelHttp extends NanoHTTPD {
             if("/panel/app.js".equals(path))return scriptAsset();
             if("/panel/api/cast-video".equals(path))return castVideo(r);
             if("/panel/style.css".equals(path))return asset("style.css","text/css; charset=utf-8");
+            if("/panel/onest.ttf".equals(path))return asset("onest.ttf","font/ttf");
             if(!"/panel/api/status".equals(path)&&!"/panel/api/logs".equals(path)&&!"/panel/api/pulse".equals(path))return message(NOT_FOUND,"Не найдено");
             PanelSessions.Session session=sessions.authenticate(cookie(r));
             if(session==null)return message(UNAUTHORIZED,"Подключите браузер");

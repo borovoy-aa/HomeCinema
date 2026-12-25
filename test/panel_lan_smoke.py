@@ -11,9 +11,9 @@ def intercept(route):
     req=route.request
     if not req.url.startswith(base+"/"): return route.abort()
     path=req.url[len(base):]
-    if path in ("/panel/","/panel/app.js","/panel/style.css"):
+    if path in ("/panel/","/panel/app.js","/panel/style.css","/panel/onest.ttf"):
         name="index.html" if path=="/panel/" else path.rsplit("/",1)[-1]
-        mime={"index.html":"text/html","app.js":"application/javascript","style.css":"text/css"}[name]
+        mime={"index.html":"text/html","app.js":"application/javascript","style.css":"text/css","onest.ttf":"font/ttf"}[name]
         return route.fulfill(body=(Path("android/app/src/main/assets/panel")/name).read_bytes(),content_type=mime)
     if path=="/panel/api/status":
         return route.fulfill(json={"gateway":True,"torrent":True,"parser":True,"online":False,

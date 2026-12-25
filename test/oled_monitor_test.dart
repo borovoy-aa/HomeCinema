@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/ui/oled_monitor.dart';
+import 'package:homecinema/telemetry_view.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -29,11 +30,16 @@ void main() {
           metrics: metrics, fresh: true, status: 'Сервер доступен',
           dimmed: true, keepAwake: false, onKeepAwake: (_) {}, onClose: () {},
           shift: 3,
+          history:const [LoadPoint(0,2,685,4,1),LoadPoint(15000,3,689,5,2)],
         ),
       ));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.byType(Scrollable), findsNothing);
+      if(size.height>=640){
+        expect(find.byKey(const ValueKey('oled-cpu-history')),findsOneWidget);
+        expect(find.byKey(const ValueKey('oled-net-history')),findsOneWidget);
+      }
       final screen = Offset.zero & size;
       for (final label in labels) {
         final finder = find.text(label);
