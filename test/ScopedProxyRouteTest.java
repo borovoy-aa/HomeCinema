@@ -16,7 +16,9 @@ public final class ScopedProxyRouteTest {
         return new JSONObject().put("id",id).put("name","Authorized "+id).put("enable",true).put("supportsSearch",true)
             .put("protocol","torrent").put("privacy","public").put("implementation","Cardigann").put("definitionName","local-fixture")
             .put("added","2026-01-01T00:00:00Z").put("tags",new JSONArray().put(tag)).put("priority",25)
-            .put("fields",new JSONArray().put(new JSONObject().put("name","apiKey").put("value","private-fixture-secret")));
+            .put("indexerUrls",new JSONArray().put("https://authorized.example.org/"))
+            .put("fields",new JSONArray().put(new JSONObject().put("name","apiKey").put("value","private-fixture-secret"))
+                .put(new JSONObject().put("name","baseUrl").put("value","https://authorized.example.org/")));
     }
     static Set<Integer> ids(JSONArray a)throws Exception{Set<Integer> out=new HashSet<>();for(int i=0;i<a.length();i++)out.add(a.getInt(i));return out;}
     static boolean has(JSONObject row,int tag)throws Exception{return ids(row.getJSONArray("tags")).contains(tag);}
@@ -26,6 +28,7 @@ public final class ScopedProxyRouteTest {
         final List<String> mutations=new ArrayList<>();
         String version=ScopedProxyRoute.VERSION,failAfter="",failBefore="";
         int foreignNotification=0;
+        FakeEngine embedded;
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
             tags.put(5,new JSONObject().put("id",5).put("label","existing-one"));tags.put(6,new JSONObject().put("id",6).put("label","existing-two"));
@@ -42,7 +45,12 @@ public final class ScopedProxyRouteTest {
             assert !journal.value.isEmpty():"Remote mutation without durable journal";
             JSONObject record=new JSONObject(journal.value);
             assert record.getString("marker").startsWith("node01-socks5-");
-            assert record.getInt("source")==1&&record.getInt("port")==1080;
+            assert record.getInt("source")==1&&record.getInt("port")== (embedded==null?1080:embedded.port);
+            if(embedded!=null){
+                assert record.getInt("version")==2&&record.getString("kind").equals("embedded");
+                assert record.getString("username").equals(embedded.username);
+                assert !journal.value.contains(embedded.password)&&!journal.value.contains("authorized.example.org");
+            }
             if(step.equals("proxy"))assert record.getInt("tag")==100;
             if(step.equals("add")||step.equals("remove"))assert record.getInt("tag")==100&&record.getInt("proxy")==200;
             if(step.startsWith("delete")||step.equals("remove"))assert record.getString("phase").equals("revert");
@@ -76,9 +84,20 @@ public final class ScopedProxyRouteTest {
                 assert !proxies.containsKey(200);
                 Map<String,Object> fields=new HashMap<>();for(int i=0;i<body.getJSONArray("fields").length();i++){
                     JSONObject f=body.getJSONArray("fields").getJSONObject(i);fields.put(f.getString("name"),f.get("value"));}
-                assert fields.size()==4&&fields.get("host").equals("127.0.0.1")&&fields.get("port").equals(1080)&&
-                    fields.get("username").equals("")&&fields.get("password").equals("");
-                proxies.put(200,new JSONObject(body.toString()).put("id",200));mutated("proxy");return "";
+                assert fields.size()==4&&fields.get("host").equals("127.0.0.1");
+                if(embedded==null){
+                    assert fields.get("port").equals(1080)&&fields.get("username").equals("")&&fields.get("password").equals("");
+                }else{
+                    // Simulate Prowlarr's standard authentication test via a real loopback
+                    // SOCKS5 handshake, never connect to a remote target or media endpoint.
+                    assert fields.get("port").equals(embedded.port)&&fields.get("username").equals(embedded.username)&&fields.get("password").equals(embedded.password);
+                    validateAuth(embedded.port,(String)fields.get("username"),(String)fields.get("password"));
+                }
+                JSONObject masked=new JSONObject(body.toString()).put("id",200);
+                if(embedded!=null){JSONArray fs=masked.getJSONArray("fields");for(int i=0;i<fs.length();i++){
+                    JSONObject field=fs.getJSONObject(i);if(field.getString("name").equals("password"))field.put("value","********");
+                }}
+                proxies.put(200,masked);mutated("proxy");return "";
             }
             if(method.equals("PUT")&&path.equals(V+"indexer/bulk")){
                 assert body.keySet().equals(new HashSet<>(Arrays.asList("ids","tags","applyTags")));
@@ -99,6 +118,62 @@ public final class ScopedProxyRouteTest {
         }
     }
     static ScopedProxyRoute engine(Fake f)throws Exception{return new ScopedProxyRoute(f,f.journal,KEY);}
+    static ScopedProxyRoute embeddedRoute(Fake f)throws Exception{return new ScopedProxyRoute(f,f.journal,KEY,f.embedded);}
+    static String embeddedSelection(ScopedProxyRoute route,int chosen){
+        Object raw=route.status().get("sources");
+        if(raw instanceof List<?>)for(Object item:(List<?>)raw)if(item instanceof Map<?,?>){
+            Map<?,?> row=(Map<?,?>)item;if(Objects.equals(row.get("id"),chosen)&&Boolean.TRUE.equals(row.get("embeddedEligible")))
+                return String.valueOf(row.get("embeddedSelection"));
+        }
+        return "";
+    }
+    static byte[] bytes(String value){return value.getBytes(StandardCharsets.US_ASCII);}
+    static void validateAuth(int port,String username,String password)throws Exception{
+        try(Socket s=new Socket(InetAddress.getLoopbackAddress(),port)){
+            s.setSoTimeout(2000);DataInputStream in=new DataInputStream(s.getInputStream());OutputStream out=s.getOutputStream();
+            out.write(new byte[]{5,1,2});out.flush();assert in.readUnsignedByte()==5&&in.readUnsignedByte()==2;
+            byte[] un=bytes(username),pw=bytes(password);
+            out.write(new byte[]{1,(byte)un.length});out.write(un);out.write(pw.length);out.write(pw);out.flush();
+            assert in.readUnsignedByte()==1&&in.readUnsignedByte()==0;
+            byte[] host=bytes("prowlarr.servarr.com");
+            out.write(new byte[]{5,1,0,3,(byte)host.length});out.write(host);out.write(new byte[]{1,(byte)187});out.flush();
+            assert Arrays.equals(in.readNBytes(10),new byte[]{5,0,0,1,127,0,0,1,0,0});
+        }
+    }
+    static final class FakeEngine implements ScopedProxyRoute.EmbeddedEngine,AutoCloseable{
+        final String username="node01-"+"e".repeat(32),password="f".repeat(64);
+        volatile ScopedProxyRoute.Lease current;ServerSocket listener;Thread thread;int port,starts,stops;volatile int auth;
+        volatile Throwable error;
+        public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
+            if(current!=null)throw new IOException("Already running");
+            assert host.equals("authorized.example.org");
+            listener=new ServerSocket(0,1,InetAddress.getLoopbackAddress());port=listener.getLocalPort();
+            current=new ScopedProxyRoute.Lease(port,profile,username,password,host);starts++;
+            thread=new Thread(()->{
+                try(Socket con=listener.accept()){
+                    con.setSoTimeout(2000);
+                    DataInputStream in=new DataInputStream(con.getInputStream());OutputStream out=con.getOutputStream();
+                    assert Arrays.equals(in.readNBytes(3),new byte[]{5,1,2});out.write(new byte[]{5,2});out.flush();
+                    assert in.readUnsignedByte()==1;
+                    assert Arrays.equals(in.readNBytes(in.readUnsignedByte()),bytes(username));
+                    assert Arrays.equals(in.readNBytes(in.readUnsignedByte()),bytes(password));out.write(new byte[]{1,0});out.flush();
+                    assert Arrays.equals(in.readNBytes(4),new byte[]{5,1,0,3});
+                    assert Arrays.equals(in.readNBytes(in.readUnsignedByte()),bytes("prowlarr.servarr.com"));
+                    assert in.readUnsignedShort()==443;
+                    auth++;out.write(new byte[]{5,0,0,1,127,0,0,1,0,0});out.flush();
+                }catch(SocketException e){if(current!=null)error=e;}
+                catch(Throwable e){error=e;}
+            });
+            thread.setDaemon(true);thread.start();return current;
+        }
+        public ScopedProxyRoute.Lease current(){return current;}
+        public void stop()throws Exception{
+            if(current==null)return;
+            current=null;stops++;listener.close();thread.join(2500);
+            assert !thread.isAlive();if(error!=null)throw new IOException("mock listener error",error);
+        }
+        public void close()throws Exception{stop();}
+    }
     static String selection(ScopedProxyRoute route,int chosen){
         Object raw=route.status().get("sources");
         if(raw instanceof List<?>)for(Object item:(List<?>)raw)if(item instanceof Map<?,?>){
@@ -203,8 +278,65 @@ public final class ScopedProxyRouteTest {
             assert denied;
         }finally{server.stop(0);}
     }
+    static void embedded()throws Exception{
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+            String consent=embeddedSelection(route,1);assert consent.matches("[0-9a-f]{64}");
+            assert embeddedSelection(route,2).isEmpty();
+            assertState(route.applyEmbedded(1,1,consent,false),"off");assert e.starts==0&&f.mutations.isEmpty();
+            // A changed configured origin invalidates consent; never start an arbitrary destination.
+            JSONObject idx=f.indexers.get(1);JSONObject base=idx.getJSONArray("fields").getJSONObject(1);
+            base.put("value","https://127.0.0.1/");assert embeddedSelection(route,1).isEmpty();
+            assertState(route.applyEmbedded(1,1,consent,true),"off");assert e.starts==0;
+            base.put("value","https://someone.example.net/");assert embeddedSelection(route,1).isEmpty();
+            // Cardigann's pinned first default path is equivalent when baseUrl is null.
+            base.put("value",JSONObject.NULL);
+            assert embeddedSelection(route,1).equals(consent);
+            base.put("value","https://authorized.example.org/");
+            assertState(route.applyEmbedded(1,1,consent,true),"active");
+            assert e.auth==1&&e.starts==1&&e.current()!=null;
+            assert !route.status().toString().contains(e.password)&&!route.status().toString().contains(e.username);
+            assert !f.journal.value.contains(e.password)&&!f.journal.value.contains("authorized.example.org");
+            assert f.mutations.equals(Arrays.asList("tag","proxy","add"))&&has(idx,100)&&!has(f.indexers.get(2),100);
+            assertState(engine(f).status(),"pending"); // process/application restart has no live lease, no auto-start
+            // Changing a source or credentials shape is not proof of a working route.
+            base.put("value","https://someone.example.net/");assertState(route.status(),"pending");base.put("value","https://authorized.example.org/");
+            JSONObject proxy=f.proxies.get(200);JSONObject user=proxy.getJSONArray("fields").getJSONObject(2);
+            int n=f.mutations.size();user.put("value","foreign");
+            assertState(route.status(),"conflict");
+            assertState(route.revert(true),"conflict");assert f.mutations.size()==n&&e.current()!=null;
+            // Explicit Stop must close even if ownership conflict prevents rollback.
+            Map<String,Object> stopped=route.stopEmbedded(true);assertState(stopped,"conflict");
+            assert Boolean.TRUE.equals(stopped.get("engineStopped"))&&e.current()==null&&f.mutations.size()==n&&!f.journal.value.isEmpty();
+            user.put("value",e.username);assertState(route.status(),"pending");
+            clean(f,route);assert e.starts==1&&e.stops==1;
+        }
+        // Revert removes only exact owned profile and closes the matching live listener.
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+            assertState(route.applyEmbedded(1,0,embeddedSelection(route,1),true),"active");
+            clean(f,route);assert e.current()==null&&e.stops==1;
+        }
+        // Ambiguous mutation after tag creation leaves journal for recovery, stops listener.
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+            f.failAfter="tag";
+            assertState(route.applyEmbedded(1,1,embeddedSelection(route,1),true),"pending");
+            assert e.current()==null&&!f.journal.value.isEmpty();clean(f,route);
+        }
+        // Response lost after authenticated proxy creation: masked readback detects ownership, never retries.
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+            f.failAfter="proxy";assertState(route.applyEmbedded(1,1,embeddedSelection(route,1),true),"pending");
+            assert e.current()==null&&e.auth==1;clean(f,route);
+        }
+        // A stop for a neutral engine with legacy external profile must not remove the external profile.
+        Fake legacy=new Fake(new Memory());ScopedProxyRoute direct=engine(legacy);
+        assertState(apply(direct,1,1080,true),"active");
+        int n=legacy.mutations.size();assertState(direct.stopEmbedded(true),"active");assert legacy.mutations.size()==n;clean(legacy,direct);
+    }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();
-        System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract");
+        roundTrip();interrupted();conflicts();localHttp();embedded();
+        System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

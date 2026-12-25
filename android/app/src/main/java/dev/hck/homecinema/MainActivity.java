@@ -200,6 +200,18 @@ public class MainActivity extends FlutterActivity {
     }
     @Override public void configureFlutterEngine(FlutterEngine engine){
         super.configureFlutterEngine(engine);PhoneTrace.init(this);PhoneTrace.log("phone.lifecycle",1,0,0);
+        final Context byeContext=getApplicationContext();
+        EmbeddedRouteBridge.installEngine(new ScopedProxyRoute.EmbeddedEngine(){
+            public ScopedProxyRoute.Lease start(int profile,String host)throws Exception {
+                return convert(EmbeddedByeDpi.start(byeContext,profile,host));
+            }
+            public ScopedProxyRoute.Lease current(){return convert(EmbeddedByeDpi.lease());}
+            public void stop(){EmbeddedByeDpi.stop();}
+            private ScopedProxyRoute.Lease convert(EmbeddedByeDpi.Lease l){
+                return l==null?null:new ScopedProxyRoute.Lease(l.port,l.profile,l.username,l.password,l.host);
+            }
+        });
+
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"homecinema/android").setMethodCallHandler(this::handle);
     }
     private static long number(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
@@ -480,6 +492,36 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("network","Другая проверка сети уже выполняется",null);}
                 return;
             }
+            case "byeDpiStatus":result.success(EmbeddedByeDpi.status(getApplicationContext()));return;
+            case "byeDpiStart":case "byeDpiTest":case "byeDpiStop":{
+                final String method=call.method;
+                final Object value=call.argument("profile");
+                if("byeDpiStart".equals(method)&&!EmbeddedByeDpi.validProfile(value)){
+                    result.error("byedpi","Выберите доступный профиль.",null);return;
+                }
+                ExecutorService target="byeDpiStop".equals(method)?worker:networkDoctorWorker;
+                try{target.execute(()->{
+                    try{
+                        Map<String,Object> response;
+                        if("byeDpiStart".equals(method)){
+                            EmbeddedByeDpi.start(getApplicationContext(),((Number)value).intValue(),"");
+                            response=EmbeddedByeDpi.status(getApplicationContext());
+                        }else if("byeDpiStop".equals(method)){
+                            boolean pending=true;
+                            try{pending=!EmbeddedRouteBridge.journal(getApplicationContext()).getString("journal","").isEmpty();}catch(Exception ignored){}
+                            Map<String,Object> rollback=null;
+                            if(pending)rollback=EmbeddedRouteBridge.stop(getApplicationContext(),p);
+                            else EmbeddedByeDpi.stop();
+                            response=EmbeddedByeDpi.status(getApplicationContext());
+                            if(rollback!=null){
+                                response.put("engineStopped",rollback.get("engineStopped"));
+                                if(rollback.get("notice") instanceof String)response.put("notice",rollback.get("notice"));
+                            }
+                        }else response=EmbeddedByeDpi.test(getApplicationContext());
+                        ui.post(()->result.success(response));
+                    }catch(Exception e){ui.post(()->result.error("byedpi","Сессия не запущена или уже завершена. Проверьте состояние.",null));}
+                });}catch(RejectedExecutionException e){result.error("byedpi","Операция не выполнена.",null);}return;
+            }
             case "networkRouteStamp":result.success(NetworkDoctor.stamp(getApplicationContext()));return;
             case "networkDoctor":case "localProxyDoctor":case "p2pMeasure":case "dohDoctor":{
                 final boolean proxy=call.method.equals("localProxyDoctor"),p2p=call.method.equals("p2pMeasure"),doh=call.method.equals("dohDoctor");
@@ -658,37 +700,29 @@ public class MainActivity extends FlutterActivity {
                         else result.error("probe",Hub.healthDeferred()?"Health Guard отложил запуск: проверьте ресурсы телефона":"Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);
                     });
                 });return;
-            case "scopedProxyStatus":case "scopedProxyApply":case "scopedProxyRevert":{
+            case "scopedProxyStatus":case "scopedProxyApply":case "scopedProxyEmbeddedApply":case "scopedProxyRevert":{
                 final String method=call.method;
                 final int port=ScopedProxyRoute.positive(call.argument("port"),65535);
                 final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final Object rawProfile=call.argument("profile");
+                final int profile=rawProfile instanceof Number&&((Number)rawProfile).doubleValue()==((Number)rawProfile).intValue()?
+                    ((Number)rawProfile).intValue():-1;
                 final Object token=call.argument("selection");
                 final String selection=token instanceof String?(String)token:"";
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
                 if(("scopedProxyApply".equals(method)&&(port==0||source==0||!confirmed||!selection.matches("[0-9a-f]{64}")))||
+                    ("scopedProxyEmbeddedApply".equals(method)&&(source==0||(profile!=0&&profile!=1)||!confirmed||!selection.matches("[0-9a-f]{64}")))||
                     ("scopedProxyRevert".equals(method)&&!confirmed)){
-                    result.error("proxy","Подтвердите выбранное действие и допустимый порт.",null);return;
+                    result.error("proxy","Подтвердите выбранное действие и параметры.",null);return;
                 }
-                final SharedPreferences journal=getSharedPreferences("node01_scoped_proxy",Context.MODE_PRIVATE);
                 try{worker.execute(()->{
                     Map<String,Object> report;
                     try{
-                        if(!Hub.parserReady())report=ScopedProxyRoute.unavailable(!journal.getString("journal","").isEmpty());
-                        else{
-                            String apiKey=p.getString("managedParserKey","");
-                            ScopedProxyRoute route=new ScopedProxyRoute(new ScopedProxyRoute.HttpApi(ManagedRuntime.BASE,apiKey),
-                                new ScopedProxyRoute.Store(){
-                                    public String read(){return journal.getString("journal","");}
-                                    public void write(String value)throws IOException{
-                                        SharedPreferences.Editor editor=journal.edit();
-                                        if(value.isEmpty())editor.remove("journal");else editor.putString("journal",value);
-                                        if(!editor.commit())throw new IOException("Journal not saved");
-                                    }
-                                },apiKey);
-                            report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed):
-                                "scopedProxyRevert".equals(method)?route.revert(confirmed):route.status();
-                        }
-                    }catch(Exception e){report=ScopedProxyRoute.unavailable(!journal.getString("journal","").isEmpty());}
+                        ScopedProxyRoute route=EmbeddedRouteBridge.route(this,p);
+                        report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed):
+                            "scopedProxyEmbeddedApply".equals(method)?route.applyEmbedded(source,profile,selection,confirmed):
+                            "scopedProxyRevert".equals(method)?route.revert(confirmed):route.status();
+                    }catch(Exception e){report=EmbeddedRouteBridge.unavailable(this);}
                     final Map<String,Object> value=report;ui.post(()->result.success(value));
                 });}catch(RejectedExecutionException e){result.error("proxy","Экран закрыт. Проверьте состояние после открытия.",null);}return;
             }
@@ -994,5 +1028,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();EmbeddedByeDpi.stop();timers.shutdown();super.onDestroy();}
 }

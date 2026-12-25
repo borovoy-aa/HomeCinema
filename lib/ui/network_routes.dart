@@ -4,6 +4,7 @@ import '../palette.dart';
 import 'components.dart';
 import 'root_compatibility.dart';
 import 'scoped_proxy.dart';
+import 'embedded_byedpi.dart';
 
 class _Observation {
   const _Observation(this.report,this.stamp,this.at,this.elapsed);
@@ -169,7 +170,7 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
         observation('p2p$label'),p2pComparison(),
       ]),
       planned('Локальный HTTP-прокси','Prowlarr поддерживает отдельный HTTP-прокси. Собственный профиль и проверка ещё не реализованы.'),
-      planned('Встроенный rootless-движок','ByeDPI и сходные решения исследованы; нужен безопасный source-pinned ARM64 компонент без глобального VPN, с явным запуском/остановкой и ограничением назначений. Пока не включается.'),
+      EmbeddedByeDpiCard(native:widget.native,canRun:canRun),
       RootCompatibilityCard(native:widget.native,canRun:canRun,
         onNetworkTest:()=>measure('rootExternal','networkDoctor'),
         networkResult:observation('rootExternal')),

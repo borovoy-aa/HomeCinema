@@ -4,28 +4,35 @@ import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 
 /// Optional profile for exactly one existing public source. No global route,
-/// credentials or arbitrary proxy hosts. The native readback owns the state;
+/// no UI credentials or arbitrary proxy hosts. Native readback owns the state;
 /// there is no optimistic toggle.
 class ScopedProxyScreen extends StatefulWidget {
-  const ScopedProxyScreen({super.key,required this.native,this.initialPort});
+  const ScopedProxyScreen({super.key,required this.native,this.initialPort,this.embeddedMode=false});
   final MethodChannel native;
   final int? initialPort;
+  final bool embeddedMode;
   @override State<ScopedProxyScreen> createState()=>_ScopedProxyScreenState();
 }
 
 class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
   Map<String,dynamic> report={};
-  bool busy=false;
+  bool busy=false,embedded=false;
+  int profile=1;
   int? chosen,port;
   late TextEditingController portText;
   final ScrollController scroll=ScrollController();
   String get status=>report['status']?.toString()??'unavailable';
   List<Map> get sources=>(report['sources'] is List?(report['sources'] as List):const [])
       .whereType<Map>().where((row)=>row['id'] is int).take(512).toList();
-  List<Map> get eligible=>sources.where((row)=>row['eligible']==true&&row['id'] is int&&row['selection'] is String).toList();
+  bool get embeddedAvailable=>report['embeddedAvailable']==true;
+  String get choiceKey=>embedded?'embeddedEligible':'eligible';
+  String get selectionKey=>embedded?'embeddedSelection':'selection';
+  bool sourceEligible(Map row)=>row[choiceKey]==true&&row['id'] is int&&row[selectionKey] is String;
+  List<Map> get eligible=>sources.where(sourceEligible).toList();
 
   @override void initState(){
     super.initState();
+    embedded=widget.embeddedMode;
     final initial=widget.initialPort;port=initial!=null&&initial>=1&&initial<=65535?initial:null;
     portText=TextEditingController(text:port?.toString()??'');refresh();
   }
@@ -66,15 +73,22 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
       ]))??false;
   }
   Future<void> apply() async{
-    if(busy||status!='off'||port==null||chosen==null||!eligible.any((row)=>row['id']==chosen))return;
-    final id=chosen!,targetPort=port!;
+    if(busy||status!='off'||chosen==null||!eligible.any((row)=>row['id']==chosen)||
+        (embedded?!embeddedAvailable:port==null))return;
+    final id=chosen!,targetPort=port;
+    final selectedProfile=profile;final useEmbedded=embedded;
     final selected=eligible.firstWhere((row)=>row['id']==id);
-    final selection=selected['selection'] as String;
-    final agreed=await confirm('Применить локальный SOCKS5?',
+    final selection=selected[selectionKey] as String;
+    final agreed=await confirm(useEmbedded?'Запустить встроенный ByeDPI для источника?':'Применить локальный SOCKS5?',
+      useEmbedded?'Источник: ${selected['name']}. Подтвердите, что разрешено обращаться к этому источнику. NODE01 запустит отдельную защищённую локальную сессию до 10 минут только для выбранного HTTPS-источника. Prowlarr выполнит штатную проверку прокси. Остальные источники, системная сеть и P2P не изменяются. После истечения сессии или сбоя откатите профиль перед новым запуском.':
       'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Prowlarr выполнит собственную штатную проверку прокси. NODE01 не меняет системную сеть, DNS, TorrServer и остальные источники. Отключить этот профиль можно здесь.',
       'Применить');
-    if(!mounted||!agreed||busy||status!='off'||chosen!=id||port!=targetPort)return;
-    await request('scopedProxyApply',{'sourceId':id,'port':targetPort,'selection':selection,'confirmed':true});
+    if(!mounted||!agreed||busy||status!='off'||chosen!=id||port!=targetPort||embedded!=useEmbedded||profile!=selectedProfile)return;
+    if(useEmbedded){
+      await request('scopedProxyEmbeddedApply',{'sourceId':id,'profile':selectedProfile,'selection':selection,'confirmed':true});
+    }else{
+      await request('scopedProxyApply',{'sourceId':id,'port':targetPort,'selection':selection,'confirmed':true});
+    }
   }
   Future<void> revert() async{
     if(busy||report['canRevert']!=true)return;
@@ -93,7 +107,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
   };
 
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('SOCKS5 для источника'),actions:[
+    appBar:AppBar(title:Text(widget.embeddedMode?'ByeDPI для источника':'SOCKS5 для источника'),actions:[
       IconButton(tooltip:'Обновить профиль',onPressed:busy?null:refresh,icon:const Icon(Icons.refresh)),
     ]),
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
@@ -103,34 +117,50 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
         nodeNote(report['message']?.toString()??'Читаем состояние Prowlarr.'),
         if(report['notice'] is String)Text(report['notice'] as String),
         if(report['sourceName'] is String)nodeNote('Источник: ${report['sourceName']}'),
-        if(report['port'] is int)nodeNote('Локальный SOCKS5 · 127.0.0.1:${report['port']}'),
+        if(report['port'] is int)nodeNote("${report['mode']=='embedded'?'Встроенный профиль':'Локальный SOCKS5'} · 127.0.0.1:${report['port']}"),
         if(report['canRevert']==true)
           nodeButton('Убрать профиль NODE01',Icons.undo,busy?null:revert),
       ],focus:status=='active'),
       if(status=='off')nodeCard([
         nodeSection(Icons.settings_ethernet,'Назначить одному источнику'),
-        nodeNote('Только включённый разрешённый публичный источник Prowlarr. Если у него уже есть другой прокси, NODE01 ничего не изменит.'),
-        if(eligible.isEmpty)nodeNote('Нет подходящих источников. Добавьте разрешённый источник или проверьте настройки Prowlarr.'),
+        if(embeddedAvailable||embedded)Wrap(spacing:8,children:[
+          ChoiceChip(label:const Text('Встроенный ByeDPI'),selected:embedded,
+            onSelected:busy||!embeddedAvailable?null:(_)=>setState((){embedded=true;chosen=null;})),
+          ChoiceChip(label:const Text('Внешний SOCKS5'),selected:!embedded,
+            onSelected:busy?null:(_)=>setState((){embedded=false;chosen=null;})),
+        ]),
+        nodeNote(embedded?'Встроенная сессия только для настроенного HTTPS-источника. Сначала остановите нейтральный тест ByeDPI, если он запущен. Другой маршрут или произвольный адрес выбрать нельзя.':
+          'Только включённый разрешённый публичный источник Prowlarr. Если у него уже есть другой прокси, NODE01 ничего не изменит.'),
+        if(embedded&&!embeddedAvailable)nodeNote('Встроенный движок сейчас недоступен. Внешний профиль остаётся отдельным вариантом.'),
+        if(eligible.isEmpty)nodeNote(embedded?'Нет совместимого настроенного HTTPS-источника или встроенный движок недоступен.':
+          'Нет подходящих источников. Добавьте разрешённый источник или проверьте настройки Prowlarr.'),
         DropdownButtonFormField<int>(
           key:ValueKey('scoped-source-${chosen??0}'),initialValue:chosen,
           isExpanded:true,decoration:const InputDecoration(labelText:'Источник'),
           items:[for(final row in sources)
-            DropdownMenuItem<int>(value:row['id'] as int?,enabled:row['eligible']==true,
-              child:Text(row['eligible']==true?'${row['name']}':'${row['name']} · уже есть прокси',
+            DropdownMenuItem<int>(value:row['id'] as int?,enabled:sourceEligible(row),
+              child:Text(sourceEligible(row)?'${row['name']}':'${row['name']} · недоступен',
                 maxLines:2,overflow:TextOverflow.ellipsis))],
           onChanged:busy||eligible.isEmpty?null:(value)=>setState(()=>chosen=value),
         ),
         const SizedBox(height:10),
-        TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!busy,
+        if(embedded)...[
+          nodeNote('Локальный порт и одноразовые учётные данные создаются автоматически. Никакие данные не нужно вводить.'),
+          Wrap(spacing:8,children:[
+            ChoiceChip(label:const Text('Обычный'),selected:profile==0,onSelected:busy?null:(_)=>setState(()=>profile=0)),
+            ChoiceChip(label:const Text('TLS-профиль'),selected:profile==1,onSelected:busy?null:(_)=>setState(()=>profile=1)),
+          ]),
+        ]else TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!busy,
           keyboardType:TextInputType.number,
           inputFormatters:[FilteringTextInputFormatter.digitsOnly,LengthLimitingTextInputFormatter(5)],
           decoration:const InputDecoration(labelText:'Порт локального SOCKS5',hintText:'1–65535',prefixText:'127.0.0.1:'),
           onChanged:(value){final n=int.tryParse(value);setState(()=>port=n!=null&&n>=1&&n<=65535?n:null);}),
-        nodeButton('Применить профиль',Icons.link,busy||port==null||chosen==null?null:apply),
+        nodeButton(embedded?'Запустить и назначить':'Применить профиль',Icons.link,
+          busy||chosen==null||(embedded?!embeddedAvailable:port==null)?null:apply),
       ]),
       nodeCard([
         nodeSection(Icons.info_outline,'Что изменится'),
-        nodeNote('NODE01 создаёт собственный уникальный тег и отдельный прокси Prowlarr только для выбранного источника. Не предоставляет прокси-сервер, не подбирает адреса и не хранит пароли.'),
+        nodeNote('NODE01 создаёт уникальный тег и отдельный прокси Prowlarr только для выбранного источника. Встроенная сессия кратковременная и защищённая; внешний профиль требует вашего доверенного локального прокси.'),
         nodeNote('После назначения проверьте свой источник отдельно. Это не переключатель P2P, VPN или DNS. Не редактируйте этот тег одновременно в браузере. Незавершённая операция сохранится в журнале; при конфликте NODE01 не удаляет чужие настройки.'),
       ]),
     ]),
