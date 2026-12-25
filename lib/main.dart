@@ -19,6 +19,7 @@ import 'ui/personal_media.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
 import 'ui/network_routes.dart';
+import 'ui/remote_pad.dart';
 import 'ui/scoped_proxy.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
@@ -1339,17 +1340,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ]),
           );
         }
-        Widget remote(String label, IconData icon, String key) => SizedBox(
-          width: MediaQuery.sizeOf(ctx).width < 340 ? 76 : 86,
-          child: OutlinedButton(
-            onPressed: busy ? null : () => perform('tvKey', key),
-            style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4)),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 27), const SizedBox(height: 5),
-              Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11))
-            ]),
-          ),
-        );
         final rawApps = report?['apps'];
         final query = filter.trim().toLowerCase();
         final apps = rawApps is List ? rawApps.whereType<String>().where((p) =>
@@ -1562,35 +1552,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ]),
         ];
         List<Widget> remoteView() => [
-          nodeCard([
-            nodeSection(Icons.settings_remote, 'Навигация'),
-            const SizedBox(height: 12),
-            Center(child: remote('Вверх', Icons.keyboard_arrow_up, 'UP')),
-            Wrap(alignment: WrapAlignment.center, spacing: 6, runSpacing: 6, children: [
-              remote('Влево', Icons.keyboard_arrow_left, 'LEFT'),
-              remote('OK', Icons.circle_outlined, 'OK'),
-              remote('Вправо', Icons.keyboard_arrow_right, 'RIGHT'),
-            ]),
-            Center(child: remote('Вниз', Icons.keyboard_arrow_down, 'DOWN')),
-            const SizedBox(height: 10),
-            Wrap(alignment: WrapAlignment.center, spacing: 6, runSpacing: 6, children: [
-              remote('Назад', Icons.arrow_back, 'BACK'), remote('Домой', Icons.home_outlined, 'HOME'),
-            ]),
-          ], focus: true),
-          nodeCard([
-            nodeSection(Icons.volume_up, 'Звук и просмотр'),
-            const SizedBox(height: 8),
-            Wrap(alignment: WrapAlignment.center, spacing: 6, runSpacing: 6, children: [
-              remote('Громче', Icons.volume_up, 'VOLUME_UP'), remote('Тише', Icons.volume_down, 'VOLUME_DOWN'),
-              remote('Без звука', Icons.volume_off, 'MUTE'), remote('Пауза', Icons.play_arrow, 'PLAY_PAUSE'),
-            ]),
-            nodeNote('Команды отправляются только сохранённому телевизору через ADB.'),
-            TextButton.icon(onPressed:busy?null:()=>perform('tvSettings','STORAGE'),
-              icon:const Icon(Icons.open_in_new),label:const Text('Открыть настройки хранилища на ТВ')),
-            TextButton.icon(onPressed: busy ? null : () => perform('tvSettings','APPS'),
-              icon:const Icon(Icons.open_in_new),label:const Text('Открыть список приложений на ТВ')),
-
-          ]),
+          RemotePad(key:ValueKey('remote-$id'),native:native,id:id,enabled:!busy,
+            openStorage:busy?null:()=>perform('tvSettings','STORAGE'),
+            openApps:busy?null:()=>perform('tvSettings','APPS')),
         ];
         const tabs = ['Обзор', 'Оптимизация', 'Приложения', 'Пульт'];
         final pages = [overview, optimizationView, appView, remoteView];

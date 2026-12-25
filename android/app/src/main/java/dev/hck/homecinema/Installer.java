@@ -110,6 +110,24 @@ final class Installer extends AbsAdbConnectionManager {
         if(key!=null){shell(TvToolbox.command(key,nativeEnabled));return true;}
         return TvToolbox.parse(shell(TvToolbox.script()),nativeEnabled);
     }
+    private boolean remoteFast;
+    void connectRemote(String host,int port,Consumer<String> stage)throws Exception{
+        // Probe/auth/identity setup only for a cold foreground remote lease.
+        setTimeout(5,TimeUnit.SECONDS);
+        stage.accept("Подключаем пульт");
+        String problem=probe(host,port);if(!problem.isEmpty())throw new IOException(problem);
+        if(!connect(host,port))throw new IOException("Подтвердите доступ на ТВ");
+        // Help is non-mutating; use the binder input command only when the
+        // actual TV advertises keyevent. Android 11 may need legacy input.
+        stage.accept("Проверяем возможности пульта");
+        AdbWire.Reply help=command("cmd input help");
+        remoteFast=RemoteInput.supports(help.status,help.text);
+    }
+    void pressRemote(TvToolbox.Key key,boolean nativeEnabled)throws Exception{
+        AdbWire.Reply reply=command(RemoteInput.command(TvToolbox.command(key,nativeEnabled),remoteFast));
+        if(!RemoteInput.accepted(reply.status,reply.text))
+            throw new IOException("ТВ не подтвердил выполнение кнопки; повтор не отправлен");
+    }
     private void checkInstalledPackage(String pkg)throws Exception{
         if(!TvToolbox.packageName(pkg)||!TvAppInfo.containsPackage(shell("pm list packages --user 0 "+pkg),pkg))
             throw new IOException("Приложение больше не найдено на выбранном ТВ");

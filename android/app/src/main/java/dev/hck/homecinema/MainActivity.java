@@ -95,8 +95,29 @@ public class MainActivity extends FlutterActivity {
     private final AppUpdater updater=new AppUpdater(this);
     private final DeviceMetrics deviceMetrics=new DeviceMetrics();
     private final Handler ui=new Handler(Looper.getMainLooper());
-    private final ScheduledExecutorService timers=Executors.newScheduledThreadPool(1);
+    private static ScheduledThreadPoolExecutor timerPool(){
+        ScheduledThreadPoolExecutor pool=new ScheduledThreadPoolExecutor(1);
+        pool.setRemoveOnCancelPolicy(true);
+        return pool;
+    }
+    private final ScheduledExecutorService timers=timerPool();
     private volatile AdbJob adbJob;
+    private final ExecutorService remoteWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1));
+    private ScheduledFuture<?> remoteExpiry;
+    private static final class RemoteRoute{
+        final String id;final Hub.ToolboxTarget target;
+        RemoteRoute(String id,Hub.ToolboxTarget target){this.id=id;this.target=target;}
+        boolean same(RemoteRoute other){return other!=null&&id.equals(other.id)&&target.same(other.target);}
+    }
+    private static final class RemoteKey{
+        final TvToolbox.Key key;final boolean nativeEnabled;
+        RemoteKey(TvToolbox.Key key,boolean nativeEnabled){this.key=key;this.nativeEnabled=nativeEnabled;}
+    }
+    private final TvRemoteSession<RemoteRoute,RemoteKey> remoteSession=new TvRemoteSession<>(
+        RemoteRoute::same,android.os.SystemClock::elapsedRealtime,link->{
+            try{timers.execute(()->TvRemoteSession.closeQuietly(link));}
+            catch(RejectedExecutionException closed){TvRemoteSession.closeQuietly(link);}
+        });
     private volatile String lastAdbStage="Не запускалась";
     private volatile String lastAdbResult="—";
     private final Map<String,Map<String,Object>> lastLink=new ConcurrentHashMap<>();
@@ -163,13 +184,15 @@ public class MainActivity extends FlutterActivity {
     private static final class AdbJob {
         volatile Thread thread;
         volatile Installer installer;
+        volatile Runnable remoteDisconnect;
+        String remoteToken;
         volatile String stage="Подготовка";
         final java.util.concurrent.atomic.AtomicReference<String> stop=new java.util.concurrent.atomic.AtomicReference<>();
         void interrupt(String reason){
             if(!stop.compareAndSet(null,reason))return;
             Thread t=thread;if(t!=null)t.interrupt();
         }
-        void disconnect(){Installer i=installer;if(i!=null)try{i.disconnect();}catch(Exception ignored){}}
+        void disconnect(){Runnable remote=remoteDisconnect;if(remote!=null){remote.run();return;}Installer i=installer;if(i!=null)try{i.disconnect();}catch(Exception ignored){}}
     }
     @Override public void configureFlutterEngine(FlutterEngine engine){
         super.configureFlutterEngine(engine);PhoneTrace.init(this);PhoneTrace.log("phone.lifecycle",1,0,0);
@@ -553,7 +576,7 @@ public class MainActivity extends FlutterActivity {
                 }catch(Exception ex){result.error("adb","Журнал не прочитан; отвязка заблокирована",null);return;}
                 if(adbJob!=null){result.error("busy","Дождитесь завершения ADB",null);return;}
                 if(!Enrollment.forget(p,id)){result.error("adb","Не удалось отозвать привязку",null);return;}
-                lastLink.remove(id);Hub.forgetSeen(id);result.success(true);return;
+                remoteSession.endAll();lastLink.remove(id);Hub.forgetSeen(id);result.success(true);return;
             }
             case "local":
                 try{result.success(Hub.address(this));}catch(Exception e){result.success("");}return;
@@ -729,11 +752,28 @@ public class MainActivity extends FlutterActivity {
                 catch(Exception e){result.error("adb","Журнал не прочитан; изменения заблокированы",null);}
                 return;
             }
-            case "deploy":case "pair":case "checkTvClient":case "tvInspect":case "tvKey":case "tvSettings":case "tvAppInfo":case "tvAppOpen":
+            case "tvRemoteOpen":{
+                if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
+                String id=call.argument("id");Hub.ToolboxTarget target=Hub.toolboxTarget(this,id);
+                if(target==null){result.error("adb","Требуется сохранённый привязанный ТВ",null);return;}
+                String token=Identity.token();remoteSession.begin(token,new RemoteRoute(id,target));
+                if(remoteExpiry!=null){remoteExpiry.cancel(false);remoteExpiry=null;}
+                result.success(token);return;
+            }
+            case "tvRemoteClose":{
+                String token=call.argument("session");
+                boolean closed=remoteSession.end(token);
+                AdbJob running=adbJob;
+                if(closed&&running!=null&&token.equals(running.remoteToken))running.interrupt("Пульт закрыт");
+                result.success(closed);return;
+            }
+            case "tvKey":handleRemoteKey(call,result);return;
+            case "deploy":case "pair":case "checkTvClient":case "tvInspect":case "tvSettings":case "tvAppInfo":case "tvAppOpen":
             case "tvChangePrepare":case "tvChangeApply":case "tvChangeRestore":break;
             default:result.notImplemented();return;
         }
         if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
+        remoteSession.invalidateIdle();
         final boolean clientCheck=call.method.equals("checkTvClient");
         final String deployMode=call.method.equals("deploy")?call.argument("mode"):null;
         if(call.method.equals("deploy")&&!("install".equals(deployMode)||"update".equals(deployMode)||"link".equals(deployMode))){
@@ -821,6 +861,73 @@ public class MainActivity extends FlutterActivity {
             });
         });
     }
+    private void handleRemoteKey(MethodCall call,MethodChannel.Result result){
+        if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
+        final String id=call.argument("id"),token=call.argument("session");
+        final TvToolbox.Key key=TvToolbox.key(call.argument("key"));
+        final Hub.ToolboxTarget target=Hub.toolboxTarget(this,id);
+        if(key==null||target==null||token==null||!token.matches("[0-9a-f]{64}")){
+            result.error("adb","Откройте пульт сохранённого привязанного ТВ",null);return;
+        }
+        final RemoteRoute route=new RemoteRoute(id,target);
+        final RemoteKey command=new RemoteKey(key,Hub.prefs(this).getBoolean("nativeMetrics",true));
+        final AdbJob j=new AdbJob();j.remoteToken=token;
+        j.remoteDisconnect=()->remoteSession.end(token);
+        j.stage="Отправляем кнопку пульта";
+        adbJob=j;lastAdbStage=j.stage;lastAdbResult="Выполняется";
+        try{remoteWorker.execute(()->{
+            j.thread=Thread.currentThread();
+            ScheduledFuture<?> deadline=null;
+            Map<String,Object> reply=null;String error=null;
+            try{
+                deadline=timers.schedule(()->{
+                    j.interrupt("ТВ не подтвердил кнопку вовремя; повтор не отправлен");
+                    j.disconnect();
+                },8,TimeUnit.SECONDS);
+                reply=remoteSession.send(token,route,command,()->{
+                    final Installer installer=new Installer(getApplicationContext());
+                    return new TvRemoteSession.Link<RemoteKey>(){
+                        private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
+                        public void connect()throws Exception{
+                            installer.connectRemote(target.host,target.port,stage->{
+                                if(j.stop.get()!=null)throw new CancellationException();
+                                j.stage=stage;lastAdbStage=stage;
+                            });
+                        }
+                        public boolean ready(){return !closed.get()&&installer.isConnected();}
+                        public void press(RemoteKey item)throws Exception{
+                            j.stage="Отправляем кнопку пульта";lastAdbStage=j.stage;
+                            installer.pressRemote(item.key,item.nativeEnabled);
+                        }
+                        public void close()throws Exception{if(closed.compareAndSet(false,true))installer.close();}
+                    };
+                },()->j.stop.get()==null&&target.same(Hub.toolboxTarget(getApplicationContext(),id)));
+            }catch(Exception ex){
+                String message=ex.getMessage();
+                error=message!=null&&message.matches("[А-ЯЁ].*")?message:
+                    "ТВ не подтвердил кнопку. Повтор не отправлен";
+            }finally{if(deadline!=null)deadline.cancel(false);j.thread=null;}
+            if(j.stop.get()!=null)error=j.stop.get();
+            final String failure=error;final Map<String,Object> answer=reply;
+            ui.post(()->{
+                if(adbJob==j)adbJob=null;
+                lastAdbResult=failure==null?"Команда подтверждена ADB":failure;
+                if(failure==null){
+                    if(remoteExpiry!=null)remoteExpiry.cancel(false);
+                    try{remoteExpiry=timers.schedule(()->remoteSession.expire(token),TvRemoteSession.IDLE_MS+50,TimeUnit.MILLISECONDS);}
+                    catch(RejectedExecutionException closed){remoteSession.end(token);}
+                    result.success(answer);
+                }else result.error("adb",failure,null);
+            });
+        });}catch(RejectedExecutionException closed){
+            adbJob=null;remoteSession.end(token);result.error("adb","Экран пульта закрыт",null);
+        }
+    }
+    private void stopRemote(){
+        remoteSession.endAll();
+        if(remoteExpiry!=null){remoteExpiry.cancel(false);remoteExpiry=null;}
+        AdbJob j=adbJob;if(j!=null&&j.remoteToken!=null)j.interrupt("Пульт закрыт");
+    }
     private static boolean freshToolbox(Hub.ToolboxTarget target,String id){
         if(target==null)return false;
         long age=Hub.seenAge(id,target.key);
@@ -873,6 +980,6 @@ public class MainActivity extends FlutterActivity {
             result.success(new HashMap<>(found));},5200);
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
-    @Override protected void onPause(){setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onPause(){stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }
