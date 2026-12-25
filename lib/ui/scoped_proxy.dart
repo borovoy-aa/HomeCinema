@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'byedpi_profiles.dart';
 
 /// Optional profile for exactly one existing public source. No global route,
 /// no UI credentials or arbitrary proxy hosts. Native readback owns the state;
@@ -80,7 +81,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
     final selected=eligible.firstWhere((row)=>row['id']==id);
     final selection=selected[selectionKey] as String;
     final agreed=await confirm(useEmbedded?'Запустить встроенный ByeDPI для источника?':'Применить локальный SOCKS5?',
-      useEmbedded?'Источник: ${selected['name']}. Подтвердите, что разрешено обращаться к этому источнику. NODE01 запустит отдельную защищённую локальную сессию до 10 минут только для выбранного HTTPS-источника. Prowlarr выполнит штатную проверку прокси. Остальные источники, системная сеть и P2P не изменяются. После истечения сессии или сбоя откатите профиль перед новым запуском.':
+      useEmbedded?'Источник: ${selected['name']}. Профиль: ${byeDpiProfileName(selectedProfile)}. Подтвердите, что разрешено обращаться к этому источнику. NODE01 запустит отдельную защищённую локальную сессию до 10 минут только для выбранного HTTPS-источника. Prowlarr выполнит штатную проверку прокси. Остальные источники, системная сеть и P2P не изменяются. После истечения сессии или сбоя откатите профиль перед новым запуском.':
       'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Prowlarr выполнит собственную штатную проверку прокси. NODE01 не меняет системную сеть, DNS, TorrServer и остальные источники. Отключить этот профиль можно здесь.',
       'Применить');
     if(!mounted||!agreed||busy||status!='off'||chosen!=id||port!=targetPort||embedded!=useEmbedded||profile!=selectedProfile)return;
@@ -117,6 +118,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
         nodeNote(report['message']?.toString()??'Читаем состояние Prowlarr.'),
         if(report['notice'] is String)Text(report['notice'] as String),
         if(report['sourceName'] is String)nodeNote('Источник: ${report['sourceName']}'),
+        if(report['mode']=='embedded'&&report['profile'] is int)nodeNote('Профиль: ${byeDpiProfileName(report['profile'] as int)}'),
         if(report['port'] is int)nodeNote("${report['mode']=='embedded'?'Встроенный профиль':'Локальный SOCKS5'} · 127.0.0.1:${report['port']}"),
         if(report['canRevert']==true)
           nodeButton('Убрать профиль NODE01',Icons.undo,busy?null:revert),
@@ -146,10 +148,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
         const SizedBox(height:10),
         if(embedded)...[
           nodeNote('Локальный порт и одноразовые учётные данные создаются автоматически. Никакие данные не нужно вводить.'),
-          Wrap(spacing:8,children:[
-            ChoiceChip(label:const Text('Обычный'),selected:profile==0,onSelected:busy?null:(_)=>setState(()=>profile=0)),
-            ChoiceChip(label:const Text('TLS-профиль'),selected:profile==1,onSelected:busy?null:(_)=>setState(()=>profile=1)),
-          ]),
+          DropdownButtonFormField<int>(
+            key:const ValueKey('scoped-byedpi-profile'),initialValue:profile,isExpanded:true,
+            decoration:const InputDecoration(labelText:'Профиль ByeDPI'),
+            items:[for(final entry in byeDpiProfiles.entries)
+              DropdownMenuItem(value:entry.key,child:Text(entry.value,overflow:TextOverflow.ellipsis))],
+            onChanged:busy?null:(value){if(value!=null){setState(()=>profile=value);}},
+          ),
+          nodeNote(byeDpiProfileDetail(profile)),
         ]else TextField(key:const ValueKey('scoped-proxy-port'),controller:portText,enabled:!busy,
           keyboardType:TextInputType.number,
           inputFormatters:[FilteringTextInputFormatter.digitsOnly,LengthLimitingTextInputFormatter(5)],

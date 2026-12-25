@@ -716,7 +716,7 @@ public class MainActivity extends FlutterActivity {
                 final String selection=token instanceof String?(String)token:"";
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
                 if(("scopedProxyApply".equals(method)&&(port==0||source==0||!confirmed||!selection.matches("[0-9a-f]{64}")))||
-                    ("scopedProxyEmbeddedApply".equals(method)&&(source==0||(profile!=0&&profile!=1)||!confirmed||!selection.matches("[0-9a-f]{64}")))||
+                    ("scopedProxyEmbeddedApply".equals(method)&&(source==0||!EmbeddedByeDpi.validProfile(profile)||!confirmed||!selection.matches("[0-9a-f]{64}")))||
                     ("scopedProxyRevert".equals(method)&&!confirmed)){
                     result.error("proxy","Подтвердите выбранное действие и параметры.",null);return;
                 }

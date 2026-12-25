@@ -15,6 +15,7 @@ import javax.net.ssl.*;
  * authentication, exact allowlist and parent-death cleanup. */
 final class EmbeddedByeDpi {
     static final String HOST=LocalProxyProbe.CONTROL_HOST;
+    static final int MAX_PROFILE=4;
     private static final long SESSION=600_000L;
     private static final SecureRandom RANDOM=new SecureRandom();
     private static final ThreadPoolExecutor CHECKS=new ThreadPoolExecutor(1,1,10,TimeUnit.SECONDS,
@@ -34,7 +35,9 @@ final class EmbeddedByeDpi {
     private static volatile Process unconfirmed;
     private EmbeddedByeDpi(){}
     static boolean validProfile(Object value){
-        return value instanceof Number&&(((Number)value).doubleValue()==0||((Number)value).doubleValue()==1);
+        if(!(value instanceof Number))return false;
+        double n=((Number)value).doubleValue();
+        return n>=0&&n<=MAX_PROFILE&&n==(int)n;
     }
     static String approvedHost(String in)throws IOException {
         if(in==null||in.isEmpty())return "";
@@ -66,7 +69,7 @@ final class EmbeddedByeDpi {
         return current;
     }
     static synchronized Lease start(Context context,int profile,String host)throws IOException {
-        if(profile<0||profile>1)throw new IOException("Invalid profile");
+        if(!validProfile(profile))throw new IOException("Invalid profile");
         String approved=approvedHost(host);
         if(unconfirmed!=null){
             if(!terminate(unconfirmed))throw new IOException("Engine cleanup pending");
@@ -157,7 +160,7 @@ final class EmbeddedByeDpi {
         Map<String,Object> row(String name){
             Map<String,Object> m=new LinkedHashMap<>();m.put("name",name);
             m.put("detail",stage+(code>0?" · HTTP "+code:""));m.put("elapsedMs",ms);
-            m.put("level",ok()?"ok":"error");return m;
+            m.put("level",ok()?"ok":"error");m.put("stage",stage);m.put("httpCode",code);return m;
         }
     }
     private static int read(InputStream in)throws IOException {int n=in.read();if(n<0)throw new EOFException();return n;}
@@ -187,8 +190,14 @@ final class EmbeddedByeDpi {
                 if(lease()!=l)throw new IOException("Expired session");
                 socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),l.port),1800);
                 stage="SOCKS5: аутентификация";authenticate(socket,l);
-                stage="SOCKS5: соединение";connect(socket);
-            }else socket.connect(new InetSocketAddress(HOST,443),2200);
+                stage="SOCKS5: DNS/доступ к узлу";connect(socket);
+            }else {
+                stage="DNS IPv4";
+                InetAddress address=null;
+                for(InetAddress a:InetAddress.getAllByName(HOST))if(a instanceof Inet4Address){address=a;break;}
+                if(address==null)throw new UnknownHostException();
+                stage="TCP";socket.connect(new InetSocketAddress(address,443),2200);
+            }
             stage="TLS";
             SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
             try(SSLSocket tls=(SSLSocket)factory.createSocket(socket,HOST,443,true)){
@@ -218,12 +227,15 @@ final class EmbeddedByeDpi {
         Lease l=lease();int before=NetworkDoctor.stamp(context);
         if(l==null||before==0){report.put("summary","Запустите ByeDPI и подтвердите текущую сеть.");return report;}
         Check direct=bounded(null),via=bounded(l);
-        rows.add(direct.row("Android · напрямую"));rows.add(via.row("Android · ByeDPI"));
-        if(lease()!=l||NetworkDoctor.stamp(context)!=before)report.put("summary","Сеть или сессия изменилась. Повторите проверку.");
-        else if(via.ok()&&!direct.ok())report.put("summary","Контроль ответил через ByeDPI, напрямую — нет. Это результат только этого узла.");
+        rows.add(direct.row("Android · напрямую IPv4"));rows.add(via.row("Android · ByeDPI"));
+        boolean valid=lease()==l&&NetworkDoctor.stamp(context)==before;
+        report.put("comparisonValid",valid);report.put("profile",l.profile);report.put("scoped",!l.host.isEmpty());
+        if(valid)report.put("networkEpoch",before);
+        if(!valid)report.put("summary","Сеть или сессия изменилась. Повторите проверку.");
+        else if(via.ok()&&!direct.ok())report.put("summary","Контроль ответил через выбранный профиль, напрямую — нет. Это результат только этого узла.");
         else if(via.ok())report.put("summary","Контроль ответил по обоим маршрутам; необходимость ByeDPI не подтверждена.");
-        else report.put("summary","ByeDPI не подтвердил доступ к контрольному HTTPS.");
-        report.put("note","Только нейтральный Alpine HTTPS HEAD, штатный TLS. Prowlarr, источники и P2P не подтверждены этим тестом.");
+        else report.put("summary","Выбранный профиль не подтвердил доступ к контрольному HTTPS.");
+        report.put("note","Только нейтральный Alpine HTTPS HEAD по IPv4, штатный TLS. Ошибка SOCKS5 DNS/доступ может означать DNS, отказ ограничения адресов или соединения. Prowlarr, источники и P2P отдельно.");
         return report;
     }
 }

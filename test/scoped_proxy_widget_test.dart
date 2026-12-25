@@ -95,7 +95,7 @@ void main(){
       switch(call.method){
         case 'scopedProxyStatus':return embeddedOff();
         case 'scopedProxyEmbeddedApply':
-          expect(call.arguments,{'sourceId':1,'profile':1,'selection':'embedded-token','confirmed':true});
+          expect(call.arguments,{'sourceId':1,'profile':4,'selection':'embedded-token','confirmed':true});
           calls.add('apply');return {...active(),'mode':'embedded'};
         case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});calls.add('revert');return embeddedOff();
       }
@@ -107,6 +107,9 @@ void main(){
     final dropdown=find.byKey(const ValueKey('scoped-source-0'));await visible(tester,dropdown);
     await tester.tap(dropdown);await tester.pumpAndSettle();
     await tester.tap(find.text('Authorized fixture').last);await tester.pumpAndSettle();
+    final profile=find.byKey(const ValueKey('scoped-byedpi-profile'));await visible(tester,profile);
+    await tester.tap(profile);await tester.pumpAndSettle();
+    await tester.tap(find.text('TCP + TLS · комбинированный').last);await tester.pumpAndSettle();
     final apply=find.text('Запустить и назначить');await visible(tester,apply);
     await tester.tap(apply);await tester.pumpAndSettle();
     expect(find.text('Запустить встроенный ByeDPI для источника?'),findsOneWidget);expect(calls,isEmpty);

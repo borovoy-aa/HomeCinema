@@ -26,7 +26,7 @@ int node01_boot(int argc,char **argv) {
 #else
     if(argc!=2)return -1;
 #endif
-    if(strcmp(argv[1],"0")&&strcmp(argv[1],"1"))return -1;
+    if(strlen(argv[1])!=1||argv[1][0]<'0'||argv[1][0]>'4')return -1;
     node01_profile=argv[1][0]-'0';
     pid_t parent=getppid();
     if(parent<=1||prctl(PR_SET_PDEATHSIG,SIGKILL)!=0||getppid()!=parent)return -1;

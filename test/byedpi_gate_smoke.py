@@ -97,8 +97,56 @@ with tempfile.TemporaryDirectory() as tmp:
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     try:
         client=ssl.create_default_context(cafile=str(cert))
-        for profile in (0,1):check(profile,server,client)
+        for profile in range(5):check(profile,server,client)
     finally:server.shutdown();server.server_close()
+
+# Capture the exact synthetic ClientHello at the allowed local target. The
+# TCP stream is not a packet trace; only record-boundary changes can be
+# asserted portably. Every profile must preserve the handshake bytes. 
+def capture_hello(profile):
+    client=ssl.create_default_context()
+    incoming=ssl.MemoryBIO();outgoing=ssl.MemoryBIO()
+    hello=client.wrap_bio(incoming,outgoing,server_hostname='localhost')
+    try:hello.do_handshake()
+    except ssl.SSLWantReadError:pass
+    raw=outgoing.read();assert raw[0]==22 and len(raw)==5+int.from_bytes(raw[3:5],'big')
+    payload=raw[5:];assert payload[0]==1 and b'localhost' in payload
+    with socket.socket() as capture:
+        capture.bind(('127.0.0.1',0));capture.listen(1);capture.settimeout(2)
+        target=capture.getsockname()[1]
+        proc=subprocess.Popen([str(EXE),str(profile),str(target)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        try:
+            proc.stdin.write((PASS+'\n\n'+USER+'\n').encode());proc.stdin.flush();proc.stdin.close()
+            assert select.select([proc.stdout],[],[],2)[0]
+            ready=proc.stdout.readline().decode().strip();assert ready.startswith('READY ')
+            port=int(ready.split()[1])
+            s,a=auth(port);assert a==b'\x01\x00'
+            with s:
+                assert request(s,'localhost',target)==b'\x05\x00';recv(s,8)
+                s.sendall(raw)
+                conn,_=capture.accept()
+                with conn:
+                    conn.settimeout(2);records=[];received=b''
+                    while len(received)<len(payload):
+                        h=recv(conn,5);assert h[0]==22 and h[1:3]==raw[1:3]
+                        n=int.from_bytes(h[3:5],'big');assert 0<n<=len(payload)
+                        records.append(n);received+=recv(conn,n)
+                        assert len(records)<=3
+                    assert received==payload,(profile,records)
+                    if profile in (3,4):
+                        assert len(records)==2 and payload.index(b'localhost')<records[0]<payload.index(b'localhost')+len(b'localhost'),(profile,records)
+                    else:assert records==[len(payload)],(profile,records)
+                    print(f'ByeDPI profile {profile}: exact ClientHello bytes / TLS record count {len(records)} PASS')
+        finally:
+            proc.terminate()
+            try:proc.wait(3)
+            except subprocess.TimeoutExpired:proc.kill();proc.wait(3)
+for profile in range(5):capture_hello(profile)
+
+# User text is never forwarded to the actual upstream getopt parser.
+for profile in ('5','-1','01','--fake','2.0','2 --fake'):
+    rejected=subprocess.run([str(EXE),profile,'44443'],input=b'',capture_output=True,timeout=2)
+    assert rejected.returncode!=0 and b'READY' not in rejected.stdout
 
 # App-owned process must not survive its parent even if explicit stop is missed.
 helper="""import subprocess,sys

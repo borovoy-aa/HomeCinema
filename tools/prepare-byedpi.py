@@ -26,8 +26,18 @@ int main(int argc, char **argv)
     if(node01_boot(argc,argv))return 1;
     char *plain[]={"node01-ciadpi","-i","socks5://127.0.0.1","-U","-X","-c","8","-x","0",NULL};
     char *split[]={"node01-ciadpi","-i","socks5://127.0.0.1","-U","-X","-c","8","-x","0","-K","t","-s","1",NULL};
-    argv=node01_profile?split:plain;
-    argc=node01_profile?13:9;
+    char *sni_tcp[]={"node01-ciadpi","-i","socks5://127.0.0.1","-U","-X","-c","8","-x","0","-K","t","-s","0+sm",NULL};
+    char *sni_record[]={"node01-ciadpi","-i","socks5://127.0.0.1","-U","-X","-c","8","-x","0","-K","t","-r","0+sm",NULL};
+    char *combined[]={"node01-ciadpi","-i","socks5://127.0.0.1","-U","-X","-c","8","-x","0","-K","t","-r","0+sm","-s","1",NULL};
+    /* Exact immutable profiles; never pass user input to upstream getopt. */
+    switch(node01_profile){
+        case 0:argv=plain;argc=9;break;
+        case 1:argv=split;argc=13;break;
+        case 2:argv=sni_tcp;argc=13;break;
+        case 3:argv=sni_record;argc=13;break;
+        case 4:argv=combined;argc=15;break;
+        default:return 1;
+    }
 ''')
     replace(main,'    LOG(LOG_S, "listen address: %s:%d\\n",','''    /* Forced constraints even after our immutable upstream profile parse. */
     params.laddr.in.sin_port=htons(0);

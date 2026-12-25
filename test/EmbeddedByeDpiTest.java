@@ -5,9 +5,11 @@ import java.util.Map;
 import java.util.concurrent.*;
 final class EmbeddedByeDpiTest {
     public static void main(String[] args)throws Exception{
-        assert EmbeddedByeDpi.validProfile(0);
-        assert EmbeddedByeDpi.validProfile(1);
-        assert !EmbeddedByeDpi.validProfile(2);
+        for(int i=0;i<=4;i++)assert EmbeddedByeDpi.validProfile(i);
+        assert !EmbeddedByeDpi.validProfile(5);
+        assert !EmbeddedByeDpi.validProfile(-1);
+        assert !EmbeddedByeDpi.validProfile(Double.NaN);
+        assert !EmbeddedByeDpi.validProfile(Double.POSITIVE_INFINITY);
         assert !EmbeddedByeDpi.validProfile("1");
         assert !EmbeddedByeDpi.validProfile(1.1);
         assert EmbeddedByeDpi.approvedHost("").isEmpty();

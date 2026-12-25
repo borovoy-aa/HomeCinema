@@ -348,8 +348,26 @@ public final class ScopedProxyRouteTest {
         assertState(apply(direct,1,1080,true),"active");
         int n=legacy.mutations.size();assertState(direct.stopEmbedded(true),"active");assert legacy.mutations.size()==n;clean(legacy,direct);
     }
+    static void additionalProfiles()throws Exception {
+        for(int profile=2;profile<=4;profile++){
+            try(FakeEngine e=new FakeEngine()){
+                Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+                String consent=embeddedSelection(route,1);
+                assertState(route.applyEmbedded(1,5,consent,true),"off");
+                assert e.starts==0;
+                Map<String,Object> result=route.applyEmbedded(1,profile,consent,true);
+                assertState(result,"active");
+                assert Objects.equals(result.get("profile"),profile);
+                assert new JSONObject(f.journal.value).getInt("profile")==profile;
+                assert e.auth==1&&e.current().profile==profile;
+                assertState(embeddedRoute(f).status(),"active");
+                assertState(route.revert(true),"off");
+                unchanged(f);
+            }
+        }
+    }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();
+        roundTrip();interrupted();conflicts();localHttp();embedded();additionalProfiles();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 import 'scoped_proxy.dart';
+import 'byedpi_profiles.dart';
 
 /// Explicit bounded process, not an Android-wide network switch.
 /// The native status is authoritative; a healthy process is not proof of ISP access.
@@ -17,6 +18,8 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
   int profile=1,remaining=0;
   String message='';
   Map<String,dynamic>? report;
+  final comparisons=<int,Map<String,dynamic>>{};
+  int? comparisonEpoch;
   Timer? expiry;
   @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);refresh();}
   @override void dispose(){expiry?.cancel();WidgetsBinding.instance.removeObserver(this);super.dispose();}
@@ -28,7 +31,10 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
     running=value['running']==true;
     scoped=value['scoped']==true;
     cleanupPending=value['cleanupPending']==true;
-    if(running){profile=value['profile']==0?0:1;}
+    if(running){
+      final p=(value['profile'] as num?)?.toInt();
+      if(p!=null&&byeDpiProfiles.containsKey(p)){profile=p;}
+    }
     remaining=(value['remainingSeconds'] as num?)?.toInt()??0;
     expiry?.cancel();
     if(running&&remaining>0){
@@ -60,9 +66,25 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
     setState((){busy=true;report=null;message='';});
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('byeDpiTest');
-      if(mounted)setState(()=>report=result??{'summary':'Проверка не завершилась.'});
+      if(mounted)setState((){
+        report=result??{'summary':'Проверка не завершилась.'};
+        final epoch=result?['networkEpoch'];
+        final checked=result?['profile'];
+        if(result?['comparisonValid']==true&&epoch is int&&checked is int&&byeDpiProfiles.containsKey(checked)){
+          if(comparisonEpoch!=epoch){comparisons.clear();comparisonEpoch=epoch;}
+          comparisons[checked]=result!;
+        }else if(result?['comparisonValid']==false){comparisons.clear();comparisonEpoch=null;}
+      });
     }catch(_){if(mounted)setState(()=>message='Проверка не завершилась.');}
     finally{if(mounted){setState(()=>busy=false);await refresh();}}
+  }
+  String comparisonLine(Map<String,dynamic> value){
+    final rows=(value['rows'] as List? ?? const []).whereType<Map>().toList();
+    String one(int i,String title){
+      if(rows.length<=i)return '$title: нет данных';
+      final row=rows[i];return "$title: ${row['detail']??'нет данных'} · ${row['elapsedMs']??0} мс";
+    }
+    return '${one(0,'Напрямую')}\n${one(1,'ByeDPI')}';
   }
   @override Widget build(BuildContext context){
     final enabled=available&&!busy&&widget.canRun;
@@ -73,10 +95,10 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
       const Text('Ручная сессия не дольше 10 минут. Не меняет системную сеть и не перенаправляет P2P. Доступ только к согласованному узлу через закрытый локальный SOCKS5.'),
       if(!available)nodeNote('Движок недоступен в этой сборке или состояние не подтверждено.'),
       DropdownButton<int>(value:profile,isExpanded:true,onChanged:enabled&&!running&&!cleanupPending?(v){if(v!=null)setState(()=>profile=v);}:null,
-        items:const[
-          DropdownMenuItem(value:0,child:Text('Контроль · без изменения потока')),
-          DropdownMenuItem(value:1,child:Text('TLS · разделение потока')),
+        items:[for(final entry in byeDpiProfiles.entries)
+          DropdownMenuItem(value:entry.key,child:Text(entry.value,overflow:TextOverflow.ellipsis)),
         ]),
+      nodeNote(byeDpiProfileDetail(profile)),
       SwitchListTile(key:const Key('byedpi-switch'),value:running,onChanged:enabled&&!cleanupPending?toggle:null,contentPadding:EdgeInsets.zero,
         title:Text(running?'Движок запущен':'Движок выключен'),subtitle:Text(running?(scoped?'Отдельный источник · сессия ограничена':'Контрольный маршрут · сессия ограничена'):'По умолчанию выключен')),
       if(cleanupPending)...[
@@ -102,6 +124,15 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
         TextButton.icon(onPressed:()async{
           await Clipboard.setData(ClipboardData(text:result.toString()));
         },icon:const Icon(Icons.copy_outlined),label:const Text('Копировать проверку ByeDPI')),
+      ],
+      if(comparisons.isNotEmpty)...[
+        nodeSection(Icons.compare_arrows,'Сравнение проверенных профилей'),
+        nodeNote('Последние ручные проверки в одной сети. Чтобы сравнить следующий профиль, завершите текущую сессию. Доступность источника не проверялась.'),
+        for(final entry in comparisons.entries)
+          ListTile(dense:true,contentPadding:EdgeInsets.zero,
+            title:Text(byeDpiProfileName(entry.key)),
+            subtitle:Text(comparisonLine(entry.value)),
+          ),
       ],
       nodeNote('Успешный запуск процесса не доказывает доступ через провайдера. Сравнивайте прямой и выбранный маршрут; фактический источник и P2P отдельно.'),
     ]);
