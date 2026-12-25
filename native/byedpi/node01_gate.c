@@ -30,7 +30,16 @@ int node01_boot(int argc,char **argv) {
     node01_profile=argv[1][0]-'0';
     pid_t parent=getppid();
     if(parent<=1||prctl(PR_SET_PDEATHSIG,SIGKILL)!=0||getppid()!=parent)return -1;
+    /* Exec may inherit a signal mask from Android/Java. Enforce the hard
+     * lifetime independently of UI timers and never let ALRM stay blocked. */
+    sigset_t signal_set;
+    if(signal(SIGALRM,SIG_DFL)==SIG_ERR||sigemptyset(&signal_set)||sigaddset(&signal_set,SIGALRM)||
+       sigprocmask(SIG_UNBLOCK,&signal_set,NULL))return -1;
+#ifdef NODE01_TEST
+    alarm(3);
+#else
     alarm(600);
+#endif
     unsigned char line[65];
     size_t used=0;
     while(used<sizeof(line)){

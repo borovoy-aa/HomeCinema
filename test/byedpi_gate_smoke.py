@@ -1,5 +1,5 @@
 """Synthetic localhost TLS only. Test compiled pinned gate, not remote access."""
-import pathlib,socket,ssl,subprocess,tempfile,threading,http.server,time,os,sys,select
+import pathlib,socket,ssl,subprocess,tempfile,threading,http.server,time,os,sys,select,signal
 EXE=pathlib.Path(sys.argv[1]).resolve()
 USER='node01-'+'1'*32
 PASS='2'*64
@@ -114,3 +114,17 @@ for _ in range(30):
     time.sleep(.05)
 else:raise AssertionError('listener remained open after parent exit')
 print('ByeDPI parent-death listener cleanup PASS')
+
+# The test-only build shortens the hard lifetime to three seconds. The
+# production build always uses 600 seconds and never accepts a duration.
+proc=subprocess.Popen([str(EXE),'0','44443'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,preexec_fn=lambda:signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGALRM}))
+try:
+    proc.stdin.write((PASS+'\n\n'+USER+'\n').encode());proc.stdin.flush();proc.stdin.close()
+    assert select.select([proc.stdout],[],[],2)[0]
+    line=proc.stdout.readline().decode().strip();assert line.startswith('READY ')
+    port=int(line.split()[1])
+    assert proc.wait(5)!=0
+    with socket.socket() as s:assert s.connect_ex(('127.0.0.1',port))!=0
+finally:
+    if proc.poll() is None:proc.kill();proc.wait(3)
+print('ByeDPI enforced lifetime listener cleanup PASS')
