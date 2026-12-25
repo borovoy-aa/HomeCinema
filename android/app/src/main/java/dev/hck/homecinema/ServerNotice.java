@@ -7,7 +7,7 @@ import java.util.List;
 /** Pure, bounded projection of observed supervisor states into the notification.
  * Never displays raw process output, searches, URLs, TV names or credentials. */
 final class ServerNotice {
-    enum State { READY, STARTING, WAIT_NETWORK, FAILED, OFF, UNKNOWN, DEFERRED, NO_SOURCES }
+    enum State { READY, STARTING, WAIT_NETWORK, FAILED, OFF, UNKNOWN, DEFERRED, NO_SOURCES, SOURCES_UNKNOWN }
     final String title,collapsed,footer;
     final List<String> rows;
     private ServerNotice(String title,String collapsed,String footer,String... rows){
@@ -36,7 +36,7 @@ final class ServerNotice {
     static State parser(boolean wanted,boolean network,boolean ready,int enabled,boolean busy,boolean pending,boolean deferred,String diagnostic){
         if(!wanted)return State.OFF;
         if(!network)return State.WAIT_NETWORK;
-        if(ready)return enabled==0?State.NO_SOURCES:State.READY;
+        if(ready)return enabled<0?State.SOURCES_UNKNOWN:enabled==0?State.NO_SOURCES:State.READY;
         if(starts(diagnostic,"API временно не отвечает","Ошибка запуска","Linux не запустился","Prowlarr:","Установка Prowlarr не завершена",
             "Освободите","Порт","Wi-Fi не предоставил DNS","DNS Linux:","Повреждён Alpine","Незавершённая Linux-среда","Неизвестная ошибка среды"))return State.FAILED;
         if(pending&&deferred&&!busy)return State.DEFERRED;
@@ -66,7 +66,7 @@ final class ServerNotice {
         for(String prefix:prefixes)if(value.startsWith(prefix))return true;
         return false;
     }
-    private static boolean needsAttention(State state){return state==State.FAILED||state==State.UNKNOWN||state==State.NO_SOURCES;}
+    private static boolean needsAttention(State state){return state==State.FAILED||state==State.UNKNOWN||state==State.NO_SOURCES||state==State.SOURCES_UNKNOWN;}
     private static String describe(State s){
         switch(s){
             case READY:return "API готов";
@@ -75,6 +75,7 @@ final class ServerNotice {
             case FAILED:return "недоступен";
             case OFF:return "выключен";
             case DEFERRED:return "запуск отложен";
+            case SOURCES_UNKNOWN:return "API отвечает, источники не проверены";
             case NO_SOURCES:return "нет включённых источников";
             default:return "не подтверждено";
         }
@@ -94,6 +95,8 @@ final class ServerNotice {
         if(network==State.WAIT_NETWORK)title="Ожидаем домашнюю сеть";
         else if(network==State.FAILED||network==State.UNKNOWN)title="Нужна проверка связи";
         else if(network==State.STARTING)title="Станция запускается";
+        else if(parser==State.NO_SOURCES)title="Поиск без источников";
+        else if(parser==State.SOURCES_UNKNOWN)title="Источники не проверены";
         else if(attention)title="Нужна проверка модулей";
         else if(paused)title="Запуски приостановлены";
         else if(starting)title="Модули запускаются";
@@ -102,8 +105,11 @@ final class ServerNotice {
             network==State.WAIT_NETWORK?"Сеть: нет связи":network==State.STARTING?"Сеть: подключаемся":"Сеть: не подтверждена";
         String search=describe(parser)+(parser==State.READY&&enabledSources>0?" · источников "+enabledSources:"");
         String panelText=panel==State.READY?"HTTPS готов":describe(panel);
-        return new ServerNotice(title,tv+" · модули "+ready+"/"+expected,
-            guard?"Защита ресурсов: новые запуски отложены":"Готовность сервисов, не проверка фильма",
+        String summary=tv+" · модули "+ready+"/"+expected;
+        if(network==State.READY && parser==State.NO_SOURCES)summary="Кино → Выбрать источники поиска";
+        if(network==State.READY && parser==State.SOURCES_UNKNOWN)summary="Откройте «Кино» и проверьте источники";
+        return new ServerNotice(title,summary,
+            guard?"Защита ресурсов: новые запуски отложены":"Воспроизведение проверяется отдельно",
             connection+" · "+tv,
             "Торренты: "+describe(torrent),
             "Поиск: "+search,

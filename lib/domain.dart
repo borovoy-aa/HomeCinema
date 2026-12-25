@@ -53,10 +53,10 @@ String newId() {
 }
 
 String syncStatus(String? ack, int rev) {
-  if (ack == '$rev:ok') return 'Последний применённый профиль · № $rev';
+  if (ack == '$rev:ok') return 'Настройки применены · профиль № $rev';
   if (ack == '$rev:error') return 'Ошибка в Lampa · проверьте расширения';
-  if (ack == '$rev:pending') return 'Применятся при открытии Lampa';
-  return 'Нет подтверждения · № $rev';
+  if (ack == '$rev:pending') return 'Откройте Lampa, чтобы применить профиль № $rev';
+  return 'Нет подтверждения от ТВ для профиля № $rev';
 }
 
 // ADB, saved membership, profile receipt, and recent application contact are independent.

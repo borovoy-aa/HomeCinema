@@ -29,6 +29,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   final Map<String,Map<String,dynamic>> checks={};
   int? checkedSource,chosen,port;
   int stamp=0;
+  String? directIdentity, activeIdentity;
   DateTime statusReadAt=DateTime.now();
   Map<String,dynamic>? p2p;
   late TextEditingController portText;
@@ -89,7 +90,31 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     if(state==AppLifecycleState.resumed&&!locked)refresh();
   }
-  void clearChecks(){checks.clear();checkedSource=null;}
+  void clearChecks(){
+    checks.clear();
+    checkedSource=null;
+    directIdentity=null;
+    activeIdentity=null;
+  }
+
+  // Scope an observation to the exact source, even when Prowlarr reuses an ID.
+  // A newer pause overrides older success. A failed refresh invalidates both.
+  void reconcileChecks(){
+    if(!parserReady || (status!='off' && !active) || checkedSource!=chosen){
+      clearChecks();
+      return;
+    }
+    if(status=='off'){
+      if(chosenRow==null || directIdentity!=chosenRow?['selection']){
+        clearChecks();
+      }else if(chosenRow?['retryAfterSeconds'] is num && checks['direct']?['status']!='backoff'){
+        clearChecks();
+      }
+    }else if(activeIdentity!=report['searchSelection']){
+      checks.removeWhere((key,_)=>key!='direct');
+      activeIdentity=null;
+    }
+  }
   Future<int> currentStamp()async{
     try{return await widget.native.invokeMethod<int>('networkRouteStamp')??0;}catch(_){return 0;}
   }
@@ -116,9 +141,15 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           if(checkedSource!=null&&checkedSource!=chosen){clearChecks();}
 
         }else if(report['sourceId'] is int){chosen=report['sourceId'] as int;}
+        reconcileChecks();
       });
     }catch(_){
-      if(mounted)setState(()=>report={'status':'unavailable','message':'Нет подтверждения операции. Обновите состояние.'});
+      if(mounted)setState((){
+        stamp=0;
+        clearChecks();
+        readiness={};
+        report={'status':'unavailable','message':'Нет подтверждения операции. Обновите состояние.'};
+      });
     }finally{if(mounted)setState(()=>busy=false);}
   }
   Future<void> refresh()=>request('scopedProxyStatus');
@@ -214,6 +245,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       checking=true;
       if(checkedSource!=id||direct){clearChecks();checkedSource=id;}
       else {checks.remove(key);}
+      if(direct){directIdentity=token;}else{activeIdentity=token;}
       if(direct&&widget.networkEntry)method=-1;
     });
     // This read-only preflight belongs to the same user action. If the local
@@ -242,7 +274,15 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(mounted){
       setState((){
         checking=false;stamp=after;
-        if(updated!=null){report=updated;statusReadAt=DateTime.now();}
+        if(updated!=null){
+          report=updated;
+          statusReadAt=DateTime.now();
+          if(status!='off'||chosenRow?['selection']!=token){
+            chosen=eligible.isEmpty ? null : eligible.first['id'] as int;
+            clearChecks();
+            return;
+          }
+        }
         if(queryText.text.trim()==query){
           // Keep per-method evidence for this source and query only. No
           // diagnosis of ISP access, or cross-network comparison, is implied.
@@ -307,7 +347,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   );
   Widget readinessCard()=>nodeCard([
     nodeSection(Icons.dns_outlined,parserReady?'Готовность':'Проверка поиска'),
-    if(!parserReady)const Padding(padding:EdgeInsets.only(top:8),child:Text('Поиск недоступен',style:TextStyle(fontSize:20,fontWeight:FontWeight.w700))),
+    if(!parserReady && status=='unavailable' && readiness.isEmpty && !busy)
+      const Padding(padding:EdgeInsets.only(top:8),child:Text('Состояние поиска неизвестно',style:TextStyle(fontSize:20,fontWeight:FontWeight.w700)))
+    else if(!parserReady)const Padding(padding:EdgeInsets.only(top:8),child:Text('Поиск недоступен',style:TextStyle(fontSize:20,fontWeight:FontWeight.w700))),
     if(busy)const LinearProgressIndicator(),
     const SizedBox(height:6),
     serviceRow('Сервис поиска',parserDisplay,showReadyDetail:false,extra:sourceCount>=0?
@@ -352,7 +394,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Map<String,dynamic>? get currentCheck {
     if(status=='off'){
       final pause=chosenRow?['retryAfterSeconds'];
-      if(pause is num&&checks['direct']?['status']!='ok'&&checks['direct']?['status']!='empty')return {'status':'backoff','_stamp':stamp,'_checkedAt':statusReadAt,
+      if(pause is num)return {'status':'backoff','_stamp':stamp,'_checkedAt':statusReadAt,
         if(pause>0)'retryAfterSeconds':pause};
       return checks['direct'];
     }
@@ -389,7 +431,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final scheme=Theme.of(context).colorScheme;
     final color=success?const Color(0xff42c995):
       result=='backoff'||result=='timeout'||result=='transport_error'||result=='error'?Colors.amber:scheme.onSurfaceVariant;
-    final title=checking?'Проверяем поиск…':!parserReady?'Поиск недоступен':
+    final unavailable=status=='unavailable';
+    final title=unavailable?'Состояние поиска неизвестно':checking?'Проверяем поиск…':!parserReady?'Поиск недоступен':
       !valid?(v==null?'Поиск ещё не проверен':'Нужна новая проверка'):
       success?'Поиск работает':
       switch(result){
@@ -398,7 +441,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         'timeout'||'transport_error'=>'Поиск не работает',
         _=>'Результат поиска не подтверждён',
       };
-    final detail=checking?'Ожидаем результат запроса.':
+    final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ожидаем результат запроса.':
       !parserReady?'Сначала запустите сервис поиска и подключите источники.':
       !valid?(v==null?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть изменилась. Проверьте поиск ещё раз.'):
       success?'Найдено: ${v['count']}. ${active?'Работает выбранное подключение.':'Обычное подключение работает, дополнительный профиль не нужен.'}':

@@ -2,14 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../palette.dart';
 
-Widget nodeButton(String text, IconData icon, VoidCallback? onPressed) => Padding(
-  padding: const EdgeInsets.only(top: 12),
-  child: FilledButton.icon(
-    onPressed: onPressed,
-    icon: Icon(icon, size: 20),
-    label: Text(text, textAlign: TextAlign.center),
-  ),
-);
+Widget nodeButton(String text, IconData icon, VoidCallback? onPressed) =>
+    Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: FilledButton.icon(
+        onPressed: onPressed,
+        icon: Icon(icon, size: 20),
+        label: Text(text, textAlign: TextAlign.center),
+      ),
+    );
 Widget nodeTitle(String s) => Text(
   s,
   style: const TextStyle(
@@ -20,20 +21,21 @@ Widget nodeTitle(String s) => Text(
 );
 Widget nodeNote(String s) => Padding(
   padding: const EdgeInsets.only(top: 7, bottom: 3),
-  child: Text(
-    s,
-    style: const TextStyle(fontSize: 14, color: dim, height: 1.4),
-  ),
+  child: Text(s, style: const TextStyle(fontSize: 14, color: dim, height: 1.4)),
 );
 Widget nodeCard(List<Widget> children, {bool focus = false}) => Container(
   margin: const EdgeInsets.only(bottom: 14),
   padding: const EdgeInsets.all(16),
   decoration: BoxDecoration(
-    borderRadius: BorderRadius.circular(18),
-    border: Border.all(
-      color: focus ? focusEdge : edge,
+    borderRadius: BorderRadius.circular(21),
+    border: Border.all(color: focus ? focusEdge : edge),
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: focus
+          ? const [focusMid, surface]
+          : const [Color(0xff171f30), Color(0xff111724)],
     ),
-    color: focus ? focusMid : surface,
   ),
   child: Material(
     type: MaterialType.transparency,
@@ -58,7 +60,8 @@ Widget nodeLabel(String t) => Padding(
 Widget nodeSection(IconData icon, String name, [Widget? action]) => Row(
   children: [
     Container(
-      width: 34, height: 34,
+      width: 34,
+      height: 34,
       decoration: BoxDecoration(
         color: accent.withValues(alpha: .09),
         borderRadius: BorderRadius.circular(11),

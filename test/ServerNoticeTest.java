@@ -17,7 +17,7 @@ public final class ServerNoticeTest {
         assert ServerNotice.torrent(true,false,false,false,"Ошибка запуска или занят порт 18090")==FAILED;
         assert ServerNotice.parser(false,true,false,-1,false,false,false,"Ошибка запуска")==OFF;
         assert ServerNotice.parser(true,true,true,0,true,false,false,"API отвечает")==NO_SOURCES;
-        assert ServerNotice.parser(true,true,true,-1,true,false,false,"API отвечает")==READY;
+        assert ServerNotice.parser(true,true,true,-1,true,false,false,"API отвечает")==SOURCES_UNKNOWN;
         assert ServerNotice.parser(true,true,false,-1,true,false,false,"API временно не отвечает")==FAILED;
         assert ServerNotice.parser(true,true,false,-1,false,true,true,"Выключен")==DEFERRED;
         assert ServerNotice.parser(true,true,false,-1,false,false,false,"Выключен")==UNKNOWN;
@@ -43,7 +43,11 @@ public final class ServerNoticeTest {
         assert ready.title.equals("Станция доступна")&&ready.collapsed.equals("Нет привязанных ТВ · модули 2/2");
         assert ready.rows.get(2).equals("Поиск: API готов · источников 3");
         ServerNotice noSources=ServerNotice.project(READY,READY,NO_SOURCES,0,OFF,OFF,1,1,false);
-        assert noSources.title.equals("Нужна проверка модулей")&&noSources.rows.get(2).contains("нет включённых источников");
+        assert noSources.title.equals("Поиск без источников")&&noSources.rows.get(2).contains("нет включённых источников");
+        assert noSources.collapsed.contains("Выбрать источники поиска");
+        ServerNotice unknown=ServerNotice.project(READY,READY,SOURCES_UNKNOWN,-1,OFF,OFF,1,1,false);
+        assert unknown.title.equals("Источники не проверены")&&!unknown.rows.get(2).contains("готов");
+        assert ServerNotice.project(WAIT_NETWORK,WAIT_NETWORK,NO_SOURCES,0,OFF,OFF,1,1,false).title.equals("Ожидаем домашнюю сеть");
         ServerNotice failure=ServerNotice.project(FAILED,UNKNOWN,OFF,0,FAILED,OFF,8,2,false);
         assert failure.title.equals("Нужна проверка связи")&&failure.collapsed.contains("2/2");
         assert failure.rows.get(1).contains("не подтверждено");

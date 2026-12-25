@@ -239,8 +239,8 @@ void main() {
   test('Only the applied revision counts', () {
     expect(amended(defaults(), {'rev': 0})['rev'], 2);
     expect(syncStatus('2:ok', 3), contains('Нет'));
-    expect(syncStatus('3:ok', 3), contains('применённый'));
-    expect(syncStatus('3:pending', 3), contains('открытии'));
+    expect(syncStatus('3:ok', 3), contains('Настройки применены'));
+    expect(syncStatus('3:pending', 3), contains('Откройте Lampa'));
   });
   test('Catalog does not duplicate installed built-ins including disabled ones', () {
     final disabled = {...builtin(catalog.first), 'enabled': false};
@@ -321,7 +321,7 @@ void main() {
                 'onlineReady':true,'wantedOnline':true,'indexersEnabled':2,
                 'indexerStatus':'Индексаторы: 2 из 2 включено',
                 'linked.$previewTv':true,'seen.$previewTv':0,'ack.$previewTv':'2:ok',
-                'version':'0.2.0-alpha.9','ip':'192.168.0.6',
+                'version':'0.2.0-alpha.15','ip':'192.168.0.6',
                 'castSupported':true,'panelEnabled':true,'panelReady':true,
                 'panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':'idle','dropCapacity':3221225472,
               };
@@ -1510,13 +1510,26 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
+    final diagnostics = find.text('Связь и диагностика');
+    await tester.scrollUntilVisible(diagnostics, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(diagnostics);
+    await tester.pumpAndSettle();
+    await tester.tap(diagnostics);
+    await tester.pumpAndSettle();
     final client = find.textContaining('Клиент: ранее установлен через NODE01');
     await tester.scrollUntilVisible(client, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(client);
     await tester.pumpAndSettle();
     expect(client, findsOneWidget);
+    await tester.ensureVisible(diagnostics);
+    await tester.pumpAndSettle();
+    expect(diagnostics.hitTestable(), findsOneWidget);
+    await tester.tap(diagnostics);
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 800));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Lampa на связи'), findsOneWidget);
-    expect(find.textContaining('Последний применённый профиль'), findsOneWidget);
+    expect(find.text('Настройки применены · профиль № 1'), findsOneWidget);
     fail = true;
     await tester.pump(const Duration(seconds:16));
     await tester.pumpAndSettle();

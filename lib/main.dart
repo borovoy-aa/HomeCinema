@@ -9,6 +9,7 @@ import 'starter_pack.dart';
 import 'telemetry_view.dart';
 import 'palette.dart';
 import 'ui/components.dart';
+import 'ui/station.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
@@ -93,7 +94,7 @@ class HomeCinema extends StatelessWidget {
         backgroundColor: navigationSurface,
         indicatorColor: accent.withValues(alpha: .16),
         labelTextStyle: WidgetStateProperty.resolveWith(
-          (s) => TextStyle(fontSize: 10.5, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+          (s) => TextStyle(fontSize: 11.5, fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
               color: s.contains(WidgetState.selected) ? accent : dim),
         ),
         elevation: 0,
@@ -249,19 +250,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   bool tvRecentlyConnected(String id) {
     final age=state['seen.$id'];
+    if(tvClientChecks[id]?['status']=='absent')return false;
     return stateFresh && running && state['linked.$id']==true && age is int && age>=0 && age<=150;
   }
   final Map<String, String> adbChecks = {};
   // A manual, authenticated ADB observation. Do not infer installation state
   // from the linked profile, a previous deployment, or the availability of a port.
   final Map<String, Map> tvClientChecks = {};
-  int get recentTvs => tvs.where((tv) {
-    final age = state['seen.${tv['id']}'];
-    return stateFresh && running &&
-        state['linked.${tv['id']}'] == true &&
-        age is int &&
-        age >= 0 && age <= 150;
-  }).length;
+  int get recentTvs => tvs.where((tv) => tvRecentlyConnected(tv['id'])).length;
   bool managedParser = false;
   Timer? timer;
   bool foreground = true, refreshing = false, refreshPending = false;
@@ -1930,6 +1926,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final id = tv['id'] as String;
     if (!stateFresh) return 'Нет свежих данных';
     if (!running) return 'Сервер недоступен';
+    if (tvClientChecks[id]?['status']=='absent') return 'Lampa не установлена';
     if (tvRecentlyConnected(id)) return 'Lampa на связи';
     if (state['linked.$id'] != true) return 'ТВ не привязан';
     return 'Lampa не ответила';
@@ -1963,7 +1960,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final id = tv['id'] as String;
     if (!tvRecentlyConnected(id)) return 'Профиль: нет свежего подтверждения';
     final ack = state['ack.$id'];
-    return 'Профиль: ${syncStatus(ack is String ? ack : null, config['rev'])}';
+    return syncStatus(ack is String ? ack : null, config['rev']);
   }
 
   Future<void> repairTv(Json tv) async {
@@ -1999,8 +1996,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           return actionSpec('Настроить источники', Icons.movie_filter_outlined,
             openSourceSettings);
         }
-        return actionSpec('Как начать просмотр на ТВ', Icons.play_circle_outline,
-          () => promptOpenLampa(tv));
+        return actionSpec('Открыть пульт', Icons.gamepad_outlined,
+          () => tvToolbox(tv, initialSection: 3));
       }
       if (state['ack.$id'] == '${config['rev']}:error') {
         return actionSpec('Проверить расширения', Icons.extension_outlined,
@@ -2086,11 +2083,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Widget firstSetupCard() {
     final journey=journeyFor(null), action=nextSetupAction(journey,null);
-    return nodeCard([
-      nodeSection(Icons.connected_tv_rounded,'Подключите первый телевизор'),
-      nodeNote('Сервер на телефоне · клиент Lampa на Android TV.'),
+    return StationCard(children:[
+      const StationHeading('Подключите телевизор','Первый запуск'),
       nodeNote(journey.steps.first.detail),
-      nodeNote('Телефон и ТВ — в одной домашней сети. На доверенном ТВ включите сетевую отладку.'),
+      nodeNote('Подключите телефон и Android TV к одной домашней сети. На своём ТВ включите сетевую отладку.'),
       button(action.label,action.icon,action.press),
       setupGuideButton(),
       Wrap(alignment:WrapAlignment.center,spacing:6,children:[
@@ -2099,7 +2095,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             child:const Text('Найти телевизор')),
         TextButton(onPressed:operation.isEmpty?addTv:null,child:const Text('Добавить по IP')),
       ]),
-    ],focus:true);
+    ]);
   }
 
   Future<void> editOrForgetTv(Json tv, String action) async {
@@ -2147,28 +2143,25 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       tv['installed'] != true && state['linked.$id'] != true;
     final profileObserved=recent && package!='absent' && package!='outdated' &&
       ['${config['rev']}:ok','${config['rev']}:error'].contains(ack);
-    final primaryExtensions=profileObserved &&
-      (ack=='${config['rev']}:error' || journeyFor(tv).sourcesReady);
-    return nodeCard([
-      Row(children: [
-        const Icon(Icons.tv, color: accent, size: 24),
-        const SizedBox(width: 10),
-        Expanded(child: tvs.length > 1
-            ? InkWell(
-                key: const ValueKey('television-scope'),
-                borderRadius: BorderRadius.circular(8),
-                onTap: operation.isEmpty ? () => chooseTelevision() : null,
-                child: Padding(padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(children: [
-                    Expanded(child: Text(tv['name'].toString(),
-                      style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700))),
-                    const Icon(Icons.expand_more),
-                  ])))
-            : Text(tv['name'].toString(),
-                style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700))),
+    final primaryExtensions=profileObserved && ack=='${config['rev']}:error';
+    final remoteFirst=profileObserved && !primaryExtensions && journeyFor(tv).sourcesReady;
+    final cardTitle=tv['name'].toString();
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      StationCard(children:[
+      Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Expanded(child: tvs.length>1 ? InkWell(
+          key:const ValueKey('television-scope'),
+          borderRadius:BorderRadius.circular(12),
+          onTap: operation.isEmpty ? () => chooseTelevision() : null,
+          child:StationHeading('$cardTitle ▾',tvReplyTitle(tv),color:recent?cyan:dim),
+        ) : StationHeading(cardTitle,tvReplyTitle(tv),color:recent?cyan:dim)),
         PopupMenuButton<String>(
           enabled: operation.isEmpty,
           tooltip: 'Действия ТВ',
+          icon: const DecoratedBox(
+            decoration: BoxDecoration(color: Color(0x99080b13), shape: BoxShape.circle),
+            child: Padding(padding: EdgeInsets.all(5), child: Icon(Icons.more_horiz, size: 21)),
+          ),
           onSelected: (value) => editOrForgetTv(tv, value),
           itemBuilder: (_) => const [
             PopupMenuItem(value: 'edit', child: Text('Изменить')),
@@ -2176,25 +2169,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       ]),
-      // Independent entrances open the actual toolbox sections for this TV.
-      // Do not run a diagnostic or change the selected device just to navigate.
-      ListTile(
-        dense: true, contentPadding: EdgeInsets.zero,
-        leading: Icon(recent ? Icons.check_circle_outline : Icons.info_outline,
-          color: recent ? successColor : dim),
-        title: Text(tvReplyTitle(tv), style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(!stateFresh ? 'Обновите данные перед действиями.' :
-          !running ? 'Сначала запустите или проверьте сервер.' :
-          state['linked.$id'] != true ? 'Привяжите клиент к серверу.' :
-          recent ? 'Свежий ответ приложения получен.' : 'Откройте приложение на ТВ.'),
-      ),
-      nodeNote(tvClientSummary(tv)),
-      nodeNote(tvProfileNote(tv)),
-      const SizedBox(height: 8),
-      tvPrimaryAction(tv),
+      if(!recent && package!='absent')nodeNote(!stateFresh ? 'Обновите данные перед действиями.' :
+        !running ? 'Сначала запустите сервер на телефоне.' :
+        state['linked.$id'] != true ? 'Привяжите клиент к серверу.' : 'Откройте приложение на ТВ.'),
+      if (recent || !stateFresh) Text(tvProfileNote(tv),style:TextStyle(
+        color:primaryExtensions ? Colors.amber : ink,fontSize:14,fontWeight:FontWeight.w500)),
+      if(package!=null || !recent)nodeNote(tvClientSummary(tv)),
+      if (remoteFirst)
+        KeyedSubtree(key:const ValueKey('tv-remote-entry'),child:tvPrimaryAction(tv))
+      else tvPrimaryAction(tv),
       setupGuideButton(),
+      ]),
+      nodeCard([
       if (stateFresh && state['linked.$id'] == true) ...[
-        ListTile(
+        if(!remoteFirst) ListTile(
           key: const ValueKey('tv-remote-entry'),
           dense: true, contentPadding: EdgeInsets.zero,
           leading: const Icon(Icons.gamepad_outlined, color: accent),
@@ -2212,9 +2200,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: operation.isEmpty ? () => tvToolbox(tv, initialSection: 1) : null,
         ),
-        const Divider(),
       ],
-      const Divider(),
       if (!primaryExtensions)
         ListTile(
           contentPadding: EdgeInsets.zero, dense: true,
@@ -2223,8 +2209,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: operation.isEmpty ? () => openTvExtensions(tv) : null,
         ),
-      if (profileObserved)
-        nodeNote(managedExtensionSummary(config, id, ack is String ? ack : null)),
       ListTile(
         dense: true, contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.info_outline, color: accent),
@@ -2240,6 +2224,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         childrenPadding: EdgeInsets.zero,
         title: const Text('Связь и диагностика'),
         children: [
+          if(package==null && recent) nodeNote(tvClientSummary(tv)),
+          if (profileObserved)
+            nodeNote(managedExtensionSummary(config, id, ack is String ? ack : null)),
           if (probe != null) nodeNote(linkProbeDescription(probe['linkState'])),
           if (probe != null && probe['routeHint'] == 'different_prefix')
             nodeNote('Телефон и ТВ в разных подсетях. Проверьте доступ между ними.'),
@@ -2285,7 +2272,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             icon: const Icon(Icons.content_copy), label: const Text('Копировать диагностику')),
         ],
       ),
-    ], focus: true);
+      ]),
+    ]);
   }
 
   List<Widget> televisions() => [
@@ -2737,10 +2725,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final progress = (state['dropProgressBytes'] as num?)?.toInt() ?? 0;
     return nodeCard([
       nodeSection(Icons.folder_outlined, 'NODE Drop'),
-      nodeNote('Приём с iPhone или ПК через HTTPS-панель. Один файл до 8 ГиБ по свободному месту: фото, PDF или видео. Не открывается автоматически.'),
+      nodeNote('Примите фото, PDF или видео из браузера. Один файл до 8 ГиБ, без автооткрытия.'),
       if (!received && !receiving && dropState != 'unavailable')
         nodeNote(capacity==null?'Доступный объём не проверен. Обновите состояние.':
-          'Доступно: ${dropSize(capacity)} ($capacity байт) · резерв 512 МиБ.'),
+          'Лимит файла · ${dropSize(capacity)}'),
       if (dropState == 'unavailable')
         nodeNote('Хранилище приёма недоступно.'),
       if (received) ...[
@@ -2893,8 +2881,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   DashboardAction cinemaAction() {
     final tv=selectedTv;
-    if(tv==null)return actionSpec('Подключить телевизор',Icons.tv,
-      ()=>openPage(OmniPage.televisions));
+    if(tv==null){
+      return actionSpec('Подключить телевизор',Icons.tv,()=>openPage(OmniPage.televisions));
+    }
     final journey=journeyFor(tv);
     switch(journey.next){
       case SetupNext.television:
@@ -2903,7 +2892,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       case SetupNext.sources:
         return actionSpec('Настроить просмотр',Icons.movie_filter_outlined,openSourceSettings);
       case SetupNext.playback:
-        return actionSpec('Как начать просмотр на ТВ',Icons.play_circle_outline,()=>promptOpenLampa(tv));
+        return actionSpec('Пульт · ${tv['name']}',Icons.gamepad_outlined,()=>tvToolbox(tv,initialSection:3));
       case SetupNext.refresh:
       case SetupNext.server:
         return actionSpec('Обновить состояние',Icons.refresh,refresh);
@@ -2911,11 +2900,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> serverOverview() => [
-    nodeCard([
-      nodeSection(Icons.hub_outlined, headline),
-      nodeNote(!stateFresh ? 'Последнее состояние может быть устаревшим.' :
-        running ? 'Локальный шлюз · ${state['ip'] ?? '—'}' :
-        state['status'] ?? 'Служба остановлена'),
+    StationCard(children:[
+      StationHeading(headline, stateFresh && running ? '${state['ip'] ?? 'Телефон'}' : 'Домашняя станция',
+        color:stateFresh && running?cyan:dim),
+      if(!stateFresh)nodeNote('Последнее состояние может быть устаревшим.')
+      else if(!running)nodeNote(state['status'] ?? 'Служба остановлена'),
       if (running && stateFresh) ...[
         const SizedBox(height: 4),
         nodeNote(tvs.isEmpty ? 'Телевизоры пока не добавлены' : 'На связи $recentTvs из ${tvs.length} ТВ'),
@@ -2931,8 +2920,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         button('Обновить состояние', Icons.refresh, refresh)
       else
         button(cinemaAction().label,cinemaAction().icon,cinemaAction().press),
-      TextButton.icon(onPressed:()=>openPage(OmniPage.phoneResources,rememberOrigin:true),
-        icon:const Icon(Icons.monitor_heart_outlined),label:const Text('Монитор станции')),
       if (stateFresh && serverActive)
         TextButton.icon(onPressed: operation.isEmpty ? () => run('Останавливаем сервисы…', stopServer) : null,
           icon: const Icon(Icons.stop_circle_outlined), label: const Text('Остановить сервер')),
@@ -2943,7 +2930,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           title: const Text('Не все ТВ ответили'),
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
           trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
-    ], focus: true),
+    ]),
+    if(stateFresh && running) viewingStatus(),
     if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
       nodeCard([
         nodeSection(Icons.warning_amber_outlined, 'Сеть Linux'),
@@ -2958,46 +2946,57 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       toolLink(Icons.extension_outlined, 'Расширения',
         'Общий профиль или профиль выбранного ТВ', OmniPage.extensions),
     ]),
-    if (stateFresh) nodeCard([
-      nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
-      for (final row in serviceRows(state, config)) serviceStatus(row),
-      if (running) ...[
-        if (config['managedParser'] == true) ...[
-          nodeNote(state['parserReady'] != true ? 'Поиск: сервис ещё не готов.' :
-            (state['indexersEnabled'] as int? ?? -1) == 0 ? 'Поиск: добавьте источник.' :
-            'Поиск: готовность сервиса проверена. Проверьте ответ источника.'),
-          TextButton.icon(
-            onPressed: operation.isEmpty ? () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings))) : null,
-            icon: const Icon(Icons.search), label: const Text('Проверить поиск и подключение')),
-        ],
-        if (state['onlineProbeBusy'] != true && state['onlineReady'] != true)
-          TextButton.icon(
-            onPressed: operation.isEmpty ? () => run('Запускаем онлайн…', startOnline) : null,
-            icon: const Icon(Icons.movie_filter_outlined),
-            label: Text(state['wantedOnline'] == true ? 'Повторить запуск онлайн' : 'Включить онлайн (Lampac)')),
-        if (config['managedParser'] != true && !parserChanged)
-          TextButton.icon(
-            onPressed: operation.isEmpty ? () => run('Запускаем поиск…', () async {
-              setState(() => managedParser = true);
-              await applyServerSettings();
-            }) : null,
-            icon: const Icon(Icons.search), label: const Text('Включить поиск')),
-        if (state['parserReady'] == true && config['managedParser'] == true &&
-            (state['indexersEnabled'] as int? ?? -1) <= 0) ...[
-          if ((state['starterStatus'] as String? ?? '').isNotEmpty) nodeNote(state['starterStatus']),
-          TextButton.icon(
-            onPressed: operation.isEmpty ? () => run('Загружаем каталог…', chooseSource) : null,
-            icon: const Icon(Icons.list_alt), label: const Text('Выбрать источники поиска')),
-          if ((state['indexersEnabled'] as int? ?? -1) == 0)
-            TextButton.icon(
-              onPressed: operation.isEmpty && state['starterStatus'] != 'Подключаем основные источники…'
-                  ? () => run('Подключаем основные источники…', starterSource) : null,
-              icon: const Icon(Icons.refresh), label: const Text('Подключить основные источники')),
-        ],
-      ],
-    ]),
   ];
+
+  Widget viewingStatus() {
+    final rows=serviceRows(state,config);
+    final count=state['indexersEnabled'] as int? ?? -1;
+    final enabled=config['managedParser']==true;
+    final parser=enabled&&state['parserReady']==true;
+    final online=state['onlineReady']==true;
+    final search=state['searchStatus']?.toString().trim()??'';
+    final hasSources=parser&&count>0;
+    void checkSearch()=>Navigator.of(context).push(MaterialPageRoute<void>(
+      builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings)));
+    return nodeCard([
+      nodeSection(Icons.play_circle_outline,'Просмотр'),
+      const SizedBox(height:6),
+      StationRow(Icons.search_rounded,'Поиск торрентов',
+        !hasSources ? rows[1]['detail'] : search.isEmpty
+          ? 'Включено источников: $count'
+          : 'Последний запрос · $search',
+        tone:!enabled?dim:!hasSources?Colors.amber:dim,
+        onTap:operation.isNotEmpty?null:hasSources?checkSearch:openSourceSettings),
+      if(hasSources)
+        TextButton.icon(onPressed:operation.isEmpty?checkSearch:null,
+          icon:const Icon(Icons.search),label:const Text('Проверить поиск и подключение')),
+      if(!enabled && !parserChanged)
+        TextButton.icon(
+          onPressed:operation.isEmpty?()=>run('Запускаем поиск…',()async{
+            setState(()=>managedParser=true);
+            await applyServerSettings();
+          }):null, icon:const Icon(Icons.search),label:const Text('Включить поиск')),
+      if(parser && count<=0)...[
+        if((state['starterStatus'] as String? ?? '').isNotEmpty)nodeNote(state['starterStatus']),
+        button('Выбрать источники поиска',Icons.playlist_add,()=>run('Загружаем каталог…',chooseSource)),
+        if(count==0)
+          TextButton.icon(onPressed:operation.isEmpty&&state['starterStatus']!='Подключаем основные источники…'?
+            ()=>run('Подключаем основные источники…',starterSource):null,
+            icon:const Icon(Icons.refresh),label:const Text('Подключить основные источники')),
+      ],
+      const Divider(height:12),
+      StationRow(Icons.movie_filter_outlined,'Онлайн',online?'Lampac отвечает · видео не проверено':rows[2]['detail'],
+        tone:online?cyan:rows[2]['level']=='warn'?Colors.amber:dim,onTap:openSourceSettings),
+      if(!online && state['onlineProbeBusy']!=true)
+        TextButton.icon(onPressed:operation.isEmpty?()=>run('Запускаем онлайн…',startOnline):null,
+          icon:const Icon(Icons.play_arrow_rounded),
+          label:Text(state['wantedOnline']==true?'Повторить запуск онлайн':'Включить онлайн (Lampac)')),
+      const Divider(height:12),
+      StationRow(Icons.stream_rounded,'Передача видео',state['torrReady']==true ?
+        'TorrServer отвечает · видео не проверено':rows[0]['detail'],
+        tone:state['torrReady']==true?cyan:Colors.amber,onTap:openSourceSettings),
+    ]);
+  }
 
   List<Widget> serverSources() => [
     if (!stateFresh) nodeNote('Нет свежего состояния сервера.'),
@@ -3216,12 +3215,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return nodeCard([
       nodeSection(Icons.language_rounded, 'Подключение к станции'),
       nodeNote(!stateFresh ? 'Состояние не проверено.' : url != null
-          ? 'Веб-панель доступна. Откройте её в домашней сети.'
+          ? 'Откройте панель на другом устройстве в домашней сети.'
           : ready ? 'Адрес панели не подтверждён. Проверьте подключение браузера.'
           : 'Для файлов и трансляций нужна локальная HTTPS-панель. Настройте её один раз.'),
       if (url != null) ...[
         SelectableText(url,
           style: const TextStyle(color: accent, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        PanelQr(url: url),
         TextButton.icon(
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: url));
@@ -3229,7 +3230,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           },
           icon: const Icon(Icons.copy), label: const Text('Копировать адрес'),
         ),
-        PanelQr(url: url),
       ],
       TextButton.icon(
         onPressed: () => openPage(OmniPage.browser, rememberOrigin: true),
@@ -3264,10 +3264,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (stateFresh && state['castSupported'] == true) ...[
       nodeCard([
         nodeSection(Icons.cast, 'Видео с iPhone или ПК'),
-        nodeNote('Откройте HTTPS-панель NODE01 на ПК и iPhone. Подключите оба браузера с доступом «Управление».'),
-        nodeNote('1. На ПК выберите «Принимать видео».'),
-        nodeNote('2. На iPhone выберите локальный видеофайл и введите код с ПК.'),
-        nodeNote('Видео передаётся по локальной сети без сохранения на станции. Совместимость зависит от формата и браузера. Это не зеркалирование экрана и не AirPlay.'),
+        const StationRow(Icons.language, '1. Подключите оба устройства',
+          'Откройте панель в двух браузерах и дайте им доступ «Управление».'),
+        const StationRow(Icons.desktop_windows_outlined, '2. На экране приёма',
+          'Выберите «Принимать видео». Появится код.'),
+        const StationRow(Icons.send_to_mobile, '3. На устройстве с видео',
+          'Выберите файл и введите код с экрана приёма.'),
+        const Divider(height: 16),
+        nodeNote('Видео идёт по локальной сети без записи на станцию. Нужен формат, который поддерживает браузер. AirPlay и повтор экрана недоступны.'),
       ], focus: true),
       connectionShortcut(),
     ] else nodeCard([
@@ -3281,7 +3285,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   List<Widget> settingsOverview() => [
     nodeCard([
       nodeSection(Icons.system_update_alt, 'Обновление NODE01'),
-      nodeNote('Версия: ${state['version'] ?? '—'}. Проверяем GitHub только по запросу. После обновления телефона обновите клиент ТВ через NODE01.'),
+      nodeNote('Версия ${state['version'] ?? '—'} · ручная проверка'),
       if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
         nodeNote('Скачано ${((state['updateBytes'] as num? ?? 0) / 1048576).floor()} из ${((state['updateTotal'] as num) / 1048576).ceil()} МБ'),
       button(
@@ -3293,13 +3297,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     nodeCard([
       nodeSection(Icons.hub_outlined, 'Станция'),
       toolLink(Icons.language_rounded, 'Подключение браузера',
-        'NODE Panel, доверие и доступ устройств', OmniPage.browser),
+        'QR-код и права устройств', OmniPage.browser),
       ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.network_check,color:accent),
-        title:const Text('Сеть и доступ'),subtitle:const Text('Поиск, варианты подключения и диагностика'),
+        title:const Text('Сеть и доступ'),subtitle:const Text('Поиск и способы подключения'),
         trailing:const Icon(Icons.chevron_right),onTap:()=>Navigator.of(context).push(
           MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings)))),
       toolLink(Icons.fact_check_outlined, 'Диагностика',
-        'Сетевые маршруты, журналы и тесты', OmniPage.diagnostics),
+        'Журналы и тесты', OmniPage.diagnostics),
     ]),
     nodeCard([
       nodeSection(Icons.settings_outlined, 'Приложение'),
@@ -3747,7 +3751,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           button:true,excludeSemantics:true,label:'Открыть монитор станции. $headline',
                           child:ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
                             child:Row(mainAxisAlignment:MainAxisAlignment.end,children:[
-                              Icon(Icons.monitor_heart_outlined,color:accent,size:20),
+                              Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(10)),
+                                child: Icon(Icons.monitor_heart_rounded,
+                                  color: !stateFresh ? Colors.amber : running ? cyan : dim, size: 19),
+                              ),
                               const SizedBox(width:6),
                               Flexible(child:Column(crossAxisAlignment:CrossAxisAlignment.end,
                                 mainAxisSize:MainAxisSize.min,children:[
@@ -3854,7 +3863,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(25),
             child: NavigationBar(
-            height: 70,
+            height: 72,
             backgroundColor: Colors.transparent,
             selectedIndex: currentPage.tab.index,
             animationDuration: motion ? const Duration(milliseconds: 200) : Duration.zero,
@@ -3867,9 +3876,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               NavigationDestination(key: ValueKey('omni:files'),
                 icon: Icon(Icons.folder_outlined), label: 'Файлы'),
               NavigationDestination(key: ValueKey('omni:streams'),
-                icon: Icon(Icons.cast), label: 'Трансляции'),
+                icon: Icon(Icons.cast), label: 'Поток', tooltip: 'Трансляции'),
               NavigationDestination(key: ValueKey('omni:settings'),
-                icon: Icon(Icons.settings_outlined), label: 'Настройки'),
+                icon: Icon(Icons.settings_outlined), label: 'Опции', tooltip: 'Настройки'),
             ],
           ),
         ),

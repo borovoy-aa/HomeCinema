@@ -78,29 +78,33 @@ extension OmniPageInfo on OmniPage {
 class OmniNavigation {
   // Retain the existing first-run television setup on launch.
   OmniPage current = OmniPage.televisions;
-  OmniPage? _returnTo, _returnFrom;
-  OmniPage? get backTarget => current==_returnFrom ? _returnTo : current.parent;
+  // A shortcut may itself open another shortcut (Files → browser →
+  // monitor → charts). Keep the path bounded by distinct destinations.
+  final List<OmniPage> _path = [];
+  OmniPage? get backTarget => _path.isEmpty ? current.parent : _path.last;
 
-  /// A top-level tap always opens its own overview. Settings can therefore
-  /// never strand the user on a deep screen when they want to update the app.
   void select(OmniTab tab) {
     current = tab.root;
-    _returnTo = null; _returnFrom = null;
+    _path.clear();
   }
 
-  /// Cross-feature shortcuts (e.g. Files → browser setup) can return to the
-  /// originating tool without adding a parallel, confusing settings tree.
   void open(OmniPage page, {bool rememberOrigin = false}) {
     if (page == current) return;
-    if(rememberOrigin){_returnTo=current;_returnFrom=page;}
-    else if(page.parent!=current&&page!=_returnFrom){_returnTo=null;_returnFrom=null;}
+    final previous = _path.indexOf(page);
+    if (previous >= 0) {
+      _path.removeRange(previous, _path.length);
+    } else if (rememberOrigin || page.parent == current) {
+      _path.add(current);
+    } else {
+      _path.clear();
+    }
     current = page;
   }
 
   bool back() {
     final target = backTarget;
     if (target == null) return false;
-    if(current==_returnFrom){_returnTo=null;_returnFrom=null;}
+    if (_path.isNotEmpty) _path.removeLast();
     current = target;
     return true;
   }

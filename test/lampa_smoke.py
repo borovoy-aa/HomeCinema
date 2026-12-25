@@ -32,7 +32,8 @@ with sync_playwright() as pw:
     with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=['--no-sandbox']) as browser:
         p=browser.new_page()
         p.add_init_script("window.HomeCinemaExit={exit:function(){window.exitRequests=(window.exitRequests||0)+1;}}; window.traceEvents=[]; window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}}")
-        p.on('pageerror',lambda e: print('Page error',str(e)[:128]))
+        page_errors=[]
+        p.on('pageerror', lambda e: page_errors.append(str(e)[:128]))
         p.route('**/*',intercept)
         p.goto('http://localhost/index.html')
         p.wait_for_function('window.hcResult==="ok" && window.snapshotLoaded',timeout=20000)
@@ -84,7 +85,7 @@ with sync_playwright() as pw:
         # screen. Initialize the actual activity subsystem so its exit callback
         # is registered, and test the confirmation without remote UI services.
         p.evaluate("""()=>{
-            if(!window.appready) Lampa.Activity.init();
+            if(!window.appready) { Lampa.Head.init(); Lampa.Background.init(); Lampa.Activity.init(); Lampa.Screensaver.init(); }
             Lampa.Storage.set('platform','');
         }""")
         p.wait_for_timeout(2200)
@@ -101,6 +102,7 @@ with sync_playwright() as pw:
             if(!handled)throw Error('Actual exit handler did not open');
         }""")
         assert p.evaluate("window.exitRequests") == 1
+        assert not page_errors, page_errors
         print("Lampa exit reached the native exit bridge exactly once")
 
 # Run the independent bundled phone-panel browser smoke in the same CI stage.

@@ -24,7 +24,7 @@ try:
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
         video_path=os.path.join(tmp,'fixture.webm')
         subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=size=640x360:rate=24','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','10','-c:v','libvpx-vp9','-b:v','1M','-c:a','libopus',video_path],check=True)
-        browser=playwright.chromium.launch()
+        browser=playwright.chromium.launch(executable_path=os.environ.get("CHROME"))
         contexts=[]
         for role,width,height in [('pc',1000,750),('phone',360,740),('reader',390,844)]:
             context=browser.new_context(ignore_https_errors=True,viewport={'width':width,'height':height})
