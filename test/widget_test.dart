@@ -297,9 +297,7 @@ void main() {
     expect(managedExtensionSummary(active,'tv','${active['rev']}:error'),contains('ошибка применения'));
   });
   testWidgets('Install, server and catalog on a small screen', (tester) async {
-    tester.view.physicalSize = Platform.environment.containsKey('HC_SHOTS')
-        ? const Size(780, 1740)
-        : const Size(720, 1560);
+    tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;
     final storage = <String, String>{};
     const previewTv = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -319,7 +317,9 @@ void main() {
                 'onlineReady':true,'wantedOnline':true,'indexersEnabled':2,
                 'indexerStatus':'Индексаторы: 2 из 2 включено',
                 'linked.$previewTv':true,'seen.$previewTv':0,'ack.$previewTv':'2:ok',
-                'version':'0.2.0-alpha.2','ip':'192.168.0.6',
+                'version':'0.2.0-alpha.9','ip':'192.168.0.6',
+                'castSupported':true,'panelEnabled':true,'panelReady':true,
+                'panelUrl':'https://192.168.0.6:18762/panel/','panelClients':1,'dropState':'idle',
               };
             case 'metrics':
               sample++;

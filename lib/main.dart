@@ -731,7 +731,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     message(
       stateFresh && running
           ? 'Профиль № ${config['rev']} сохранён. ТВ получат изменения автоматически.'
-          : 'Сохранено. Включите синхронизацию в разделе «Сервер».',
+          : 'Сохранено. Включите синхронизацию в разделе «Кино → Источники».',
     );
   }
 
@@ -1037,7 +1037,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Future<void> deploy(Json tv, String mode) async {
     await refresh();
     if (!stateFresh) {
-      throw const FormatException('Нет свежих данных о сервере. Откройте вкладку «Сервер» и обновите состояние.');
+      throw const FormatException('Нет свежих данных о сервере. Откройте вкладку «Кино» и обновите состояние.');
     }
     if (!running) await start();
     if (cancelBatch) return;
@@ -3771,7 +3771,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               NavigationDestination(key: ValueKey('omni:files'),
                 icon: Icon(Icons.folder_outlined), label: 'Файлы'),
               NavigationDestination(key: ValueKey('omni:streams'),
-                icon: Icon(Icons.cast), label: 'Эфир', tooltip: 'Трансляции'),
+                icon: Icon(Icons.cast), label: 'Трансляции'),
               NavigationDestination(key: ValueKey('omni:settings'),
                 icon: Icon(Icons.settings_outlined), label: 'Настройки'),
             ],
