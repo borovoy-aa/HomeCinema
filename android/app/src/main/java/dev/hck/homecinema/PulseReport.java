@@ -104,10 +104,10 @@ final class PulseReport {
                 String[] doh={"","A-ответ получен","Нет A-ответа","HTTP ошибка","Сетевая ошибка","Некорректный ответ","Не проверено"};
                 detail=doh[(int)b]+(b==2?" · DNS код "+c:b==3?" · HTTP "+c:"");break;
             case 24:
-                String[] labels={"Текущая сеть","Вариант A","Вариант B"};
+                String[] p2pLabels={"Текущая сеть","Вариант A","Вариант B"};
                 String[] p2p={"","Нет активной раздачи","Несколько раздач","Замер завершён","Изменились условия","Нет собственного TorrServer","Ошибка API","Прервано"};
-                if(a<0||a>=labels.length||b<1||b>=p2p.length)return null;
-                title="Замер P2P · "+labels[(int)a];detail=p2p[(int)b]+(b==3?" · "+time(c):"");break;
+                if(a<0||a>=p2pLabels.length||b<1||b>=p2p.length)return null;
+                title="Замер P2P · "+p2pLabels[(int)a];detail=p2p[(int)b]+(b==3?" · "+time(c):"");break;
             case 25:title="Наблюдаемые полезные P2P-данные";detail=a+" КиБ · "+time(b)+" · пиры "+c;break;
             case 23:
                 if(a==0){title="Сеть Linux · политика DNS";detail=GuestDnsPlan.blocked((int)b).label();}
