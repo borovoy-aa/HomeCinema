@@ -44,6 +44,18 @@ try:
         assert pc.locator('#cast-video').evaluate("v=>v.videoWidth===640&&v.videoHeight===360")
         phone.locator('#cast-stop').click()
         pc.locator('#cast-video').wait_for(state='hidden',timeout=6000)
+        # Common iPhone-compatible MP4; only test if this Chromium build advertises support.
+        if pc.evaluate("""!!document.createElement('video').canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')"""):
+            mp4=os.path.join(tmp,'fixture.mp4')
+            subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','testsrc2=size=640x360:rate=24','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','6','-c:v','libx264','-profile:v','baseline','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',mp4],check=True)
+            pc.locator('#cast-create').click();pc.locator('#cast-code-output').wait_for(state='visible')
+            phone.locator('#cast-code').fill(pc.locator('#cast-code-output').inner_text());phone.locator('#cast-file').set_input_files(mp4);phone.locator('#cast-join').click()
+            pc.locator('#cast-video').wait_for(state='visible',timeout=10000)
+            pc.locator('#cast-video').evaluate('v=>{v.muted=true;return v.play()}')
+            pc.wait_for_function("document.querySelector('#cast-video').currentTime > 1",timeout=20000)
+            pc.locator('#cast-stop').click();phone.locator('#cast-stop').wait_for(state='hidden',timeout=6000)
+            print('Panel Cast browser: MP4 H.264/AAC actual decode')
+        else: print('Panel Cast browser: MP4 codec unavailable in test browser; physical test required')
         print('Panel Cast browser: authenticated iPhone-sized sender, real WebM decode and seek, reader denial, sender stop; synthetic video only')
         browser.close()
 finally:

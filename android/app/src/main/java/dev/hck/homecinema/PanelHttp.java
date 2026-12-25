@@ -115,7 +115,7 @@ final class PanelHttp extends NanoHTTPD {
         PanelSessions.Session session=sessions.authenticate(cookie(r));
         if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
         if(!session.admin)return message(FORBIDDEN,"Недоступно");
-        PanelCast.Open open=cast.open(session,r.getHeaders().get("range"));
+        PanelCast.Open open=cast.open(session,r.getHeaders().get("range"),BoundedHttpRunner.currentSocketAbort());
         if(open==null)return message(SERVICE_UNAVAILABLE,"Видео пока недоступно");
         Response result=newFixedLengthResponse(open.partial?PARTIAL_CONTENT:OK,open.type,open.stream,open.end-open.start+1);
         result.addHeader("Accept-Ranges","bytes");result.addHeader("Content-Encoding","identity");

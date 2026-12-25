@@ -3,12 +3,12 @@
 // No upload of whole file; File slices are read on demand.
 (()=>{
  const el=id=>document.getElementById(id), root=el('cast-card'), result=el('cast-result'), video=el('cast-video');
- let role='',file=null,session='',controller=null,pollTimer=null,serial=0,busy=false;
+ let role='',file=null,session='',controller=null,pollTimer=null,serial=0,busy=false,failures=0;
  const supported=typeof File!=='undefined'&&typeof Blob.prototype.slice==='function'&&typeof Blob.prototype.arrayBuffer==='function';
  const say=t=>{result.textContent=t;};
  function reset(message){
    serial++;clearTimeout(pollTimer);pollTimer=null;if(controller)controller.abort();controller=null;
-   role='';file=null;session='';busy=false;video.pause();video.removeAttribute('src');video.load();video.hidden=true;
+   role='';file=null;session='';busy=false;failures=0;video.pause();video.removeAttribute('src');video.load();video.hidden=true;
    el('cast-code-output').hidden=true;el('cast-code-output').textContent='';
    el('cast-code').value='';el('cast-file').value='';el('cast-stop').hidden=true;
    el('cast-create').disabled=false;el('cast-join').disabled=!supported;
@@ -38,7 +38,7 @@
    try{
      const token=session,status=await request('status',{},token);
      if(generation!==serial)return;
-     if(status.state==='idle'||status.state==='busy'||status.role!==role)throw Error('closed');
+     if(status.state==='idle'||status.state==='busy'||status.role!==role){stop('Сеанс завершён. Начните новый.');return;}
      if(role==='receiver'&&status.state==='ready'&&video.hidden){
        el('cast-code-output').hidden=true;video.hidden=false;video.src='/panel/api/cast-video';
        say('Видео подключено. Нажмите ▶, чтобы начать просмотр со звуком.');
@@ -54,8 +54,8 @@
          say('Передаём нужные фрагменты. Оставьте Safari открытым.');
        }
      }
-     pollTimer=setTimeout(()=>poll(generation),role==='sender'?75:1000);
-   }catch(e){if(generation===serial)stop('Связь потеряна или сеанс закончился. Начните трансляцию заново.');}
+     failures=0;pollTimer=setTimeout(()=>poll(generation),role==='sender'?75:1000);
+   }catch(e){if(generation===serial){if(++failures>=3)stop('Связь потеряна или сеанс закончился. Начните трансляцию заново.');else pollTimer=setTimeout(()=>poll(generation),300);}}
  }
  el('cast-create').addEventListener('click',async()=>{
    if(!admin||!csrf||role||busy)return;busy=true;const token=csrf,generation=serial;

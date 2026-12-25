@@ -35,7 +35,7 @@ final class PanelCast {
     }
     synchronized void expire(){valid();}
     synchronized void cancel(){
-        if(active!=null)active.closed=true;
+        if(active!=null){active.closed=true;active.buffer=null;if(active.abort!=null)active.abort.run();}
         receiver=null;sender=null;code=null;type=null;size=0;active=null;pending=null;
         notifyAll();
     }
@@ -73,7 +73,8 @@ final class PanelCast {
         final long start,end,total; final String type; final InputStream stream; final boolean partial;
         Open(long start,long end,long total,String type,InputStream stream,boolean partial){this.start=start;this.end=end;this.total=total;this.type=type;this.stream=stream;this.partial=partial;}
     }
-    synchronized Open open(PanelSessions.Session session,String range){
+    synchronized Open open(PanelSessions.Session session,String range){return open(session,range,null);}
+    synchronized Open open(PanelSessions.Session session,String range,Runnable abort){
         if(!valid()||session!=receiver||sender==null||active!=null)return null;
         long start=0,end=size-1;boolean partial=range!=null;
         if(partial){
@@ -82,12 +83,12 @@ final class PanelCast {
             try{start=Long.parseLong(v[0]);if(!v[1].isEmpty())end=Math.min(end,Long.parseLong(v[1]));}catch(NumberFormatException e){return null;}
         }
         if(start<0||start>=size||end<start)return null;
-        active=new Stream(start,end);return new Open(start,end,size,type,active,partial);
+        active=new Stream(start,end,abort);return new Open(start,end,size,type,active,partial);
     }
     private final class Stream extends InputStream {
         private long offset,end; private boolean closed;
-        private byte[] buffer; private int position;
-        Stream(long start,long end){offset=start;this.end=end;}
+        private byte[] buffer; private int position; private final Runnable abort;
+        Stream(long start,long end,Runnable abort){offset=start;this.end=end;this.abort=abort;}
         @Override public int read()throws IOException{byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;}
         @Override public int read(byte[] target,int off,int len)throws IOException{
             if(len==0)return 0;
