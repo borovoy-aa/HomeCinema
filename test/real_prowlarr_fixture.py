@@ -112,15 +112,22 @@ def native_owns_connection(client,server):
         def endpoint(pair):
             return socket.inet_aton(pair[0])[::-1].hex().upper()+':'+format(pair[1],'04X')
         local,remote=endpoint(client),endpoint(server)
-        inodes=set()
-        for row in pathlib.Path('/proc/net/tcp').read_text().splitlines()[1:]:
+        inodes=set();matches=[]
+        for row in pathlib.Path('/proc',str(pid),'net','tcp').read_text().splitlines()[1:]:
             fields=row.split()
-            if fields[1]==local and fields[2]==remote and fields[3]=='01':inodes.add(fields[9])
+            if fields[1]==local and fields[2]==remote and fields[3]!='0A' and fields[9]!='0':
+                inodes.add(fields[9]);matches.append(fields[3])
+        owned=set()
         for fd in pathlib.Path('/proc',str(pid),'fd').iterdir():
             try:target=os.readlink(fd)
             except FileNotFoundError:continue
-            if target.startswith('socket:[') and target[8:-1] in inodes:return True
-    except (OSError,ValueError):pass
+            if target.startswith('socket:['):owned.add(target[8:-1])
+        if inodes & owned:return True
+        # Fixture-only diagnostic: all endpoints are synthetic in our netns.
+        if native_profile is not None:
+            print(f'Fixture socket check not native: profile={native_profile} pair={local}->{remote} state={matches} matched={len(inodes)} owned={len(owned)}',flush=True)
+    except (OSError,ValueError) as error:
+        print(f'Fixture socket observation unavailable: {type(error).__name__}',flush=True)
     return False
 class HTTP(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
