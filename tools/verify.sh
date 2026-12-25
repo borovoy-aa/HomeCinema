@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 bt="${BUILD_TOOLS:-$ANDROID_HOME/build-tools/35.0.0}"
 app=android/app/build/outputs/apk/release/app-release.apk
 tv=tv/build/outputs/apk/release/tv-release.apk
+python3 tools/verify-version.py "$bt/aapt" "$app" "$tv"
 signature() {
     "$bt/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}'
 }

@@ -18,13 +18,12 @@ python3 test/lampa_smoke.py
 
 ## Обновление выпуска владельца
 
-Используйте исходный ключ homecinema из личного хранилища. Пароль не вводите в командную строку открытым текстом. Держите ключ и его пароль вне Git. Обновите номер в pubspec.yaml и видимую версию в lib/main.dart. Оба приложения должны получить один и тот же увеличенный versionCode.
+Используйте исходный ключ homecinema из личного хранилища. Пароль не вводите в командную строку открытым текстом. Держите ключ и его пароль вне Git. Обновите единственный источник версии в pubspec.yaml (name+code). Android Gradle читает его для телефона и ТВ; verify.sh сравнивает реальную метаинформацию обоих APK. Если заданы HC_CODE/HC_VERSION, они обязаны совпадать с pubspec. Оба приложения должны получить один и тот же увеличенный versionCode.
 
 ```bash
 export HC_KEYSTORE="$HOME/private/homecinema.p12"
 read -rs -p "Пароль ключа " HC_PASSWORD
 export HC_PASSWORD
-export HC_CODE=4 HC_VERSION=0.1.3
 bash tools/build.sh
 unset HC_PASSWORD
 ```

@@ -11,6 +11,18 @@ allprojects {
         else {google(); mavenCentral()}
     }
 }
+// The Flutter package and both Android APKs must use the same release version.
+def versionLines = rootProject.file('../pubspec.yaml').readLines('UTF-8').findAll { it.startsWith('version:') }
+if (versionLines.size() != 1) throw new GradleException('Exactly one pubspec.yaml version is required')
+def versionMatch = versionLines[0] =~ /^version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\+([0-9]+)\s*$/
+if (!versionMatch.matches()) throw new GradleException('Invalid pubspec version: expected name+code')
+def releaseName = versionMatch.group(1)
+def releaseCode = Integer.parseInt(versionMatch.group(2))
+if (releaseCode < 1 || releaseCode > 2100000000) throw new GradleException('Invalid Android versionCode')
+if ((System.getenv('HC_CODE') && System.getenv('HC_CODE') != releaseCode.toString()) ||
+    (System.getenv('HC_VERSION') && System.getenv('HC_VERSION') != releaseName)) {
+    throw new GradleException('HC_CODE/HC_VERSION must match pubspec.yaml')
+}
 subprojects {
     apply plugin: 'com.android.application'
     android {
@@ -18,8 +30,8 @@ subprojects {
         defaultConfig {
             minSdk 26
             targetSdk 35
-            versionCode Integer.parseInt(System.getenv("HC_CODE") ?: '14')
-            versionName System.getenv('HC_VERSION') ?: '0.2.0-alpha.7'
+            versionCode releaseCode
+            versionName releaseName
         }
         compileOptions {
             sourceCompatibility JavaVersion.VERSION_17
