@@ -214,9 +214,17 @@ final class ScopedProxyRoute {
             for(int i=0;i<fields.length();i++){
                 JSONObject f=fields.getJSONObject(i);
                 if(!"baseUrl".equals(f.optString("name")))continue;
-                if(found)return null;found=true;
-                Object value=f.opt("value");if(!(value instanceof String))return null;
-                host=httpsHost((String)value);
+                if(found||!f.has("value"))return null;found=true;
+                Object value=f.opt("value");
+                if(value==null||JSONObject.NULL.equals(value)){
+                    // Pinned CardigannBase.ResolveSiteLink uses Links.First only
+                    // when BaseUrl is null. IndexerUrls is that ordered list.
+                    // Do not assume this fallback for other implementations.
+                    if(!"Cardigann".equals(row.optString("implementation")))return null;
+                    Object first=urls.get(0);if(!(first instanceof String))return null;
+                    host=httpsHost((String)first);
+                }else if(value instanceof String)host=httpsHost((String)value);
+                else return null;
             }
             if(host==null)return null;
             for(int i=0;i<urls.length();i++){

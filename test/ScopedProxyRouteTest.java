@@ -289,6 +289,9 @@ public final class ScopedProxyRouteTest {
             base.put("value","https://127.0.0.1/");assert embeddedSelection(route,1).isEmpty();
             assertState(route.applyEmbedded(1,1,consent,true),"off");assert e.starts==0;
             base.put("value","https://someone.example.net/");assert embeddedSelection(route,1).isEmpty();
+            // Cardigann's pinned first default path is equivalent when baseUrl is null.
+            base.put("value",JSONObject.NULL);
+            assert embeddedSelection(route,1).equals(consent);
             base.put("value","https://authorized.example.org/");
             assertState(route.applyEmbedded(1,1,consent,true),"active");
             assert e.auth==1&&e.starts==1&&e.current()!=null;
