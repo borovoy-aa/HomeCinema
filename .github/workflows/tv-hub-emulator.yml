@@ -1,0 +1,80 @@
+name: TV hub emulator proof
+on:
+  workflow_dispatch:
+  push:
+    branches: ['fix/tv-hub-alpha13']
+permissions:
+  contents: read
+jobs:
+  tv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Prepare exact TV app and test APK
+        run: |
+          python3 tools/prepare.py --lampa-only
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator"
+          (cd android && gradle --no-daemon :tv:assembleRelease :tv:assembleDebug :tv:assembleDebugAndroidTest -x lintVitalRelease)
+          python3 test/tv_hub_contract.py
+      - name: Select official Android TV emulator image
+        run: |
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" --list | awk -F'|' '{print $1}' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' > "$RUNNER_TEMP/sdk-packages.txt"
+          image=
+          for api in 30 31 32 33 34 35; do
+            for abi in x86_64 x86; do
+              candidate="system-images;android-$api;android-tv;$abi"
+              if grep -Fxq "$candidate" "$RUNNER_TEMP/sdk-packages.txt"; then image="$candidate"; break 2; fi
+            done
+          done
+          test -n "$image" || { echo "No official Android TV x86 emulator image in SDK catalog"; exit 1; }
+          echo "TV image: $image"
+          "$S" "$image"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/node01-avd" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/node01-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          A="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          "$A" list device -c > "$RUNNER_TEMP/avd-devices.txt"
+          device=
+          for candidate in tv_1080p tv_720p; do
+            if grep -Fxq "$candidate" "$RUNNER_TEMP/avd-devices.txt"; then device="$candidate"; break; fi
+          done
+          test -n "$device" || { echo "Official TV AVD device preset missing"; exit 1; }
+          echo no | "$A" create avd --force --name node01_tv --package "$image" --device "$device"
+      - name: Real D-pad Activity smoke, no external network
+        run: |
+          test -c /dev/kvm || { echo "KVM unavailable on this runner"; exit 1; }
+          sudo chmod a+rw /dev/kvm
+          sudo ip netns add node01-tv
+          sudo ip -n node01-tv link set lo up
+          trap 'sudo ip netns del node01-tv || true' EXIT
+          mkdir -p build/tv-hub-emulator
+          sudo ip netns exec node01-tv sudo -u "$USER" env \
+            HOME="$HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" \
+            ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+            bash -c '
+              set -euo pipefail
+              adb start-server
+              emulator -avd node01_tv -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on >build/tv-hub-emulator/emulator.log 2>&1 &
+              emu=$!
+              trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+              timeout 180 adb wait-for-device
+              python3 test/tv-hub-emulator-smoke.py
+            '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-TV-hub-emulator
+          path: build/tv-hub-emulator
+          if-no-files-found: warn
