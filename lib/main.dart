@@ -2016,9 +2016,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         return actionSpec('Управлять расширениями', Icons.extension_outlined,
           () => openTvExtensions(tv));
       }
-      if (state['ack.$id'] == '${config['rev']}:error')
+      if (state['ack.$id'] == '${config['rev']}:error') {
         return actionSpec('Проверить расширения', Icons.extension_outlined,
           () => openTvExtensions(tv));
+      }
       return actionSpec('Проверить профиль на ТВ', Icons.open_in_new, () => promptOpenLampa(tv));
     }
     final linkState = currentTvProbe(tv)?['linkState'];
@@ -2107,15 +2108,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final journey=journeyFor(null), action=nextSetupAction(journey,null);
     return nodeCard([
       nodeSection(Icons.connected_tv_rounded,'Подключите первый телевизор'),
-      nodeNote('NODE01 использует сервер на телефоне и клиент Lampa на Android TV.'),
+      nodeNote('Сервер на телефоне · клиент Lampa на Android TV.'),
       nodeNote(journey.steps.first.detail),
-      nodeNote('Для подключения ТВ используйте одну домашнюю сеть и сетевую отладку Android TV.'),
+      nodeNote('Телефон и ТВ — в одной домашней сети. На доверенном ТВ включите сетевую отладку.'),
       button(action.label,action.icon,action.press),
-      if(action.label!='Найти телевизор')
-        TextButton.icon(onPressed:operation.isEmpty ? () => run('Ищем ТВ в домашней сети…',discover) : null,
-          icon:const Icon(Icons.radar),label:const Text('Найти телевизор')),
-      TextButton(onPressed:operation.isEmpty?addTv:null,child:const Text('Добавить по IP')),
       setupGuideButton(),
+      Wrap(alignment:WrapAlignment.center,spacing:6,children:[
+        if(action.label!='Найти телевизор')
+          TextButton(onPressed:operation.isEmpty ? () => run('Ищем ТВ в домашней сети…',discover) : null,
+            child:const Text('Найти телевизор')),
+        TextButton(onPressed:operation.isEmpty?addTv:null,child:const Text('Добавить по IP')),
+      ]),
     ],focus:true);
   }
 

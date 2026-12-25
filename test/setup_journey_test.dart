@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/domain.dart';
 import 'package:homecinema/main.dart';
@@ -81,7 +80,14 @@ void main() {
     expect(find.text('Найти телевизор'),findsOneWidget);
     expect(find.text('Добавить по IP'),findsOneWidget);
     final guide=find.byKey(const ValueKey('viewing-journey'));
-    await tester.ensureVisible(guide);await tester.tap(guide);await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(guide,150,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(guide);await tester.pumpAndSettle();
+    if(guide.hitTestable().evaluate().isEmpty){
+      await tester.drag(find.byType(Scrollable).first,const Offset(0,-180));
+      await tester.pumpAndSettle();
+    }
+    expect(guide.hitTestable(),findsOneWidget);
+    await tester.tap(guide);await tester.pumpAndSettle();
     expect(find.text('Путь к просмотру'),findsWidgets);
     expect(find.text('Сервер на телефоне'),findsOneWidget);
     final playback=find.text('Воспроизведение');
@@ -148,7 +154,14 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     final guide=find.byKey(const ValueKey('viewing-journey'));
-    await tester.ensureVisible(guide);await tester.tap(guide);await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(guide,150,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(guide);await tester.pumpAndSettle();
+    if(guide.hitTestable().evaluate().isEmpty){
+      await tester.drag(find.byType(Scrollable).first,const Offset(0,-180));
+      await tester.pumpAndSettle();
+    }
+    expect(guide.hitTestable(),findsOneWidget);
+    await tester.tap(guide);await tester.pumpAndSettle();
     ready=true;
     await tester.pump(const Duration(seconds:16));await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('setup-guide-next')));await tester.pumpAndSettle();
