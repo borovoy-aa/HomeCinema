@@ -27,6 +27,7 @@ public class Hub extends Service {
     private volatile OwnedProcess torrent;
     private ManagedRuntime runtime;
     private PanelManager panel;
+    private DefaultNetworkWatch defaultNetworkWatch;
     private final PanelHistory panelHistory=new PanelHistory();
     private final HealthGuard healthGuard=new HealthGuard();
     private final TvToolboxCache toolboxCache=new TvToolboxCache();
@@ -240,16 +241,17 @@ public class Hub extends Service {
         Hub h=current;
         if(enable&&(h==null||!h.active||h.destroyed))return false;
         SharedPreferences p=prefs(c);
-        if(!p.edit().putBoolean("panelEnabled",enable).commit())return false;
-        boolean revoked=true;
-        if(!enable){
-            if(h!=null&&h.panel!=null)revoked=h.panel.revoke();
-            else revoked=PanelManager.sessions(c).revokeAll();
+        // The enabled flag and invalidated credentials must become durable
+        // together. A failed revocation must not resurrect old browser sessions
+        // on the next process start or re-enable.
+        if(!enable||!p.getBoolean("panelEnabled",false)){
+            if(!PanelManager.sessions(c).resetForToggle(()->p.edit().putBoolean("panelEnabled",enable)
+                    .putString("panel.sessions","").commit()))return false;
         }
         if(h!=null&&h.panel!=null)MONITOR.execute(()->{
             if(!h.destroyed){h.panel.retry();h.panel.sync(h.observedIp);}
         });
-        return revoked;
+        return true;
     }
     static boolean panelRetry(){
         Hub h=current;
@@ -445,6 +447,7 @@ public class Hub extends Service {
         super.onCreate();
         PhoneTrace.init(this);PhoneTrace.log("phone.start",1,0,0);
         runtime=new ManagedRuntime(this);
+        defaultNetworkWatch=new DefaultNetworkWatch(getSystemService(android.net.ConnectivityManager.class));
         panel=new PanelManager(this,new PanelHttp.Backend(){
             public PanelStatus status(){return panelSnapshot();}
             public boolean command(PanelHttp.Command command){return panelCommand(command);}
@@ -539,7 +542,8 @@ public class Hub extends Service {
             event("Один повтор Prowlarr после восстановления Wi-Fi");
         }
         if(destroyed)return;
-        if(dnsRefreshPending){runtime.refreshDns();dnsRefreshPending=false;}
+        boolean defaultChanged=defaultNetworkWatch!=null&&defaultNetworkWatch.consume();
+        if(dnsRefreshPending||defaultChanged){runtime.refreshDns();dnsRefreshPending=false;}
         if(destroyed)return;
         boolean allowStarts=!healthDefers();
         if(allowStarts&&parserRequested&&parserPending&&runtime.start())parserPending=false;
@@ -626,6 +630,7 @@ public class Hub extends Service {
         if(current==this)current=null;
         pendingRetirements.incrementAndGet();
         if(periodic!=null)periodic.cancel(false);
+        if(defaultNetworkWatch!=null)defaultNetworkWatch.close();
         MONITOR.execute(()->{
             try{
                 try{closeGateway();}finally{panel.close();}

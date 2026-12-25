@@ -1,6 +1,7 @@
 package dev.hck.homecinema;
 
 import org.json.JSONObject;
+import dev.hck.diag.ReadBudget;
 import javax.net.ssl.HttpsURLConnection;
 import java.io.*;
 import java.net.URL;
@@ -9,7 +10,7 @@ import java.util.*;
 
 /** No redirects, no configurable hosts, bounded responses, no retry of an ambiguous POST. */
 final class GithubReportClient {
-    private static final int RESPONSE_LIMIT=256*1024;
+    private static final int RESPONSE_LIMIT=256*1024, RESPONSE_TIMEOUT_MS=20000;
     interface Transport { JSONObject request(String path,String token,String body)throws Exception; }
     static final class Failure extends IOException{
         private static final long serialVersionUID=1L;
@@ -47,10 +48,11 @@ final class GithubReportClient {
         return result;
     }
     private static JSONObject request(String path,String token,String body)throws Exception{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
         if(!(path.equals("")&&body==null||path.equals("/issues/1")&&body==null||path.equals("/issues/1/comments")&&body!=null))throw new IOException();
         HttpsURLConnection c=(HttpsURLConnection)new URL(GithubReport.API+path).openConnection();
         try{
-            c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(20000);
+            c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(RESPONSE_TIMEOUT_MS);
             c.setRequestProperty("Accept","application/vnd.github+json");
             c.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
             c.setRequestProperty("Authorization","Bearer "+token);
@@ -62,13 +64,10 @@ final class GithubReportClient {
                 c.setRequestProperty("Content-Type","application/json; charset=utf-8");
                 try(OutputStream out=c.getOutputStream()){out.write(payload);}
             }
+            long deadline=ReadBudget.deadline(RESPONSE_TIMEOUT_MS);
             int status=c.getResponseCode();
             if(status!=(body==null?200:201))throw new Failure(status);
-            try(InputStream in=c.getInputStream();ByteArrayOutputStream output=new ByteArrayOutputStream()){
-                byte[] buf=new byte[4096];int n;
-                while((n=in.read(buf))!=-1){if(output.size()+n>RESPONSE_LIMIT)throw new IOException();output.write(buf,0,n);}
-                return new JSONObject(output.toString("UTF-8"));
-            }
+            return new JSONObject(ReadBudget.text(c.getInputStream(),RESPONSE_LIMIT,deadline));
         }finally{c.disconnect();}
     }
 }

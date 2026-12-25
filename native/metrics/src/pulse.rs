@@ -22,7 +22,7 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
         "tv.link" if !phone&&(0..=1).contains(&a)=>(2,1,if a==0{2}else{0}),
         "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
         "tv.request" if !phone&&(1..=11).contains(&a)&&valid_ms(b)&&(c==0||c==1||(100..=599).contains(&c))=>
-            (4,if a==1{2}else if a==11{1}else{3},http_level(c)),
+            (4,if a==1{2}else if a==11{1}else{3},if a==1&&c==206{1}else{http_level(c)}),
         "phone.search_result" if phone&&(0..=9).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
             (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3||a==6{1}else{2}),
         "phone.search_groups" if phone&&(1..=4).contains(&a)&&(0..=a).contains(&b)&&(0..=a-b).contains(&c)=>
@@ -120,6 +120,11 @@ mod tests{
         assert!(out.contains("10022\t2\t8\t4\t0\t1920\t1080"));
         assert!(out.contains("10023\t2\t9\t4\t0\t2160"));
         assert!(parse(raw,3_700_000).starts_with("PULSE1\t3700000\t0\t0"));
+    }
+    #[test] fn partial_search_is_warning_not_media_success(){
+        let out=parse("TV\n1\t10001\t9000\t2\ttv.request\t1\t150\t206\n1\t10002\t9000\t3\ttv.media_http\t206\t1\t0\n",11000);
+        assert!(out.starts_with("PULSE1\t11000\t10001\t2\t1\t0\t0\t0\n"),"{out}");
+        assert!(out.contains("10001\t1\t4\t2\t1\t1\t150\t206"));
     }
     #[test] fn bounded_latest(){
         let mut s="PHONE\n".to_owned();for i in 1..=150{s.push_str(&format!("{i}\t{i}\tphone.search_result\t0\t1\t25\n"));}

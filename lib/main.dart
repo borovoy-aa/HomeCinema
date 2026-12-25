@@ -92,6 +92,7 @@ class Dashboard extends StatefulWidget {
 
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   int page = 0, serverArea = 0;
+  bool catalogOpen = false;
   bool loading = true, mask = true, stateFresh = false, metricsFresh = false;
   String operation = '';
   bool adbInstalling = false, cancelBatch = false;
@@ -300,7 +301,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   void selectPage(int index) {
-    setState(() {page = index; if (index == 1) serverArea = 0;});
+    setState(() {
+      if (page == index) {
+        if (index == 1) serverArea = 0;
+        if (index == 2) catalogOpen = false;
+      }
+      page = index;
+    });
     native.invokeMethod('tracePage', {'page': index}).catchError((_) => null);
     if (index == 1) refresh();
   }
@@ -1091,11 +1098,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> tvToolbox(Json tv) async {
+  Future<void> tvToolbox(Json tv, {int initialSection = 0}) async {
     if (!mounted) return;
     final id = tv['id'];
     String filter = '';
-    int section = 0, appLimit = 20, sampleNumber = 0, baselineNumber = 0;
+    int section = initialSection, appLimit = 20, sampleNumber = 0, baselineNumber = 0;
     DateTime? measuredAt;
     Map? report;
     Map? baseline;
@@ -1557,8 +1564,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         List<Widget> appView() => [
           nodeCard([
             nodeSection(Icons.apps, 'Приложения телевизора'),
-            OutlinedButton.icon(onPressed: busy ? null : () => perform('tvSettings','APPS'),
-              icon: const Icon(Icons.settings_outlined), label: const Text('Приложения на ТВ')),
             if (report == null) ...[
               nodeNote('Выполните диагностику, чтобы получить список сторонних приложений.'),
               const SizedBox(height: 8), inspectButton(),
@@ -1577,8 +1582,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   leading: const Icon(Icons.apps_outlined),
                   title: Text(appName(app), style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text(knownApps.containsKey(app)?app:'Названия нет · идентификатор пакета', style: const TextStyle(color: dim, fontSize: 12)),
+                  onTap: busy ? null : () => showAppInfo(app),
                   trailing: IconButton(onPressed: busy ? null : () => showAppInfo(app),
-                    icon: const Icon(Icons.settings_outlined), tooltip: 'Сведения в телефоне')),
+                    icon: const Icon(Icons.chevron_right), tooltip: 'Сведения в телефоне')),
               if (apps.length > appLimit) TextButton(
                 onPressed: () => update(() { appLimit += 20; }),
                 child: Text('Показать ещё · ${apps.length - appLimit}')),
@@ -1612,6 +1618,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             nodeNote('Команды отправляются только сохранённому телевизору через ADB.'),
             TextButton.icon(onPressed:busy?null:()=>perform('tvSettings','STORAGE'),
               icon:const Icon(Icons.open_in_new),label:const Text('Открыть настройки хранилища на ТВ')),
+            TextButton.icon(onPressed: busy ? null : () => perform('tvSettings','APPS'),
+              icon:const Icon(Icons.open_in_new),label:const Text('Открыть список приложений на ТВ')),
 
           ]),
         ];
@@ -1895,6 +1903,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void openTvExtensions(Json tv) {
     selectedTvId=tv['id'] as String;
     allTvDefaults=false;
+    catalogOpen=false;
     selectPage(2);
     unawaited(persistDeviceScope());
   }
@@ -2108,10 +2117,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ListTile(
         dense: true, contentPadding: EdgeInsets.zero,
         leading: const Icon(Icons.settings_remote, color: accent),
-        title: const Text('TV Toolbox · диагностика и пульт'),
+        title: const Text('Управление телевизором'),
+        subtitle: const Text('Память, приложения, оптимизация'),
         trailing: const Icon(Icons.chevron_right),
         onTap: operation.isEmpty && stateFresh && state['linked.$id'] == true
           ? () => tvToolbox(tv) : null,
+      ),
+      ListTile(
+        dense: true, contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.gamepad_outlined, color: accent),
+        title: const Text('Пульт'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: operation.isEmpty && stateFresh && state['linked.$id'] == true
+          ? () => tvToolbox(tv, initialSection: 3) : null,
       ),
       ExpansionTile(
         key: const ValueKey('tv-details'),
@@ -2170,7 +2188,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   List<Widget> televisions() => [
     if (tvs.isEmpty) nodeCard([
       nodeSection(Icons.connected_tv_rounded,'Подключите первый телевизор'),
-      nodeNote('Телефон и Android TV должны быть в одной домашней сети. NODE01 установит Lampa и передаст настройки.'),
+      nodeNote('Управляйте Android TV и клиентом Lampa с телефона.'),
+      const SizedBox(height: 8),
+      nodeNote('1. Подключите телефон и ТВ к одной домашней сети.'),
+      nodeNote('2. Включите сетевую отладку на ТВ.'),
+      nodeNote('3. Найдите ТВ и установите клиент.'),
       button('Найти телевизор', Icons.radar, () => run('Ищем ТВ в домашней сети…', discover)),
       TextButton(onPressed:operation.isEmpty?addTv:null,child:const Text('Добавить по IP')),
       if(!running) TextButton.icon(onPressed:()=>selectPage(1),
@@ -2183,8 +2205,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           onPressed: operation.isEmpty ? () => run('Ищем ТВ…', discover) : null,
           icon: const Icon(Icons.add), label: const Text('Добавить телевизор')),
     ],
-    if (tvs.isEmpty)
-      nodeNote('Для установки включите сетевую отладку на ТВ. После привязки для синхронизации достаточно домашней сети и работающего сервера.'),
+
   ];
   IconData statusIcon(dynamic level) => level == 'ok'
       ? Icons.check_circle_outline
@@ -2603,23 +2624,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     setState(() => serverArea = index);
   }
 
-  Widget serverNavigation() => Padding(
-    padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal:12),
-      decoration:BoxDecoration(color:surface,borderRadius:BorderRadius.circular(14),border:Border.all(color:edge)),
-      child:Row(children:[
-        const Icon(Icons.dashboard_outlined,color:accent,size:20),
-        const SizedBox(width:10),
-        const Text('Раздел',style:TextStyle(color:dim,fontSize:13)),
-        const SizedBox(width:12),
-        Expanded(child:DropdownButtonHideUnderline(child:DropdownButton<int>(
-          key:const ValueKey('server-section'),
-          isExpanded:true, value:serverArea,
-          items:[for(var i=0;i<serverSections.length;i++)DropdownMenuItem(value:i,child:Text(serverSections[i],overflow:TextOverflow.ellipsis))],
-          onChanged:(v){if(v!=null)goServerArea(v);},
-        ))),
-      ]),
+  Widget sectionBack(String label, VoidCallback onTap) => Align(
+    alignment: Alignment.centerLeft,
+    child: TextButton.icon(
+      icon: const Icon(Icons.arrow_back),
+      label: Text(label),
+      onPressed: onTap,
     ),
   );
 
@@ -2672,6 +2682,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         TextButton.icon(onPressed: () => goServerArea(3),
           icon: const Icon(Icons.fact_check_outlined), label: const Text('Перейти к диагностике')),
       ]),
+    nodeCard([
+      nodeSection(Icons.dashboard_outlined, 'Управление'),
+      for (final item in const [
+        (1, Icons.movie_filter_outlined, 'Источники', 'Онлайн, поиск и воспроизведение'),
+        (2, Icons.speed_outlined, 'Нагрузка', 'Ресурсы телефона, графики и OLED'),
+        (3, Icons.fact_check_outlined, 'Диагностика', 'Проверки, отчёты и журнал событий'),
+        (4, Icons.settings_outlined, 'Настройки', 'Веб-панель, обновление, резервные копии'),
+      ]) ListTile(
+        contentPadding: EdgeInsets.zero, leading: Icon(item.$2, color: accent),
+        title: Text(item.$3), subtitle: Text(item.$4),
+        trailing: const Icon(Icons.chevron_right), onTap: () => goServerArea(item.$1),
+      ),
+    ]),
     if (stateFresh) nodeCard([
       nodeSection(Icons.movie_filter_outlined, 'Источники просмотра'),
       for (final row in serviceRows(state, config)) serviceStatus(row),
@@ -2701,18 +2724,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               icon: const Icon(Icons.refresh), label: const Text('Подключить основные источники')),
         ],
       ],
-    ]),
-    nodeCard([
-      nodeSection(Icons.dashboard_outlined, 'Управление'),
-      for (final item in const [
-        (2, Icons.speed_outlined, 'Нагрузка', 'Ресурсы телефона, графики и OLED'),
-        (3, Icons.fact_check_outlined, 'Диагностика', 'Проверки, отчёты и журнал событий'),
-        (4, Icons.settings_outlined, 'Настройки', 'Веб-панель, обновление, резервные копии'),
-      ]) ListTile(
-        contentPadding: EdgeInsets.zero, leading: Icon(item.$2, color: accent),
-        title: Text(item.$3), subtitle: Text(item.$4),
-        trailing: const Icon(Icons.chevron_right), onTap: () => goServerArea(item.$1),
-      ),
     ]),
   ];
 
@@ -3218,7 +3229,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final pending = id != null && ack == '${config['rev']}:pending';
     return [
       extensionScopePicker(),
-      nodeCard([
+      if (!catalogOpen) nodeCard([
         nodeSection(Icons.extension_outlined, id==null ? 'Общие настройки' : 'Профиль выбранного ТВ'),
         Text(id==null ? 'По умолчанию включено $enabled из ${plugins.length}' : 'Настроено $enabled из ${plugins.length}',
           style: const TextStyle(fontSize:19,fontWeight:FontWeight.w700)),
@@ -3237,8 +3248,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           button('Настроить стартовый набор', Icons.auto_awesome_outlined,
             () => installWithChoice(selectedTv!, 'profile')),
         if (plugins.isEmpty && id==null)
-          nodeNote('Добавьте расширения из каталога ниже.'),
-        button('Добавить по ссылке', Icons.add_link, () => run('Загружаем расширение…', addUrl)),
+          nodeNote('Откройте каталог, чтобы добавить расширения.'),
+        button('Открыть каталог', Icons.extension_outlined, () => setState(() => catalogOpen = true)),
+        TextButton.icon(onPressed: operation.isEmpty ? () => run('Загружаем расширение…', addUrl) : null,
+          icon: const Icon(Icons.add_link), label: const Text('Добавить по ссылке')),
         ExpansionTile(
           title: const Text('Импорт и экспорт профиля'), tilePadding: EdgeInsets.zero,
           children: [
@@ -3249,7 +3262,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       ], focus: true),
-      if (plugins.isNotEmpty) ...[
+      if (!catalogOpen && plugins.isNotEmpty) ...[
         nodeLabel('Добавленные расширения'),
         for (final p in plugins)
           nodeCard([
@@ -3296,6 +3309,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ]),
           ]),
       ],
+      if (catalogOpen) ...[
+      nodeNote('Встроенные дополнения можно добавить в общий профиль или только для выбранного ТВ.'),
       nodeLabel('Каталог встроенных расширений'),
       if (available.isEmpty)
         nodeNote('Все встроенные расширения уже добавлены.'),
@@ -3316,11 +3331,18 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ),
           ]),
         ]),
-      nodeNote('На ТВ управление набором доступно через NODE01 · Настройка. Штатный каталог Lampa не показывает управляемые расширения.'),
+      ],
+      if (!catalogOpen) nodeNote('На ТВ управление набором доступно через NODE01 · Настройка. Штатный каталог Lampa не показывает управляемые расширения.'),
     ];
   }
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !(page == 1 && serverArea != 0 || page == 2 && catalogOpen),
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && page == 1 && serverArea != 0) goServerArea(0);
+      else if (!didPop && page == 2 && catalogOpen) setState(() => catalogOpen = false);
+    },
+    child: Scaffold(
     body: SafeArea(
       child: Center(
         child: ConstrainedBox(
@@ -3405,7 +3427,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   ),
                 ),
               ],
-              if (!loading && page == 1) serverNavigation(),
+              if (!loading && page == 1 && serverArea != 0)
+                Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: sectionBack('Назад к серверу', () => goServerArea(0))),
+              if (!loading && page == 2 && catalogOpen)
+                Padding(padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: sectionBack('Назад к расширениям', () => setState(() => catalogOpen = false))),
               Expanded(
                 child: loading
                     ? const Center(child: CircularProgressIndicator())
@@ -3419,11 +3446,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           opacity: animation, child: child,
                         ),
                         child: ListView(
-                        key: ValueKey(page == 1 ? 10 + serverArea : page),
+                        key: ValueKey(page == 1 ? 10 + serverArea : page == 2 && catalogOpen ? 20 : page),
                         padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
                         children: [
                           Text(
-                            page == 1 ? (serverArea == 0 ? 'Сервер' : serverSections[serverArea]) : ['Телевизоры', 'Сервер', 'Расширения'][page],
+                            page == 1 ? (serverArea == 0 ? 'Сервер' : serverSections[serverArea]) : page == 2 && catalogOpen ? 'Каталог' : ['Телевизоры', 'Сервер', 'Расширения'][page],
                             style: const TextStyle(
                               fontSize: 31,
                               letterSpacing: -1.1,
@@ -3432,13 +3459,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                           ),
                           const SizedBox(height: 18),
                           ...[televisions, server, storePage][page](),
-                          const SizedBox(height: 16),
-                          Center(
-                            child: Text(
-                              'NODE01   /   ${state['version'] ?? '0.2.0'}   ·   preview',
-                              style: TextStyle(color: dim, fontSize: 12),
-                            ),
-                          ),
+
                         ],
                       ),
                     ),
@@ -3481,6 +3502,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
         ),
       ),
+    ),
     ),
   );
 }

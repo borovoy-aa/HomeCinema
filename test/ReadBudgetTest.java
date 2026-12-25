@@ -35,6 +35,19 @@ public final class ReadBudgetTest {
         try{ReadBudget.read(expired,10,20,now::get);throw new AssertionError("expired read");}
         catch(SocketTimeoutException expected){}
         assert expired.closed&&expired.n==0;
+        now.set(0);Slow canceled=new Slow(now,5,1);
+        Thread.currentThread().interrupt();
+        try{ReadBudget.read(canceled,10,20,now::get);throw new AssertionError("cancelled request");}
+        catch(InterruptedIOException expected){assert Thread.currentThread().isInterrupted();}
+        finally{Thread.interrupted();}
+        assert canceled.closed&&canceled.n==0;
+        Slow cancelAtEof=new Slow(now,1,1){
+            @Override public int read(){int value=super.read();if(value==-1)Thread.currentThread().interrupt();return value;}
+        };
+        try{ReadBudget.read(cancelAtEof,10,20,now::get);throw new AssertionError("cancelled EOF accepted");}
+        catch(InterruptedIOException expected){assert Thread.currentThread().isInterrupted();}
+        finally{Thread.interrupted();}
+        assert cancelAtEof.closed;
         System.out.println("Read budget: exact size, over-limit, slow trickle, late EOF, expired request and close verified");
     }
 }

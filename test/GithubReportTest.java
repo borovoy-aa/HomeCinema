@@ -29,6 +29,18 @@ public final class GithubReportTest {
         assert body.contains("phone.search_result") && body.contains("tv.hls_error");
         assert body.contains("1\t200\t100") && !body.contains("1700000000") && !body.contains("192.168") && !body.contains("https://") && !body.contains("SECRET") && !body.contains("secret");
         assert !GithubReport.tokenFormat("ghp_fake") && GithubReport.tokenFormat(TOKEN);
+        GithubReport media=projection("[PHONE]\n1700000000000\t1\tphone.diag_media\t1080\t100\t200\n"+
+            "[TV]\n1\t1700000000010\t1700000000001\t1\ttv.diag_media\t2160\t200\t200\n"+
+            "1\t1700000000020\t1700000000002\t2\ttv.diag_media\t1234\t200\t200\n");
+        assert media.phoneCount==1&&media.tvCount==1&&media.omitted==1:media.summary();
+        // Network doctor schemas are matched to policy, DNS, HTTPS and failure
+        // semantics, not generic arbitrary integer columns.
+        StringBuilder network=new StringBuilder("[PHONE]\n");int seq=1;
+        long[][] acceptedNet={{0,1,127},{1,1,3},{3,1,1},{2,1,204},{4,7,503},{5,2,6},{6,5,0},{2,7,0}};
+        long[][] rejectedNet={{0,9,127},{0,1,128},{1,1,200},{3,7,503},{2,1,404},{4,7,204},{5,2,100},{6,5,123456},{7,1,200}};
+        for(long[][] group:new long[][][]{acceptedNet,rejectedNet})for(long[] v:group)network.append("1700000000000\t").append(seq++).append("\tphone.net_doctor\t").append(v[0]).append('\t').append(v[1]).append('\t').append(v[2]).append('\n');
+        GithubReport net=projection(network.toString());
+        assert net.phoneCount==acceptedNet.length&&net.omitted==rejectedNet.length:net.summary();
         StringBuilder large=new StringBuilder("[PHONE]\n");
         for(int i=0;i<3000;i++)large.append("1700000000000\t").append(i+1).append("\tphone.search_result\t4\t-1\t4000\n");
         GithubReport big=projection(large.toString());

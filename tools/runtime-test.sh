@@ -52,3 +52,9 @@ java -ea -cp "$d" dev.hck.homecinema.LinkDiagnosticsTest
 
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestDnsPlan.java android/app/src/main/java/dev/hck/homecinema/NetworkCheck.java test/GuestDnsPlanTest.java
 java -ea -cp "$d" dev.hck.homecinema.GuestDnsPlanTest
+
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/NetworkChangeSignal.java test/NetworkChangeSignalTest.java
+java -ea -cp "$d" dev.hck.homecinema.NetworkChangeSignalTest
+
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/PanelRenewal.java test/PanelRenewalTest.java
+java -ea -cp "$d" dev.hck.homecinema.PanelRenewalTest

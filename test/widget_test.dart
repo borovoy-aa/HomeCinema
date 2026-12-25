@@ -14,9 +14,17 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 Future<void> goServerSection(WidgetTester tester,String title) async {
-  await tester.tap(find.byKey(const ValueKey('server-section')));
+  final back = find.text('Назад к серверу');
+  if (back.hitTestable().evaluate().isNotEmpty) {
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+  }
+  if (title == 'Обзор') return;
+  final section = find.widgetWithText(ListTile, title);
+  await tester.scrollUntilVisible(section, 220, scrollable: find.byType(Scrollable).first);
+  await tester.ensureVisible(section);
   await tester.pumpAndSettle();
-  await tester.tap(find.text(title).last);
+  await tester.tap(section);
   await tester.pumpAndSettle();
 }
 
@@ -375,6 +383,9 @@ void main() {
         });
       }
     }
+    await tester.tap(find.text('Открыть каталог'));
+    await tester.pumpAndSettle();
+    expect(find.text('Назад к расширениям'), findsOneWidget);
     final catalogSwitch = find.byKey(const ValueKey('catalog:Крупные подписи'));
     await tester.scrollUntilVisible(catalogSwitch, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(catalogSwitch);
@@ -459,6 +470,7 @@ void main() {
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
     final hint=find.textContaining('нет включённых источников');
+    await tester.scrollUntilVisible(hint,150,scrollable:find.byType(Scrollable).first);
     expect(hint,findsWidgets);
     expect(sourceRequests,0);expect(onlineStarts,0);
     final online=find.text('Включить онлайн (Lampac)');
@@ -646,7 +658,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    final open=find.text('TV Toolbox · диагностика и пульт');
+    final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
     await tester.tap(open);await tester.pumpAndSettle();
@@ -674,6 +686,8 @@ void main() {
     expect(commands,['inspect']);
     await tester.tap(find.widgetWithText(ChoiceChip,'Приложения'));await tester.pumpAndSettle();
     expect(find.text('Netflix'),findsOneWidget);
+    expect(find.text('Приложения на ТВ'),findsNothing);
+    expect(find.text('Открыть список приложений на ТВ'),findsNothing);
     expect(find.text('com.netflix.ninja'),findsOneWidget);
     expect(find.text('Названия нет · идентификатор пакета'),findsOneWidget);
     expect(find.text('com.example.app'),findsOneWidget);
@@ -730,7 +744,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    final open=find.text('TV Toolbox · диагностика и пульт');
+    final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
     await tester.tap(open);await tester.pumpAndSettle();
@@ -782,7 +796,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    final open=find.text('TV Toolbox · диагностика и пульт');
+    final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
     await tester.tap(open);await tester.pumpAndSettle();
@@ -952,6 +966,55 @@ void main() {
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Top-level tabs preserve local sections, and Android back returns up the hierarchy', (tester) async {
+    tester.view.physicalSize = const Size(640, 1440);
+    tester.view.devicePixelRatio = 2;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final calls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(native, (call) async {
+          calls.add(call.method);
+          switch (call.method) {
+            case 'load': return '';
+            case 'save': return true;
+            case 'state': return {'ready': false, 'active': false};
+            default: return null;
+          }
+        });
+    await tester.pumpWidget(const HomeCinema());
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(NavigationDestination, 'Телевизоры'), findsOneWidget);
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Сервер'));
+    await tester.pumpAndSettle();
+    await goServerSection(tester, 'Нагрузка');
+    expect(find.text('Назад к серверу').hitTestable(), findsOneWidget);
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Расширения'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Открыть каталог').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Назад к расширениям').hitTestable(), findsOneWidget);
+    expect(find.text('Добавленные расширения'), findsNothing);
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Сервер'));
+    await tester.pumpAndSettle();
+    expect(find.text('Назад к серверу').hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Запустить сервер').hitTestable(), findsOneWidget);
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Расширения'));
+    await tester.pumpAndSettle();
+    expect(find.text('Назад к расширениям').hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Открыть каталог').hitTestable(), findsOneWidget);
+    expect(calls, isNot(contains('start')));
+    expect(calls, isNot(contains('deploy')));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Narrow screen with larger text keeps launch action visible', (tester) async {
     tester.view.physicalSize = const Size(640, 1440);
     tester.view.devicePixelRatio = 2;

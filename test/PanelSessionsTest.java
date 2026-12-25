@@ -33,6 +33,15 @@ public final class PanelSessionsTest {
         assert s.revokeAll()&&s.count()==0&&new PanelSessions(memory,wall::get,mono::get).authenticate(admin.token)==null;
         memory.writable=false;assert s.redeem(s.issue(true).code)==null&&s.count()==0;
         memory.writable=true;PanelSessions.Login expires=s.redeem(s.issue(true).code);
+        // A disable/enable transaction must clear durable credentials together
+        // with the enabled flag; failed writes are reported and old credentials
+        // are denied in the current process.
+        PanelSessions.Login old=expires;
+        memory.writable=false;
+        assert !s.resetForToggle(()->memory.save(""))&&s.authenticate(old.token)==null;
+        memory.writable=true;assert s.resetForToggle(()->memory.save(""));
+        assert new PanelSessions(memory,wall::get,mono::get).authenticate(old.token)==null;
+        expires=s.redeem(s.issue(true).code);
         wall.addAndGet(PanelSessions.SESSION_MS);assert s.authenticate(expires.token)==null;
         System.out.println("Panel auth: rate-limited one-time pairing, expiry, separated roles, hashed persistence, CSRF, logout/revoke, max sessions");
     }

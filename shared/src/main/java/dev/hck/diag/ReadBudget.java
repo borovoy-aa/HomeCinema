@@ -22,14 +22,18 @@ public final class ReadBudget {
     public static String text(InputStream in,int limit,long deadline)throws IOException{
         return new String(read(in,limit,deadline),StandardCharsets.UTF_8);
     }
+    private static void check(long deadline,LongSupplier now)throws IOException{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Response read cancelled");
+        if(deadline-now.getAsLong()<=0)throw new SocketTimeoutException("Response body deadline");
+    }
     static byte[] read(InputStream in,int limit,long deadline,LongSupplier now)throws IOException{
         if(in==null||limit<0)throw new IOException("Invalid response");
         try(InputStream input=in;ByteArrayOutputStream out=new ByteArrayOutputStream(Math.min(limit,8192))){
             byte[] buffer=new byte[8192];
             for(;;){
-                if(deadline-now.getAsLong()<=0)throw new SocketTimeoutException("Response body deadline");
+                check(deadline,now);
                 int n=input.read(buffer);
-                if(deadline-now.getAsLong()<=0)throw new SocketTimeoutException("Response body deadline");
+                check(deadline,now);
                 if(n==-1)return out.toByteArray();
                 if(n<0||n>limit-out.size())throw new IOException("Response too large");
                 out.write(buffer,0,n);

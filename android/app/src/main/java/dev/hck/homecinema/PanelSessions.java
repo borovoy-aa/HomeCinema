@@ -6,6 +6,7 @@ import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.BooleanSupplier;
 
 /** Independent browser credentials; never accepts TV pairing/access keys. */
 final class PanelSessions {
@@ -87,6 +88,12 @@ final class PanelSessions {
     }
     synchronized boolean revokeAll(){
         clearPair();sessions.clear();return persist();
+    }
+    /** Keep credential invalidation and the durable enabled flag in one store
+     * transaction. The caller writes both fields atomically to SharedPreferences.
+     * If it fails, deny the old credentials in this process and report failure. */
+    synchronized boolean resetForToggle(BooleanSupplier persistToggle){
+        clearPair();sessions.clear();return persistToggle.getAsBoolean();
     }
     synchronized int count(){prune();return sessions.size();}
     synchronized void clearPair(){pairHash=null;pairDeadline=0;attempts=0;pairAdmin=false;}

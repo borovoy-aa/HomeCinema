@@ -29,14 +29,21 @@ final class PulseReport {
     private static String time(long ms){return ms>=1000?String.format(Locale.ROOT,"%.1f с",ms/1000.0):ms+" мс";}
     private static String route(long a){return a>0&&a<ROUTES.length?ROUTES[(int)a]:"Неизвестный маршрут";}
     private static String http(long c){
-        if(c==206)return "частичный ответ";
-        if(c==408)return "ТВ не получил ответ NODE01 (408)";
-        if(c==424)return "источники приостановлены Prowlarr (424)";
-        if(c==502)return "ошибка поискового API (502)";
         if(c==429)return "занято (429)";
         if(c==504)return "тайм-аут (504)";
         if(c==503)return "сервис недоступен (503)";
         return c>=100&&c<=599?"HTTP "+c:"запрос не завершён";
+    }
+    // Gateway meanings of synthetic search status codes are confined to the TV
+    // search route. Direct media and upstream HTTP replies use generic meanings.
+    private static String tvRequestHttp(long route,long status){
+        if(route==1){
+            if(status==206)return "частичный ответ";
+            if(status==408)return "ТВ не получил ответ NODE01 (408)";
+            if(status==424)return "источники приостановлены Prowlarr (424)";
+            if(status==502)return "ошибка поискового API (502)";
+        }
+        return http(status);
     }
     private static String health(long warning,long critical){
         List<String> labels=new ArrayList<>();
@@ -57,7 +64,7 @@ final class PulseReport {
             case 1:title="Состояние сервера";detail=services(a);break;
             case 2:title=a==1?"Связь ТВ восстановлена":"ТВ потерял связь";detail="Событие получено сервером позднее; это не замер интернета.";break;
             case 3:title="Локальная скорость";detail=String.format(Locale.ROOT,"%.1f Мбит/с · setup %s · тест 8 МиБ",(a*8.0)/(b*1000.0),time(c));break;
-            case 4:title="Запрос ТВ · "+route(a);detail=http(c)+" · "+time(b);break;
+            case 4:title="Запрос ТВ · "+route(a);detail=tvRequestHttp(a,c)+" · "+time(b);break;
             case 5:
                 String[] labels={"Поиск завершён","Парсер не готов","Нет доступных индексеров","Поиск занят","Поисковый API: тайм-аут всех групп","Ошибка поискового API Prowlarr","Частичный поиск","Локальный API: тайм-аут списка источников","Локальный API: ошибка списка источников","Источники приостановлены Prowlarr"};
                 if(a<0||a>=labels.length)return null;
