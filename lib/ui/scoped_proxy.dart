@@ -18,6 +18,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
   bool busy=false;
   int? chosen,port;
   late TextEditingController portText;
+  final ScrollController scroll=ScrollController();
   String get status=>report['status']?.toString()??'unavailable';
   List<Map> get sources=>(report['sources'] is List?(report['sources'] as List):const [])
       .whereType<Map>().where((row)=>row['id'] is int).take(512).toList();
@@ -28,20 +29,32 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
     final initial=widget.initialPort;port=initial!=null&&initial>=1&&initial<=65535?initial:null;
     portText=TextEditingController(text:port?.toString()??'');refresh();
   }
-  @override void dispose(){portText.dispose();super.dispose();}
+  @override void dispose(){scroll.dispose();portText.dispose();super.dispose();}
 
   Future<void> request(String method,[Map<String,dynamic>? args]) async{
     if(busy)return;setState(()=>busy=true);
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>(method,args);
       if(!mounted)return;
+      final before=status;
       setState((){
         report=result??{'status':'unavailable','message':'Нет подтверждённых данных. Повторите проверку.'};
         if(!eligible.any((row)=>row['id']==chosen))chosen=null;
       });
+      if(method!='scopedProxyStatus'||before!=status)showResult();
     }catch(_){
-      if(mounted)setState(()=>report={'status':'unavailable','message':'Нет подтверждения операции. Откройте проверку ещё раз.'});
+      if(mounted){
+        setState(()=>report={'status':'unavailable','message':'Нет подтверждения операции. Откройте проверку ещё раз.'});
+        showResult();
+      }
     }finally{if(mounted)setState(()=>busy=false);}
+  }
+  void showResult(){
+    // The form changes height when a profile is applied/reverted; always
+    // bring the authoritative post-action status back into view.
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&scroll.hasClients)scroll.jumpTo(0);
+    });
   }
   Future<void> refresh()=>request('scopedProxyStatus');
 
@@ -83,7 +96,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> {
     appBar:AppBar(title:const Text('SOCKS5 для источника'),actions:[
       IconButton(tooltip:'Обновить профиль',onPressed:busy?null:refresh,icon:const Icon(Icons.refresh)),
     ]),
-    body:ListView(padding:const EdgeInsets.all(16),children:[
+    body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
       nodeCard([
         nodeSection(status=='active'?Icons.check_circle_outline:status=='conflict'?Icons.warning_amber_outlined:Icons.lan_outlined,headline()),
         if(busy)...[const LinearProgressIndicator(),nodeNote('Проверяем локальный API и журнал операции…')],

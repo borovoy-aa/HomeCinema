@@ -117,7 +117,7 @@ class _NetworkRoutesScreenState extends State<NetworkRoutesScreen> with WidgetsB
     body:ListView(padding:const EdgeInsets.all(16),children:[
       nodeCard([
         nodeSection(Icons.route_outlined,'Варианты подключения'),
-        const Text('Выберите проверку, а не глобальный режим. NODE01 не меняет системную сеть, DNS, роутер или источники автоматически.'),
+        const Text('Выберите ручную проверку или отдельный профиль источника. NODE01 не меняет системную сеть, DNS, роутер или источники автоматически.'),
         nodeNote('Основной сценарий без root и VPN. Результат одного контрольного HTTPS-узла не означает доступность всех источников или торрентов. При смене сети обновите состояние; замеры не выполняются в фоне.'),
         if(busy!=null)...[const LinearProgressIndicator(),nodeNote('Выполняется ручной тест…')],
       ],focus:true),
