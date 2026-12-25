@@ -7,6 +7,7 @@ import android.view.*;
 import android.widget.*;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -26,9 +27,10 @@ public final class TvFiles extends Activity {
     private static synchronized TvFileInbox inbox(Activity a){
         if(shared==null)shared=new TvFileInbox(new File(a.getFilesDir(),"tv-receipt"));return shared;
     }
-    private final ExecutorService work=Executors.newSingleThreadExecutor(r->{
+    private final ThreadPoolExecutor work=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1),r->{
         Thread t=new Thread(r,"node01-tv-files");t.setDaemon(true);return t;
     });
+    private Future<?> workTask;
     private Link link;
     private TvFileInbox files;
     private Journal journal;
@@ -43,6 +45,19 @@ public final class TvFiles extends Activity {
     private ImageView photoView;
     private Bitmap photo;
     private boolean viewing,paused;
+
+    // Keep API28-only types in a separately loaded class; legacy TV API26/27
+    // still uses the bounded BitmapFactory route.
+    @android.annotation.TargetApi(28) private static final class Api28Photo{
+        static Bitmap decode(File file,int width,int height,java.util.function.BooleanSupplier alive)throws java.io.IOException{
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),(decoder,info,source)->{
+                if(!alive.getAsBoolean())throw new IllegalArgumentException();
+                TvPhotoPlan plan=TvPhotoPlan.fit(info.getSize().getWidth(),info.getSize().getHeight(),width,height);
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                decoder.setTargetSize(plan.width,plan.height); // decoder-side resize, no second bitmap
+            });
+        }
+    }
 
     @Override protected void onCreate(Bundle saved){
         super.onCreate(saved);link=new Link(this);files=inbox(this);journal=Journal.open(getFilesDir());
@@ -106,12 +121,19 @@ public final class TvFiles extends Activity {
     }
     private void space(LinearLayout view,int pixels){view.addView(new View(this),new LinearLayout.LayoutParams(1,dp(pixels)));}
     private boolean current(Link.TvFileTransfer request){return !paused&&!isFinishing()&&!isDestroyed()&&task==request;}
+    private void submit(Link.TvFileTransfer request,Runnable operation){
+        try{workTask=work.submit(operation);}
+        catch(RejectedExecutionException busy){
+            request.cancel();task=null;offered=null;
+            if(!paused&&!isFinishing()&&!isDestroyed())render("Ваши файлы","Предыдущая операция закрывается. Повторите попытку.");
+        }
+    }
     private void check(){
         if(task!=null||files.receipt()!=null)return;
         offered=null;Link.TvFileTransfer request=new Link.TvFileTransfer();task=request;
         render("Проверяем телефон","Проверка только этого телевизора. Скачивание не запускается.");
         progress.setIndeterminate(true);log(2,0,0);
-        work.execute(()->{
+        submit(request,()->{
             Link.TvFileOffer next=null;String error=null;
             try{next=link.fileOffer(request);}
             catch(Link.RepairRequired e){error="Телевизор ещё не привязан. Подключите его в NODE01 на телефоне.";}
@@ -130,7 +152,7 @@ public final class TvFiles extends Activity {
         if(offer.size>files.capacity()){render("Ваши файлы","Недостаточно места");return;}
         offered=null;Link.TvFileTransfer request=new Link.TvFileTransfer();task=request;lastPaint=0;
         render("Принимаем файл",offer.name+" · "+size(offer.size));log(3,0,0);
-        work.execute(()->{
+        submit(request,()->{
             String error=null;
             try{
                 link.receiveFile(offer,files,request,bytes->{
@@ -153,6 +175,8 @@ public final class TvFiles extends Activity {
     private void cancel(){
         Link.TvFileTransfer active=task;task=null;offered=null;
         if(active!=null){active.cancel();log(4,0,0);}
+        Future<?> pending=workTask;workTask=null;
+        if(pending!=null){pending.cancel(true);if(pending instanceof Runnable)work.remove((Runnable)pending);}
         if(!paused&&!isFinishing())render("Ваши файлы","Проверка или передача отменена. При необходимости отправьте файл заново.");
     }
     private void confirmDelete(File f){
@@ -170,21 +194,28 @@ public final class TvFiles extends Activity {
         if(mime.startsWith("image/")){
             // Decode only on the existing screen worker. Canceled or stale
             // decodes cannot display content after the screen is closed.
+            // Capture measured app viewport on UI thread, not coded video
+            // resolution (Android TV often renders its UI at 1080p on a 4K panel).
+            int width=getWindow().getDecorView().getWidth(),height=getWindow().getDecorView().getHeight();
             Link.TvFileTransfer request=new Link.TvFileTransfer();task=request;
             render("Открываем фото","Подготавливаем изображение для экрана.");progress.setIndeterminate(true);
-            work.execute(()->{
+            submit(request,()->{
                 Bitmap decoded=null;
                 try{
-                    BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
                     if(f.length()>64L*1024*1024||!request.alive())throw new IllegalArgumentException();
-                    BitmapFactory.decodeFile(f.getAbsolutePath(),options);
-                    if(options.outWidth<=0||options.outHeight<=0||options.outWidth>32768||options.outHeight>32768)throw new IllegalArgumentException();
-                    int sample=1;while(((long)options.outWidth/sample)*((long)options.outHeight/sample)>2304000L&&sample<65536)sample*=2;
-                    if(!request.alive())throw new IllegalArgumentException();
-                    options.inJustDecodeBounds=false;options.inSampleSize=sample;
-                    decoded=BitmapFactory.decodeFile(f.getAbsolutePath(),options);
-                }catch(RuntimeException|OutOfMemoryError unsupported){}
+                    if(android.os.Build.VERSION.SDK_INT>=28){
+                        decoded=Api28Photo.decode(f,width,height,request::alive);
+                    }else{
+                        BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
+                        BitmapFactory.decodeFile(f.getAbsolutePath(),options);
+                        TvPhotoPlan plan=TvPhotoPlan.fit(options.outWidth,options.outHeight,width,height);
+                        if(!request.alive())throw new IllegalArgumentException();
+                        options.inJustDecodeBounds=false;options.inSampleSize=plan.sample;
+                        decoded=BitmapFactory.decodeFile(f.getAbsolutePath(),options);
+                    }
+                }catch(java.io.IOException|RuntimeException|OutOfMemoryError unsupported){}
                 final Bitmap image=decoded;
+                if(!request.alive()||Thread.currentThread().isInterrupted()){if(image!=null)image.recycle();return;}
                 runOnUiThread(()->{
                     if(!current(request)){if(image!=null)image.recycle();return;}
                     task=null;
@@ -200,10 +231,11 @@ public final class TvFiles extends Activity {
         video=new VideoView(this);FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER);root.addView(video,lp);
         videoControls=new MediaController(this);videoControls.setAnchorView(video);video.setMediaController(videoControls);
         viewing=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);setContentView(root);
-        video.setOnPreparedListener(mp->{if(viewing&&video!=null){log(6,1,2);video.start();}});
-        video.setOnCompletionListener(mp->{stopViewer();render("Ваши файлы","Воспроизведение завершено.");});
+        final VideoView owner=video;
+        video.setOnPreparedListener(mp->{if(viewing&&video==owner){log(6,1,2);owner.start();}});
+        video.setOnCompletionListener(mp->{if(video==owner){stopViewer();render("Ваши файлы","Воспроизведение завершено.");}});
         video.setOnErrorListener((mp,what,extra)->{
-            stopViewer();log(6,3,2);render("Ваши файлы","Видеоформат не поддерживается этим телевизором. Локальная копия сохранена.");return true;
+            if(video==owner){stopViewer();log(6,3,2);render("Ваши файлы","Видеоформат не поддерживается этим телевизором. Локальная копия сохранена.");}return true;
         });
         try{video.setVideoURI(Uri.fromFile(f));video.requestFocus();}
         catch(RuntimeException unavailable){stopViewer();render("Ваши файлы","Файл не удалось открыть на этом телевизоре.");log(6,3,2);}
@@ -211,9 +243,12 @@ public final class TvFiles extends Activity {
     private void stopViewer(){
         viewing=false;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(videoControls!=null){videoControls.hide();videoControls=null;}
-        if(video!=null){video.stopPlayback();video=null;}
+        VideoView old=video;video=null;
+        if(old!=null){old.setOnPreparedListener(null);old.setOnCompletionListener(null);old.setOnErrorListener(null);old.setMediaController(null);old.stopPlayback();}
         if(photoView!=null){photoView.setImageDrawable(null);photoView=null;}
-        if(photo!=null){photo.recycle();photo=null;}
+        // Displayed pixel data can still be referenced by the render thread.
+        // Release all app references; do not recycle a bitmap pending rendering.
+        photo=null;
     }
     @Override public void onBackPressed(){
         if(viewing){stopViewer();render("Ваши файлы",null);return;}

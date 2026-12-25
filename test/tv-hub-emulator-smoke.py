@@ -83,10 +83,14 @@ def exercise(w,h,density):
     # Give the existing journal its normal buffered flush window.
     time.sleep(2.4)
     adb("shell","am","force-stop","dev.hck.tv")
-    result=adb("shell","am","instrument","-r","-w","-e","node01Kind",kind,"dev.hck.tv.test/dev.hck.tv.test.HubInstrumentation",timeout=100)
+    result=adb("shell","am","instrument","-r","-w","-e","node01Kind",kind,"dev.hck.tv.test/dev.hck.tv.test.HubInstrumentation",timeout=180)
     assert "NODE01 TV hub real Activity/D-pad/exit tests PASSED" in result,result
     assert re.search(r"INSTRUMENTATION_CODE:\s*-1",result),result
     if has_files:assert "NODE01 TV Files offline + PNG + D-pad Back tests PASSED" in result,result
+    if (root/"tv/src/main/java/dev/hck/tv/TvPhotoPlan.java").is_file():
+        assert "NODE01 TV memory lifecycle PASSED" in result,result
+        for line in result.splitlines():
+            if line.startswith("NODE01 TV memory"):print(line)
     print(f"Actual {kind} emulator Activity + D-pad and exit: {w}x{h}, {density}dpi OK")
 wait(lambda:adb("shell","getprop","sys.boot_completed")=="1","TV emulator boot timeout",180)
 adb("shell","input","keyevent","82")
