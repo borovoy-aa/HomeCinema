@@ -36,8 +36,8 @@ public final class GithubReportTest {
         // Network doctor schemas are matched to policy, DNS, HTTPS and failure
         // semantics, not generic arbitrary integer columns.
         StringBuilder network=new StringBuilder("[PHONE]\n");int seq=1;
-        long[][] acceptedNet={{0,1,127},{1,1,3},{3,1,1},{2,1,204},{4,7,503},{5,2,6},{6,5,0},{2,7,0},{7,1,204},{8,5,2},{4,8,4},{6,2,7}};
-        long[][] rejectedNet={{0,9,127},{0,1,128},{1,1,200},{3,7,503},{2,1,404},{4,7,204},{5,2,100},{6,5,123456},{9,1,200},{2,5,2},{1,8,4},{7,2,7},{8,5,5}};
+        long[][] acceptedNet={{0,1,127},{1,1,3},{3,1,1},{2,1,204},{4,7,503},{5,2,6},{6,5,0},{2,7,0},{7,1,204},{8,5,2},{4,8,4},{6,2,7},{9,1,204},{10,5,2},{10,11,0}};
+        long[][] rejectedNet={{0,9,127},{0,1,128},{1,1,200},{3,7,503},{2,1,404},{4,7,204},{5,2,100},{6,5,123456},{11,1,200},{2,5,2},{1,8,4},{7,2,7},{8,5,5},{9,11,0},{10,5,1},{10,11,2}};
         for(long[][] group:new long[][][]{acceptedNet,rejectedNet})for(long[] v:group)network.append("1700000000000\t").append(seq++).append("\tphone.net_doctor\t").append(v[0]).append('\t').append(v[1]).append('\t').append(v[2]).append('\n');
         GithubReport net=projection(network.toString());
         assert net.phoneCount==acceptedNet.length&&net.omitted==rejectedNet.length:net.summary();

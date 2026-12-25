@@ -59,4 +59,51 @@ void main() {
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Local proxy comparison is opt-in, port-only and read-only', (tester) async {
+    tester.view.physicalSize=const Size(720,2400);
+    tester.view.devicePixelRatio=2;
+    final calls=<int>[];
+    final storage=<String,String>{'config':jsonEncode(defaults())};
+    int mutations=0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':return {'ready':true,'active':true};
+        case 'metrics':return {'ramFreeMb':1800,'ramTotalMb':4096};
+        case 'localProxyDoctor':
+          calls.add(call.arguments['port'] as int);
+          expect((call.arguments as Map).keys.toList(),['port']);
+          return {'summary':'Alpine ответил через SOCKS5','rows':[
+            {'name':'Linux · напрямую','detail':'Истекло время ожидания','level':'error'},
+            {'name':'Linux · локальный SOCKS5','detail':'HTTPS · HTTP 204','level':'ok'}
+          ],'note':'Настройки источников не изменены.'};
+        case 'save':case 'start':case 'stop':case 'openParserProxy':mutations++;return true;
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.text('Сервер').last);await tester.pumpAndSettle();
+    await goServerSection(tester,'Диагностика');
+    final before=mutations;
+    final button=find.text('Проверить локальный SOCKS5');
+    await tester.ensureVisible(button);await tester.pumpAndSettle();
+    await tester.tap(button);await tester.pumpAndSettle();
+    final action=find.widgetWithText(FilledButton,'Сравнить соединения');
+    expect(tester.widget<FilledButton>(action).onPressed,isNull);
+    expect(find.text('Адрес фиксирован: 127.0.0.1'),findsOneWidget);
+    final field=find.byType(TextField).last;
+    await tester.enterText(field,'65536');await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(action).onPressed,isNull);
+    await tester.enterText(field,'18080');await tester.pumpAndSettle();
+    expect(calls,isEmpty);
+    await tester.tap(action);await tester.pumpAndSettle();
+    expect(calls,[18080]);
+    expect(find.text('Сравнение SOCKS5'),findsOneWidget);
+    expect(find.text('Alpine ответил через SOCKS5'),findsOneWidget);
+    expect(find.text('Настройки источников не изменены.'),findsOneWidget);
+    await tester.tap(find.text('Закрыть').last);await tester.pumpAndSettle();
+    expect(mutations,before);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

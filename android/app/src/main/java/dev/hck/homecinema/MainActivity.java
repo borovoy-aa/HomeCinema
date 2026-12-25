@@ -416,11 +416,15 @@ public class MainActivity extends FlutterActivity {
                 Map<String,Object> report=PhoneTrace.pulse(this);ui.post(()->result.success(report));
             });return;
             case "state":result.success(state());return;
-            case "networkDoctor":
+            case "networkDoctor":case "localProxyDoctor":{
+                final boolean proxy=call.method.equals("localProxyDoctor");
+                final int port=proxy?LocalProxyProbe.port(call.argument("port")):0;
+                if(proxy&&port==0){result.error("network","Введите порт локального SOCKS5 от 1 до 65535",null);return;}
                 try{networkDoctorWorker.execute(()->{
-                    try{Map<String,Object> report=Hub.networkDoctor(getApplicationContext());ui.post(()->result.success(report));}
+                    try{Map<String,Object> report=proxy?Hub.localProxyDoctor(getApplicationContext(),port):Hub.networkDoctor(getApplicationContext());ui.post(()->result.success(report));}
                     catch(Exception e){ui.post(()->result.error("network","Проверка сети не завершилась",null));}
                 });}catch(RejectedExecutionException e){result.error("network","Проверка сети уже выполняется",null);}return;
+            }
             case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
             case "starterDigest":{
                 String value=call.argument("text");

@@ -8,8 +8,8 @@ import java.util.concurrent.*;
 
 /** Explicit, one-shot diagnostic. Never contacts an indexer or changes the route/DNS. */
 final class NetworkDoctor {
-    static final String HOST="dl-cdn.alpinelinux.org";
-    static final String URL="https://"+HOST+"/alpine/v3.25/main/aarch64/APKINDEX.tar.gz";
+    static final String HOST=LocalProxyProbe.CONTROL_HOST;
+    static final String URL=LocalProxyProbe.CONTROL_URL;
     // AOSP connectivity control, only if the Alpine default-path test fails.
     // Do not treat this secondary endpoint as required Internet infrastructure.
     static final String CONTROL_URL="https://www.google.com/generate_204";
@@ -17,7 +17,7 @@ final class NetworkDoctor {
     private static final ThreadPoolExecutor NATIVE=new ThreadPoolExecutor(1,1,15,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(1),r->{Thread t=new Thread(r,"hc-net-doctor");t.setDaemon(true);return t;});
     static {NATIVE.allowCoreThreadTimeOut(true);}
-    private static final String[] LABELS={"","Android · DNS","Android · HTTPS","Linux · DNS","Linux · HTTPS","Linux · IPv4 HTTPS","Linux · IPv6 HTTPS","Android · независимый HTTPS","Linux · независимый HTTPS"};
+    private static final String[] LABELS={"","Android · DNS","Android · HTTPS","Linux · DNS","Linux · HTTPS","Linux · IPv4 HTTPS","Linux · IPv6 HTTPS","Android · независимый HTTPS","Linux · независимый HTTPS","Linux · напрямую","Linux · локальный SOCKS5"};
     private NetworkDoctor(){}
     static Map<String,Object> run(Context context,ManagedRuntime runtime){
         List<Map<String,Object>> rows=new ArrayList<>();Map<String,Object> report=new LinkedHashMap<>();
@@ -59,6 +59,35 @@ final class NetworkDoctor {
             report.put("note","Проверены только нейтральные HTTPS-узлы Alpine и, при ошибке, независимый контроль Android (Google). Это не проверка источников, торрентов или доказательство блокировки провайдером. Используются обычные DNS/маршрут/TLS; Linux — только при подтверждённой политике. Отсутствие адреса IPv4/IPv6 Alpine не означает недоступность всего семейства. HEAD не загружает пакеты. Прокси Prowlarr не тестируется.");
             return report;
         }finally{RUNS.release();}
+    }
+    static Map<String,Object> proxy(Context context,ManagedRuntime runtime,int port){
+        List<Map<String,Object>> rows=new ArrayList<>();Map<String,Object> report=new LinkedHashMap<>();
+        report.put("rows",rows);
+        if(LocalProxyProbe.port(port)==0){report.put("summary","Некорректный локальный порт");return report;}
+        if(!RUNS.tryAcquire()){report.put("summary","Проверка сети уже выполняется");return report;}
+        try{
+            NetworkSnapshot snapshot=NetworkSnapshot.read(context);
+            PhoneTrace.log("phone.net_doctor",0,snapshot.dns.reason,snapshot.flags);
+            NetworkCheck direct=proxyRow(context,snapshot,runtime,NetworkCheck.PROXY_DIRECT,port);
+            add(rows,direct);
+            NetworkCheck local=proxyRow(context,snapshot,runtime,NetworkCheck.PROXY_LOCAL,port);
+            add(rows,local);
+            if(snapshot.network!=null&&!snapshot.same(NetworkSnapshot.read(context)))
+                report.put("summary","Сеть изменилась. Повторите после стабилизации.");
+            else report.put("summary",snapshot.dns.label()+". "+LocalProxyProbe.compare(direct,local));
+            report.put("note","Два разовых HEAD-запроса к одному нейтральному HTTPS-узлу Alpine; порт не сохраняется. SOCKS5 передаёт имя узла вашему локальному прокси; TCP до прокси не означает связь с внешним сервером. TLS проверяется штатно. Прямой маршрут использует текущую сеть и уже настроенный владельцем роутер; NODE01 не меняет его правила. Прокси Prowlarr, источники, P2P и воспроизведение не изменены и не проверены. Настройка разрешённого источника отдельно: Сервер → Источники → Прокси источников (Prowlarr).");
+            return report;
+        }finally{RUNS.release();}
+    }
+    private static NetworkCheck proxyRow(Context context,NetworkSnapshot snapshot,ManagedRuntime runtime,int stage,int port){
+        if(Thread.currentThread().isInterrupted())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,6);
+        if(snapshot.network==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,1);
+        if(!snapshot.same(NetworkSnapshot.read(context)))return new NetworkCheck(stage,NetworkCheck.CHANGED,0);
+        // Explicit user opt-in still must respect the current system policy;
+        // no cleartext guest fallback under VPN, Private DNS or system proxy.
+        if(!snapshot.dns.allowed())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,3);
+        if(runtime==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
+        return runtime.localProxyProbe(snapshot,stage,port);
     }
     private static NetworkCheck https(Context context,NetworkSnapshot snapshot,int stage,String url){
         if(snapshot.network==null)return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,1);

@@ -462,6 +462,47 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Future<void> runNetworkDoctor() async {
     final report = await native.invokeMapMethod<String, dynamic>('networkDoctor');
+    await showNetworkReport(report, 'Проверка сети');
+  }
+
+  Future<void> runLocalProxyDoctor() async {
+    int? validPort;
+    final chosen = await showDialog<int>(context:context,builder:(ctx)=>StatefulBuilder(
+      builder:(ctx,refresh)=>AlertDialog(
+        title:const Text('Проверить локальный SOCKS5'),
+        content:SingleChildScrollView(child:Column(
+          mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,
+          children:[
+            const Text('Если на телефоне уже запущен ваш доверенный SOCKS5 без пароля, укажите только его локальный порт. Сравним два коротких HTTPS-запроса к Alpine: напрямую и через прокси.'),
+            const SizedBox(height:12),
+            const Text('Адрес фиксирован: 127.0.0.1'),
+            TextField(
+              autofocus:true,keyboardType:TextInputType.number,
+              inputFormatters:[FilteringTextInputFormatter.digitsOnly,LengthLimitingTextInputFormatter(5)],
+              decoration:const InputDecoration(labelText:'Порт SOCKS5',hintText:'1–65535'),
+              onChanged:(value){
+                final n=int.tryParse(value);
+                refresh(()=>validPort=n!=null&&n>=1&&n<=65535?n:null);
+              },
+            ),
+            const SizedBox(height:8),
+            const Text('NODE01 не запускает, не сохраняет и не выбирает прокси автоматически. Проверка не меняет настройки источников.'),
+          ],
+        )),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Отмена')),
+          FilledButton(onPressed:validPort==null?null:()=>Navigator.pop(ctx,validPort),child:const Text('Сравнить соединения')),
+        ],
+      ),
+    ));
+    if(!mounted||chosen==null)return;
+    await run('Сравниваем соединения…',() async {
+      final report=await native.invokeMapMethod<String,dynamic>('localProxyDoctor',{'port':chosen});
+      await showNetworkReport(report,'Сравнение SOCKS5');
+    });
+  }
+
+  Future<void> showNetworkReport(Map<String,dynamic>? report,String title) async {
     if (!mounted || report == null) return;
     final summary = report['summary']?.toString() ?? 'Результат не получен.';
     final rows = (report['rows'] as List? ?? const []).whereType<Map>().toList();
@@ -469,7 +510,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Проверка сети'),
+        title: Text(title),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -2899,6 +2940,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       button('Проверить сеть Android и Linux', Icons.network_check,
         () => run('Проверяем сеть…', runNetworkDoctor)),
       nodeNote('Разовая проверка DNS и HTTPS Alpine; при ошибке сравнение с независимым HTTPS-контролем. Без проверки источников, фильма или смены сети.'),
+      button('Проверить локальный SOCKS5', Icons.lan_outlined, runLocalProxyDoctor),
+      nodeNote('Необязательное сравнение с вашим локальным прокси. Если zapret2 уже настроен на роутере, обычный маршрут использует его сеть. NODE01 не определяет и не меняет правила роутера, DNS или настройки Prowlarr.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? () => run('Готовим журнал…', () async {
           await native.invokeMethod('exportLogs');

@@ -58,10 +58,13 @@ def label(r, legends):
         if a==0:
             policy={1:"plain default DNS",2:"no default",3:"VPN unverified",4:"private DNS",5:"system proxy",6:"no compatible DNS",7:"unknown",8:"changed"}
             return f'Guest policy: {policy.get(r["b"], "unknown")}; network flags={r["c"]}'
-        stages={1:"Android DNS",2:"Android HTTPS",3:"Linux DNS",4:"Linux HTTPS",5:"Linux IPv4 HTTPS",6:"Linux IPv6 HTTPS",7:"Android independent HTTPS",8:"Linux independent HTTPS"}
-        reasons={1:"success",2:"unavailable",3:"DNS",4:"connect",5:"timeout",6:"TLS",7:"HTTP non-success",8:"other",9:"changed",10:"busy"}
-        if a in (4,5,6,8) and r["b"] in (5,8):
+        stages={1:"Android DNS",2:"Android HTTPS",3:"Linux DNS",4:"Linux HTTPS",5:"Linux IPv4 HTTPS",6:"Linux IPv6 HTTPS",7:"Android independent HTTPS",8:"Linux independent HTTPS",9:"Linux direct comparison",10:"Linux local SOCKS5 comparison"}
+        reasons={1:"success",2:"unavailable",3:"DNS",4:"connect",5:"timeout",6:"TLS",7:"HTTP non-success",8:"other",9:"changed",10:"busy",11:"SOCKS5 handshake failure"}
+        if a in (4,5,6,8,9,10) and r["b"] in (5,8):
             checkpoint={0:"unknown",1:"DNS",2:"TCP",3:"TLS",4:"HTTP started"}
+            if a==10:
+                checkpoint[1]="unknown"
+                checkpoint[2]="TCP to local SOCKS5"
             return f'{stages[a]}: {reasons[r["b"]]}; completed checkpoint={checkpoint.get(r["c"],"unknown")}'
         if a in (5,6) and r["b"]==2 and r["c"]==7:
             return f'{stages[a]}: unavailable; Alpine DNS family not observed'

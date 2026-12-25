@@ -75,6 +75,7 @@ public class Hub extends Service {
     static String parserStatus(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.status();}
     static String guestDnsWarning(){ManagedRuntime r=currentRuntime();return r==null?"":r.dnsWarning();}
     static Map<String,Object> networkDoctor(Context c){return NetworkDoctor.run(c,currentRuntime());}
+    static Map<String,Object> localProxyDoctor(Context c,int port){return NetworkDoctor.proxy(c,currentRuntime(),port);}
     static String parserDiagnostic(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.diagnostic();}
     static boolean parserReady(){ManagedRuntime r=currentRuntime();return r!=null&&r.ready();}
     static boolean parserBusy(){ManagedRuntime r=currentRuntime();return r!=null&&r.busy();}
