@@ -154,7 +154,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         elif host=='indexers.prowlarr.com' and parsed.path=='/master/12':
             body=b'[]';code=200;kind='application/json'
         elif host in (SOURCE,OTHER) and parsed.path=='/search':
-            if blocked and host==SOURCE and port==443:
+            if blocked and host==SOURCE and port==443 and not native_owned:
                 body=b'fixture network unavailable';code=503;kind='text/plain'
             else:
                 body=('<table><tr class="fixture"><td><a class="title" href="/details">'+TITLE+'</a><a class="download" href="/never-download">fake</a></td></tr></table>').encode()
@@ -184,11 +184,11 @@ def java(action,source_id,port,journal):
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
         raise RuntimeError('ScopedProxyRoute transaction failed')
     print(result.stdout.strip(),flush=True)
-def java_native(profile,source,other,port,journal,pidfile,managed=False):
+def java_native(profile,source,other,port,journal,pidfile,managed=False,preadd=None):
     env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_TEST_USER=USER,NODE01_TEST_PASS=PASS,
              NODE01_NATIVE_EXECUTABLE=str(NATIVE),NODE01_NATIVE_PID=str(pidfile))
     result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.NativeProwlarrFixture',
-        str(profile),str(source),str(other),str(port),str(journal)]+(['managed'] if managed else []),env=env,capture_output=True,text=True,timeout=90)
+        str(profile),str(source),str(other),str(port),str(journal)]+(['preadd',str(preadd)] if preadd else ['managed'] if managed else []),env=env,capture_output=True,text=True,timeout=105)
     if result.returncode:
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
         raise RuntimeError('Actual native/external pipeline failed')
@@ -314,7 +314,28 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         assert api('GET','indexer')==[] and api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
         print('Pre-add fixture cleanup confirmed: no indexer, tag or proxy left',flush=True)
 
-        selected=add('NODE01 Fixture',SOURCE);other=add('NODE01 Other',OTHER)
+        other=add('NODE01 Other',OTHER)
+        # Exercise the production provisional journal and saved-ID transition,
+        # not just the previous manual API feasibility check.
+        pidfile=root/'native.pid';candidate_file=root/'candidate.json'
+        candidate_file.write_text(json.dumps(candidate('NODE01 Fixture',SOURCE)))
+        native_profile=98;native_pid_file=pidfile;blocked=True
+        try:
+            java_native(3,0,other['id'],0,journal,pidfile,preadd=candidate_file)
+            with LOCK:observed=[(host,path,owned) for q,host,path,owned in native_hits if q==98]
+            assert sum(host==SOURCE and path=='/search' and owned for host,path,owned in observed)>=2,observed
+            assert (OTHER,'/search',False) in observed and not any(host in (SOURCE,VALID) and not owned for host,path,owned in observed),observed
+            saved_rows=api('GET','indexer')
+            saved=[x for x in saved_rows if x.get('name')=='NODE01 Fixture']
+            assert len(saved)==1 and saved[0]['tags']==[] and len(saved_rows)==2
+            assert not pidfile.exists() and not journal.read_text()
+            # Fixture cleanup only. Production route.revert never deletes the source.
+            api('DELETE','indexer/'+str(saved[0]['id']))
+            remaining=api('GET','indexer')
+            assert len(remaining)==1 and remaining[0]['id']==other['id'] and remaining[0]['tags']==other['tags']
+            print('Durable pre-add: production transaction Test/Save and authorized search after renewal; rollback preserved saved source and unrelated source',flush=True)
+        finally:native_pid_file=None;blocked=False
+        selected=add('NODE01 Fixture',SOURCE)
         i=selected['id'];j=other['id']
         assert selected['implementation']=='Cardigann' and selected['privacy']=='public'
         assert 'https://'+SOURCE+'/' in selected['indexerUrls']

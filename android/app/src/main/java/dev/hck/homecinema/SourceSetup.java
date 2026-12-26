@@ -144,6 +144,12 @@ final class SourceSetup {
             throw new IOException("Unknown source");
         }
     }
+    void addPrepared(JSONObject selected,String token)throws Exception{
+        synchronized(MUTATION){
+            if(ScopedProxyRoute.candidateOrigin(selected,token)==null)throw new IOException("Source changed");
+            saveSelected(new JSONObject(selected.toString()));
+        }
+    }
     private void prepare(JSONObject selected)throws Exception{
         String requested=id(selected);
         if(existing().containsKey(requested))throw new IOException("Already added");

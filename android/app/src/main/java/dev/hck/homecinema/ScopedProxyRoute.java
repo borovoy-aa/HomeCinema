@@ -257,6 +257,9 @@ final class ScopedProxyRoute {
             return hash("preadd\n"+str(row,"implementation",128)+"\n"+str(row,"definitionName",256)+"\n"+str(row,"name",256)+"\n"+host);
         }catch(Exception e){return null;}
     }
+    static String candidateOrigin(JSONObject row,String selection){
+        return selection!=null&&selection.equals(candidateToken(row))?originHost(row):null;
+    }
     private static boolean duplicateDefinition(Snapshot s,JSONObject candidate){
         for(JSONObject row:s.indexers.values())if(candidate.optString("implementation").equals(row.optString("implementation"))&&
             candidate.optString("definitionName").equals(row.optString("definitionName")))return true;
@@ -619,6 +622,16 @@ final class ScopedProxyRoute {
     }
     Map<String,Object> apply(int source,int port,String expected,boolean confirmed){
         synchronized(SourceSetup.MUTATION){return applyLocked(source,port,expected,confirmed,null);}
+    }
+    String existingOrigin(int source,String token)throws Exception{
+        synchronized(SourceSetup.MUTATION){
+            if(source<=0||token==null||journal()!=null)throw new Refused();
+            Snapshot s=new Snapshot();JSONObject row=s.indexers.get(source);
+            String host=embeddedHost(row);
+            if(s.hasMarker()||host==null||!token.equals(embeddedSelection(row,host))||s.conflictingProxy(row,0)||searchBackoff(source)>=0)
+                throw new Refused();
+            return host;
+        }
     }
     /** Add only a fresh, explicitly selected official catalog definition, using
      * Prowlarr's standard Test and Save. A provisional v3 journal has source=0

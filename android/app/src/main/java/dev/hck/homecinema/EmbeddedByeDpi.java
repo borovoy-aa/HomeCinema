@@ -110,6 +110,22 @@ final class EmbeddedByeDpi {
         Lease l=lease();
         return l!=null&&l.deadline-SystemClock.elapsedRealtime()>=30_000L?l:null;
     }
+    static synchronized Lease startExclusive(Context context,int profile,String host)throws IOException{
+        if(lease()!=null)throw new IOException("Existing session");
+        return start(context,profile,host);
+    }
+    static synchronized void stopIfSame(Lease expected){
+        if(lease()==expected)stop();
+    }
+    static Socket connectForCheck(Lease l,String host,int timeout)throws IOException{
+        if(l==null||!l.host.equals(host)||lease()!=l||timeout<=0)throw new IOException("Check session");
+        Socket socket=new Socket();
+        try{
+            socket.setSoTimeout(timeout);
+            socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}),l.port),timeout);
+            authenticate(socket,l);connect(socket,host);return socket;
+        }catch(IOException|RuntimeException e){try{socket.close();}catch(IOException ignored){}throw e;}
+    }
     static synchronized Lease start(Context context,int profile,String host)throws IOException {
         if(!validProfile(profile))throw new IOException("Invalid profile");
         String approved=approvedHost(host);

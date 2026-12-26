@@ -107,6 +107,38 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
+  testWidgets('One consented automatic connection choice reports actual search result', (tester)async{
+    setupSize(tester,1200);
+    final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
+    Map<String,dynamic> route=off();
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call.method);
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'networkReadiness':return ready();
+        case 'scopedProxyStatus':return route;
+        case 'scopedProxySearchCheck':return {'status':'timeout','detail':'Нет ответа'};
+        case 'autoSelectConnection':
+          expect(call.arguments,{'sourceId':1,'selection':'embedded-token','query':'synthetic fixture','confirmed':true});
+          route=active(3);
+          return {...route,'searchCheck':{'status':'ok','count':2,'inlineCount':1,'detail':'Проверка поиска'}};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    final q=find.byKey(const ValueKey('scoped-query'));await visible(tester,q);
+    await tester.enterText(q,'synthetic fixture');await tester.pumpAndSettle();
+    await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    await tap(tester,find.text('Подобрать подключение'));
+    expect(calls.where((c)=>c=='autoSelectConnection'),isEmpty);
+    await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
+    expect(calls.where((c)=>c=='autoSelectConnection').length,1);
+    expect(calls.where((c)=>c=='scopedProxySearchCheck').length,1);
+    expect(find.text('Результаты поиска получены'),findsOneWidget);
+    expect(find.textContaining('Из них с готовой ссылкой: 1'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
   testWidgets('Plain search and selected profiles share one workflow with explicit consent and exact route evidence', (tester)async{
     setupSize(tester,1200);
     int epoch=1;Map<String,dynamic> route=off();

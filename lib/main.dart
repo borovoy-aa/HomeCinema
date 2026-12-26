@@ -430,6 +430,31 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       await openSources();
       return;
     }
+    final selectedRow = rows.firstWhere((row) => row['id'] == selected, orElse: () => {});
+    final selection = selectedRow['connectionSelection'];
+    if (selection is String) {
+      final approved = await confirm(
+        'Проверить и добавить источник?',
+        'Сначала проверим обычное подключение. Если подтвердится сетевой сбой при защищённом соединении, сравним встроенные варианты. Затем Prowlarr проверит источник перед добавлением. Только для источников, к которым у вас разрешён доступ. Ничего скачивать не будем.',
+        'Проверить и добавить',
+      );
+      if (!mounted || !approved) return;
+      try {
+        final result = await native.invokeMapMethod<String,dynamic>('autoAddSource', {'id':selected,'selection':selection,'confirmed':true});
+        await refresh();
+        if (!mounted) return;
+        final detail = result?['message']?.toString() ?? 'Результат проверки не получен.';
+        if (result?['added'] == true) {
+          message(detail);
+        } else {
+          final advanced = await confirm('Источник не подключён',detail,'Открыть настройки');
+          if (advanced) await openSources();
+        }
+      } on PlatformException catch (e) {
+        if (mounted) message(e.message ?? 'Не удалось завершить проверку источника.');
+      }
+      return;
+    }
     try {
       await native.invokeMethod('addSource', {'id': selected});
       await refresh();

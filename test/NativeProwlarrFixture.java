@@ -123,8 +123,9 @@ public final class NativeProwlarrFixture {
         throw new IOException("No eligible synthetic source");
     }
     public static void main(String[] a)throws Exception{
-        if(a.length!=5&&a.length!=6)throw new IOException("Fixture arguments");
-        boolean managed=a.length==6&&"managed".equals(a[5]);
+        if(a.length<5||a.length>7)throw new IOException("Fixture arguments");
+        boolean preadd=a.length==7&&"preadd".equals(a[5]);
+        boolean managed=preadd||a.length==6&&"managed".equals(a[5]);
         int profile=Integer.parseInt(a[0]),source=Integer.parseInt(a[1]),other=Integer.parseInt(a[2]),port=Integer.parseInt(a[3]);
         boolean embedded=profile>=0;
         Path journal=Path.of(a[4]),pidFile=Path.of(System.getenv("NODE01_NATIVE_PID"));
@@ -139,8 +140,18 @@ public final class NativeProwlarrFixture {
         try{
             Map<String,Object> off=route.status();
             if(!"off".equals(off.get("status")))throw new IOException("Route not off");
-            String selection=token(off,source,embedded);
-            Map<String,Object> applied=embedded?route.applyEmbedded(source,profile,selection,true):route.apply(source,port,selection,true);
+            Map<String,Object> applied;
+            if(preadd){
+                JSONObject candidate=new JSONObject(Files.readString(Path.of(a[6])));
+                String selection=ScopedProxyRoute.candidateToken(candidate);
+                applied=route.addEmbedded(candidate,profile,selection,true);
+                Object assigned=applied.get("sourceId");
+                if(!(assigned instanceof Integer)||(Integer)assigned<=0)throw new IOException("Pre-add did not return saved ID: "+applied.get("status"));
+                source=(Integer)assigned;
+            }else{
+                String selection=token(off,source,embedded);
+                applied=embedded?route.applyEmbedded(source,profile,selection,true):route.apply(source,port,selection,true);
+            }
             if(!"active".equals(applied.get("status"))||!Objects.equals(applied.get("mode"),embedded?"embedded":"external")||
                 embedded&&!Objects.equals(applied.get("profile"),profile))
                 throw new IOException("Fixture apply failed: "+applied.get("status")+" / "+applied.get("message"));

@@ -199,7 +199,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final guided=widget.networkEntry&&useEmbedded;
     final query=queryText.text.trim();
     final agreed=await confirm(guided?'Проверить поиск через ByeDPI?':'Применить выбранное подключение?',
-      useEmbedded?'Источник: ${selected['name']}. ${methodName(selectedMethod)}. Подтвердите, что вам разрешён доступ к этому источнику. NODE01 запустит локальную сессию до 10 минут только для выбранного источника.  ${guided?'После назначения выполним один разрешённый запрос «$query», без скачивания.':'Поиск проверьте после назначения.'} Сеть телефона, другие источники и передача файлов не изменятся.':
+      useEmbedded?'Источник: ${selected['name']}. ${methodName(selectedMethod)}. Подтвердите, что вам разрешён доступ к этому источнику. NODE01 назначит локальное подключение только выбранному источнику.  ${guided?'После назначения выполним один разрешённый запрос «$query», без скачивания.':'Поиск проверьте после назначения.'} Сеть телефона, другие источники и передача файлов не изменятся.':
       'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Прочие настройки не изменятся.',
       guided?'Применить и проверить':'Применить');
     if(!mounted||!agreed||locked||!canApply||chosen!=id||port!=targetPort||method!=selectedMethod)return;
@@ -218,6 +218,45 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       goToSearch();
       if(guided&&queryText.text.trim()==query&&report['sourceId']==id&&report['profile']==selectedMethod)
         await checkSearch(false,alreadyConfirmed:true);
+    }
+  }
+  Future<void> autoSelect() async {
+    if(locked||!alternativesSuggested||!canEmbedded||status!='off')return;
+    final id=chosen;
+    final token=chosenRow?['embeddedSelection'];
+    final query=queryText.text.trim();
+    final before=stamp;
+    if(id==null||token is! String||query.isEmpty)return;
+    final approved=await confirm('Подобрать подключение?',
+      'Сравним обычное подключение и встроенные варианты только при подтверждённом обрыве TLS. Затем, если подходящий вариант найден, выполним один разрешённый поисковый запрос. Без скачивания и изменения сети телефона.',
+      'Подобрать и проверить');
+    if(!mounted||!approved||locked||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query)return;
+    setState(()=>checking=true);
+    try{
+      final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',{
+        'sourceId':id,'selection':token,'query':query,'confirmed':true});
+      final after=await currentStamp();
+      if(!mounted)return;
+      setState((){
+        checking=false;stamp=after;statusReadAt=DateTime.now();
+        report=result??{'status':'unavailable','message':'Нет подтверждения подключения.'};
+        if(active){
+          final outcome=report['searchCheck'];
+          activeIdentity=report['searchSelection'] as String?;
+          if(outcome is Map&&report['sourceId']==id&&queryText.text.trim()==query){
+            checkedSource=id;
+            checks['embedded:${report['profile']}']={...Map<String,dynamic>.from(outcome),'_route':activeMethod,
+              '_stamp':before==after?after:0,'_checkedAt':DateTime.now()};
+          }
+        }
+        reconcileChecks();
+      });
+      goToSearch();
+    }catch(_){
+      if(mounted)setState((){
+        checking=false;stamp=0;clearChecks();
+        report={'status':'unavailable','notice':'Проверка не подтверждена. Обновите состояние.'};
+      });
     }
   }
   Future<void> revert() async{
@@ -494,6 +533,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     return KeyedSubtree(key:searchKey,child:nodeCard([
       nodeSection(Icons.search,'Проверка поиска'),
       searchOutcome(),
+      if(report['notice'] is String)nodeNote(report['notice'] as String),
       if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...guidedActions(),
       const Divider(height:24),
       if(active)Text('$sourceName · $activeMethod'),
@@ -552,6 +592,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     const Text('Другой способ подключения',style:TextStyle(fontWeight:FontWeight.w600)),
     if(remainingMethods.isNotEmpty)...[
       nodeNote(cooldownCleared?'Пауза завершилась. Можно проверить другой вариант, но причина прошлого сбоя пока неизвестна.':'Повторим запрос через ByeDPI только для этого источника.'),
+      nodeButton('Подобрать подключение',Icons.auto_fix_high,locked?null:autoSelect),
       nodeButton('Проверить через ByeDPI',Icons.search,locked?null:()async{
         setState(()=>method=remainingMethods.first);
         await apply();
@@ -567,7 +608,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     Text(headline(),style:const TextStyle(fontWeight:FontWeight.w600)),
     if(active)...[
       nodeNote('Источник: $sourceName. Результат поиска показан выше.'),
-      if(report['mode']=='embedded')nodeNote('Встроенная сессия ограничена 10 минутами.'),
+      if(report['mode']=='embedded')nodeNote('Подключение сохраняется для текущей сети. Движок запускается по запросу.'),
     ],
     if(status!='off'&&!active)nodeNote(report['message']?.toString()??'Обновите состояние.'),
     if(report['notice'] is String)nodeNote(report['notice'] as String),

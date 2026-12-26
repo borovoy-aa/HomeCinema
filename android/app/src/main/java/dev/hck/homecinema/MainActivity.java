@@ -762,6 +762,45 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("proxy","Проверка недоступна.",null);}
                 return;
             }
+            case "autoSelectConnection":{
+                final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final Object t=call.argument("selection"),q=call.argument("query");
+                if(source==0||!(t instanceof String)||!(q instanceof String)||((String)q).isEmpty()||((String)q).length()>120||
+                    !Boolean.TRUE.equals(call.argument("confirmed"))){
+                    result.error("proxy","Подтвердите источник и проверку поиска.",null);return;
+                }
+                final String token=(String)t,query=(String)q;
+                try{worker.execute(()->{
+                    Map<String,Object> response;
+                    synchronized(SourceSetup.MUTATION){
+                        try{
+                            Context app=getApplicationContext();ScopedProxyRoute route=EmbeddedRouteBridge.route(app,p);
+                            String host=route.existingOrigin(source,token);
+                            if(EmbeddedByeDpi.lease()!=null)throw new IOException("Existing session");
+                            int epoch=NetworkDoctor.stamp(app);
+                            SourceRouteChoice.Result choice=SourceConnectionCheck.run(app,host,Hub::parserReady);
+                            response=route.status();
+                            response.put("notice",choice.message());
+                            if(choice.ready()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&!Thread.currentThread().isInterrupted()){
+                                if(choice.profile<0)response.put("notice","Обычное защищённое соединение отвечает. Причина сбоя поиска не подтверждена; другой профиль не назначен.");
+                                else if(host.equals(route.existingOrigin(source,token))){
+                                    response=route.applyEmbedded(source,choice.profile,token,true);
+                                    PhoneTrace.scopedRoute(response);
+                                    if("active".equals(response.get("status"))){
+                                        Map<String,Object> checked=route.checkSearch(source,"embedded",String.valueOf(response.get("searchSelection")),query,true);
+                                        PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
+                                    }
+                                }
+                            }else if(choice.ready())response.put("notice","Сеть изменилась. Повторите проверку.");
+                        }catch(Exception e){
+                            response=EmbeddedRouteBridge.unavailable(this);
+                            response.put("notice","Не удалось подтвердить состояние источника или подключения. Обновите экран; повторный поиск не запущен.");
+                        }
+                    }
+                    Map<String,Object> done=response;ui.post(()->result.success(done));
+                });}catch(RejectedExecutionException e){result.error("proxy","Экран закрыт.",null);}
+                return;
+            }
             case "scopedProxyStatus":case "scopedProxyApply":case "scopedProxyEmbeddedApply":case "scopedProxyRevert":{
                 final String method=call.method;
                 final int port=ScopedProxyRoute.positive(call.argument("port"),65535);
@@ -810,6 +849,67 @@ public class MainActivity extends FlutterActivity {
                     }catch(Exception e){p.edit().putString("managedStarterStatus","Настройка основных источников не завершена").apply();
                         ui.post(()->result.error("source","Не удалось проверить набор. Повторите позже или откройте каталог.",null));}
                 });return;
+            case "autoAddSource":{
+                if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
+                final Object idValue=call.argument("id"),selectionValue=call.argument("selection");
+                final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                if(!(idValue instanceof String)||!(selectionValue instanceof String)||!confirmed){
+                    result.error("source","Подтвердите проверку выбранного источника.",null);return;
+                }
+                final String selected=(String)idValue,token=(String)selectionValue;
+                try{worker.execute(()->{
+                    Map<String,Object> response=new LinkedHashMap<>();
+                    response.put("added",false);
+                    synchronized(SourceSetup.MUTATION){
+                        try{
+                            Context app=getApplicationContext();
+                            SourceSetup setup=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""));
+                            ScopedProxyRoute route=EmbeddedRouteBridge.route(app,p);
+                            String routeState=String.valueOf(route.status().get("status"));
+                            JSONObject candidate=setup.prepareCandidate(selected);
+                            if("active".equals(routeState)){
+                                try{
+                                    setup.addPrepared(candidate,token);
+                                    Hub.refreshIndexers();response.put("added",true);
+                                    response.put("message","Источник проверен обычным способом и добавлен. Подключение другого источника не изменено.");
+                                }catch(Exception e){
+                                    response.put("message","Источник не прошёл обычную проверку. Уже назначено отдельное подключение другому источнику; его не меняли.");
+                                }
+                                ui.post(()->result.success(response));return;
+                            }
+                            if(!"off".equals(routeState)||EmbeddedByeDpi.lease()!=null)
+                                throw new IOException("Existing connection or pending recovery");
+                            String host=ScopedProxyRoute.candidateOrigin(candidate,token);
+                            if(host==null)throw new IOException("Source selection changed");
+                            int epoch=NetworkDoctor.stamp(app);
+                            SourceRouteChoice.Result choice=SourceConnectionCheck.run(app,host,Hub::parserReady);
+                            response.put("message",choice.message());
+                            if(choice.ready()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&!Thread.currentThread().isInterrupted()){
+                                // TLS is only a candidate route check. The authorized
+                                // source is saved once, only after Prowlarr Test.
+                                candidate=setup.prepareCandidate(selected);
+                                if(!host.equals(ScopedProxyRoute.candidateOrigin(candidate,token)))throw new IOException("Source changed");
+                                if(choice.profile<0){
+                                    setup.addPrepared(candidate,token);
+                                    response.put("added",true);response.put("message","Источник проверен и добавлен без дополнительного подключения.");
+                                }else{
+                                    Map<String,Object> state=route.addEmbedded(candidate,choice.profile,token,true);
+                                    PhoneTrace.scopedRoute(state);
+                                    boolean active="active".equals(state.get("status"));
+                                    response.put("added",active);response.put("message",active?
+                                        "Источник проверен и добавлен. Подключение подобрано; проверьте результаты поиска.":
+                                        "Prowlarr не подтвердил добавление. Проверьте состояние источника и подключения; повтор не запущен.");
+                                }
+                                Hub.refreshIndexers();
+                            }else if(choice.ready())response.put("message","Сеть или сервер изменились. Повторите проверку вручную.");
+                        }catch(Exception e){
+                            response.put("message","Не удалось подтвердить источник или подключение. Проверьте настройки; повторных запросов нет.");
+                        }
+                    }
+                    ui.post(()->result.success(response));
+                });}catch(RejectedExecutionException e){result.error("source","Экран закрыт. Повторите позже.",null);}
+                return;
+            }
             case "addSource":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 String source=call.argument("id");
