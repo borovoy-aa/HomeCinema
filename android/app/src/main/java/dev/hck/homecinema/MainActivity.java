@@ -726,6 +726,8 @@ public class MainActivity extends FlutterActivity {
                     catch(ParserSearch.SourceBackoff e){message=e.label();PhoneTrace.log("phone.search_result",9,-1,0);}
                     catch(ParserSearch.Busy e){message="Поиск занят другими запросами · повторите позже";}
                     catch(ParserSearch.ApiTimeout e){message="Локальный API Prowlarr не ответил на проверку источников";}
+                    catch(ParserSearch.ApiAuthorization e){message="Локальный Prowlarr отклонил доступ. Проверьте настройки службы.";PhoneTrace.log("phone.search_result",12,-1,0);}
+                    catch(ParserSearch.ApiMalformed e){message="Prowlarr вернул непонятный формат ответа. Повторите проверку позже.";PhoneTrace.log("phone.search_result",13,-1,0);}
                     catch(ParserSearch.ApiError e){message="Локальный API Prowlarr не вернул корректный список источников";}
                     catch(ParserSearch.SourcesTimeout e){message="Поисковый API не вернул групп результатов вовремя";}
                     catch(Exception e){message="Ошибка поискового API Prowlarr";}

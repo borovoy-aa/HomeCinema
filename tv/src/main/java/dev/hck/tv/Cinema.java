@@ -527,7 +527,7 @@ public class Cinema extends Activity {
                             return text("application/json",result.body);
                         }
                         catch(Exception ex){
-                            int code=ex instanceof Link.SourceBackoff?424:ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503;
+                            int code=ex instanceof Link.SourceBackoff?424:ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiAuthorization?401:ex instanceof Link.SearchApiMalformed?422:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503;
                             log("tv.request",1,(System.nanoTime()-started)/1000000,code);call.end(code);
                             final String reason=ex instanceof Link.NoSources
                                 ?"Нет включённых источников. На телефоне: NODE01 → Сервер → Выбрать источники поиска."
@@ -537,6 +537,8 @@ public class Cinema extends Activity {
                                 :ex instanceof Link.Busy?"Поиск занят. Повторите чуть позже."
                                 :ex instanceof Link.SearchUpstreamTimeout?"NODE01 получил тайм-аут поиска от Prowlarr. Ни одна группа результатов не получена вовремя."
                                 :ex instanceof Link.SearchApiTimeout?"Телефон не получил ответ локального Prowlarr при проверке источников."
+                                :ex instanceof Link.SearchApiAuthorization?"Локальный Prowlarr отклонил доступ. Проверьте настройки службы на телефоне."
+                                :ex instanceof Link.SearchApiMalformed?"Prowlarr вернул непонятный формат ответа. Повторите проверку позже."
                                 :ex instanceof Link.SearchApiError?"Локальный Prowlarr не вернул корректный список источников. Проверьте его на телефоне."
                                 :ex instanceof Link.SearchError?"Поисковый API Prowlarr вернул ошибку. Проверьте журнал NODE01."
                                 :ex instanceof java.net.SocketTimeoutException?"ТВ не дождался ответа NODE01. Проверьте связь с телефоном."

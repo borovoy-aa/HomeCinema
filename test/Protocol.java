@@ -242,7 +242,7 @@ public class Protocol {
             final String finishPath="/diagnostic-playback/result";
             deniedResult(cfg,"/diagnostic-playback/start","720");
             String attempt=new JSONObject(requestResult(cfg,"/diagnostic-playback/start","360")).getString("attempt");
-            assert "checking".equals(api.presence.playbackResult(id,key).get("status"));
+            assert "checking".equals(api.presence.playbackResult(id,key,12,0).get("status"));
             deniedResult(cfg,finishPath,attempt+":1:2"); // no transfer is not playback
             diagnostic(cfg,"360.m3u8",attempt);
             deniedResult(cfg,finishPath,attempt+":1:2"); // manifest alone is not playback
@@ -250,14 +250,29 @@ public class Protocol {
             diagnostic(cfg,"360_0.ts",attempt);
             deniedResult(cfg,finishPath,attempt+":1:1"); // at least two presented frames
             assert "{}".equals(requestResult(cfg,finishPath,attempt+":1:2"));
-            assert "presented".equals(api.presence.playbackResult(id,key).get("status"));
-            assert api.presence.playbackResult(id,"other-key")==null;
+            assert "presented".equals(api.presence.playbackResult(id,key,12,0).get("status"));
+            assert api.presence.playbackResult(id,"other-key",12,0)==null;
             deniedResult(cfg,finishPath,attempt+":1:2"); // one-shot
             assert new Presence().playbackResult(id,key)==null; // new gateway session
             String next=new JSONObject(requestResult(cfg,"/diagnostic-playback/start","1080")).getString("attempt");
             deniedResult(cfg,finishPath,attempt+":3:0"); // previous attempt cannot overwrite
             assert "{}".equals(requestResult(cfg,finishPath,next+":3:0"));
-            assert "failed".equals(api.presence.playbackResult(id,key).get("status"));
+            assert "failed".equals(api.presence.playbackResult(id,key,12,0).get("status"));
+            // Same gateway with changed network epoch or profile revision must not
+            // accept a late result, even if a saved binding still exists.
+            java.util.concurrent.atomic.AtomicInteger diagnosticEpoch=new java.util.concurrent.atomic.AtomicInteger(5);
+            api.diagnosticEpoch=diagnosticEpoch::get;
+            String staleNetwork=new JSONObject(requestResult(cfg,"/diagnostic-playback/start","360")).getString("attempt");
+            diagnosticEpoch.set(6);
+            deniedResult(cfg,finishPath,staleNetwork+":3:0");
+            deniedResult(cfg,"/diagnostic-media/360.m3u8",staleNetwork);
+            assert api.presence.playbackResult(id,key,12,6)==null;
+            String staleProfile=new JSONObject(requestResult(cfg,"/diagnostic-playback/start","360")).getString("attempt");
+            String beforeChange=(String)values.get("config");
+            values.put("config",new JSONObject(beforeChange).put("rev",13).toString());
+            deniedResult(cfg,finishPath,staleProfile+":3:0");
+            assert api.presence.playbackResult(id,key,13,6)==null;
+            values.put("config",beforeChange);api.diagnosticEpoch=()->0;
             PlaybackEvidence videoSample=new PlaybackEvidence(key,2160,1);
             assert videoSample.permits(key,videoSample.token,"2160.m3u8",2);
             assert !videoSample.permits(key,videoSample.token,"2160.m3u8",1+PlaybackEvidence.RUN_MS+1);

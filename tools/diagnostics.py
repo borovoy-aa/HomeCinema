@@ -52,7 +52,7 @@ def label(r, legends):
     if group and 0<a<=len(legends.get(group,[])):
         return legends[group][a-1]
     if r["code"]=="phone.search_result":
-        outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked","expired route restored; repeat search","route pending; search not sent"]
+        outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked","expired route restored; repeat search","route pending; search not sent","local API access denied","malformed API response"]
         return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
     if r["code"]=="phone.doh_test":
         provider={1:"Cloudflare",2:"Google"}
@@ -85,6 +85,9 @@ def label(r, legends):
         return f'Search trace {a}; phase={r["b"]}; {r["c"]}ms'
     if r["code"]=="phone.search_http":
         return f'API group {a}; HTTP {r["b"] or "no response"}; {r["c"]}ms'
+    if r["code"]=="phone.search_projection":
+        field={1:"input",2:"unique inline",3:"unique converted",4:"duplicates",5:"invalid",6:"failed",7:"skipped",8:"resolution attempts"}
+        return f'Search trace {a}; {field.get(r["b"],"unknown field")}={r["c"]}'
     if r["code"]=="phone.search_health":
         return f'Indexer health: enabled={a}, blocked={r["b"] if r["b"]>=0 else "unknown"}, stage={r["c"]}'
     if r["code"] in ("phone.online_request","tv.request"):

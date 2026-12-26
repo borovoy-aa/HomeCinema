@@ -45,6 +45,12 @@ public final class GithubReportTest {
         assert p2p.phoneCount==2&&p2p.omitted==2:p2p.summary();
         GithubReport doh=projection("[PHONE]\n1700000000000\t1\tphone.doh_test\t1\t1\t0\n1700000000100\t2\tphone.doh_test\t2\t2\t3\n1700000000200\t3\tphone.doh_test\t1\t1\t9\n1700000000300\t4\tphone.doh_test\t3\t2\t3\n");
         assert doh.phoneCount==2&&doh.omitted==2:doh.summary();
+        GithubReport projectionCounts=projection("[PHONE]\n1700000000000\t1\tphone.search_projection\t17\t1\t10\n"+
+            "1700000000100\t2\tphone.search_projection\t17\t7\t2\n"+
+            "1700000000200\t3\tphone.search_projection\t17\t8\t5\n"+
+            "1700000000300\t4\tphone.search_projection\t17\t9\t1\n"+
+            "1700000000400\t5\tphone.search_projection\tsecret\t1\t10\n");
+        assert projectionCounts.phoneCount==2&&projectionCounts.omitted==3:projectionCounts.summary();
         StringBuilder large=new StringBuilder("[PHONE]\n");
         for(int i=0;i<3000;i++)large.append("1700000000000\t").append(i+1).append("\tphone.search_result\t4\t-1\t4000\n");
         GithubReport big=projection(large.toString());

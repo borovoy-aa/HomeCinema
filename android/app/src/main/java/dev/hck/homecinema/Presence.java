@@ -50,13 +50,15 @@ final class Presence {
         return out;
     }
     private final ConcurrentHashMap<String,PlaybackEvidence> playback=new ConcurrentHashMap<>();
-    String startPlayback(String id,String key,int height){
+    String startPlayback(String id,String key,int height){return startPlayback(id,key,height,0,0);}
+    String startPlayback(String id,String key,int height,int revision,int epoch){
         if(!PlaybackEvidence.validHeight(height))return null;
-        PlaybackEvidence sample=new PlaybackEvidence(key,height,now());playback.put(id,sample);return sample.token;
+        PlaybackEvidence sample=new PlaybackEvidence(key,height,now(),revision,epoch);playback.put(id,sample);return sample.token;
     }
     PlaybackEvidence playbackAttempt(String id){return playback.get(id);}
-    Map<String,Object> playbackResult(String id,String key){
-        PlaybackEvidence s=playback.get(id);return s==null?null:s.snapshot(key,now());
+    Map<String,Object> playbackResult(String id,String key){return playbackResult(id,key,0,0);}
+    Map<String,Object> playbackResult(String id,String key,int revision,int epoch){
+        PlaybackEvidence s=playback.get(id);return s==null||!s.context(revision,epoch)?null:s.snapshot(key,now());
     }
     static long now(){return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());}
     void record(String id,String key,String ip){record(id,key,ip,null);}

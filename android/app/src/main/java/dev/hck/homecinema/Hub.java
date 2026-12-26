@@ -227,8 +227,14 @@ public class Hub extends Service {
     static Map<String,Object> playbackResult(String id,String key){
         Hub h=current;Presence session=h==null?null:h.session;
         if(h==null||!h.active||h.destroyed||!h.ready||session==null)return null;
-        Map<String,Object> sample=session.playbackResult(id,key);
-        return h==current&&h.ready&&h.session==session?sample:null;
+        PlaybackEvidence currentAttempt=session.playbackAttempt(id);
+        if(currentAttempt==null||!currentAttempt.visible(key,Presence.now()))return null;
+        try{
+            int revision=profileReads.header(prefs(h).getString("config","{}")).revision;
+            int epoch=NetworkDoctor.stamp(h.getApplicationContext());
+            Map<String,Object> sample=session.playbackResult(id,key,revision,epoch);
+            return h==current&&h.ready&&h.session==session?sample:null;
+        }catch(Exception unavailable){return null;}
     }
     static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);if(h!=null)h.toolboxCache.remove(id);}
     static final class ToolboxTarget {
@@ -687,6 +693,7 @@ public class Hub extends Service {
         API candidate=new API(local,prefs(this),ManagedRuntime.BASE,runtime::ready,this::isTorrReady,runtime::onlineReady,runtime::onlineLocalAccess);
         candidate.accepting=()->active&&!destroyed&&current==this;
         candidate.searchGuard=()->EmbeddedRouteBridge.beforeSearch(getApplicationContext(),prefs(this));
+        candidate.diagnosticEpoch=()->NetworkDoctor.stamp(getApplicationContext());
         candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
             candidate.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
@@ -835,6 +842,9 @@ public class Hub extends Service {
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
         volatile dev.hck.diag.DiagnosticMedia.Source diagnosticMedia;
+        // Local diagnostic only; not a new polling loop. A synthetic API fixture uses epoch zero.
+        volatile java.util.function.IntSupplier diagnosticEpoch=()->0;
+        int diagnosticRevision()throws JSONException{return profileReads.header(p.getString("config","{}")).revision;}
         private final String managedBase, boundHost;
         private final java.util.function.BooleanSupplier parserAvailable;
         private final java.util.function.BooleanSupplier torrAvailable;
@@ -919,7 +929,7 @@ public class Hub extends Service {
                     String value=req.getHeaders().getOrDefault("x-result","");
                     if(req.getUri().equals("/diagnostic-playback/start")){
                         if(!value.matches("360|1080|2160"))return deny();
-                        String token=presence.startPlayback(id,key,Integer.parseInt(value));
+                        String token=presence.startPlayback(id,key,Integer.parseInt(value),diagnosticRevision(),diagnosticEpoch.getAsInt());
                         return token==null?deny():json(new JSONObject().put("attempt",token).toString());
                     }
                     if(req.getUri().equals("/diagnostic-playback/result")){
@@ -927,7 +937,8 @@ public class Hub extends Service {
                         String[] parts=value.split(":");
                         PlaybackEvidence attempt=presence.playbackAttempt(id);
                         int outcome=Integer.parseInt(parts[1]),frames=Integer.parseInt(parts[2]);
-                        if(attempt==null||!attempt.finish(key,parts[0],outcome,frames,Presence.now()))return deny();
+                        if(attempt==null||!attempt.context(diagnosticRevision(),diagnosticEpoch.getAsInt())||
+                            !attempt.finish(key,parts[0],outcome,frames,Presence.now()))return deny();
                         PhoneTrace.log("phone.diag_playback",attempt.height,outcome,frames);
                         return json("{}");
                     }
@@ -938,7 +949,8 @@ public class Hub extends Service {
                     if(diagnosticMedia==null||!dev.hck.diag.DiagnosticMedia.allowed(name)||!req.getParms().isEmpty())return deny();
                     String attemptToken=req.getHeaders().getOrDefault("x-result","");
                     PlaybackEvidence attempt=attemptToken.isEmpty()?null:presence.playbackAttempt(id);
-                    if(!attemptToken.isEmpty()&&(attempt==null||!attempt.permits(key,attemptToken,name,Presence.now())))return deny();
+                    if(!attemptToken.isEmpty()&&(attempt==null||!attempt.context(diagnosticRevision(),diagnosticEpoch.getAsInt())||
+                        !attempt.permits(key,attemptToken,name,Presence.now())))return deny();
                     long start=System.nanoTime();
                     try{
                         byte[] data=dev.hck.diag.DiagnosticMedia.read(diagnosticMedia.open(name),dev.hck.diag.DiagnosticMedia.MAX_BYTES);
@@ -992,7 +1004,7 @@ public class Hub extends Service {
                 int rev=header.revision;
                 if(searchRequest){
                     long ts=System.nanoTime();
-                    try{Response response=search(header.managedParser,p.getString("managedParserKey",""),req);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
+                    try{Response response=search(header.managedParser,p.getString("managedParserKey",""),req,searchTrace);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
                     finally{if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,2,Math.min(100000,(System.nanoTime()-searchArrived)/1000000));}
                 }
                 if(req.getUri().equals("/ack")){
@@ -1028,6 +1040,9 @@ public class Hub extends Service {
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}
         }
         Response search(boolean managedParser,String key,IHTTPSession req)throws Exception{
+            return search(managedParser,key,req,0);
+        }
+        Response search(boolean managedParser,String key,IHTTPSession req,int trace)throws Exception{
             String base=managedBase,q=req.getParms().get("query");
             if(!managedParser||q==null||q.length()>256||q.isEmpty())return deny();
             long started=System.nanoTime();
@@ -1045,8 +1060,8 @@ public class Hub extends Service {
                     return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain",guard==ScopedProxyRoute.SearchGuard.RESTORED?
                         "ROUTE_RESTORED":"ROUTE_PENDING");
                 }
-                ParserSearch.Result result=ParserSearch.search(base,key,q,req.getParms().get("type"),
-                    req.getParameters().getOrDefault("categories",Collections.emptyList()));
+                ParserSearch.Result result=ParserSearch.searchTraced(base,key,q,req.getParms().get("type"),
+                    req.getParameters().getOrDefault("categories",Collections.emptyList()),trace);
                 lastSearch=result.status;
                 PhoneTrace.log("phone.search_result",result.partial()?6:0,result.rows.length(),(System.nanoTime()-started)/1000000);
                 PhoneTrace.log("phone.search_groups",result.groups,result.responded,result.timedOut);
@@ -1069,6 +1084,14 @@ public class Hub extends Service {
                 lastSearch="Локальный API Prowlarr не ответил на проверку источников";
                 PhoneTrace.log("phone.search_result",7,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_TIMEOUT");
+            }catch(ParserSearch.ApiAuthorization e){
+                lastSearch="Локальный Prowlarr отклонил доступ. Проверьте настройки службы.";
+                PhoneTrace.log("phone.search_result",12,-1,(System.nanoTime()-started)/1000000);
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_AUTH");
+            }catch(ParserSearch.ApiMalformed e){
+                lastSearch="Prowlarr вернул непонятный формат ответа. Повторите проверку позже.";
+                PhoneTrace.log("phone.search_result",13,-1,(System.nanoTime()-started)/1000000);
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_FORMAT");
             }catch(ParserSearch.ApiError e){
                 lastSearch="Локальный API Prowlarr не вернул корректный список источников";
                 PhoneTrace.log("phone.search_result",8,-1,(System.nanoTime()-started)/1000000);

@@ -10,18 +10,23 @@ final class PlaybackEvidence {
     static final long RUN_MS=45000, FRESH_MS=150000;
     private static final SecureRandom RANDOM=new SecureRandom();
     final String key, token;
-    final int height;
+    final int height, profileRevision, networkEpoch;
+    final int attemptId;
     final long started;
     private boolean manifest, segment;
     private int outcome, frames;
     private long complete=-1;
-    PlaybackEvidence(String key,int height,long now){
-        this.key=key;this.height=height;started=now;
+    PlaybackEvidence(String key,int height,long now){this(key,height,now,0,0);}
+    PlaybackEvidence(String key,int height,long now,int revision,int epoch){
+        this.key=key;this.height=height;started=now;profileRevision=revision;networkEpoch=epoch;
+        // Independent, report-safe label. Never export the command token or peer key.
+        attemptId=RANDOM.nextInt(999999999)+1;
         byte[] bytes=new byte[16];RANDOM.nextBytes(bytes);
         StringBuilder hex=new StringBuilder(32);
         for(byte b:bytes)hex.append(Character.forDigit((b>>4)&15,16)).append(Character.forDigit(b&15,16));
         token=hex.toString();
     }
+    boolean context(int revision,int epoch){return profileRevision==revision&&networkEpoch==epoch;}
     static boolean validHeight(int h){return h==360||h==1080||h==2160;}
     private boolean running(String k,String t,long now){
         return complete<0&&key.equals(k)&&token.equals(t)&&now>=started&&now-started<=RUN_MS;
@@ -43,8 +48,12 @@ final class PlaybackEvidence {
         if(code>=3&&count!=0)return false;
         outcome=code;frames=count;complete=now;return true;
     }
+    synchronized boolean visible(String k,long now){
+        if(!key.equals(k))return false;
+        return complete<0?now>=started&&now-started<=RUN_MS:now>=complete&&now-complete<=FRESH_MS;
+    }
     synchronized Map<String,Object> snapshot(String k,long now){
-        if(!key.equals(k))return null;
+        if(!visible(k,now))return null;
         Map<String,Object> result=new LinkedHashMap<>();
         if(complete<0){
             if(now<started||now-started>RUN_MS)return null;
@@ -55,6 +64,13 @@ final class PlaybackEvidence {
             result.put("frames",frames);result.put("ageMs",now-complete);
         }
         result.put("height",height);
+        result.put("schemaVersion",1);
+        result.put("attemptId",attemptId);
+        // A successful HTTP preparation is not proof of receipt; only the
+        // authenticated player frame callback can establish local playback.
+        result.put("manifestPrepared",manifest);
+        result.put("segmentPrepared",segment);
+        if(complete>=0)result.put("elapsedMs",complete-started);
         return result;
     }
 }

@@ -32,6 +32,8 @@ public final class SearchIsolationTest {
         Set<Integer> seen=ConcurrentHashMap.newKeySet();
         server.createContext("/api/v1/indexer",x->{
             if(mode.get()==3){respond(x,503,"{}");return;}
+            if(mode.get()==11){respond(x,401,"{}");return;}
+            if(mode.get()==12){respond(x,200,"{}");return;}
             respond(x,200,SOURCES);
         });
         server.createContext("/api/v1/indexerstatus",x->{
@@ -57,6 +59,8 @@ public final class SearchIsolationTest {
                 }
                 if(current==2||current==7){respond(x,current==7?400:502,"{}");return;}
                 if(current==4||current==9){respond(x,200,"[]");return;}
+                if(current==13||current==15&&id==2){respond(x,403,"{}");return;}
+                if(current==14||current==15&&id==3){respond(x,200,"{}");return;}
                 String data="[{\"protocol\":\"torrent\",\"magnetUrl\":\"magnet:?xt=urn:btih:fixture"+id+"\",\"title\":\"Synthetic "+id+"\"}]";
                 respond(x,200,data);
             }catch(IOException e){/* Coordinator intentionally times out and closes slower connections. */}
@@ -110,6 +114,21 @@ public final class SearchIsolationTest {
             assert search(base,1000).rows.length()==3&&seen.size()==3;
             seen.clear();mode.set(10);
             assert search(base,1000).rows.length()==3&&seen.size()==3;
+            seen.clear();mode.set(11);
+            try{search(base,1000);throw new AssertionError("Missing local authorization error");}
+            catch(ParserSearch.ApiAuthorization expected){assert seen.isEmpty();}
+            mode.set(12);
+            try{search(base,1000);throw new AssertionError("Missing malformed source list");}
+            catch(ParserSearch.ApiMalformed expected){assert seen.isEmpty();}
+            mode.set(13);
+            try{search(base,1000);throw new AssertionError("Missing group authorization error");}
+            catch(ParserSearch.ApiAuthorization expected){}
+            mode.set(14);
+            try{search(base,1000);throw new AssertionError("Missing malformed search response");}
+            catch(ParserSearch.ApiMalformed expected){}
+            mode.set(15);
+            ParserSearch.Result typedPartial=search(base,1000);
+            assert typedPartial.rows.length()==1&&typedPartial.partial()&&typedPartial.authFailures==1&&typedPartial.malformed==1;
             System.out.println("Search isolation: partial results, typed errors, source backoff before/after, unknown health, no extra sources");
         }finally{server.stop(0);http.shutdownNow();}
     }

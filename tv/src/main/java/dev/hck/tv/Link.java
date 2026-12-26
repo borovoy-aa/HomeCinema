@@ -20,6 +20,8 @@ final class Link {
     static final class SearchUpstreamTimeout extends SocketTimeoutException {}
     static final class SearchApiTimeout extends SocketTimeoutException {}
     static final class SearchApiError extends IOException {}
+    static final class SearchApiAuthorization extends IOException {}
+    static final class SearchApiMalformed extends IOException {}
     static final class SearchError extends IOException {}
     static final class SearchReply {
         final String body;final int answered,total;
@@ -93,6 +95,8 @@ final class Link {
                         if("SEARCH_TIMEOUT".equals(code)||"Search timeout".equals(code))throw new SearchUpstreamTimeout();
                         if("SEARCH_API_TIMEOUT".equals(code))throw new SearchApiTimeout();
                         if("SEARCH_API_ERROR".equals(code))throw new SearchApiError();
+                        if("SEARCH_API_AUTH".equals(code))throw new SearchApiAuthorization();
+                        if("SEARCH_API_FORMAT".equals(code))throw new SearchApiMalformed();
                         if("SEARCH_ERROR".equals(code))throw new SearchError();
                         if("ONLINE_TIMEOUT".equals(code))throw new SocketTimeoutException("Upstream timeout");
                     }
