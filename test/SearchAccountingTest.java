@@ -41,15 +41,18 @@ public final class SearchAccountingTest {
     private static void actualParser()throws Exception{
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         String base="http://127.0.0.1:"+server.getAddress().getPort();
-        AtomicInteger downloads=new AtomicInteger();
+        AtomicInteger downloads=new AtomicInteger(),searches=new AtomicInteger(),config=new AtomicInteger(),paused=new AtomicInteger();
+        List<Integer> attempted=Collections.synchronizedList(new ArrayList<>());
         AtomicInteger invalid=new AtomicInteger();
         server.createContext("/api/v1/indexer",x->SearchIsolationTest.respond(x,200,
-            "[{\"protocol\":\"torrent\",\"enable\":true,\"id\":1}]"));
-        server.createContext("/api/v1/indexerstatus",x->SearchIsolationTest.respond(x,200,"[]"));
+            new JSONArray().put(new JSONObject().put("protocol","torrent").put("enable",true).put("id",1).put("name","Fixture "+config.get())).toString()));
+        server.createContext("/api/v1/indexerstatus",x->SearchIsolationTest.respond(x,paused.get()==2?500:200,paused.get()==0?"[]":
+            new JSONArray().put(new JSONObject().put("indexerId",1).put("disabledTill","2099-01-01T00:00:00Z")).toString()));
         server.createContext("/api/v1/search",x->{
+            searches.incrementAndGet();
             JSONArray rows=fixture(false);
             for(int i=0;i<rows.length();i++){
-                JSONObject row=rows.getJSONObject(i);
+                JSONObject row=rows.getJSONObject(i);row.put("indexerId",1);
                 String link=row.getString("downloadUrl");
                 if(link.startsWith("local:"))row.put("downloadUrl",base+"/"+link.substring(6)+"/download");
                 if(link.startsWith("https:"))row.put("downloadUrl",base+"/invalid");
@@ -60,7 +63,7 @@ public final class SearchAccountingTest {
         for(int i=1;i<=6;i++){
             final int n=i;
             server.createContext("/"+n+"/download",x->{
-                downloads.incrementAndGet();
+                downloads.incrementAndGet();attempted.add(n);
                 if(n%2==1){x.getResponseHeaders().set("Location","magnet:?xt=urn:btih:converted"+n);x.sendResponseHeaders(302,-1);x.close();}
                 else SearchIsolationTest.respond(x,404,"{}");
             });
@@ -71,6 +74,35 @@ public final class SearchAccountingTest {
             assert result.rows.length()==4&&downloads.get()==4&&invalid.get()==0:result.status;
             assert result.accounting.completeAccounting();
             assert result.status.contains("не проверены по лимиту 2")&&result.status.contains("непригодных 1");
+            assert result.continuation==null&&result.accounting.remaining()==0; // old clients retain nothing
+            attempted.clear();downloads.set(0);searches.set(0);
+            ParserSearch.Result first=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+            assert first.rows.length()==4&&first.continuation!=null&&first.accounting.remaining()==2&&first.accounting.notRetained()==0;
+            ParserSearch.Result next=first.continuation.resume(base,"fixture-secret",()->true);
+            assert next.rows.length()==5&&next.accounting.skipped==0&&next.accounting.failed==3&&next.accounting.attempted==6&&next.accounting.completeAccounting();
+            assert next.continuation==null&&searches.get()==1&&attempted.equals(List.of(1,2,3,4,5,6))&&invalid.get()==0;
+            try{first.continuation.resume(base,"fixture-secret",()->true);throw new AssertionError("replayed");}catch(ParserSearch.ApiError expected){}
+            assert searches.get()==1&&downloads.get()==6;
+            for(int mode=0;mode<3;mode++){
+                attempted.clear();
+                ParserSearch.Result pending=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+                assert pending.continuation!=null&&attempted.equals(List.of(1,2,3,4));
+                if(mode==0)config.incrementAndGet();
+                if(mode==1)paused.set(1);
+                final boolean valid=mode!=2;
+                try{pending.continuation.resume(base,"fixture-secret",()->valid);throw new AssertionError("stale continuation");}catch(ParserSearch.ApiError expected){}
+                assert attempted.equals(List.of(1,2,3,4))&&pending.continuation.remaining()==0;
+                paused.set(0);
+            }
+            attempted.clear();
+            ParserSearch.Result interrupted=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+            assert interrupted.continuation!=null;
+            try{interrupted.continuation.resume(base,"fixture-secret",()->attempted.size()<5);throw new AssertionError("changed scope");}
+            catch(ParserSearch.ApiError expected){}
+            assert attempted.equals(List.of(1,2,3,4,5))&&interrupted.continuation.remaining()==0;
+            paused.set(2);attempted.clear();
+            ParserSearch.Result unknown=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+            assert unknown.continuation==null&&attempted.equals(List.of(1,2,3,4)); // unknown health never enables continuation
         }finally{server.stop(0);}
     }
     public static void main(String[] args)throws Exception{
@@ -89,6 +121,24 @@ public final class SearchAccountingTest {
         assert rejected.invalid==3&&rejected.failed==1&&rejected.inline==1&&rejected.completeAccounting();
         assert !rejected.rows().toString().contains("fixture-secret");
         assert SearchResults.inlineCount(malformed)==1;
+        JSONArray duplicate=new JSONArray().put(row("magnet:?xt=same","Identical"))
+            .put(row("local:1","Identical").put("indexerId",1));
+        SearchResults.Projection d=SearchResults.project(duplicate,"fixture-secret",l->true,(l,end)->"",0,10,()->0,r->true);
+        SearchResults.resume(d,"fixture-secret",l->true,(l,end)->"magnet:?xt=same",4,10,()->0,()->true);
+        assert d.unique()==1&&d.duplicates()==1&&d.skipped==0&&d.completeAccounting();
+        JSONArray oversized=new JSONArray().put(row("local:1","x".repeat(270000)).put("indexerId",1));
+        SearchResults.Projection sizeBound=SearchResults.project(oversized,"fixture-secret",l->true,(l,end)->"",0,10,()->0,r->true);
+        assert sizeBound.remaining()==0&&sizeBound.notRetained()==1&&sizeBound.completeAccounting();
+        JSONArray large=new JSONArray();
+        for(int i=0;i<70;i++)large.put(row("local:"+i,"Candidate "+i).put("indexerId",1));
+        SearchResults.Projection bounded=SearchResults.project(large,"fixture-secret",link->link.startsWith("local:"),
+            (link,end)->"magnet:?xt=ok",0,10,()->0,r->true);
+        assert bounded.remaining()==64&&bounded.notRetained()==6&&bounded.completeAccounting();
+        assert SearchResults.resume(bounded,"fixture-secret",l->true,(l,end)->"magnet:?xt=ok",4,10,()->0,()->false)==0;
+        assert bounded.attempted==0&&bounded.remaining()==64;
+        assert SearchResults.resume(bounded,"fixture-secret",l->true,(l,end)->"magnet:?xt=ok",4,10,()->0,()->true)==4;
+        assert bounded.attempted==4&&bounded.remaining()==60&&bounded.notRetained()==6&&bounded.completeAccounting();
+        bounded.discardPending();assert bounded.remaining()==0&&bounded.notRetained()==66;
         System.out.println("Search accounting: 10 rows -> 4 unique, 1 duplicate, 1 invalid, 2 failed, 2 skipped; reversed, expired budget, malformed and secrets OK");
     }
 }

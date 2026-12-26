@@ -6,6 +6,9 @@ import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
 import dev.hck.diag.ReadBudget;
+import java.util.function.BooleanSupplier;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
 
 final class ParserSearch {
     private static final Semaphore SEARCHES=new Semaphore(2);
@@ -20,10 +23,15 @@ final class ParserSearch {
     static final class Sources {
         final int total, enabled, paused;
         final List<Integer> ids;
+        final Map<Integer,String> identities;
         Sources(int t,int e){this(t,e,Collections.emptyList());}
         Sources(int t,int e,List<Integer> ids){this(t,e,ids,-1);}
         private Sources(int t,int e,List<Integer> ids,int paused){
+            this(t,e,ids,paused,Collections.emptyMap());
+        }
+        private Sources(int t,int e,List<Integer> ids,int paused,Map<Integer,String> identities){
             total=t;enabled=e;this.ids=Collections.unmodifiableList(new ArrayList<>(ids));this.paused=paused;
+            this.identities=Collections.unmodifiableMap(new HashMap<>(identities));
         }
         String label(){
             if(total<0)return "Источники: не проверены";
@@ -32,7 +40,13 @@ final class ParserSearch {
             return "Индексаторы: "+enabled+" из "+total+" включено";
         }
     }
-    static Sources sources(String base,String key)throws Exception{
+    static Sources sources(String base,String key)throws Exception{return sources(base,key,false);}
+    private static String identity(JSONObject row)throws Exception{return fingerprint(row.toString());}
+    private static String fingerprint(String value)throws Exception{
+        byte[] digest=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        return Base64.getEncoder().encodeToString(digest);
+    }
+    private static Sources sources(String base,String key,boolean retainIdentity)throws Exception{
         long deadline=ReadBudget.deadline(2500);
         HttpURLConnection c=open(base+"/api/v1/indexer",key,2500);
         try{
@@ -43,7 +57,7 @@ final class ParserSearch {
             try{rows=new JSONArray(ReadBudget.text(c.getInputStream(),2*1024*1024,deadline));}
             catch(JSONException invalid){throw new ApiMalformed();}
             int total=0,enabled=0;
-            List<Integer> ids=new ArrayList<>();
+            List<Integer> ids=new ArrayList<>();Map<Integer,String> identities=new HashMap<>();
             for(int i=0;i<rows.length();i++){
                 JSONObject r=rows.optJSONObject(i);
                 if(r==null||!"torrent".equalsIgnoreCase(r.optString("protocol")))continue;
@@ -51,10 +65,10 @@ final class ParserSearch {
                 if(r.optBoolean("enable")){
                     enabled++;
                     int id=r.optInt("id",-1);
-                    if(id>0&&!ids.contains(id))ids.add(id);
+                    if(id>0&&!ids.contains(id)){ids.add(id);if(retainIdentity)identities.put(id,identity(r));}
                 }
             }
-            return new Sources(total,enabled,ids);
+            return new Sources(total,enabled,ids,-1,identities);
         }finally{c.disconnect();}
     }
     /** Local startup/readiness snapshot: two bounded API reads, no source
@@ -71,8 +85,9 @@ final class ParserSearch {
         final String status;
         final int groups,responded,timedOut,authFailures,malformed;
         final SearchResults.Projection accounting;
-        Result(JSONArray r,String s,int g,int ok,int timedOut,int authFailures,int malformed,SearchResults.Projection accounting){
-            rows=r;status=s;groups=g;responded=ok;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;this.accounting=accounting;
+        final Continuation continuation;
+        Result(JSONArray r,String s,int g,int ok,int timedOut,int authFailures,int malformed,SearchResults.Projection accounting,Continuation continuation){
+            rows=r;status=s;groups=g;responded=ok;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;this.accounting=accounting;this.continuation=continuation;
         }
         boolean partial(){return responded<groups;}
     }
@@ -100,21 +115,24 @@ final class ParserSearch {
         SearchError(int groups){this.groups=groups;}
     }
     static Result search(String base,String key,String query,String type,List<String> cats)throws Exception{
-        return search(base,key,query,type,cats,QUERY_MS,0);
+        return search(base,key,query,type,cats,QUERY_MS,0,false);
     }
     static Result searchTraced(String base,String key,String query,String type,List<String> cats,int trace)throws Exception{
-        return search(base,key,query,type,cats,QUERY_MS,trace);
+        return search(base,key,query,type,cats,QUERY_MS,trace,false);
     }
     // A shorter budget is injected only by the synthetic loopback tests.
     static Result search(String base,String key,String query,String type,List<String> cats,int queryMs)throws Exception{
-        return search(base,key,query,type,cats,queryMs,0);
+        return search(base,key,query,type,cats,queryMs,0,false);
     }
-    private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace)throws Exception{
+    static Result searchRetained(String base,String key,String query,String type,List<String> cats,int queryMs,int trace)throws Exception{
+        return search(base,key,query,type,cats,queryMs,trace,true);
+    }
+    private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace,boolean retain)throws Exception{
         if(!SEARCHES.tryAcquire())throw new Busy();
         final int correlation=trace>0&&trace<=999999999?trace:ThreadLocalRandom.current().nextInt(1,1000000000);
         try{
             Sources sources;
-            try{sources=sources(base,key);}
+            try{sources=sources(base,key,retain);}
             catch(SocketTimeoutException e){throw new ApiTimeout();}
             catch(ApiAuthorization|ApiMalformed e){throw e;}
             catch(Exception e){throw new ApiError();}
@@ -127,7 +145,7 @@ final class ParserSearch {
                 throw new SourceBackoff(sources.enabled,blocked.size());
             List<Integer> usable=new ArrayList<>(sources.ids);
             if(blocked!=null)usable.removeAll(blocked);
-            return perform(base,key,query,type,cats,sources,usable,blocked,queryMs,correlation);
+            return perform(base,key,query,type,cats,sources,usable,blocked,queryMs,correlation,retain);
         }finally{SEARCHES.release();}
     }
     // Prowlarr v3.1.0.5799 GET /api/v1/indexerstatus returns blocked
@@ -192,7 +210,7 @@ final class ParserSearch {
         }
     }
     private static Result perform(String base,String key,String query,String type,List<String> cats,
-        Sources sources,List<Integer> ids,Set<Integer> before,int queryMs,int correlation)throws Exception{
+        Sources sources,List<Integer> ids,Set<Integer> before,int queryMs,int correlation,boolean retain)throws Exception{
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
         for(String group:cats)for(String cat:group.split(","))if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
@@ -243,7 +261,8 @@ final class ParserSearch {
         for(JSONArray batch:batches)if(batch!=null)for(int i=0;i<batch.length();i++)src.put(batch.get(i));
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
         SearchResults.Projection accounting=SearchResults.project(src,key,link->eligibleDownload(base,link),
-            (link,end)->resolve(base,key,link,end),4,deadline,System::nanoTime);
+            (link,end)->resolve(base,key,link,end),4,deadline,System::nanoTime,row->retain&&before!=null&&
+                ids.contains(row.optInt("indexerId",-1))&&sources.identities.containsKey(row.optInt("indexerId",-1)));
         int torrents=accounting.torrents;
         JSONArray safe=accounting.rows();
         // Each numeric aggregate has the same short-lived correlation label,
@@ -269,7 +288,57 @@ final class ParserSearch {
         if(responded<n)status+=" · тайм-ауты "+timedOut+" · ошибки/занято "+(n-responded-timedOut);
         if(authFailures>0)status+=" · доступ отклонён в группах "+authFailures;
         if(malformed>0)status+=" · неверный формат в группах "+malformed;
-        return new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting);
+        Continuation continuation=accounting.remaining()>0?new Continuation(base,key,sources,accounting,correlation,n,responded,timedOut,authFailures,malformed):null;
+        return new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation);
+    }
+    /** A single bounded in-memory projection. Never serialise it, persist it
+     * or offer it to a different request owner. The gateway will own that
+     * binding when the user-visible continuation is integrated. */
+    static final class Continuation {
+        private final String base,keyFingerprint;
+        private final Sources original;
+        private final SearchResults.Projection projection;
+        private final int correlation,groups,responded,timedOut,authFailures,malformed;
+        private final long created=System.nanoTime();
+        private static final long TTL=TimeUnit.SECONDS.toNanos(45);
+        private boolean closed;
+        Continuation(String base,String key,Sources original,SearchResults.Projection projection,int correlation,
+                     int groups,int responded,int timedOut,int authFailures,int malformed)throws Exception{
+            this.base=base;this.keyFingerprint=fingerprint(key);this.original=original;this.projection=projection;this.correlation=correlation;
+            this.groups=groups;this.responded=responded;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;
+        }
+        synchronized int remaining(){return closed?0:projection.remaining();}
+        synchronized void discard(){closed=true;projection.discardPending();}
+        private boolean current(BooleanSupplier allowed){return !closed&&System.nanoTime()-created<TTL&&allowed.getAsBoolean();}
+        synchronized Result resume(String currentBase,String currentKey,BooleanSupplier allowed)throws Exception{
+            if(!base.equals(currentBase)||!keyFingerprint.equals(fingerprint(currentKey))||!current(allowed)||remaining()==0){discard();throw new ApiError();}
+            if(!SEARCHES.tryAcquire())throw new Busy();
+            try{
+                // Only the local configuration and cooldown API may be read.
+                // Unknown health or source mutation is not permission to retry.
+                Sources now=sources(base,currentKey,true);
+                Set<Integer> blocked=blocked(base,currentKey,now,2);
+                Set<Integer> candidates=projection.pendingSources();
+                if(blocked==null||!now.ids.equals(original.ids)||!now.identities.equals(original.identities)||
+                   candidates.stream().anyMatch(id->blocked.contains(id)||!now.identities.containsKey(id))||!current(allowed)){
+                    discard();throw new ApiError();
+                }
+                int processed=SearchResults.resume(projection,currentKey,link->eligibleDownload(base,link),
+                    (link,end)->resolve(base,currentKey,link,end),4,ReadBudget.deadline(4000),System::nanoTime,()->current(allowed));
+                if(!current(allowed)){discard();throw new ApiError();}
+                if(processed==0)throw new ApiTimeout();
+                // Log only numeric aggregate, using the original correlation.
+                int[] counts={projection.input,projection.inline,projection.converted,projection.duplicates(),
+                    projection.invalid,projection.failed,projection.skipped,projection.attempted};
+                for(int i=0;i<counts.length;i++)PhoneTrace.log("phone.search_projection",correlation,i+1,counts[i]);
+                String status="Найдено "+projection.torrents+" · передано "+projection.unique()+
+                    " · не проверены по лимиту "+projection.skipped;
+                if(remaining()==0)discard();
+                return new Result(projection.rows(),status,groups,responded,timedOut,authFailures,malformed,projection,closed?null:this);
+            }catch(Busy e){throw e;}
+            catch(Exception e){discard();throw e;}
+            finally{SEARCHES.release();}
+        }
     }
     private static HttpURLConnection open(String url,String key,int timeout)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection(Proxy.NO_PROXY);
