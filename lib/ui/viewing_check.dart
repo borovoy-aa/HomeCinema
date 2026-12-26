@@ -4,20 +4,22 @@ import 'package:material_ui/material_ui.dart';
 import '../viewing_check.dart';
 import 'cinema_status.dart';
 import 'components.dart';
+import 'network_routes.dart';
 
 /// The screen performs only a local snapshot on entry/explicit refresh. Search
 /// and TV operations are handed to the existing independently confirmed flows.
 class ViewingCheckScreen extends StatefulWidget {
-  const ViewingCheckScreen({super.key, required this.native, required this.tvId, required this.tvName});
+  const ViewingCheckScreen({super.key, required this.native, required this.tvId, required this.tvName,this.onOpenSources});
   final MethodChannel native;
   final String? tvId, tvName;
+  final VoidCallback? onOpenSources;
   @override
   State<ViewingCheckScreen> createState()=>_ViewingCheckScreenState();
 }
 
 class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBindingObserver {
   final model=ViewingCheckModel();
-  bool busy=false, foreground=true;
+  bool busy=false, foreground=true, searchOpen=false;
   Timer? freshness;
   bool get selected=>widget.tvId!=null;
   @override
@@ -33,7 +35,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
     foreground=false;freshness?.cancel();model.invalidate();
     if(mounted)setState(()=>busy=false);
   }
-  Future<void> refresh()async{
+  Future<void> refresh({int? searchTicket,ViewingSearchEvidence? evidence})async{
     if(busy||!foreground||!mounted)return;
     freshness?.cancel();final serial=model.beginRead();setState(()=>busy=true);
     Object? result;
@@ -42,13 +44,37 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
       'refreshSources':model.mode==ViewingMode.torrents,
     });}catch(_){result=null;}
     if(!mounted||!foreground||!model.accept(serial,result))return;
-    setState(()=>busy=false);
-    if(model.fresh)freshness=Timer(const Duration(seconds:60),(){if(mounted&&foreground)setState(model.expire);});
+    bool accepted=false;
+    setState((){
+      if(searchTicket!=null)accepted=model.acceptSearch(searchTicket,evidence);
+      busy=false;
+    });
+    if(evidence!=null&&!accepted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Условия проверки изменились. Результат не засчитан.')));
+    if(model.fresh){
+      final search=model.searchEvidence;
+      final remaining=search==null?const Duration(seconds:60):ViewingSearchEvidence.lifetime-DateTime.now().difference(search.checkedAt);
+      freshness=Timer(remaining>Duration.zero?remaining:Duration.zero,(){if(mounted&&foreground)setState(model.expire);});
+    }
+  }
+  Future<void> openSearch() async {
+    if(searchOpen||busy||!foreground)return;
+    final ticket=model.beginSearch(selected:selected);
+    if(ticket==null)return;
+    freshness?.cancel();
+    setState(()=>searchOpen=true);
+    final evidence=await Navigator.of(context).push<ViewingSearchEvidence>(MaterialPageRoute(
+      builder:(_)=>NetworkRoutesScreen(native:widget.native,cinemaEntry:true,returnToViewing:true,onOpenSources:widget.onOpenSources)));
+    if(!mounted)return;
+    setState(()=>searchOpen=false);
+    // Keep this screen and obtain a fresh local snapshot (never repeat search).
+    // If the app backgrounded or TV/network scope changed, the ticket is invalid.
+    if(foreground)await refresh(searchTicket:ticket,evidence:evidence);
   }
   void select(ViewingMode mode){setState(()=>model.select(mode));}
   void follow(ViewingAction action){
     if(busy||!foreground)return;
     if(action==ViewingAction.refresh){refresh();return;}
+    if(action==ViewingAction.search){openSearch();return;}
     if(action==ViewingAction.localSample){
       setState(()=>model.beginSample(selected:selected));return;
     }
@@ -76,7 +102,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
   }
   String label(ViewingAction action)=>switch(action){
     ViewingAction.chooseTv=>'Выбрать ТВ',ViewingAction.server=>'Открыть сервер',ViewingAction.profile=>'Проверить телевизор',
-    ViewingAction.sources=>'Открыть источники',ViewingAction.search=>'Проверить поиск',ViewingAction.refresh=>'Обновить результат',
+    ViewingAction.sources=>'Открыть источники',ViewingAction.search=>model.searchEvidence==null?'Проверить поиск':'Новый поиск',ViewingAction.refresh=>'Обновить результат',
     ViewingAction.localSample=>model.sampleActive?'Повторить локальный тест':'Начать локальный тест',
     ViewingAction.onlineInstructions=>model.onlineActive?'Новая онлайн-попытка':'Начать проверку онлайн',
   };
@@ -85,6 +111,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
   Widget build(BuildContext context){
     final s=model.fresh?model.snapshot:null;
     final result=model.next(selected:selected);
+    final search=model.searchEvidence;
     return Scaffold(appBar:AppBar(title:const Text('Проверить просмотр')),
       body:SafeArea(child:ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:[
         nodeCard([
@@ -113,6 +140,13 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
             if(model.mode==ViewingMode.torrents)...[
               CinemaStatusLine('Включённые источники',n(s.number('sourcesEnabled'))),
               CinemaStatusLine('Источники на паузе',n(s.number('sourcesPaused'))),
+              CinemaStatusLine('Строк поиска',search==null?'Не проверено':n(search.count)),
+              if(search!=null)...[
+                if(search.inlineCount>=0)CinemaStatusLine('Готовых уникальных ссылок',n(search.inlineCount)),
+                CinemaStatusLine('Время проверки','${search.elapsedMs} мс'),
+                if(search.pauseAt(DateTime.now())>=0)CinemaStatusLine('Остаток паузы','${search.pauseAt(DateTime.now())} с'),
+                nodeNote('Проверен один выбранный источник. Дополнительные ссылки, передача и кадр отдельно не проверены.'),
+              ],
               CinemaStatusLine('Передача (TorrServer)',s.flag('torrentReady')?'Служба отвечает':'Не готова'),
               const CinemaStatusLine('Воспроизведение','Не проверено'),
             ],

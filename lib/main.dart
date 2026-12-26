@@ -3028,7 +3028,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final tv=selectedTv;
     final chosen=tv?['id'] as String?;
     final action=await Navigator.of(context).push<ViewingAction>(MaterialPageRoute(
-      builder:(_)=>ViewingCheckScreen(native:native,tvId:chosen,tvName:tv?['name']?.toString())));
+      builder:(_)=>ViewingCheckScreen(native:native,tvId:chosen,tvName:tv?['name']?.toString(),onOpenSources:openSourceSettings)));
     if(!mounted||!foreground||action==null||operation.isNotEmpty)return;
     if(action==ViewingAction.chooseTv){
       await chooseTelevision();

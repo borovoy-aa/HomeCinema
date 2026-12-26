@@ -74,6 +74,87 @@ void main(){
     expect(m.report(selected:true),isNot(contains('https://')));
     m.accept(m.beginRead(),online(6,'player_frames',epoch:7));expect(m.onlineActive,false);
   });
+  test('search evidence accepts only explicit fresh scoped counts; no secrets or fake success',(){
+    final m=ViewingCheckModel();
+    final now=DateTime.now();
+    Map<String,dynamic> result({int count=12,int inline=0,int epoch=2,int source=1,String status='ok',DateTime? at})=>{
+      'status':status,'sourceId':source,'mode':'direct','count':count,'inlineCount':inline,
+      'elapsedMs':340,'_stamp':epoch,'_checkedAt':at??now,'url':'https://secret.invalid','query':'private title',
+    };
+    ViewingSearchEvidence? evidence(Map raw)=>ViewingSearchEvidence.from(raw,source:1,route:'direct',epoch:2,now:now);
+    expect(evidence(result(source:2)),isNull);
+    expect(evidence(result(epoch:3)),isNull);
+    expect(evidence(result(inline:13)),isNull);
+    expect(evidence(result(count:0)),isNull);
+    expect(evidence(result(at:now.subtract(const Duration(seconds:61)))),isNull);
+    expect(evidence(result(count:0,inline:0,status:'empty'))?.status,'empty');
+    final pause=evidence({'status':'backoff','mode':'direct','sourceId':1,'elapsedMs':22,'retryAfterSeconds':80,'_stamp':2,'_checkedAt':now});
+    expect(pause?.pauseAt(now.add(const Duration(seconds:10))),70);
+    expect(evidence({...result(),'mode':'external'}),isNull);
+    m.accept(m.beginRead(),snapshot());
+    final ticket=m.beginSearch(selected:true)!;
+    m.accept(m.beginRead(),snapshot());
+    expect(m.acceptSearch(ticket,evidence(result())),true);
+    expect(m.next(selected:true).title,'Найдено 12. Пока нечего открыть');
+    expect(m.report(selected:true),contains('готовых уникальных ссылок: 0'));
+    expect(m.report(selected:true),isNot(contains('https://')));
+    expect(m.acceptSearch(ticket,evidence(result(inline:3))),false);
+    final second=m.beginSearch(selected:true)!;
+    m.accept(m.beginRead(),snapshot(epoch:3));
+    expect(m.acceptSearch(second,evidence(result(inline:3))),false);
+    expect(m.searchEvidence,isNull);
+    m.accept(m.beginRead(),snapshot());
+    final third=m.beginSearch(selected:true)!;
+    m.invalidate();m.accept(m.beginRead(),snapshot());
+    expect(m.acceptSearch(third,evidence(result())),false);
+    final fourth=m.beginSearch(selected:true)!;
+    m.accept(m.beginRead(),snapshot());
+    expect(m.acceptSearch(fourth,evidence(result(inline:4))),true);
+    expect(m.next(selected:true).title,'Найдено: 12');
+    m.select(ViewingMode.online);m.select(ViewingMode.torrents);
+    expect(m.searchEvidence,isNull);
+  });
+  testWidgets('search returns to same viewing screen after consent and local-only recheck', (tester) async {
+    tester.view.physicalSize=const Size(360,900);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    const channel=MethodChannel('node01/viewing-search');
+    final calls=<MethodCall>[];
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      calls.add(call);
+      switch(call.method){
+        case 'viewingCheckSnapshot':return snapshot();
+        case 'networkRouteStamp':return 2;
+        case 'networkReadiness':return {'hub':{'status':'ready'},'guest':{'status':'ready'},'parser':{'status':'ready'},'torrent':{'status':'ready'},'sourcesEnabled':1};
+        case 'scopedProxyStatus':return {'status':'off','sourcesEnabled':1,'sources':[{'id':1,'name':'Тестовый источник','eligible':true,'selection':'fixture-token'}]};
+        case 'scopedProxySearchCheck':return {'status':'ok','mode':'direct','sourceId':1,'count':12,'inlineCount':0,'elapsedMs':340};
+        default:return null;
+      }
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+    await tester.pumpWidget(const MaterialApp(home:ViewingCheckScreen(native:channel,tvId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',tvName:'TCL')));
+    await tester.pumpAndSettle();
+    Future<void> tapVisible(Finder f)async{
+      if(f.evaluate().isEmpty)await tester.scrollUntilVisible(f,120,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(f);await tester.pumpAndSettle();
+      expect(f.hitTestable(),findsOneWidget);await tester.tap(f);await tester.pumpAndSettle();
+    }
+    await tapVisible(find.text('Проверить поиск'));
+    expect(find.text('Поиск'),findsOneWidget);
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
+    await tapVisible(find.text('Проверить поиск'));
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
+    await tester.tap(find.text('Проверить'));await tester.pumpAndSettle();
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck').length,1);
+    await tapVisible(find.text('Вернуться с результатом'));
+    expect(find.text('Проверить просмотр'),findsOneWidget);
+    expect(find.text('Найдено 12. Пока нечего открыть'),findsOneWidget);
+    expect(calls.where((c)=>c.method=='viewingCheckSnapshot').length,2);
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck').length,1);
+    expect(calls.where((c)=>c.method=='autoSelectConnection'||c.method=='p2pMeasure'),isEmpty);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('small screen: only local snapshot, choose local test and refresh, no auto search', (tester) async {
     tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);

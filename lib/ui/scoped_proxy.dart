@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../viewing_check.dart';
 import 'components.dart';
 import 'comparison_window.dart';
 import 'cinema_status.dart';
@@ -11,10 +12,10 @@ import 'source_connections.dart';
 /// route. All native changes retain the exact source token and user consent.
 class ScopedProxyScreen extends StatefulWidget {
   const ScopedProxyScreen({super.key,required this.native,this.initialPort,
-    this.embeddedMode=false,this.networkEntry=false,this.cinemaEntry=false,this.openDetails,this.onOpenSources,this.exactSourceId});
+    this.embeddedMode=false,this.networkEntry=false,this.cinemaEntry=false,this.returnToViewing=false,this.openDetails,this.onOpenSources,this.exactSourceId});
   final MethodChannel native;
   final int? initialPort,exactSourceId;
-  final bool embeddedMode,networkEntry,cinemaEntry;
+  final bool embeddedMode,networkEntry,cinemaEntry,returnToViewing;
   final Future<void> Function(BuildContext)? openDetails;
   final VoidCallback? onOpenSources;
   @override State<ScopedProxyScreen> createState()=>_ScopedProxyScreenState();
@@ -284,7 +285,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         await checkSearch(false,alreadyConfirmed:true);
     }
   }
-  bool get canInitialGuided=>widget.cinemaEntry&&parserReady&&status=='off'&&canEmbedded&&
+  bool get canInitialGuided=>widget.cinemaEntry&&!widget.returnToViewing&&parserReady&&status=='off'&&canEmbedded&&
       chosenRow?['retryAfterSeconds']==null&&currentCheck==null&&stamp>0;
   Future<void> autoSelect({bool initial=false}) async {
     if(locked||!(initial?canInitialGuided:alternativesSuggested)||!canEmbedded||status!='off')return;
@@ -668,6 +669,33 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(!active)return null;
     return checks[report['mode']=='embedded'?'embedded:${report['profile']}':'external:${report['port']}'];
   }
+  Map<String,dynamic>? get actualViewingCheck {
+    if(status=='off')return checks['direct'];
+    if(!active)return null;
+    return checks[report['mode']=='embedded'?'embedded:${report['profile']}':'external:${report['port']}'];
+  }
+  ViewingSearchEvidence? viewingEvidence() {
+    final value=actualViewingCheck;
+    final id=chosen;
+    if(!widget.returnToViewing||!parserReady||report['allRoutesReady']==false||id==null||checkedSource!=id||value==null)return null;
+    if(status=='off'&&(directIdentity==null||directIdentity!=chosenRow?['selection']))return null;
+    if(active&&(activeIdentity==null||activeIdentity!=report['searchSelection']))return null;
+    if(status=='off'&&chosenRow?['retryAfterSeconds'] is num&&value['status']!='backoff')return null;
+    final route=status=='off'?'direct':report['mode'];
+    if(route is! String)return null;
+    return ViewingSearchEvidence.from(value,source:id,route:route,epoch:stamp,now:DateTime.now());
+  }
+  Future<void> returnViewingEvidence() async {
+    if(locked||viewingEvidence()==null)return;
+    final observed=actualViewingCheck;
+    final visit=window.visit;
+    // Local source status / identity / pause only; never repeat search.
+    await refresh();
+    if(!mounted||!window.accepts(visit))return;
+    final evidence=identical(observed,actualViewingCheck)?viewingEvidence():null;
+    if(evidence!=null){Navigator.pop(context,evidence);return;}
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Источник, сеть или результат изменились. Проверьте поиск заново.')));
+  }
   String get embeddedUnavailableReason=>switch(chosenRow?['embeddedReason']){
     'engine_unavailable'=>'Встроенный ByeDPI не готов на этом устройстве.',
     'route_conflict'=>'У источника уже есть другое подключение.',
@@ -762,7 +790,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         tone:playbackChecks.length==1&&playbackChecks.single['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
       if(success)nodeNote('Проверен поиск, не воспроизведение.'),
       if(playbackChecks.isNotEmpty)nodeNote('Результат только для локального ролика. Онлайн и раздачи проверяются отдельно.'),
-      if(success&&widget.cinemaEntry&&inline!=0)
+      if(success&&widget.cinemaEntry&&!widget.returnToViewing&&inline!=0)
         nodeButton('Проверить видео на ТВ',Icons.ondemand_video,locked?null:showPlaybackGuide),
       if(valid&&result=='backoff'&&!cooldownCleared)nodeNote('Источник временно на паузе после ошибки. Причина пока неизвестна.'),
     ]);
@@ -815,6 +843,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           onChanged:(_)=>setState(clearChecks)),
 
         nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
+        if(widget.returnToViewing&&viewingEvidence()!=null)
+          nodeButton('Вернуться с результатом',Icons.arrow_back,locked?null:returnViewingEvidence),
 
       ],
       if(!usable)nodeNote(report['allRoutesReady']==false?'Сначала восстановите незавершённое подключение в списке источников.':report['hasProfile']==true||status=='conflict'?
@@ -986,7 +1016,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           title:const Text('Подключения источников'),subtitle:const Text('Отдельная проверка и настройки каждого источника'),
           trailing:const Icon(Icons.chevron_right),onTap:locked?null:openSourceConnections),
       ]),
-      if(widget.networkEntry&&widget.exactSourceId==null&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
+      if(!widget.returnToViewing&&widget.networkEntry&&widget.exactSourceId==null&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(parserReady)
         if(widget.cinemaEntry)nodeCard([ExpansionTile(

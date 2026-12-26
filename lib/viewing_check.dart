@@ -40,6 +40,33 @@ class ViewingSnapshot {
   };
 }
 
+/// An explicitly returned count-only search observation. No titles, URLs,
+/// query, address, selection token, or provider text cross this boundary.
+class ViewingSearchEvidence {
+  const ViewingSearchEvidence._(this.status,this.epoch,this.checkedAt,this.count,this.inlineCount,this.elapsedMs,this.retryAfterSeconds);
+  final String status;
+  final int epoch,count,inlineCount,elapsedMs,retryAfterSeconds;
+  final DateTime checkedAt;
+  static const lifetime=Duration(seconds:60);
+  bool freshAt(DateTime now) {
+    final age=now.difference(checkedAt);
+    return age>=Duration.zero&&age<lifetime;
+  }
+  int pauseAt(DateTime now)=>retryAfterSeconds<0?-1:max(0,retryAfterSeconds-max(0,now.difference(checkedAt).inSeconds));
+  static ViewingSearchEvidence? from(Map raw,{required int source,required String route,required int epoch,required DateTime now}) {
+    if(source<=0||epoch<=0||raw['sourceId']!=source||raw['mode']!=route||raw['_stamp']!=epoch||
+       !const ['direct','embedded','external'].contains(route)||raw['_checkedAt'] is! DateTime)return null;
+    final status=raw['status'];
+    if(status is! String||!const ['ok','empty','backoff','timeout','transport_error','error','unavailable'].contains(status))return null;
+    int bounded(String key,int max)=>raw[key] is int&&raw[key]>=0&&raw[key]<=max?raw[key] as int:-1;
+    final count=bounded('count',10000),inline=bounded('inlineCount',10000),elapsed=bounded('elapsedMs',600000),retry=bounded('retryAfterSeconds',604800);
+    if(elapsed<0||status=='ok'&&(count<=0||inline<0||inline>count)||
+       status=='empty'&&(count!=0||inline!=0)||(!const ['ok','empty'].contains(status)&&(count>=0||inline>=0)))return null;
+    final e=ViewingSearchEvidence._(status,epoch,raw['_checkedAt'] as DateTime,count,inline,elapsed,status=='backoff'?retry:-1);
+    return e.freshAt(now)?e:null;
+  }
+}
+
 class ViewingNext {
   const ViewingNext(this.title, this.detail, this.action);
   final String title, detail;
@@ -54,7 +81,32 @@ class ViewingCheckModel {
   String _observedState = 'unknown';
   Map<String,int> _observedData = {};
   String? _attemptScope;
+  int _searchSerial=0;
+  int? _searchTicket;
+  String? _searchScope;
+  ViewingSearchEvidence? _search;
   bool contextChanged = false;
+  ViewingSearchEvidence? get searchEvidence {
+    final s=snapshot,e=_search;
+    return mode==ViewingMode.torrents&&fresh&&s!=null&&e!=null&&s.scope==_searchScope&&
+      s.flag('serverReady')&&s.flag('parserReady')&&s.flag('linked')&&s.flag('tvRecent')&&s.profile=='confirmed'&&
+      e.freshAt(DateTime.now())?e:null;
+  }
+  int? beginSearch({required bool selected}) {
+    if(mode!=ViewingMode.torrents||next(selected:selected).action!=ViewingAction.search||snapshot?.localScopeKnown!=true)return null;
+    _search=null;_searchScope=snapshot!.scope;return _searchTicket=++_searchSerial;
+  }
+  bool acceptSearch(int ticket,ViewingSearchEvidence? evidence) {
+    if(ticket!=_searchTicket)return false;
+    _searchTicket=null;
+    final s=snapshot;
+    if(evidence==null||!fresh||mode!=ViewingMode.torrents||s==null||s.scope!=_searchScope||
+       !s.flag('serverReady')||!s.flag('parserReady')||!s.flag('linked')||!s.flag('tvRecent')||s.profile!='confirmed'||
+       s.number('networkEpoch')!=evidence.epoch||!evidence.freshAt(DateTime.now()))return false;
+    _search=evidence;return true;
+  }
+  void _clearSearch(){_searchTicket=null;_searchScope=null;_search=null;}
+
   bool _fresh = false;
   bool get fresh => _fresh && snapshot != null;
   bool get attemptActive => _attemptId != null;
@@ -68,16 +120,16 @@ class ViewingCheckModel {
     final next = ViewingSnapshot.from(result);
     contextChanged = next == null && result is Map && result['status'] == 'changed' ||
         snapshot != null && next != null && snapshot!.scope != next.scope;
-    if (contextChanged || next == null) _clearAttempt();
+    if (contextChanged || next == null) {_clearAttempt();_clearSearch();}
     snapshot = next; _fresh = next != null;
     if(next!=null)_observe(next);
     return true;
   }
-  void expire() { _fresh = false; }
+  void expire() { _fresh = false; _search=null; }
   void cancelSample() { _clearAttempt(); }
-  void invalidate() { ++_serial; _fresh = false; _clearAttempt(); }
+  void invalidate() { ++_serial; _fresh = false; _clearAttempt(); _clearSearch(); }
   void select(ViewingMode next) {
-    if (next != mode) { mode = next; _clearAttempt(); }
+    if (next != mode) { mode = next; _clearAttempt(); _clearSearch(); }
   }
   void _clearAttempt() {
     _sampleIdBefore=null; _attemptId=null; _attemptScope=null;
@@ -172,6 +224,7 @@ class ViewingCheckModel {
         };
         return const ViewingNext('Онлайн-служба отвечает', 'Ссылка, доставка фрагмента и кадр основного видео ещё не проверены.', ViewingAction.onlineInstructions);
       case ViewingMode.torrents:
+        if(!s.localScopeKnown)return const ViewingNext('Сеть или профиль не подтверждены','Обновите локальное состояние перед запросом.',ViewingAction.refresh);
         if (!s.flag('parserEnabled') || !s.flag('parserReady')) return const ViewingNext('Поиск пока не готов', 'Проверьте состояние Prowlarr в разделе источников.', ViewingAction.sources);
         final total=s.number('sourcesTotal'), enabled=s.number('sourcesEnabled'), paused=s.number('sourcesPaused');
         if (total < 0 || enabled < 0) return const ViewingNext('Не удалось проверить источники', 'Повторите локальную проверку источников.', ViewingAction.refresh);
@@ -179,6 +232,15 @@ class ViewingCheckModel {
         if (enabled == 0) return const ViewingNext('Источники выключены', 'Включите нужные источники вручную.', ViewingAction.sources);
         if (paused < 0) return const ViewingNext('Неизвестно, какие источники на паузе', 'Повторите локальную проверку. Не запускаем автоматический подбор.', ViewingAction.refresh);
         if (paused >= enabled) return const ViewingNext('Все источники на паузе', 'Проверьте состояние источников в Prowlarr. Не сбрасываем паузу автоматически.', ViewingAction.sources);
+        final search=searchEvidence;
+        if(search!=null)return switch(search.status){
+          'ok' when search.inlineCount>0=>ViewingNext('Найдено: ${search.count}', 'Готовых уникальных ссылок: ${search.inlineCount}. Передача и кадр ещё не проверены.',ViewingAction.search),
+          'ok'=>ViewingNext('Найдено ${search.count}. Пока нечего открыть','Готовых ссылок нет; преобразование других кандидатов здесь не выполнялось. Можно проверить другой источник.',ViewingAction.search),
+          'empty'=>const ViewingNext('Найдено: 0','Источник вернул пустой ответ. Попробуйте другой запрос или источник.',ViewingAction.search),
+          'backoff'=>const ViewingNext('Источник на паузе','Дождитесь окончания ограничения и проверьте снова. Пауза не сбрасывается.',ViewingAction.search),
+          'timeout'=>const ViewingNext('Источник не ответил вовремя','Проверьте соединение или другой источник.',ViewingAction.search),
+          _=>const ViewingNext('Поиск не подтверждён','Ответ источника не получен или не распознан. Посмотрите подробности проверки.',ViewingAction.search),
+        };
         return const ViewingNext('Можно проверить поиск', 'Нужны ваш запрос и явное подтверждение выбранных источников. Поиск, передача и кадр проверяются отдельно.', ViewingAction.search);
     }
   }
@@ -186,6 +248,7 @@ class ViewingCheckModel {
     final s = fresh ? snapshot : null;
     final result=next(selected:selected);
     String shown(int value)=>value>=0?'$value':'нет данных';
+    final search=searchEvidence;
     return [ 'NODE01 · проверка просмотра', 'Схема: 1',
       'Режим: ${mode.name}', 'ТВ выбран: ${selected ? 'да' : 'нет'}',
       if(s!=null) ...[
@@ -196,6 +259,12 @@ class ViewingCheckModel {
         'Источников: ${shown(s.number('sourcesTotal'))}, включено: ${shown(s.number('sourcesEnabled'))}, пауза: ${shown(s.number('sourcesPaused'))}',
         'TorrServer: ${s.flag('torrentReady') ? 'отвечает' : 'не готов'}',
         'Онлайн API: ${s.flag('onlineReady') ? 'отвечает' : 'не готов'}',
+      ],
+      if(search!=null)...[
+        'Проверка поиска: ${search.status}, время: ${search.elapsedMs} мс',
+        if(search.count>=0)'Строк поиска: ${search.count}, готовых уникальных ссылок: ${search.inlineCount}',
+        if(search.pauseAt(DateTime.now())>=0)'Остаток паузы: ${search.pauseAt(DateTime.now())} с',
+        'Разрешение дополнительных ссылок, передача и кадр не проверены',
       ],
       if(sampleActive) 'Локальная попытка: $_attemptId, результат: $sampleState',
       if(sampleState!='unknown'&&sampleState!='stale'&&_observedSampleId!=null) 'Метка тестового видео ТВ: $_observedSampleId',
