@@ -770,6 +770,7 @@ public class MainActivity extends FlutterActivity {
                     result.error("proxy","Подтвердите источник и проверку поиска.",null);return;
                 }
                 final String token=(String)t,query=(String)q;
+                final boolean initialCheck=Boolean.TRUE.equals(call.argument("initialCheck"));
                 try{worker.execute(()->{
                     Map<String,Object> response;
                     synchronized(SourceSetup.MUTATION){
@@ -781,8 +782,20 @@ public class MainActivity extends FlutterActivity {
                             SourceRouteChoice.Result choice=SourceConnectionCheck.run(app,host,Hub::parserReady);
                             response=route.status();
                             response.put("notice",choice.message());
+                            response.put("connectionState",choice.state.name());
                             if(choice.ready()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&!Thread.currentThread().isInterrupted()){
-                                if(choice.profile<0)response.put("notice","Обычное защищённое соединение отвечает. Причина сбоя поиска не подтверждена; другой профиль не назначен.");
+                                if(choice.profile<0){
+                                    if(initialCheck){
+                                        String directToken=route.existingDirectSelection(source,token,host);
+                                        if(NetworkDoctor.stamp(app)==epoch){
+                                            Map<String,Object> checked=route.checkSearch(source,"direct",directToken,query,true);
+                                            PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
+                                            response.put("searchSelection",directToken);
+                                            response.put("searchSourceId",source);
+                                            response.put("notice","Обычное подключение проверено. Другой профиль не назначен.");
+                                        }
+                                    }else response.put("notice","Обычное защищённое соединение отвечает. Причина сбоя поиска не подтверждена; другой профиль не назначен.");
+                                }
                                 else if(host.equals(route.existingOrigin(source,token))){
                                     response=route.applyEmbedded(source,choice.profile,token,true);
                                     PhoneTrace.scopedRoute(response);

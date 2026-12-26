@@ -403,6 +403,51 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
+  testWidgets('Cinema starts one guided check and distinguishes source count from playback', (tester)async{
+    setupSize(tester,900);
+    tester.view.physicalSize=const Size(640,1800);
+    tester.view.devicePixelRatio=2;
+    tester.platformDispatcher.textScaleFactorTestValue=1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    var epoch=1;var calls=0;var ordinary=0;
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'networkRouteStamp':return epoch;
+        case 'networkReadiness':return ready();
+        case 'scopedProxyStatus':return off();
+        case 'autoSelectConnection':
+          calls++;
+          expect(call.arguments,{'sourceId':1,'selection':'embedded-token',
+            'query':'Big Buck Bunny','confirmed':true,'initialCheck':true});
+          return {...off(),'connectionState':'OK','searchSourceId':1,
+            'searchSelection':'fixture-token','searchCheck':{
+              'status':'ok','count':12,'inlineCount':8}};
+        case 'scopedProxySearchCheck':ordinary++;return null;
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
+    await tester.pumpAndSettle();
+    expect(calls,0);expect(ordinary,0);
+    await tap(tester,find.text('Проверить поиск'));
+    expect(calls,0);
+    await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
+    expect(calls,1);expect(ordinary,0);
+    expect(find.text('Результаты поиска получены'),findsOneWidget);
+    expect(find.text('Найдено: 12'),findsOneWidget);
+    expect(find.text('Из них с готовой ссылкой: 8'),findsOneWidget);
+    expect(find.text('Ещё не проверено'),findsOneWidget);
+    expect(find.text('Проверить видео на ТВ'),findsOneWidget);
+    expect(find.text('Проверить через ByeDPI'),findsNothing);
+    expect(tester.takeException(),isNull);
+    epoch=2;
+    await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
+    expect(find.text('Найдено: 12'),findsNothing);
+    expect(calls,1);expect(ordinary,0);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
   testWidgets('Network search screen review', (tester)async{
     setupSize(tester,740);final messenger=tester.binding.defaultBinaryMessenger;
     String fixture='ready';
@@ -421,6 +466,7 @@ void main(){
           return off();
         case 'scopedProxySearchCheck':return fixture=='timeout'?
           {'status':'timeout','elapsedMs':180,'detail':'Нет ответа'}:
+          fixture=='success'?{'status':'ok','count':12,'inlineCount':8,'elapsedMs':180}:
           {'status':'empty','count':0,'elapsedMs':180,'detail':'Ответ получен'};
       }
       return null;
@@ -462,6 +508,10 @@ void main(){
     expect(find.textContaining('Нет ответа источника'),findsOneWidget);
     await visible(tester,find.text('Другой способ подключения'));
     await capture('network-search-timeout');
+    fixture='success';
+    await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(find.text('Найдено: 12'),findsOneWidget);
+    await capture('network-search-success');
     for(final scenario in ['no-sources','disabled','unavailable']){
       fixture=scenario;
       await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();

@@ -17,11 +17,12 @@ class _Observation {
 
 /// Settings entry: search first; neutral connectivity checks are optional details.
 class NetworkRoutesScreen extends StatelessWidget {
-  const NetworkRoutesScreen({super.key,required this.native,this.onOpenSources});
+  const NetworkRoutesScreen({super.key,required this.native,this.onOpenSources,this.cinemaEntry=false});
   final MethodChannel native;
   final VoidCallback? onOpenSources;
+  final bool cinemaEntry;
   @override Widget build(BuildContext context)=>ScopedProxyScreen(
-    native:native,networkEntry:true,onOpenSources:onOpenSources,
+    native:native,networkEntry:true,onOpenSources:onOpenSources,cinemaEntry:cinemaEntry,
     openDetails:(ctx)=>Navigator.of(ctx).push<void>(MaterialPageRoute<void>(
       builder:(_)=>_NetworkDetailsScreen(native:native))),
   );

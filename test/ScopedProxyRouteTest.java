@@ -312,6 +312,15 @@ public final class ScopedProxyRouteTest {
             Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
             String consent=embeddedSelection(route,1);assert consent.matches("[0-9a-f]{64}");
             assert embeddedSelection(route,2).isEmpty();
+            // A completed ordinary preflight maps to the exact direct token
+            // without allocating a profile, starting an engine or mutating the catalog.
+            assert route.existingDirectSelection(1,consent,"authorized.example.org").equals(selection(route,1));
+            assert e.starts==0&&f.mutations.isEmpty();
+            boolean rejected=false;
+            try{route.existingDirectSelection(1,consent,"different.example.org");}
+            catch(ScopedProxyRoute.Refused denied){rejected=true;}
+            assert rejected&&e.starts==0&&f.mutations.isEmpty();
+
             assertState(route.applyEmbedded(1,1,consent,false),"off");assert e.starts==0&&f.mutations.isEmpty();
             // A changed configured origin invalidates consent; never start an arbitrary destination.
             JSONObject idx=f.indexers.get(1);JSONObject base=idx.getJSONArray("fields").getJSONObject(1);

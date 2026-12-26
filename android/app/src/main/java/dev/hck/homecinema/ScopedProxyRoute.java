@@ -634,6 +634,17 @@ final class ScopedProxyRoute {
             return host;
         }
     }
+    /** Revalidate the same source after a successful direct preflight. */
+    String existingDirectSelection(int source,String token,String expectedHost)throws Exception{
+        synchronized(SourceSetup.MUTATION){
+            if(!expectedHost.equals(existingOrigin(source,token)))throw new Refused();
+            Snapshot s=new Snapshot();JSONObject row=s.indexers.get(source);
+            if(s.hasMarker()||!expectedHost.equals(embeddedHost(row))||
+                    !token.equals(embeddedSelection(row,expectedHost))||s.conflictingProxy(row,0))
+                throw new Refused();
+            return selection(row);
+        }
+    }
     /** Add only a fresh, explicitly selected official catalog definition, using
      * Prowlarr's standard Test and Save. A provisional v3 journal has source=0
      * until a single owned tag proves the assigned ID. Recovery never deletes

@@ -10,6 +10,7 @@ import 'telemetry_view.dart';
 import 'palette.dart';
 import 'ui/components.dart';
 import 'ui/station.dart';
+import 'ui/cinema_status.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
@@ -2925,6 +2926,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> serverOverview() => [
+    if(stateFresh && running) viewingStatus(),
     StationCard(children:[
       StationHeading(headline, stateFresh && running ? '${state['ip'] ?? 'Телефон'}' : 'Домашняя станция',
         color:stateFresh && running?cyan:dim),
@@ -2956,7 +2958,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
           trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
     ]),
-    if(stateFresh && running) viewingStatus(),
     if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
       nodeCard([
         nodeSection(Icons.warning_amber_outlined, 'Сеть Linux'),
@@ -2979,28 +2980,34 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final enabled=config['managedParser']==true;
     final parser=enabled&&state['parserReady']==true;
     final online=state['onlineReady']==true;
-    final search=state['searchStatus']?.toString().trim()??'';
     final hasSources=parser&&count>0;
+    final tv=selectedTv;
+    final tvName=tv?['name']?.toString()??'Не выбран';
+    final tvConnected=tv!=null&&tvRecentlyConnected(tv['id'] as String);
+    final tvStatus=tv==null?'Не выбран':tvConnected?'На связи':'Нет свежего ответа';
+    final title=hasSources?'Проверим готовность к просмотру':
+      !enabled?'Поиск выключен':!parser?'Поиск пока не готов':
+      count==0?'Нет источников для поиска':'Источники ещё не проверены';
+    final detail=hasSources?'Запустите проверку выбранного источника. Наличие ссылок ещё не означает, что видео играет.':
+      !enabled?'Включите поиск, чтобы найти доступные вам материалы.':
+      !parser?'Дождитесь запуска службы или откройте настройки просмотра.':
+      count==0?'Пока нет включённых источников. Выберите источник и проверьте подключение.':'Обновите состояние источников.';
     void checkSearch()=>Navigator.of(context).push(MaterialPageRoute<void>(
-      builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings)));
+      builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings,cinemaEntry:true)));
     return nodeCard([
-      nodeSection(Icons.play_circle_outline,'Просмотр'),
-      const SizedBox(height:6),
-      StationRow(Icons.search_rounded,'Поиск торрентов',
-        !hasSources ? rows[1]['detail'] : search.isEmpty
-          ? 'Включено источников: $count'
-          : 'Последний запрос · $search',
-        tone:!enabled?dim:!hasSources?Colors.amber:dim,
-        onTap:operation.isNotEmpty?null:hasSources?checkSearch:openSourceSettings),
+      CinemaStatusHeader(title:title,detail:detail),
+      CinemaStatusLine('Телевизор · $tvName',tvStatus,
+        tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
+      CinemaStatusLine('Источники',parser&&count>=0?'Включено: $count':'Не проверены',
+        tone:parser&&count==0?CinemaTone.attention:CinemaTone.unknown),
+      CinemaStatusLine('Воспроизведение','Ещё не проверено'),
       if(hasSources)
-        TextButton.icon(onPressed:operation.isEmpty?checkSearch:null,
-          icon:const Icon(Icons.search),label:const Text('Проверить поиск и подключение')),
+        nodeButton('Проверить поиск и подключение',Icons.search,operation.isEmpty?checkSearch:null),
       if(!enabled && !parserChanged)
-        TextButton.icon(
-          onPressed:operation.isEmpty?()=>run('Запускаем поиск…',()async{
+        nodeButton('Включить поиск',Icons.search,operation.isEmpty?()=>run('Запускаем поиск…',()async{
             setState(()=>managedParser=true);
             await applyServerSettings();
-          }):null, icon:const Icon(Icons.search),label:const Text('Включить поиск')),
+          }):null),
       if(parser && count<=0)...[
         if((state['starterStatus'] as String? ?? '').isNotEmpty)nodeNote(state['starterStatus']),
         button('Выбрать источники поиска',Icons.playlist_add,()=>run('Загружаем каталог…',chooseSource)),
@@ -3009,18 +3016,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ()=>run('Подключаем основные источники…',starterSource):null,
             icon:const Icon(Icons.refresh),label:const Text('Подключить основные источники')),
       ],
-      const Divider(height:12),
-      StationRow(Icons.movie_filter_outlined,'Онлайн',online?'Lampac отвечает · видео не проверено':rows[2]['detail'],
-        tone:online?cyan:rows[2]['level']=='warn'?Colors.amber:dim,onTap:openSourceSettings),
+      if(enabled&&!parser)
+        TextButton.icon(onPressed:operation.isEmpty?openSourceSettings:null,
+          icon:const Icon(Icons.settings_outlined),label:const Text('Настройки поиска')),
+      const Divider(height:24),
+      CinemaStatusLine('Онлайн',online?'Служба отвечает':rows[2]['detail'].toString(),
+        tone:online?CinemaTone.confirmed:CinemaTone.unknown),
       if(!online && state['onlineProbeBusy']!=true)
         TextButton.icon(onPressed:operation.isEmpty?()=>run('Запускаем онлайн…',startOnline):null,
           icon:const Icon(Icons.play_arrow_rounded),
           label:Text(state['wantedOnline']==true?'Повторить запуск онлайн':'Включить онлайн (Lampac)')),
-      const Divider(height:12),
-      StationRow(Icons.stream_rounded,'Передача видео',state['torrReady']==true ?
-        'TorrServer отвечает · видео не проверено':rows[0]['detail'],
-        tone:state['torrReady']==true?cyan:Colors.amber,onTap:openSourceSettings),
-    ]);
+      CinemaStatusLine('Передача видео',state['torrReady']==true?
+        'Служба отвечает':rows[0]['detail'].toString(),
+        tone:state['torrReady']==true?CinemaTone.confirmed:CinemaTone.attention),
+    ],focus:true);
   }
 
   List<Widget> serverSources() => [

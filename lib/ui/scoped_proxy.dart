@@ -2,16 +2,17 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'cinema_status.dart';
 import 'byedpi_profiles.dart';
 
 /// A single, explicit search workflow. The selected option is not the active
 /// route. All native changes retain the exact source token and user consent.
 class ScopedProxyScreen extends StatefulWidget {
   const ScopedProxyScreen({super.key,required this.native,this.initialPort,
-    this.embeddedMode=false,this.networkEntry=false,this.openDetails,this.onOpenSources});
+    this.embeddedMode=false,this.networkEntry=false,this.cinemaEntry=false,this.openDetails,this.onOpenSources});
   final MethodChannel native;
   final int? initialPort;
-  final bool embeddedMode,networkEntry;
+  final bool embeddedMode,networkEntry,cinemaEntry;
   final Future<void> Function(BuildContext)? openDetails;
   final VoidCallback? onOpenSources;
   @override State<ScopedProxyScreen> createState()=>_ScopedProxyScreenState();
@@ -97,6 +98,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     checkedSource=null;
     directIdentity=null;
     activeIdentity=null;
+    if(report.containsKey('connectionState')){
+      report.remove('connectionState');report.remove('notice');
+    }
   }
 
   // Scope an observation to the exact source, even when Prowlarr reuses an ID.
@@ -222,8 +226,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         await checkSearch(false,alreadyConfirmed:true);
     }
   }
-  Future<void> autoSelect() async {
-    if(locked||!alternativesSuggested||!canEmbedded||status!='off')return;
+  bool get canInitialGuided=>widget.cinemaEntry&&parserReady&&status=='off'&&canEmbedded&&
+      chosenRow?['retryAfterSeconds']==null&&currentCheck==null&&stamp>0;
+  Future<void> autoSelect({bool initial=false}) async {
+    if(locked||!(initial?canInitialGuided:alternativesSuggested)||!canEmbedded||status!='off')return;
     final id=chosen;
     final token=chosenRow?['embeddedSelection'];
     final query=queryText.text.trim();
@@ -232,17 +238,25 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final approved=await confirm('Подобрать подключение?',
       'Сначала обычное подключение. При ошибке DNS проверим адрес выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS проверим локальные варианты. Затем, если подходящий вариант найден, выполним один разрешённый поисковый запрос. Без скачивания и изменения сети телефона.',
       'Подобрать и проверить');
-    if(!mounted||!approved||locked||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query)return;
-    setState(()=>checking=true);
+    if(!mounted||!approved||locked||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query||
+      (initial&&!canInitialGuided))return;
+    setState((){checking=true;if(initial)clearChecks();});
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',{
-        'sourceId':id,'selection':token,'query':query,'confirmed':true});
+        'sourceId':id,'selection':token,'query':query,'confirmed':true,if(initial)'initialCheck':true});
       final after=await currentStamp();
       if(!mounted)return;
       setState((){
         checking=false;stamp=after;statusReadAt=DateTime.now();
         report=result??{'status':'unavailable','message':'Нет подтверждения подключения.'};
-        if(active){
+        if(initial&&status=='off'&&report['searchSourceId']==id&&
+            chosenRow?['selection']==report['searchSelection']&&report['searchCheck'] is Map&&
+            queryText.text.trim()==query){
+          checkedSource=id;
+          directIdentity=report['searchSelection'] as String?;
+          checks['direct']={...Map<String,dynamic>.from(report['searchCheck'] as Map),
+            '_route':methodName(-1),'_stamp':before==after?after:0,'_checkedAt':DateTime.now()};
+        }else if(active){
           final outcome=report['searchCheck'];
           activeIdentity=report['searchSelection'] as String?;
           if(outcome is Map&&report['sourceId']==id&&queryText.text.trim()==query){
@@ -250,6 +264,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
             checks['embedded:${report['profile']}']={...Map<String,dynamic>.from(outcome),'_route':activeMethod,
               '_stamp':before==after?after:0,'_checkedAt':DateTime.now()};
           }
+        }
+        if(initial&&status=='off'&&report['searchCheck'] is! Map) {
+          checkedSource=id;directIdentity=chosenRow?['selection'] as String?;
         }
         reconcileChecks();
       });
@@ -474,12 +491,11 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final v=currentCheck;
     final valid=v!=null&&fresh(v);
     final result=valid?v['status']:null;
-    final success=valid&&found(v);
-    final scheme=Theme.of(context).colorScheme;
-    final color=success?const Color(0xff42c995):
-      result=='backoff'||result=='timeout'||result=='transport_error'||result=='error'?Colors.amber:scheme.onSurfaceVariant;
+    final success=!checking&&!busy&&valid&&found(v);
     final unavailable=status=='unavailable';
+    final preflightFailed=widget.cinemaEntry&&v==null&&!checking&&report['connectionState'] is String&&report['connectionState']!='OK';
     final title=unavailable?'Состояние поиска неизвестно':checking?'Проверяем поиск…':!parserReady?'Поиск недоступен':
+      preflightFailed?'Подключение не подтверждено':
       !valid?(v==null?'Поиск ещё не проверен':'Нужна новая проверка'):
       success?'Результаты поиска получены':
       switch(result){
@@ -490,8 +506,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       };
     final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ожидаем результат запроса.':
       !parserReady?'Сначала запустите сервис поиска и подключите источники.':
+      preflightFailed?'Соединение не удалось проверить. Поиск не отправлялся. Выберите другой источник или откройте подробности.':
       !valid?(v==null?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть изменилась. Проверьте поиск ещё раз.'):
-      success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':
+      success?'Проверен выбранный источник. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':
       switch(result){
         'empty'=>'Найдено: 0. Prowlarr вернул пустой ответ. Доступность источника не подтверждена. Попробуйте другой запрос.',
         'backoff'=>cooldownCleared?'Можно повторить обычный поиск. Причина прошлого сбоя не подтверждена.':pauseText(v),
@@ -502,18 +519,25 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         'stale'=>'Обновите состояние и повторите поиск.',
         _=>'Проверьте подробности или откройте диагностику.',
       };
+    final inline=success&&v['inlineCount'] is int?v['inlineCount'] as int:null;
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Icon(success?Icons.check_circle_rounded:checking?Icons.hourglass_top_rounded:
-          valid?Icons.info_outline:Icons.search,color:color,size:24),
-        const SizedBox(width:10),
-        Expanded(child:Text(title,style:TextStyle(fontSize:20,fontWeight:FontWeight.w700,color:color))),
-      ]),
-      const SizedBox(height:6),
-      Text(detail,style:const TextStyle(fontSize:14)),
+      CinemaStatusHeader(title:title,detail:detail,caption:'КИНО · ПОИСК',pending:checking),
+      if(success)...[
+        CinemaStatusLine('Ответ источника','Найдено: ${v['count']}',tone:CinemaTone.confirmed),
+        CinemaStatusLine('Готовые ссылки',inline==null?'Не посчитаны':'Из них с готовой ссылкой: $inline',
+          tone:inline==null?CinemaTone.unknown:inline>0?CinemaTone.confirmed:CinemaTone.attention),
+        if(inline==0)nodeNote('Нет готовых ссылок. Проверьте другой источник или откройте подробности.'),
+      ]else...[
+        CinemaStatusLine('Источники',sourceCount>=0?'Включено: $sourceCount':'Не проверены',
+          tone:sourceCount==0?CinemaTone.attention:CinemaTone.unknown),
+        if(tv.isNotEmpty)CinemaStatusLine('Телевизоры',statusLabel(tv),
+          tone:tv['status']=='recent'?CinemaTone.confirmed:CinemaTone.unknown),
+      ],
+      const CinemaStatusLine('Воспроизведение','Ещё не проверено'),
       if(success)nodeNote('Проверен поиск, не воспроизведение.'),
+      if(success&&widget.cinemaEntry&&inline!=0)
+        nodeButton('Проверить видео на ТВ',Icons.ondemand_video,locked?null:showPlaybackGuide),
       if(valid&&result=='backoff'&&!cooldownCleared)nodeNote('Источник временно на паузе после ошибки. Причина пока неизвестна.'),
-      if(checking)const Padding(padding:EdgeInsets.only(top:10),child:LinearProgressIndicator()),
     ]);
   }
   Widget checkRow(Map<String,dynamic> value)=>ListTile(
@@ -533,7 +557,6 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final usable=direct||active;
     final hasSelection=direct?chosenRow!=null:report['searchSelection'] is String;
     return KeyedSubtree(key:searchKey,child:nodeCard([
-      nodeSection(Icons.search,'Проверка поиска'),
       searchOutcome(),
       if(report['notice'] is String)nodeNote(report['notice'] as String),
       if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...guidedActions(),
@@ -560,7 +583,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           enabled:!locked,decoration:const InputDecoration(labelText:'Тестовый запрос',hintText:'Название разрешённого материала',counterText:''),
           onChanged:(_)=>setState(clearChecks)),
 
-        nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>checkSearch(direct):null),
+        nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
 
       ],
       if(!usable)nodeNote(report['hasProfile']==true||status=='conflict'?
@@ -593,18 +616,25 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     const SizedBox(height:14),
     const Text('Другой способ подключения',style:TextStyle(fontWeight:FontWeight.w600)),
     if(remainingMethods.isNotEmpty)...[
-      nodeNote(cooldownCleared?'Пауза завершилась. Можно проверить другой вариант, но причина прошлого сбоя пока неизвестна.':'Повторим запрос через ByeDPI только для этого источника.'),
-      nodeButton('Подобрать подключение',Icons.auto_fix_high,locked?null:autoSelect),
-      nodeButton('Проверить через ByeDPI',Icons.search,locked?null:()async{
-        setState(()=>method=remainingMethods.first);
-        await apply();
-      }),
-      nodeNote('Вариант ${remainingMethods.first} из 4 · без ручного прокси'),
+      nodeNote(cooldownCleared?'Пауза завершилась. Можно повторить проверку.':'Проверим подключение только для выбранного источника.'),
+      nodeButton('Подобрать подключение',Icons.auto_fix_high,locked?null:()=>autoSelect()),
+      if(widget.cinemaEntry)
+        ExpansionTile(title:const Text('Ручной выбор'),tilePadding:EdgeInsets.zero,children:[
+          manualGuidedAction(),
+        ])
+      else manualGuidedAction(),
     ]else...[
       const Text('Доступные варианты проверены. Рабочее подключение не подтверждено.'),
       nodeNote('Выберите другой источник или откройте подробную диагностику.'),
     ],
   ];
+  Widget manualGuidedAction()=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    nodeButton('Проверить через ByeDPI',Icons.search,locked?null:()async{
+      setState(()=>method=remainingMethods.first);
+      await apply();
+    }),
+    nodeNote('Вариант ${remainingMethods.first} из 4 · без ручного прокси'),
+  ]);
   Widget connectionCard()=>nodeCard([
     nodeSection(Icons.route_outlined,status=='off'&&widget.networkEntry?'Другой способ подключения':'Подключение'),
     Text(headline(),style:const TextStyle(fontWeight:FontWeight.w600)),
@@ -673,6 +703,18 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     ]);
   }
 
+  Future<void> showPlaybackGuide()async{
+    if(locked)return;
+    await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Проверка видео на ТВ'),
+      content:const SingleChildScrollView(child:Text(
+        '1. Подключите ТВ и телефон к одной Wi-Fi сети, запустите сервер NODE01 и откройте кинотеатр на ТВ.\n\n'
+        '2. В боковом меню кинотеатра выберите «NODE01 · Проверка видео», запустите ролик без звука и убедитесь, что изображение движется.\n\n'
+        '3. Если ролик не запускается, проблема может быть в связи с телефоном или плеере. Если он работает, а выбранное онлайн-видео нет, проблема может быть в доступе к источнику или формате.\n\n'
+        'Этот тест не проверяет внешние источники и не гарантирует любой фильм.')),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Понятно'))],
+    ));
+  }
   Widget playbackCard()=>nodeCard([
     nodeSection(Icons.play_circle_outline,'Воспроизведение на ТВ'),
     nodeNote('Доступность онлайн-сервиса и результаты поиска не подтверждают воспроизведение. Проверьте сам плеер отдельно.'),
@@ -680,17 +722,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       title:const Text('Как проверить видео'),
       subtitle:const Text('Тестовый ролик из телефона, без интернета'),
       trailing:const Icon(Icons.chevron_right),
-      onTap:locked?null:()async{
-        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
-          title:const Text('Проверка видео на ТВ'),
-          content:const SingleChildScrollView(child:Text(
-            '1. Подключите ТВ и телефон к одной Wi-Fi сети, запустите сервер NODE01 и откройте кинотеатр на ТВ.\n\n'
-            '2. В боковом меню кинотеатра выберите «NODE01 · Проверка видео», запустите ролик без звука и убедитесь, что изображение движется.\n\n'
-            '3. Если ролик не запускается, проблема может быть в связи с телефоном или плеере. Если он работает, а выбранное онлайн-видео нет, проблема может быть в доступе к источнику или формате.\n\n'
-            'Этот тест не проверяет внешние источники и не гарантирует любой фильм.')),
-          actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Понятно'))],
-        ));
-      }),
+      onTap:locked?null:showPlaybackGuide),
   ]);
 
   Future<void> details()async{
@@ -701,13 +733,16 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
 
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:Text(widget.networkEntry?'Сеть и поиск':'Подключение источника'),actions:[
+    appBar:AppBar(title:Text(widget.cinemaEntry?'Проверка просмотра':widget.networkEntry?'Сеть и поиск':'Подключение источника'),actions:[
       IconButton(tooltip:'Обновить состояние',onPressed:locked?null:refresh,icon:const Icon(Icons.refresh)),
     ]),
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
       if(!parserReady)readinessCard()else searchCard(),
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
-      if(parserReady)readinessCard(),
+      if(parserReady)
+        if(widget.cinemaEntry)nodeCard([ExpansionTile(
+          title:const Text('Состояние служб'),tilePadding:EdgeInsets.zero,
+          children:[readinessCard()])]) else readinessCard(),
       if(widget.networkEntry)p2pCard(),
       if(widget.networkEntry)playbackCard(),
       if(widget.openDetails!=null)nodeCard([
