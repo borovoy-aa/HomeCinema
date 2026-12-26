@@ -91,6 +91,7 @@ void main(){
       await tester.pumpAndSettle();
       await tap(tester,find.text('Проверить выбранные'));
       expect(searches,0);
+      expect(find.textContaining('• Первый · встроенный прокси\n• Второй · напрямую'),findsOneWidget);
       await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
       expect(searches,change?1:2);
       expect(find.text('Найдено: 2 · готовых ссылок: 1'),change?findsNothing:findsNWidgets(2));

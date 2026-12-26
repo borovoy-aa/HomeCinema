@@ -18,6 +18,22 @@ class ComparisonWindow {
 
   void resume() => _foreground = true;
 
+  static String prompt(String query, List<Map<String, dynamic>> targets) {
+    final lines = targets.map((target) {
+      final route = switch (target['scope']) {
+        'direct' => 'напрямую',
+        'embedded' => 'встроенный прокси',
+        'external' => 'свой прокси',
+        _ => 'текущее подключение',
+      };
+      return '• ${target['name']} · $route';
+    });
+    return '${lines.join('\n')}\n\n'
+        'По одному запросу «$query» на источник. '
+        'Без скачивания видео и изменения настроек.\n\n'
+        'Подтвердите, что вам разрешён доступ к источникам и материалу.';
+  }
+
   void clear() {
     _expiry?.cancel();
     _expiry = null;

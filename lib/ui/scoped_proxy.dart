@@ -371,11 +371,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     bool valid()=>mounted&&window.accepts(visit)&&ModalRoute.of(context)?.isCurrent==true;
     final query=queryText.text.trim(),before=stamp;
     final targets=batchTargets.map((r)=><String,dynamic>{
-      'id':r['id'],'name':r['name']?.toString()??'Источник','selection':r['selection'],
+      'id':r['id'],'name':r['name']?.toString()??'Источник','selection':r['selection'],'scope':'direct',
     }).toList(growable:false);
-    final names=targets.map((r)=>'• ${r['name']}').join('\n');
-    final approved=await confirm('Проверить несколько источников?',
-      'Обычное подключение, по одному запросу «$query» к каждому выбранному источнику, без скачивания. Подтвердите, что имеете разрешённый доступ к ним и тестовому материалу.\n\n$names\n\nНикакие профили не будут изменены.',
+    final approved=await confirm('Начать поиск?',
+      ComparisonWindow.prompt(query,targets),
       'Проверить выбранные');
     if(!valid()||!approved||locked||!canBatch||stamp!=before||queryText.text.trim()!=query||
       targets.any((t)=>!batchTargets.any((r)=>r['id']==t['id']&&r['selection']==t['selection'])))return;

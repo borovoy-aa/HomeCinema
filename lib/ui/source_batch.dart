@@ -110,15 +110,14 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
         });
         return;
       }
+      FocusScope.of(context).unfocus();
       final approved = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Проверить выбранные источники?'),
-          content: SingleChildScrollView(
-            child: Text(
-              'Один запрос «$value» к каждому источнику по его текущему подключению. Подтвердите, что вам разрешён доступ к этим источникам и тестовому материалу. Ничего скачивать или изменять не будем.\n\n${targets.map((r) => '• ${r['name']}').join('\n')}',
-            ),
-          ),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          scrollable: true,
+          title: const Text('Начать поиск?'),
+          content: Text(ComparisonWindow.prompt(value, targets)),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -240,7 +239,7 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Проверка источников')),
+    appBar: AppBar(title: const Text('Сравнение')),
     body: ListView.builder(
       padding: const EdgeInsets.all(16),
       itemCount: widget.targets.length + 1,
@@ -251,7 +250,7 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
               'Выбрано: ${selected.length} из ${widget.targets.length > 3 ? 3 : widget.targets.length}',
             ),
             nodeNote(
-              'Проверим 2–3 источника по текущим подключениям. Результат не подтверждает воспроизведение видео.',
+              'Выберите 2–3 источника. Проверим поиск без запуска видео.',
             ),
             const SizedBox(height: 12),
             TextField(
@@ -259,7 +258,7 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
               enabled: !running,
               maxLength: 120,
               decoration: const InputDecoration(
-                labelText: 'Название доступного материала',
+                labelText: 'Что найти?',
                 border: OutlineInputBorder(),
               ),
               onChanged: (_) => setState(resetResults),
