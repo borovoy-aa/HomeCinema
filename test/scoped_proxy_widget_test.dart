@@ -81,10 +81,45 @@ void main(){
     expect(find.textContaining('Источники и запуск видео не проверены'),findsOneWidget);
     expect(find.text('Телевизор · Недавно на связи'),findsOneWidget);
     expect(find.textContaining('Наличие пиров и скорость проверяются отдельно'),findsOneWidget);
+    await tap(tester,find.text('Как проверить видео'));
+    expect(find.text('Проверка видео на ТВ'),findsOneWidget);
+    expect(find.textContaining('NODE01 · Проверка видео'),findsOneWidget);
+    expect(find.textContaining('Этот тест не проверяет внешние источники'),findsOneWidget);
+    await tester.tap(find.text('Понятно'));await tester.pumpAndSettle();
     expect(calls.where((c)=>c=='scopedProxySearchCheck'||c=='p2pMeasure'||c=='startOnlineProbe'),isEmpty);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
+  testWidgets('Current transfer shows real peers and speed, stale data is hidden', (tester)async{
+    setupSize(tester,1000);
+    int epoch=1;final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call.method);
+      switch(call.method){
+        case 'networkRouteStamp':return epoch;
+        case 'scopedProxyStatus':return off();
+        case 'networkReadiness':return ready();
+        case 'p2pMeasure':return {'status':3,'reason':'complete','bytes':3000000,'elapsedMs':3000,'peers':5,'summary':'Есть полезные P2P-данные'};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    expect(calls.where((c)=>c=='p2pMeasure'),isEmpty);
+    await tap(tester,find.text('Измерить скорость'));expect(calls.where((c)=>c=='p2pMeasure'),isEmpty);
+    await tester.tap(find.text('Измерить').last);await tester.pumpAndSettle();
+    expect(find.text('8.00 Мбит/с'),findsOneWidget);
+    expect(find.text('Активные пиры: 5'),findsOneWidget);
+    expect(calls.where((c)=>c=='p2pMeasure').length,1);
+    epoch=2;
+    await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
+    expect(find.text('8.00 Мбит/с'),findsNothing);
+    expect(find.text('Активные пиры: 5'),findsNothing);
+    expect(find.textContaining('Повторите замер'),findsOneWidget);
+    expect(calls.where((c)=>c=='p2pMeasure').length,1);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
   testWidgets('Stopped or disabled runtime is actionable; readiness never starts services', (tester)async{
     setupSize(tester);
     final calls=<String>[],opened=<bool>[];final messenger=tester.binding.defaultBinaryMessenger;

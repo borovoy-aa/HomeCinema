@@ -652,22 +652,46 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Widget p2pCard(){
     final r=p2p;
     final value=r?['bytes'],elapsed=r?['elapsedMs'];
-    final complete=r?['reason']=='complete'||r?['status']==3;
+    final current=r!=null&&stamp>0&&r['_stamp']==stamp;
+    final complete=current&&(r?['reason']=='complete'||r?['status']==3);
     final rate=complete&&value is num&&elapsed is num&&elapsed>0?
       '${(value*8/(elapsed*1000)).toStringAsFixed(2)} Мбит/с':null;
     return nodeCard([
-      nodeSection(Icons.speed,'Скорость передачи'),
-      nodeNote('Проверяется отдельно от поиска. Измеряется только уже открытый материал.'),
+      nodeSection(Icons.speed,'Передача торрента'),
+      nodeNote('Поиск может работать, даже если передача не началась. Измеряется только уже открытая раздача.'),
       nodeButton('Измерить скорость',Icons.speed,!locked&&torrentReady?measureP2p:null),
       if(!torrentReady)nodeNote('Сервис передачи не готов. Проверьте запуск сервера.'),
       if(measuring)const LinearProgressIndicator(),
       if(r!=null)...[
-        if(r['_stamp']!=stamp||stamp==0)nodeNote('Сеть изменилась или не подтверждена.'),
-        if(rate!=null)Text(rate,style:const TextStyle(fontSize:24,fontWeight:FontWeight.w700)),
-        Text(r['summary']?.toString()??'Не удалось получить результат.'),
+        if(!current)nodeNote('Сеть изменилась или не подтверждена. Повторите замер.') else ...[
+          if(rate!=null)Text(rate,style:const TextStyle(fontSize:24,fontWeight:FontWeight.w700)),
+          if(complete&&r['peers'] is int)Text('Активные пиры: ${r['peers']}'),
+          Text(r['summary']?.toString()??'Не удалось получить результат.'),
+          if(complete&&value==0)nodeNote('Нулевой прирост не доказывает блокировку: данные могли уже быть в кэше.'),
+        ],
       ],
     ]);
   }
+
+  Widget playbackCard()=>nodeCard([
+    nodeSection(Icons.play_circle_outline,'Воспроизведение на ТВ'),
+    nodeNote('Доступность онлайн-сервиса и результаты поиска не подтверждают воспроизведение. Проверьте сам плеер отдельно.'),
+    ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.ondemand_video),
+      title:const Text('Как проверить видео'),
+      subtitle:const Text('Тестовый ролик из телефона, без интернета'),
+      trailing:const Icon(Icons.chevron_right),
+      onTap:locked?null:()async{
+        await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+          title:const Text('Проверка видео на ТВ'),
+          content:const SingleChildScrollView(child:Text(
+            '1. Подключите ТВ и телефон к одной Wi-Fi сети, запустите сервер NODE01 и откройте кинотеатр на ТВ.\n\n'
+            '2. В боковом меню кинотеатра выберите «NODE01 · Проверка видео», запустите ролик без звука и убедитесь, что изображение движется.\n\n'
+            '3. Если ролик не запускается, проблема может быть в связи с телефоном или плеере. Если он работает, а выбранное онлайн-видео нет, проблема может быть в доступе к источнику или формате.\n\n'
+            'Этот тест не проверяет внешние источники и не гарантирует любой фильм.')),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Понятно'))],
+        ));
+      }),
+  ]);
 
   Future<void> details()async{
     if(locked||widget.openDetails==null)return;
@@ -685,6 +709,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(parserReady)readinessCard(),
       if(widget.networkEntry)p2pCard(),
+      if(widget.networkEntry)playbackCard(),
       if(widget.openDetails!=null)nodeCard([
         ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.tune),title:const Text('Подробная диагностика'),
           subtitle:const Text('DNS, HTTPS, контрольные тесты и root'),trailing:const Icon(Icons.chevron_right),onTap:locked?null:details),

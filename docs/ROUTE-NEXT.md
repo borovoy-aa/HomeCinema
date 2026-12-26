@@ -50,3 +50,6 @@
 
 ### Real Prowlarr DNS fixture
 The isolated CI fixture compiles the production DNS parser + scoped numeric dial and real Prowlarr transaction. For each DNS profile, injection supplies only a synthetic exact-name A response; the fixed validator uses ordinary name resolution. It proves the actual accepted HTTPS sockets belong to the scoped relay, the independent source remains direct, and rollback clears the journal. No remote resolver or provider is tested and no content is downloaded. Local compilation, DNS/selection/route tests and fixture syntax pass; full isolated pipeline pending.
+
+### Distinct playback and transfer evidence
+The network screen exposes current P2P throughput and peer count only when a successful measurement still matches the current network epoch. A stale result is hidden and asks for a new measurement. A local video-check guide points to the existing TV-side "NODE01 · Проверка видео" menu, explicitly distinguishing the synthetic clip from an external online source, actual playback from local API readiness, and P2P transfer from search. Existing offline browser playback smoke asserts actual decoded resolution and moving frames of locally synthesized silent HLS, segment retry and actual reported quality. Physical Mi 8 / TCL playback and remote content availability are not confirmed by the fixture.
