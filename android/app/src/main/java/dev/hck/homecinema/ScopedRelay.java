@@ -18,7 +18,7 @@ import java.util.concurrent.*;
 final class ScopedRelay implements AutoCloseable {
     static final int MAX_CONNECTIONS=4;
     private static final int HANDSHAKE_MS=3000,STREAM_IDLE_MS=25000,BUFFER=16384;
-    interface Connector {Socket connect(String host,int port)throws IOException;}
+    interface Connector {Socket connect(String host,int port)throws IOException; default void finished(Socket socket){}}
     private final ServerSocket listener;
     private final byte[] user,password;
     private final String host;
@@ -124,7 +124,7 @@ final class ScopedRelay implements AutoCloseable {
                 catch(Exception e){back.cancel(true);}
             }
         }catch(IOException|RejectedExecutionException ignored){}
-        finally{if(upstream!=null){sockets.remove(upstream);closeSocket(upstream);}done(client);}
+        finally{try{if(upstream!=null){sockets.remove(upstream);closeSocket(upstream);connector.finished(upstream);}}finally{done(client);}}
     }
     private static void pump(Socket source,Socket target){
         byte[] buffer=new byte[BUFFER];

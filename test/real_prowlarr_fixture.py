@@ -184,11 +184,11 @@ def java(action,source_id,port,journal):
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
         raise RuntimeError('ScopedProxyRoute transaction failed')
     print(result.stdout.strip(),flush=True)
-def java_native(profile,source,other,port,journal,pidfile):
+def java_native(profile,source,other,port,journal,pidfile,managed=False):
     env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_TEST_USER=USER,NODE01_TEST_PASS=PASS,
              NODE01_NATIVE_EXECUTABLE=str(NATIVE),NODE01_NATIVE_PID=str(pidfile))
     result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.NativeProwlarrFixture',
-        str(profile),str(source),str(other),str(port),str(journal)],env=env,capture_output=True,text=True,timeout=90)
+        str(profile),str(source),str(other),str(port),str(journal)]+(['managed'] if managed else []),env=env,capture_output=True,text=True,timeout=90)
     if result.returncode:
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
         raise RuntimeError('Actual native/external pipeline failed')
@@ -357,6 +357,16 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
                 print(f'Real Prowlarr profile {profile}: native-owned TLS validation and search socket proved, unrelated direct, rollback clean',flush=True)
             finally:native_pid_file=None
             d=count(SOURCE,443);assert result_ok(search(i)) and count(SOURCE,443)>d
+        # Verify the same saved Prowlarr profile survives a controlled renewal.
+        native_profile=99;native_pid_file=pidfile
+        try:
+            java_native(3,i,j,0,journal,pidfile,managed=True)
+            with LOCK:observed=[(host,path,owned) for q,host,path,owned in native_hits if q==99]
+            assert sum(host==SOURCE and path=='/search' and owned for host,path,owned in observed)>=2,observed
+            assert (OTHER,'/search',False) in observed and not any(host in (SOURCE,VALID) and not owned for host,path,owned in observed),observed
+            assert not pidfile.exists() and not journal.read_text()
+            print('Managed native relay renewal: actual native sockets, no direct fallback, cleanup verified',flush=True)
+        finally:native_pid_file=None
         # A real local trusted SOCKS relay with no authentication, matching the
         # external UI path. Observe distinct port, independent source and rollback.
         d=count(SOURCE,443);p=count(SOURCE,4443);o=count(OTHER,443);v=count(VALID,4443,'/v1/ping')

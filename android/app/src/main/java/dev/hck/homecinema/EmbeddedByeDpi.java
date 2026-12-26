@@ -33,6 +33,37 @@ final class EmbeddedByeDpi {
     }
     private static volatile Lease current;
     private static volatile Process unconfirmed;
+    private static final Object SPAWN_LOCK=new Object();
+    private static volatile ScopedState scoped;
+    private static final class ScopedState {
+        final ScopedRelay relay;final ScopedChildPool pool;final Lease front;
+        ScopedState(Context app,int profile,String approved,int epoch)throws IOException{
+            pool=new ScopedChildPool(()->{
+                Lease child=spawn(app,profile,approved);
+                return new ScopedChildPool.Child(){
+                    public boolean alive(){return child.process.isAlive();}
+                    public long deadline(){return child.deadline;}
+                    public Socket open(String target,int port)throws IOException{
+                        if(port!=443)throw new IOException("Scoped port");
+                        Socket socket=new Socket();
+                        try{
+                            socket.setSoTimeout(2500);
+                            socket.connect(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}),child.port),1800);
+                            authenticate(socket,child);connect(socket,target);
+                            return socket;
+                        }catch(IOException|RuntimeException e){try{socket.close();}catch(IOException ignored){}throw e;}
+                    }
+                    public void stop()throws IOException{
+                        if(!terminate(child.process))throw new IOException("Child cleanup pending");
+                    }
+                };
+            },SystemClock::elapsedRealtime,()->NetworkDoctor.stamp(app)==epoch,30_000L);
+            String user="node01-"+hex(16),password=hex(32);
+            relay=new ScopedRelay(approved,user,password,pool);
+            front=new Lease(null,relay.port(),profile,user,password,approved,Long.MAX_VALUE);
+        }
+        void stop()throws IOException{relay.close();pool.close();}
+    }
     private EmbeddedByeDpi(){}
     static boolean validProfile(Object value){
         if(!(value instanceof Number))return false;
@@ -62,6 +93,11 @@ final class EmbeddedByeDpi {
         throw new IOException("Line limit");
     }
     static synchronized Lease lease(){
+        ScopedState state=scoped;
+        if(state!=null){
+            if(state.relay.running()&&state.pool.available())return state.front;
+            try{state.stop();scoped=null;}catch(IOException e){throw new IllegalStateException("Scoped cleanup pending",e);}
+        }
         if(current!=null&&(!current.process.isAlive()||SystemClock.elapsedRealtime()>=current.deadline)){
             if(!terminate(current.process))throw new IllegalStateException("Engine cleanup pending");
             current=null;
@@ -77,10 +113,7 @@ final class EmbeddedByeDpi {
     static synchronized Lease start(Context context,int profile,String host)throws IOException {
         if(!validProfile(profile))throw new IOException("Invalid profile");
         String approved=approvedHost(host);
-        if(unconfirmed!=null){
-            if(!terminate(unconfirmed))throw new IOException("Engine cleanup pending");
-            unconfirmed=null;
-        }
+        clearUnconfirmed();
         Lease existing=lease();
         if(existing!=null){
             if(existing.profile==profile&&existing.host.equals(approved))return existing;
@@ -88,7 +121,35 @@ final class EmbeddedByeDpi {
         }
         File exe=binary(context);
         if(!exe.isFile()||!exe.canExecute())throw new IOException("Engine not packaged");
-        Process process=null;FutureTask<String> ready=null;
+        if(!approved.isEmpty()){
+            Context app=context.getApplicationContext();
+            int epoch=NetworkDoctor.stamp(app);
+            if(epoch<=0)throw new IOException("Network not confirmed");
+            ScopedState state=new ScopedState(app,profile,approved,epoch);
+            scoped=state;
+            return state.front;
+        }
+        current=spawn(context,profile,approved);
+        return current;
+    }
+    private static void clearUnconfirmed()throws IOException{
+        synchronized(SPAWN_LOCK){
+            if(unconfirmed!=null){
+                if(!terminate(unconfirmed))throw new IOException("Engine cleanup pending");
+                unconfirmed=null;
+            }
+        }
+    }
+    private static Lease spawn(Context context,int profile,String approved)throws IOException{
+        synchronized(SPAWN_LOCK){
+            clearUnconfirmed();
+            return spawnLocked(context,profile,approved);
+        }
+    }
+    private static Lease spawnLocked(Context context,int profile,String approved)throws IOException{
+        File exe=binary(context);
+        if(!exe.isFile()||!exe.canExecute())throw new IOException("Engine not packaged");
+        Process process=null;FutureTask<String> ready=null;boolean success=false;
         try{
             String user="node01-"+hex(16),password=hex(32);
             ProcessBuilder builder=new ProcessBuilder(exe.getAbsolutePath(),Integer.toString(profile));
@@ -105,12 +166,12 @@ final class EmbeddedByeDpi {
             if(!response.matches("READY [1-9][0-9]{0,4}")||!child.isAlive())throw new IOException("Engine startup");
             int port=Integer.parseInt(response.substring(6));
             if(port>65535)throw new IOException("Engine port");
-            current=new Lease(child,port,profile,user,password,approved,SystemClock.elapsedRealtime()+SESSION-1000);
-            return current;
+            Lease result=new Lease(child,port,profile,user,password,approved,SystemClock.elapsedRealtime()+SESSION-1000);
+            success=true;return result;
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("Cancelled");}
         catch(ExecutionException|TimeoutException|RuntimeException e){throw new IOException("Engine startup");}
         finally{
-            if(current==null&&process!=null){
+            if(!success&&process!=null){
                 if(ready!=null)ready.cancel(true);
                 if(!terminate(process))unconfirmed=process;
             }
@@ -134,6 +195,10 @@ final class EmbeddedByeDpi {
         return !p.isAlive();
     }
     static synchronized void stop(){
+        ScopedState state=scoped;
+        if(state!=null){
+            try{state.stop();scoped=null;}catch(IOException e){throw new IllegalStateException("Scoped cleanup pending",e);}
+        }
         if(current!=null){
             if(!terminate(current.process))throw new IllegalStateException("Engine stop pending");
             current=null;
@@ -146,13 +211,14 @@ final class EmbeddedByeDpi {
     /** Read-only, monitor-free snapshot: never waits for start/stop or closes
      * a process on the Flutter platform thread. Cleanup stays on worker paths. */
     static Map<String,Object> snapshot(boolean available,long now){
-        Lease l=current;Process pending=unconfirmed;
-        boolean running=l!=null&&l.process.isAlive()&&now<l.deadline;
+        ScopedState state=scoped;Lease l=state==null?current:state.front;Process pending=unconfirmed;
+        boolean running=state==null?l!=null&&l.process.isAlive()&&now<l.deadline:state.relay.running();
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("available",available);out.put("running",running);
         out.put("profile",running?l.profile:1);out.put("scoped",running&&!l.host.isEmpty());
-        out.put("cleanupPending",pending!=null&&pending.isAlive());
-        out.put("remainingSeconds",running?Math.max(1,(l.deadline-now+999)/1000):0);
+        out.put("cleanupPending",state!=null&&!running||pending!=null&&pending.isAlive());
+        out.put("managed",state!=null);
+        out.put("remainingSeconds",running&&state==null?Math.max(1,(l.deadline-now+999)/1000):0);
         return out;
     }
     static Map<String,Object> status(Context context){
@@ -180,9 +246,10 @@ final class EmbeddedByeDpi {
         Arrays.fill(p,(byte)0);
         if(read(in)!=1||read(in)!=0)throw new IOException("SOCKS auth");
     }
-    private static void connect(Socket s)throws IOException {
+    private static void connect(Socket s)throws IOException {connect(s,HOST);}
+    private static void connect(Socket s,String target)throws IOException {
         InputStream in=s.getInputStream();OutputStream out=s.getOutputStream();
-        byte[] host=HOST.getBytes(StandardCharsets.US_ASCII);
+        byte[] host=target.getBytes(StandardCharsets.US_ASCII);
         out.write(new byte[]{5,1,0,3,(byte)host.length});out.write(host);out.write(new byte[]{1,(byte)187});out.flush();
         if(read(in)!=5||read(in)!=0||read(in)!=0)throw new IOException("SOCKS connect");
         int type=read(in);exact(in,type==1?6:type==4?18:type==3?read(in)+2:0);
@@ -232,6 +299,7 @@ final class EmbeddedByeDpi {
         Map<String,Object> report=new LinkedHashMap<>();List<Map<String,Object>> rows=new ArrayList<>();report.put("rows",rows);
         Lease l=lease();int before=NetworkDoctor.stamp(context);
         if(l==null||before==0){report.put("summary","Запустите ByeDPI и подтвердите текущую сеть.");return report;}
+        if(!l.host.isEmpty()){report.put("summary","Для назначенного источника используйте проверку поиска.");return report;}
         Check direct=bounded(null),via=bounded(l);
         rows.add(direct.row("Android · напрямую IPv4"));rows.add(via.row("Android · ByeDPI"));
         boolean valid=lease()==l&&NetworkDoctor.stamp(context)==before;

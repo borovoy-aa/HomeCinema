@@ -52,6 +52,60 @@ public final class NativeProwlarrFixture {
             process=null;lease=null;Files.deleteIfExists(pidFile);
         }
     }
+    /** Same relay/pool production components with a host-native process adapter.
+     * Artificial time advances only after the first query drains. */
+    static final class ManagedEngine implements ScopedProxyRoute.EmbeddedEngine {
+        final Path binary,pid;final String user,password;
+        final java.util.concurrent.atomic.AtomicLong clock=new java.util.concurrent.atomic.AtomicLong(0);
+        ScopedRelay relay;ScopedChildPool pool;ScopedProxyRoute.Lease front;
+        ManagedEngine(Path binary,Path pid,String user,String password){
+            this.binary=binary;this.pid=pid;this.user=user;this.password=password;
+        }
+        @Override public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
+            pool=new ScopedChildPool(()->{
+                Engine child=new Engine(binary,pid,user,password);
+                ScopedProxyRoute.Lease lease;
+                try{lease=child.start(profile,host);}catch(Exception e){throw new IOException("Fixture child start",e);}
+                long until=clock.get()+600_000;
+                return new ScopedChildPool.Child(){
+                    public boolean alive(){return child.current()!=null;}
+                    public long deadline(){return until;}
+                    public Socket open(String target,int port)throws IOException{
+                        Socket socket=new Socket();
+                        try{
+                            socket.setSoTimeout(3000);
+                            socket.connect(new InetSocketAddress("127.0.0.1",lease.port),1500);
+                            DataInputStream in=new DataInputStream(socket.getInputStream());OutputStream out=socket.getOutputStream();
+                            out.write(new byte[]{5,1,2});out.flush();
+                            if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=2)throw new IOException("Method");
+                            out.write(1);out.write(user.length());out.write(user.getBytes(StandardCharsets.US_ASCII));
+                            out.write(password.length());out.write(password.getBytes(StandardCharsets.US_ASCII));out.flush();
+                            if(in.readUnsignedByte()!=1||in.readUnsignedByte()!=0)throw new IOException("Auth");
+                            byte[] domain=target.getBytes(StandardCharsets.US_ASCII);
+                            out.write(new byte[]{5,1,0,3,(byte)domain.length});out.write(domain);out.write(port>>8);out.write(port&255);out.flush();
+                            if(in.readUnsignedByte()!=5||in.readUnsignedByte()!=0||in.readUnsignedByte()!=0)throw new IOException("Connect");
+                            int type=in.readUnsignedByte();int rest=type==1?6:type==4?18:type==3?in.readUnsignedByte()+2:0;
+                            if(rest==0)throw new IOException("Address");
+                            byte[] tail=new byte[rest];in.readFully(tail);return socket;
+                        }catch(IOException|RuntimeException e){try{socket.close();}catch(IOException ignored){}throw e;}
+                    }
+                    public void stop()throws IOException{try{child.stop();}catch(Exception e){throw new IOException("Fixture child stop",e);}}
+                };
+            },clock::get,()->true,30_000);
+            relay=new ScopedRelay(host,user,password,pool);
+            front=new ScopedProxyRoute.Lease(relay.port(),profile,user,password,host);
+            return front;
+        }
+        @Override public ScopedProxyRoute.Lease current(){return relay!=null&&relay.running()?front:null;}
+        @Override public void stop()throws Exception{
+            if(relay!=null)relay.close();if(pool!=null)pool.close();relay=null;pool=null;front=null;
+        }
+        void advance()throws Exception{
+            for(int i=0;i<100&&!pool.idle();i++)Thread.sleep(20);
+            if(!pool.idle())throw new IOException("Fixture connection did not drain");
+            clock.set(580_000);
+        }
+    }
     static String token(Map<String,Object> report,int source,boolean embedded)throws IOException{
         Object rows=report.get("sources");
         if(rows instanceof List<?>)for(Object raw:(List<?>)rows)if(raw instanceof Map<?,?>){
@@ -64,12 +118,14 @@ public final class NativeProwlarrFixture {
         throw new IOException("No eligible synthetic source");
     }
     public static void main(String[] a)throws Exception{
-        if(a.length!=5)throw new IOException("Fixture arguments");
+        if(a.length!=5&&a.length!=6)throw new IOException("Fixture arguments");
+        boolean managed=a.length==6&&"managed".equals(a[5]);
         int profile=Integer.parseInt(a[0]),source=Integer.parseInt(a[1]),other=Integer.parseInt(a[2]),port=Integer.parseInt(a[3]);
         boolean embedded=profile>=0;
         Path journal=Path.of(a[4]),pidFile=Path.of(System.getenv("NODE01_NATIVE_PID"));
         String key=System.getenv("NODE01_TEST_KEY"),username=System.getenv("NODE01_TEST_USER"),password=System.getenv("NODE01_TEST_PASS");
-        Engine engine=embedded?new Engine(Path.of(System.getenv("NODE01_NATIVE_EXECUTABLE")),pidFile,username,password):null;
+        Path binary=Path.of(System.getenv("NODE01_NATIVE_EXECUTABLE"));
+        ScopedProxyRoute.EmbeddedEngine engine=managed?new ManagedEngine(binary,pidFile,username,password):embedded?new Engine(binary,pidFile,username,password):null;
         ScopedProxyRoute.HttpApi api=new ScopedProxyRoute.HttpApi("http://127.0.0.1:9696",key);
         ScopedProxyRoute route=new ScopedProxyRoute(api,new ScopedProxyRoute.Store(){
             public String read()throws Exception{return Files.exists(journal)?Files.readString(journal):"";}
@@ -86,6 +142,17 @@ public final class NativeProwlarrFixture {
             Map<String,Object> found=route.checkSearch(source,embedded?"embedded":"external",String.valueOf(applied.get("searchSelection")),"NODE01 synthetic",true);
             if(!"ok".equals(found.get("status"))||!Objects.equals(found.get("count"),1)||embedded&&!Objects.equals(found.get("profile"),profile))
                 throw new IOException("Fixture search failed: "+found.get("status")+" / "+found.get("detail"));
+            if(managed){
+                ManagedEngine stable=(ManagedEngine)engine;
+                String oldPid=Files.readString(pidFile),journalBefore=Files.readString(journal);
+                int oldPort=stable.current().port;
+                stable.advance();
+                Map<String,Object> renewed=route.checkSearch(source,"embedded",String.valueOf(applied.get("searchSelection")),"NODE01 synthetic next",true);
+                if(!"ok".equals(renewed.get("status"))||!Objects.equals(renewed.get("count"),1))throw new IOException("Renewal search failed "+renewed.get("status"));
+                if(oldPid.equals(Files.readString(pidFile))||oldPort!=stable.current().port||!journalBefore.equals(Files.readString(journal)))
+                    throw new IOException("Child was not rotated under stable scoped route");
+                System.out.println("Managed relay: actual Prowlarr search after child renewal, same front port and journal");
+            }
             JSONArray otherResults=new JSONArray(api.request("GET","/api/v1/search?query=NODE01+synthetic&type=search&indexerIds="+other,null));
             if(otherResults.length()!=1||otherResults.getJSONObject(0).optInt("indexerId")!=other)throw new IOException("Unrelated source changed");
             System.out.println((embedded?"Native profile "+profile:"External SOCKS5")+": actual Prowlarr scoped count=1, independent count=1");

@@ -100,19 +100,20 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
         ]),
       nodeNote(byeDpiProfileDetail(profile)),
       SwitchListTile(key:const Key('byedpi-switch'),value:running,onChanged:enabled&&!cleanupPending?toggle:null,contentPadding:EdgeInsets.zero,
-        title:Text(running?'Движок запущен':'Движок выключен'),subtitle:Text(running?(scoped?'Отдельный источник · сессия ограничена':'Контрольный маршрут · сессия ограничена'):'По умолчанию выключен')),
+        title:Text(running?'Движок запущен':'Движок выключен'),subtitle:Text(running?(scoped?'Подключение выбранного источника · по запросу':'Контрольный маршрут · сессия ограничена'):'По умолчанию выключен')),
       if(cleanupPending)...[
         nodeNote('Предыдущий запуск не завершён. Сначала закройте процесс.'),
         nodeButton('Завершить незакрытую сессию',Icons.stop,enabled?()=>toggle(false):null),
       ],
       if(busy)const LinearProgressIndicator(),
       if(message.isNotEmpty)Text(message),
-      nodeButton('Проверить ByeDPI',Icons.network_check,enabled&&running&&!cleanupPending?test:null),
+      nodeButton('Проверить ByeDPI',Icons.network_check,enabled&&running&&!scoped&&!cleanupPending?test:null),
       if(widget.showSourceEntry)nodeButton('Назначить ByeDPI источнику',Icons.link,enabled&&!cleanupPending&&(!running||scoped)?() async{
         await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>ScopedProxyScreen(native:widget.native,embeddedMode:true)));
         if(mounted)await refresh();
       }:null),
       if(running&&!scoped)nodeNote('Перед проверкой поиска завершите контрольную сессию.'),
+      if(running&&scoped)nodeNote('Проверяйте результат через поиск выбранного источника.'),
       TextButton.icon(onPressed:!busy?refresh:null,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние ByeDPI')),
       if(result!=null)...[
         Text(result['summary']?.toString()??'Результат не получен.'),
