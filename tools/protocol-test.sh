@@ -11,11 +11,12 @@ jar nano org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c
 j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
 sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$sdk"
-javac -d "$d" -cp "$cp" test/Protocol.java test/SourceSetupTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/SearchResultsTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/PlaybackEvidenceTest.java test/ScopedProxyRouteTest.java test/ScopedRouteSlotsTest.java test/EmbeddedByeDpiTest.java test/ScopedRelayTest.java test/ScopedChildPoolTest.java test/SourceRouteChoiceTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java test/TvFileInboxTest.java test/TvFileProtocolTest.java test/TvHubNavigationTest.java
+javac -d "$d" -cp "$cp" test/Protocol.java test/SourceSetupTest.java test/SavedSourceAlternateTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/SearchResultsTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/PlaybackEvidenceTest.java test/ScopedProxyRouteTest.java test/ScopedRouteSlotsTest.java test/ScopedEnginePoolTest.java test/ScopedMultiRouteTest.java test/EmbeddedByeDpiTest.java test/ScopedRelayTest.java test/ScopedChildPoolTest.java test/SourceRouteChoiceTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java test/TvFileInboxTest.java test/TvFileProtocolTest.java test/TvHubNavigationTest.java
 java -ea -cp "$cp" dev.hck.homecinema.Protocol
 java -ea -cp "$cp" dev.hck.tv.TvHubNavigationTest
 python3 test/tv_hub_contract.py
 java -ea -cp "$cp" dev.hck.homecinema.SourceSetupTest
+java -ea -cp "$cp" dev.hck.homecinema.SavedSourceAlternateTest
 java -ea -cp "$cp" dev.hck.homecinema.OnlineRelayTest
 java -ea -cp "$cp" dev.hck.homecinema.UpdateReleaseTest
 java -ea -cp "$cp" dev.hck.homecinema.ProfileHistoryTest
@@ -39,6 +40,8 @@ java -ea -cp "$cp" dev.hck.homecinema.RuntimeReadinessTest
 java -ea -cp "$cp" dev.hck.homecinema.PlaybackEvidenceTest
 java -ea -cp "$cp" dev.hck.homecinema.ScopedProxyRouteTest
 java -ea -cp "$cp" dev.hck.homecinema.ScopedRouteSlotsTest
+java -ea -cp "$cp" dev.hck.homecinema.ScopedEnginePoolTest
+java -ea -cp "$cp" dev.hck.homecinema.ScopedMultiRouteTest
 java -ea -cp "$cp" dev.hck.homecinema.EmbeddedByeDpiTest
 java -ea -cp "$cp" dev.hck.homecinema.ScopedRelayTest
 java -ea -cp "$cp" dev.hck.homecinema.ScopedChildPoolTest

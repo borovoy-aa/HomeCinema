@@ -1,0 +1,126 @@
+package dev.hck.homecinema;
+
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Real pinned Prowlarr HTTP/API transactions through two production relays.
+ * The connector is fixture-only: both permitted synthetic TLS hosts terminate
+ * at a loopback HTTP server in the isolated network namespace. */
+public final class MultiProwlarrFixture {
+    static final class Session implements ScopedEnginePool.Session{
+        final ScopedRelay relay;
+        final ScopedProxyRoute.Lease lease;
+        final AtomicInteger sourceHits=new AtomicInteger();
+        Session(int n,int profile,String host,Semaphore budget)throws IOException{
+            String user="node01-"+String.format("%032x",n),password=String.format("%064x",n+100);
+            relay=new ScopedRelay(host,user,password,(target,port)->{
+                if(port!=443||!(host.equals(target)||"prowlarr.servarr.com".equals(target)))throw new IOException("Unexpected target");
+                if(host.equals(target))sourceHits.incrementAndGet();
+                Socket socket=new Socket();
+                try{socket.connect(new InetSocketAddress("127.0.0.1",4443),2000);return socket;}
+                catch(IOException failure){socket.close();throw failure;}
+            },budget);
+            lease=new ScopedProxyRoute.Lease(relay.port(),profile,user,password,host);
+        }
+        public boolean live(){return relay.running();}
+        public void stop(){relay.close();}
+    }
+    static final class Engine implements ScopedProxyRoute.EmbeddedEngine{
+        final ScopedEnginePool<Session> pool=new ScopedEnginePool<>();
+        int starts;
+        public ScopedProxyRoute.Lease start(int profile,String host)throws IOException{throw new IOException("Marker required");}
+        public ScopedProxyRoute.Lease current(){throw new IllegalStateException("Marker required");}
+        public void stop()throws IOException{pool.stopAll();}
+        public ScopedProxyRoute.Lease start(String marker,int profile,String host)throws Exception{
+            if(!(host.equals("authorized.example.org")||host.equals("independent.example.org")))throw new IOException("Fixture scope");
+            int n=++starts;
+            return pool.start(marker,1,()->1,budget->new Session(n,profile,host,budget)).lease;
+        }
+        public ScopedProxyRoute.Lease current(String marker)throws Exception{
+            Session state=pool.current(marker);return state==null?null:state.lease;
+        }
+        public ScopedProxyRoute.Lease usableForSearch(String marker)throws Exception{return current(marker);}
+        public void stop(String marker)throws Exception{pool.stop(marker);}
+    }
+    static void require(boolean ok,String message)throws IOException{if(!ok)throw new IOException(message);}
+    static void state(Map<String,Object> report,String expected)throws IOException{
+        require(expected.equals(report.get("status")),"Expected "+expected+"; observed "+report.get("status")+" / "+report.get("message"));
+    }
+    static String selection(ScopedProxyRoute view,int id,String field)throws IOException{
+        Object sources=view.status().get("sources");
+        if(sources instanceof List<?>)for(Object item:(List<?>)sources)if(item instanceof Map<?,?>){
+            Map<?,?> row=(Map<?,?>)item;
+            if(Objects.equals(row.get("id"),id)&&Boolean.TRUE.equals(row.get("eligible"))&&row.get(field) instanceof String)return (String)row.get(field);
+        }
+        throw new IOException("Source selection unavailable");
+    }
+    static void search(ScopedProxyRoute route,int id,String mode,String token)throws IOException{
+        Map<String,Object> result=route.checkSearch(id,mode,token,"NODE01 synthetic",true);
+        require("ok".equals(result.get("status"))&&Objects.equals(1,result.get("count")),
+            "Real search failed: "+result.get("status")+" / "+result.get("detail"));
+    }
+    static String active(ScopedProxyRoute route)throws IOException{
+        Map<String,Object> state=route.status();state(state,"active");return String.valueOf(state.get("searchSelection"));
+    }
+    static ScopedRouteSlots.Entry entry(ScopedRouteSlots slots,int source)throws Exception{
+        for(ScopedRouteSlots.Entry entry:slots.read())if(entry.identity.source==source)return entry;
+        throw new IOException("Missing slot");
+    }
+    public static void main(String[] args)throws Exception{
+        if(args.length!=3)throw new IOException("Args");
+        int a=Integer.parseInt(args[0]),b=Integer.parseInt(args[1]);
+        Path path=Path.of(args[2]);String key=System.getenv("NODE01_TEST_KEY");
+        ScopedRouteSlots.Store store=new ScopedRouteSlots.Store(){
+            public String read()throws IOException{return Files.exists(path)?Files.readString(path):"";}
+            public void write(String value)throws IOException{
+                Path tmp=path.resolveSibling(path.getFileName()+".tmp");Files.writeString(tmp,value);
+                Files.move(tmp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+            }
+        };
+        ScopedProxyRoute.Api api=new ScopedProxyRoute.HttpApi("http://127.0.0.1:9696",key);
+        Engine engine=new Engine();ScopedMultiRoute multi=new ScopedMultiRoute(api,store,key,engine);
+        ScopedRouteSlots slots=new ScopedRouteSlots(store,ScopedProxyRoute::slotIdentity,ScopedProxyRoute.parserBinding(key));
+        try{
+            require(store.read().isEmpty(),"Unexpected journal");
+            ScopedProxyRoute first=multi.source(a);state(first.applyEmbedded(a,1,selection(first,a,"embeddedSelection"),true),"active");
+            String original=entry(slots,a).journal;
+            ScopedProxyRoute second=multi.source(b);state(second.applyEmbedded(b,3,selection(second,b,"embeddedSelection"),true),"active");
+            ScopedRouteSlots.Entry one=entry(slots,a),two=entry(slots,b);
+            require(one.journal.equals(original)&&slots.read().size()==2&&engine.starts==2,"Independent persisted slots");
+            require(one.identity.port!=two.identity.port&&!one.identity.username.equals(two.identity.username),"Lease isolation");
+            Session sessionA=engine.pool.current(one.identity.marker),sessionB=engine.pool.current(two.identity.marker);
+            require(multi.beforeSearch()==ScopedProxyRoute.SearchGuard.READY,"All-slot gate");
+            // Re-create the coordinator from its persisted registry, without
+            // recreating listeners, then prove each real search reaches only
+            // the matching source relay.
+            multi=new ScopedMultiRoute(api,store,key,engine);
+            int countA=sessionA.sourceHits.get(),countB=sessionB.sourceHits.get();
+            search(multi.source(a),a,"embedded",active(multi.source(a)));
+            require(sessionA.sourceHits.get()>countA&&sessionB.sourceHits.get()==countB,"Source A leaked route");
+            countA=sessionA.sourceHits.get();
+            search(multi.source(b),b,"embedded",active(multi.source(b)));
+            require(sessionB.sourceHits.get()>countB&&sessionA.sourceHits.get()==countA,"Source B leaked route");
+            // Rollback A only; B still has same durable bytes and same live port.
+            String revertA=String.valueOf(multi.source(a).status().get("revertSelection"));
+            state(multi.revert(a,revertA,true),"off");
+            require(!sessionA.live()&&sessionB.live()&&store.read().equals(two.journal)&&engine.starts==2,"Rollback crossed slots");
+            countB=sessionB.sourceHits.get();
+            ScopedProxyRoute direct=multi.source(a);search(direct,a,"direct",selection(direct,a,"selection"));
+            require(sessionB.sourceHits.get()==countB,"Direct source used B");
+            search(multi.source(b),b,"embedded",active(multi.source(b)));
+            require(sessionB.sourceHits.get()>countB,"Remaining source lost route");
+            String revertB=String.valueOf(multi.source(b).status().get("revertSelection"));
+            state(multi.revert(b,revertB,true),"off");
+            require(store.read().isEmpty()&&engine.pool.snapshot().isEmpty()&&!sessionB.live(),"Cleanup");
+            ScopedProxyRoute directB=multi.source(b);search(directB,b,"direct",selection(directB,b,"selection"));
+            System.out.println("Real Prowlarr two assigned sources: separate credentials/listeners, isolated searches, independent rollback, legacy journal recovery PASS");
+        }finally{
+            try{if(!store.read().isEmpty())multi.stopManaged();}
+            finally{engine.pool.stopAll();}
+        }
+    }
+}

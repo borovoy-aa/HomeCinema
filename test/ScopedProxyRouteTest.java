@@ -52,6 +52,7 @@ public final class ScopedProxyRouteTest {
             if(embedded!=null){
                 assert record.getInt("version")== (source==0?3:2)&&record.getString("kind").equals("embedded");
                 assert record.getString("username").equals(embedded.username);
+                assert record.getString("marker").equals(embedded.marker):"Engine marker differs from durable ownership";
                 assert !journal.value.contains(embedded.password)&&!journal.value.contains("authorized.example.org");
             }
             if(step.equals("proxy"))assert record.getInt("tag")==100;
@@ -171,7 +172,13 @@ public final class ScopedProxyRouteTest {
     static final class FakeEngine implements ScopedProxyRoute.EmbeddedEngine,AutoCloseable{
         final String username="node01-"+"e".repeat(32),password="f".repeat(64);
         volatile ScopedProxyRoute.Lease current;ServerSocket listener;Thread thread;int port,starts,stops;volatile int auth;boolean nearExpiry;
-        volatile Throwable error;
+        volatile Throwable error;String marker;int markerStarts,markerStops;
+        public ScopedProxyRoute.Lease start(String marker,int profile,String host)throws Exception{
+            assert marker.matches("node01-socks5-[a-f0-9]{32}");this.marker=marker;markerStarts++;return start(profile,host);
+        }
+        public ScopedProxyRoute.Lease current(String marker){assert Objects.equals(this.marker,marker);return current();}
+        public ScopedProxyRoute.Lease usableForSearch(String marker){assert Objects.equals(this.marker,marker);return usableForSearch();}
+        public void stop(String marker)throws Exception{assert Objects.equals(this.marker,marker);markerStops++;stop();}
         public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
             if(current!=null)throw new IOException("Already running");
             assert host.equals("authorized.example.org");
@@ -349,7 +356,7 @@ public final class ScopedProxyRouteTest {
             Map<String,Object> stopped=route.stopEmbedded(true);assertState(stopped,"conflict");
             assert Boolean.TRUE.equals(stopped.get("engineStopped"))&&e.current()==null&&f.mutations.size()==n&&!f.journal.value.isEmpty();
             user.put("value",e.username);assertState(route.status(),"pending");
-            clean(f,route);assert e.starts==1&&e.stops==1;
+            clean(f,route);assert e.starts==1&&e.stops==1&&e.markerStarts==1&&e.markerStops==1;
         }
         // Revert removes only exact owned profile and closes the matching live listener.
         try(FakeEngine e=new FakeEngine()){
@@ -469,7 +476,9 @@ public final class ScopedProxyRouteTest {
                 assert Objects.equals(result.get("profile"),profile);
                 assert new JSONObject(f.journal.value).getInt("profile")==profile;
                 assert e.auth==1&&e.current().profile==profile;
+                String persisted=f.journal.value;
                 assertState(embeddedRoute(f).status(),"active");
+                assert f.journal.value.equals(persisted):"Read of existing single journal changed it";
                 assertState(route.revert(true),"off");
                 unchanged(f);
             }

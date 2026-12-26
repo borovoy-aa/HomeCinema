@@ -19,6 +19,16 @@ final class EmbeddedRouteBridge {
             public ScopedProxyRoute.Lease current(){return convert(EmbeddedByeDpi.lease());}
             public ScopedProxyRoute.Lease usableForSearch(){return convert(EmbeddedByeDpi.usableForSearch());}
             public void stop(){EmbeddedByeDpi.stop();}
+            public ScopedProxyRoute.Lease start(String marker,int profile,String host)throws Exception{
+                return convert(EmbeddedByeDpi.startManaged(app,marker,profile,host));
+            }
+            public ScopedProxyRoute.Lease current(String marker)throws Exception{
+                return convert(EmbeddedByeDpi.managedLease(marker));
+            }
+            public ScopedProxyRoute.Lease usableForSearch(String marker)throws Exception{
+                return current(marker); // stable managed listener; pool enforces live child/epoch on connect
+            }
+            public void stop(String marker)throws Exception{EmbeddedByeDpi.stopManaged(marker);}
             private ScopedProxyRoute.Lease convert(EmbeddedByeDpi.Lease l){
                 return l==null?null:new ScopedProxyRoute.Lease(l.port,l.profile,l.username,l.password,l.host);
             }
@@ -29,12 +39,12 @@ final class EmbeddedRouteBridge {
     }
     static ScopedProxyRoute route(Context context,SharedPreferences config)throws Exception{
         if(!Hub.parserReady())throw new IOException("Local parser unavailable");
-        return localRoute(context,config);
+        return localCoordinator(context,config).legacyRoute();
     }
-    private static ScopedProxyRoute localRoute(Context context,SharedPreferences config)throws Exception{
+    private static ScopedMultiRoute localCoordinator(Context context,SharedPreferences config)throws Exception{
         final SharedPreferences state=journal(context);
         String apiKey=config.getString("managedParserKey","");
-        return new ScopedProxyRoute(new ScopedProxyRoute.HttpApi(ManagedRuntime.BASE,apiKey),new ScopedProxyRoute.Store(){
+        return new ScopedMultiRoute(new ScopedProxyRoute.HttpApi(ManagedRuntime.BASE,apiKey),new ScopedRouteSlots.Store(){
             public String read(){return state.getString("journal","");}
             public void write(String value)throws IOException{
                 SharedPreferences.Editor editor=state.edit();
@@ -47,7 +57,8 @@ final class EmbeddedRouteBridge {
         synchronized(SourceSetup.MUTATION){
             try{
                 if(journal(context).getString("journal","").isEmpty())return ScopedProxyRoute.SearchGuard.READY;
-                return route(context,config).beforeSearch();
+                if(!Hub.parserReady())return ScopedProxyRoute.SearchGuard.PENDING;
+                return localCoordinator(context,config).beforeSearch();
             }catch(Exception e){return ScopedProxyRoute.SearchGuard.PENDING;}
         }
     }
@@ -57,8 +68,8 @@ final class EmbeddedRouteBridge {
         synchronized(SourceSetup.MUTATION){
             try{
                 if(parserReady&&!journal(context).getString("journal","").isEmpty()){
-                    localRoute(context,config).stopEmbedded(true);
-                    return;
+                    Map<String,Object> out=localCoordinator(context,config).stopManaged();
+                    if(Boolean.TRUE.equals(out.get("engineStopped")))return;
                 }
             }catch(Exception ignored){}
             try{EmbeddedByeDpi.stop();}catch(RuntimeException ignored){}
@@ -74,7 +85,10 @@ final class EmbeddedRouteBridge {
      * unknown routes. The durable profile may then require explicit recovery. */
     static Map<String,Object> stop(Context context,SharedPreferences config){
         synchronized(SourceSetup.MUTATION){
-            try{return route(context,config).stopEmbedded(true);}
+            try{
+                if(!Hub.parserReady())throw new IOException("Local parser unavailable");
+                return localCoordinator(context,config).stopManaged();
+            }
             catch(Exception unavailable){
                 boolean stopped=true;
                 try{ScopedProxyRoute.EmbeddedEngine e=engine;if(e!=null){e.stop();if(e.current()!=null)stopped=false;}}

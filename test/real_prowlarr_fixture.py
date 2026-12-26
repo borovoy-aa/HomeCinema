@@ -184,6 +184,14 @@ def java(action,source_id,port,journal):
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
         raise RuntimeError('ScopedProxyRoute transaction failed')
     print(result.stdout.strip(),flush=True)
+def java_multi(source,other,journal):
+    env=dict(os.environ,NODE01_TEST_KEY=KEY)
+    result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.MultiProwlarrFixture',
+        str(source),str(other),str(journal)],env=env,capture_output=True,text=True,timeout=150)
+    if result.returncode:
+        print(result.stderr.replace(KEY,'[redacted]'),flush=True)
+        raise RuntimeError('Multi-source real Prowlarr transaction failed')
+    print(result.stdout.strip(),flush=True)
 def java_native(profile,source,other,port,journal,pidfile,managed=False,preadd=None):
     env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_TEST_USER=USER,NODE01_TEST_PASS=PASS,
              NODE01_NATIVE_EXECUTABLE=str(NATIVE),NODE01_NATIVE_PID=str(pidfile))
@@ -326,6 +334,20 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         api('DELETE','indexer/'+str(alternate_rows[0]['id']))
         assert api('GET','indexer')==[] and api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
         print('Declared alternate: real Prowlarr Test/Save/search at catalog address, no primary request, clean fixture rollback',flush=True)
+        saved=add('NODE01 Alternate',SOURCE)
+        saved_id=saved['id']
+        before_saved=api('GET','indexer/'+str(saved_id))
+        before_saved.pop('status',None)
+        d=count(SOURCE,443);o=count(OTHER,443)
+        java('alternate-saved-check',saved_id,0,journal)
+        after_saved=api('GET','indexer/'+str(saved_id))
+        after_saved.pop('status',None)
+        assert before_saved==after_saved
+        assert len(api('GET','indexer'))==1 and count(OTHER,443)>o and count(SOURCE,443)==d
+        assert api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
+        api('DELETE','indexer/'+str(saved_id))
+        print('Saved alternate: real unsaved Test against exact declared address, original source unchanged',flush=True)
+
 
         other=add('NODE01 Other',OTHER)
         # Exercise the production provisional journal and saved-ID transition,
@@ -374,6 +396,15 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         java('revert',i,proxy.server_address[1],journal)
         assert not journal.read_text()
         d=count(SOURCE,443);assert result_ok(search(i)) and count(SOURCE,443)>d
+        # Prove two concurrent independent assignments through real Prowlarr.
+        # The production relay gates authenticate separately; the synthetic
+        # endpoint records direct vs relay traffic on distinct ports.
+        snapshot_tags=api('GET','tag');snapshot_proxies=api('GET','indexerproxy')
+        d1=count(SOURCE,443);p1=count(SOURCE,4443);d2=count(OTHER,443);p2=count(OTHER,4443)
+        java_multi(i,j,journal)
+        assert not journal.read_text()
+        assert count(SOURCE,443)>d1 and count(SOURCE,4443)>p1 and count(OTHER,443)>d2 and count(OTHER,4443)>p2
+        assert api('GET','tag')==snapshot_tags and api('GET','indexerproxy')==snapshot_proxies
         pidfile=root/'native.pid'
         # Each real engine profile must deliver one authorized synthetic result.
         # Reject any unowned direct fallback while that native profile is active.

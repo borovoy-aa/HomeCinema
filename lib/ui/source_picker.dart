@@ -32,7 +32,7 @@ class _SourcePickerState extends State<SourcePicker> {
         child: Column(
           children: [
             const Text(
-              'Подключённые источники сверху. Добавляйте те, к которым у вас есть доступ; NODE01 проверит их перед сохранением.',
+              'Подключённые источники сверху. Добавляйте разрешённые источники или проверьте доступный резервный адрес.',
             ),
             const SizedBox(height: 12),
             TextField(
@@ -50,22 +50,23 @@ class _SourcePickerState extends State<SourcePicker> {
                       itemBuilder: (ctx, index) {
                         final row = filtered[index];
                         final added = row['installed'] == true;
+                        final reserve = added && row['enabled'] == true && row['reserveSelection'] is String && row['reserveSourceId'] is int;
                         return ListTile(
                           title: Text(row['name'] as String),
                           subtitle: Text(
                             added
                                 ? (row['enabled'] == true
-                                      ? 'Включён'
+                                      ? (reserve ? 'Включён · проверить резерв' : 'Включён')
                                       : 'Добавлен, выключен')
                                 : row['id'] == 'Cardigann|internetarchive'
                                     ? 'Открытый архив · проверить и добавить'
                                     : 'Проверить и добавить',
                           ),
                           trailing: Icon(
-                            added ? Icons.check : Icons.add_circle_outline,
+                            reserve ? Icons.search : added ? Icons.check : Icons.add_circle_outline,
                           ),
-                          enabled: !added,
-                          onTap: added
+                          enabled: !added || reserve,
+                          onTap: added && !reserve
                               ? null
                               : () =>
                                     Navigator.pop(context, row['id'] as String),

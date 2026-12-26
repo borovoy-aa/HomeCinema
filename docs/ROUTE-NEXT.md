@@ -95,3 +95,46 @@ Physical Mi8/TCL and provider verification remain outstanding.
 
 ### Candidate 25 multi-source comparison
 Read-only, bounded 2–3-source checks and independent journal foundation: see [ROUTE-MULTI-STAGE.md](ROUTE-MULTI-STAGE.md). Multi-profile simultaneous assignment is not enabled. SIM remains deferred.
+
+### Existing-source declared-address recommendation (candidate)
+A saved public Cardigann is eligible only when the fresh schema and exact saved
+resource agree: one exact saved ID, Added/name/definition identity, same declared
+HTTPS address list, no tags/assigned indexer proxies or cooldown, no custom
+Cardigann fields (including seemingly empty cookie/credentials), and standard
+field values identical to catalog defaults except the exact current declared
+base URL. Catalog reads expose only a saved-source ID and opaque selection
+token, not source settings. The explicit Catalog action "Включён · проверить
+резерв" first checks ordinary TLS for that selected current host; only a fresh
+DNS/TCP/TLS transport failure permits one ordinary TLS attempt against the
+first different, exact HTTPS URL declared by the fresh schema; certificate,
+unclassified, or timeout stops. Source, schema and network are reread before
+the single unsaved Prowlarr Test and before displaying any result. The unsaved
+test uses a fresh standard schema, no stored ID, credentials, tags, custom
+settings or saved app profile. Test failure/429/lost response is not retried.
+No source is persisted or switched. The UI displays the confirmed default Test
+and exact alternate address only in the explicit result dialog, then offers
+opening Prowlarr to change the address, Test and Save manually. Search success
+is not inferred.
+
+Reason for no automatic Save: pinned Prowlarr v3.1.0.5799, source
+`src/Prowlarr.Api.V1/ProviderControllerBase.cs`, `UpdateProvider` performs a full
+resource PUT, validates/tests, then updates without a conditional generation,
+ETag or compare-and-swap. `ProviderResourceMapper.ToModel` maps all fields and
+`SchemaBuilder.ReadFromSchema` can retain masked passwords from the existing
+resource. A fresh client reread before PUT cannot prevent edits occurring
+during another provider Test. We therefore refuse a full PUT and never use
+forceSave, delete/recreate, database writes or proxy/tag changes, avoiding lost
+source settings and transport of existing credentials. Broader safe mutation
+is blocked until an atomic narrow update exists; manual Prowlarr Test/Save is
+an explicit user decision.
+
+Locally passed the JVM production SourceSetup and SavedSourceAlternateTest
+loopback API fixtures (no PUT/Save, exact schema, rejection of custom fields,
+tag, stale token, active proxy/cooldown/certificate, 429, network change).
+Extended pinned real-Prowlarr CI with an unsaved synthetic Test at the alternate
+address and exact original resource/tag/proxy comparison; extended Flutter
+widget flow to verify explicit consent and unchanged source. Real CI remains
+required; no physical provider behavior or copyrighted content was tested.
+
+### Candidate 26: held saved-source alternate and multi-route coordinator
+The new [multi-engine coordinator](ROUTE-MULTI-ENGINE.md) preserves the single-source public UI while adding independently scoped lease, combined ownership and bounded resource tests. More than one UI assignment remains gated pending the real pinned API fixture. The saved-source alternate diagnostic is read-only, explicitly authorized and does not write indexer settings. SIM is deferred.

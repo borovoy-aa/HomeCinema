@@ -973,6 +973,35 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("source","Экран закрыт. Повторите позже.",null);}
                 return;
             }
+            case "diagnoseSavedAlternate":{
+                final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final Object token=call.argument("selection");
+                final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                if(!Hub.parserReady()||source==0||!(token instanceof String)||!((String)token).matches("[0-9a-f]{64}")||!confirmed){
+                    result.error("source","Подтвердите проверку выбранного источника.",null);return;
+                }
+                try{worker.execute(()->{
+                    Map<String,Object> response;
+                    synchronized(SourceSetup.MUTATION){
+                        try{
+                            Context app=getApplicationContext();
+                            int epoch=NetworkDoctor.stamp(app);
+                            java.util.function.BooleanSupplier current=()->epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&
+                                EmbeddedByeDpi.lease()==null&&!Thread.currentThread().isInterrupted();
+                            if(!current.getAsBoolean()||!"off".equals(EmbeddedRouteBridge.route(app,p).status().get("status")))
+                                throw new IOException("Route not free");
+                            response=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""))
+                                .diagnoseSavedAlternate(source,(String)token,confirmed,current,
+                                    host->SourceConnectionCheck.runDirect(app,host,current));
+                        }catch(Exception e){
+                            response=new LinkedHashMap<>();response.put("tested",false);response.put("saved",false);
+                            response.put("message","Источник или сеть не подтверждены. Активные профили не менялись; откройте настройки.");
+                        }
+                    }
+                    Map<String,Object> done=response;ui.post(()->result.success(done));
+                });}catch(RejectedExecutionException e){result.error("source","Экран закрыт.",null);}
+                return;
+            }
             case "addSource":
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 String source=call.argument("id");

@@ -35,9 +35,10 @@ final class EmbeddedByeDpi {
     private static volatile Process unconfirmed;
     private static final Object SPAWN_LOCK=new Object();
     private static volatile ScopedState scoped;
-    private static final class ScopedState {
+    private static final ScopedEnginePool<ScopedState> managed=new ScopedEnginePool<>();
+    private static final class ScopedState implements ScopedEnginePool.Session {
         final ScopedRelay relay;final ScopedChildPool pool;final Lease front;
-        ScopedState(Context app,int profile,String approved,int epoch)throws IOException{
+        ScopedState(Context app,int profile,String approved,int epoch,Semaphore budget)throws IOException{
             pool=new ScopedChildPool(()->{
                 if(dohProfile(profile))return new ScopedChildPool.Child(){
                     private boolean alive=true;
@@ -68,10 +69,11 @@ final class EmbeddedByeDpi {
                 };
             },SystemClock::elapsedRealtime,()->NetworkDoctor.stamp(app)==epoch,30_000L);
             String user="node01-"+hex(16),password=hex(32);
-            relay=new ScopedRelay(approved,user,password,pool);
+            relay=new ScopedRelay(approved,user,password,pool,budget);
             front=new Lease(null,relay.port(),profile,user,password,approved,Long.MAX_VALUE);
         }
-        void stop()throws IOException{relay.close();pool.close();}
+        public boolean live(){return relay.running()&&pool.available();}
+        public void stop()throws IOException{relay.close();pool.close();}
     }
     private EmbeddedByeDpi(){}
     static boolean validProfile(Object value){
@@ -142,7 +144,9 @@ final class EmbeddedByeDpi {
         }
         throw new IOException("Line limit");
     }
-    static synchronized Lease lease(){
+    // Temporary diagnostics are never allowed to select an arbitrary managed
+    // route. This method is used only by the legacy neutral UI and preflight.
+    private static synchronized Lease transientLease(){
         ScopedState state=scoped;
         if(state!=null){
             if(state.relay.running()&&state.pool.available())return state.front;
@@ -154,6 +158,34 @@ final class EmbeddedByeDpi {
         }
         return current;
     }
+    static synchronized Lease lease(){
+        Lease temporary=transientLease();
+        if(temporary!=null)return temporary;
+        List<ScopedEnginePool.Entry<ScopedState>> entries=managed.snapshot();
+        if(entries.isEmpty())return null;
+        // The compatibility UI still supports one assignment. Do not choose
+        // any one of several sessions on behalf of a caller without a marker.
+        if(entries.size()!=1)throw new IllegalStateException("Managed source marker required");
+        try{return managedLease(entries.get(0).marker);}
+        catch(IOException e){throw new IllegalStateException("Managed cleanup pending",e);}
+    }
+    static synchronized Lease startManaged(Context context,String marker,int profile,String host)throws IOException{
+        String approved=approvedHost(host);
+        if(approved.isEmpty()||!validScopedProfile(profile)||transientLease()!=null)
+            throw new IOException("Managed route unavailable");
+        File exe=binary(context);
+        if(!dohProfile(profile)&&(!exe.isFile()||!exe.canExecute()))
+            throw new IOException("Engine not packaged");
+        clearUnconfirmed();
+        Context app=context.getApplicationContext();int epoch=NetworkDoctor.stamp(app);
+        ScopedState state=managed.start(marker,epoch,()->NetworkDoctor.stamp(app),
+            budget->new ScopedState(app,profile,approved,epoch,budget));
+        return state.front;
+    }
+    static synchronized Lease managedLease(String marker)throws IOException{
+        ScopedState state=managed.current(marker);return state==null?null:state.front;
+    }
+    static synchronized void stopManaged(String marker)throws IOException{managed.stop(marker);}
     /** Search can take up to ~25 seconds including local checks. Never
      * start a new bounded search on a listener about to reach its hard TTL. */
     static synchronized Lease usableForSearch(){
@@ -161,14 +193,14 @@ final class EmbeddedByeDpi {
         return l!=null&&l.deadline-SystemClock.elapsedRealtime()>=30_000L?l:null;
     }
     static synchronized Lease startExclusive(Context context,int profile,String host)throws IOException{
-        if(lease()!=null)throw new IOException("Existing session");
+        if(transientLease()!=null||!managed.snapshot().isEmpty())throw new IOException("Existing session");
         return start(context,profile,host);
     }
     static synchronized void stopIfSame(Lease expected){
-        if(lease()==expected)stop();
+        if(transientLease()==expected)stopTransient();
     }
     static Socket connectForCheck(Lease l,String host,int timeout)throws IOException{
-        if(l==null||!l.host.equals(host)||lease()!=l||timeout<=0)throw new IOException("Check session");
+        if(l==null||!l.host.equals(host)||transientLease()!=l||timeout<=0)throw new IOException("Check session");
         Socket socket=new Socket();
         try{
             socket.setSoTimeout(timeout);
@@ -180,7 +212,8 @@ final class EmbeddedByeDpi {
         String approved=approvedHost(host);
         if(!validScopedProfile(profile)||dohProfile(profile)&&approved.isEmpty())throw new IOException("Invalid profile");
         clearUnconfirmed();
-        Lease existing=lease();
+        if(!managed.snapshot().isEmpty())throw new IOException("Managed session exists");
+        Lease existing=transientLease();
         if(existing!=null){
             if(existing.profile==profile&&existing.host.equals(approved))return existing;
             throw new IOException("Existing session");
@@ -191,7 +224,7 @@ final class EmbeddedByeDpi {
             Context app=context.getApplicationContext();
             int epoch=NetworkDoctor.stamp(app);
             if(epoch<=0)throw new IOException("Network not confirmed");
-            ScopedState state=new ScopedState(app,profile,approved,epoch);
+            ScopedState state=new ScopedState(app,profile,approved,epoch,managed.connectionBudget());
             scoped=state;
             return state.front;
         }
@@ -260,7 +293,7 @@ final class EmbeddedByeDpi {
         finally{try{p.getInputStream().close();}catch(IOException ignored){}}
         return !p.isAlive();
     }
-    static synchronized void stop(){
+    private static synchronized void stopTransient(){
         ScopedState state=scoped;
         if(state!=null){
             try{state.stop();scoped=null;}catch(IOException e){throw new IllegalStateException("Scoped cleanup pending",e);}
@@ -274,16 +307,35 @@ final class EmbeddedByeDpi {
             unconfirmed=null;
         }
     }
+    /** Explicit global stop: attempt every managed cleanup even if one fails. */
+    static synchronized void stop(){
+        RuntimeException failure=null;
+        try{stopTransient();}catch(RuntimeException e){failure=e;}
+        try{managed.stopAll();}catch(IOException e){
+            if(failure==null)failure=new IllegalStateException("Managed cleanup pending",e);
+            else failure.addSuppressed(e);
+        }
+        if(failure!=null)throw failure;
+    }
     /** Read-only, monitor-free snapshot: never waits for start/stop or closes
      * a process on the Flutter platform thread. Cleanup stays on worker paths. */
     static Map<String,Object> snapshot(boolean available,long now){
-        ScopedState state=scoped;Lease l=state==null?current:state.front;Process pending=unconfirmed;
+        ScopedState state=scoped;
+        List<ScopedEnginePool.Entry<ScopedState>> entries=managed.snapshot();
+        if(state==null&&entries.size()==1)state=entries.get(0).session;
+        Lease l=state==null?current:state.front;Process pending=unconfirmed;
         boolean running=state==null?l!=null&&l.process.isAlive()&&now<l.deadline:state.relay.running();
+        boolean managedRunning=false,managedPending=false;
+        for(ScopedEnginePool.Entry<ScopedState> item:entries){
+            managedRunning|=!item.stopping&&item.session.relay.running();
+            managedPending|=item.stopping||!item.session.relay.running();
+        }
         Map<String,Object> out=new LinkedHashMap<>();
-        out.put("available",available);out.put("running",running);
-        out.put("profile",running?l.profile:1);out.put("scoped",running&&!l.host.isEmpty());
-        out.put("cleanupPending",state!=null&&!running||pending!=null&&pending.isAlive());
-        out.put("managed",state!=null);
+        out.put("available",available);out.put("running",running||managedRunning);
+        out.put("profile",running&&l!=null?l.profile:1);out.put("scoped",managedRunning||running&&l!=null&&!l.host.isEmpty());
+        out.put("cleanupPending",managedPending||state!=null&&!running||pending!=null&&pending.isAlive());
+        out.put("managed",state!=null||!entries.isEmpty());
+        out.put("managedCount",entries.size());
         out.put("remainingSeconds",running&&state==null?Math.max(1,(l.deadline-now+999)/1000):0);
         return out;
     }

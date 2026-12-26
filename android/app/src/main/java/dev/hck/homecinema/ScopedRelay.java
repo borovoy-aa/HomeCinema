@@ -24,19 +24,24 @@ final class ScopedRelay implements AutoCloseable {
     private final String host;
     private final Connector connector;
     private final Semaphore slots=new Semaphore(MAX_CONNECTIONS);
+    private final Semaphore aggregate;
+    private final Set<Socket> clients=ConcurrentHashMap.newKeySet();
     private final Set<Socket> sockets=ConcurrentHashMap.newKeySet();
     private final ExecutorService workers=pool("node01-relay");
     private final ExecutorService returns=pool("node01-relay-return");
     private final Thread acceptor;
     private volatile boolean closed;
     ScopedRelay(String approvedHost,String username,String secret,Connector connector)throws IOException{
+        this(approvedHost,username,secret,connector,null);
+    }
+    ScopedRelay(String approvedHost,String username,String secret,Connector connector,Semaphore aggregate)throws IOException{
         // approvedHost comes only from the selected, verified definition.
         if(approvedHost==null||!approvedHost.matches("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")||
             approvedHost.length()>253||approvedHost.matches("[0-9.]+")||
             username==null||!username.matches("node01-[a-f0-9]{32}")||
             secret==null||!secret.matches("[a-f0-9]{64}")||connector==null)throw new IOException("Relay configuration");
         host=approvedHost;user=username.getBytes(StandardCharsets.US_ASCII);password=secret.getBytes(StandardCharsets.US_ASCII);
-        this.connector=connector;
+        this.connector=connector;this.aggregate=aggregate;
         listener=new ServerSocket();listener.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127,0,0,1}),0),MAX_CONNECTIONS);
         acceptor=daemon(this::accept,"node01-relay-listen");acceptor.start();
     }
@@ -53,15 +58,28 @@ final class ScopedRelay implements AutoCloseable {
             while(!closed){
                 Socket client=listener.accept();
                 if(closed||!slots.tryAcquire()){closeSocket(client);continue;}
-                sockets.add(client);
+                if(aggregate!=null&&!aggregate.tryAcquire()){slots.release();closeSocket(client);continue;}
+                clients.add(client);sockets.add(client);
                 if(closed){done(client);continue;}
-                try{workers.execute(()->serve(client));}
+                try{workers.execute(new ClientTask(client));}
                 catch(RejectedExecutionException e){done(client);}
             }
         }catch(IOException ignored){}
         finally{close();}
     }
-    private void done(Socket c){sockets.remove(c);closeSocket(c);slots.release();}
+    private final class ClientTask implements Runnable {
+        final Socket client;
+        ClientTask(Socket client){this.client=client;}
+        public void run(){serve(client);}
+        void cancel(){done(client);}
+    }
+    private void done(Socket c){
+        sockets.remove(c);closeSocket(c);
+        if(clients.remove(c)){
+            slots.release();
+            if(aggregate!=null)aggregate.release();
+        }
+    }
     private static void closeSocket(Socket s){if(s!=null)try{s.close();}catch(IOException ignored){}}
     private static int read(InputStream in)throws IOException{int n=in.read();if(n<0)throw new EOFException();return n;}
     private static byte[] bytes(InputStream in,int n)throws IOException{
@@ -144,7 +162,10 @@ final class ScopedRelay implements AutoCloseable {
         closed=true;
         try{listener.close();}catch(IOException ignored){}
         for(Socket socket:sockets)closeSocket(socket);
-        workers.shutdownNow();returns.shutdownNow();
+        // A queued task discarded before execution has no worker finally.
+        // Active workers release their shared permit only after upstream closes.
+        for(Runnable pending:workers.shutdownNow())if(pending instanceof ClientTask)((ClientTask)pending).cancel();
+        returns.shutdownNow();
         Arrays.fill(user,(byte)0);Arrays.fill(password,(byte)0);
     }
 }

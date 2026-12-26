@@ -8,6 +8,27 @@ public final class RealProwlarrFixture {
     public static void main(String[] a)throws Exception{
         if(a.length!=4)throw new IOException("Args");
         String action=a[0],key=System.getenv("NODE01_TEST_KEY");
+        if(action.equals("alternate-saved-check")){
+            SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
+            org.json.JSONArray rows=setup.catalog();String token=null;int source=Integer.parseInt(a[1]);
+            for(int i=0;i<rows.length();i++){
+                org.json.JSONObject row=rows.getJSONObject(i);
+                if(row.optInt("reserveSourceId")==source)token=row.getString("reserveSelection");
+            }
+            if(token==null)throw new IOException("Expected saved default-only fixture eligibility");
+            java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+            Map<String,Object> checked=setup.diagnoseSavedAlternate(source,token,true,()->true,host->{
+                calls.incrementAndGet();
+                // Local synthetic connection classifications only; actual
+                // Prowlarr Test below must use real pinned HTTP API and fixture.
+                return new SourceRouteChoice.Result(host.equals("authorized.example.org")?SourceRouteChoice.State.TCP:
+                    host.equals("independent.example.org")?SourceRouteChoice.State.OK:SourceRouteChoice.State.UNKNOWN,-1);
+            });
+            if(calls.get()!=2||!Boolean.TRUE.equals(checked.get("tested"))||!Boolean.FALSE.equals(checked.get("saved"))||
+                !"https://independent.example.org/".equals(checked.get("address")))
+                throw new IOException("Read-only saved alternate test failed: "+checked.get("message"));
+            System.out.println("Production SourceSetup saved-source alternate recommendation, real unsaved Test");return;
+        }
         if(action.equals("alternate-add")){
             SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
             org.json.JSONObject primary=setup.prepareCandidate("Cardigann|node01alternate");

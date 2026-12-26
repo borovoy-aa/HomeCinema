@@ -432,6 +432,31 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       return;
     }
     final selectedRow = rows.firstWhere((row) => row['id'] == selected, orElse: () => {});
+    final reserveSelection = selectedRow['reserveSelection'];
+    final reserveId = selectedRow['reserveSourceId'];
+    if (selectedRow['installed'] == true && reserveSelection is String && reserveId is int) {
+      final approved = await confirm('Проверить резервный адрес?',
+        'Проверим обычное соединение выбранного источника. Только при подтверждённом сетевом сбое проверим один резервный адрес из каталога и тест Prowlarr с настройками по умолчанию. Источник не будет изменён. Подтвердите, что вам разрешён доступ.',
+        'Проверить');
+      if (!mounted || !approved) return;
+      try {
+        final result = await native.invokeMapMethod<String,dynamic>('diagnoseSavedAlternate', {
+          'sourceId':reserveId,'selection':reserveSelection,'confirmed':true})??const <String,dynamic>{};
+        if (!mounted) return;
+        if (result['tested'] == true && result['address'] is String) {
+          final address=result['address'] as String;
+          final proceed=await confirm('Резервный адрес проверен',
+            '${result['message']}\n\n$address\n\nЕсли хотите изменить адрес, откройте этот источник в Prowlarr, выберите адрес и нажмите Test, затем Save.',
+            'Открыть Prowlarr');
+          if(proceed && mounted)await openSources();
+        } else {
+          message(result['message']?.toString()??'Проверка не подтверждена.');
+        }
+      } on PlatformException catch(e) {
+        if(mounted)message(e.message??'Резервный адрес не подтверждён.');
+      }
+      return;
+    }
     final selection = selectedRow['connectionSelection'];
     if (selection is String) {
       final approved = await confirm(
@@ -3128,7 +3153,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             label: const Text('Подключить основные источники'),
           ),
           button(
-            'Добавить источники',
+            'Каталог источников',
             Icons.settings_outlined,
             () => run('Загружаем каталог…', chooseSource),
           ),

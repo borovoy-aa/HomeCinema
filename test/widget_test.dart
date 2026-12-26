@@ -520,6 +520,46 @@ void main() {
     await tester.tap(find.text('Закрыть').last);await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Saved source reserve is read-only and requires explicit confirmation', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    final storage={'config':jsonEncode({...defaults(),'managedParser':true})};
+    var probes=0;final mutations=<String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async{
+      switch(call.method){
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':return {'ready':true,'active':true,'torrReady':true,'parserReady':true,'indexersEnabled':1,'onlineReady':false};
+        case 'metrics':return {'ramFreeMb':1200,'ramTotalMb':4096};
+        case 'sourceCatalog':return jsonEncode([
+          {'id':'a','name':'Authorized saved fixture','installed':true,'enabled':true,
+           'reserveSourceId':7,'reserveSelection':'fixture-token'},
+          {'id':'b','name':'Custom fixture','installed':true,'enabled':true}
+        ]);
+        case 'diagnoseSavedAlternate':
+          probes++;expect(call.arguments,{'sourceId':7,'selection':'fixture-token','confirmed':true});
+          return {'tested':true,'saved':false,'address':'https://alternative.example.org/',
+            'message':'Сохранённый источник не изменён, поиск не проверен.'};
+        case 'autoAddSource':case 'addSource':case 'openParser':mutations.add(call.method);return true;
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await goServerSection(tester,'Источники');
+    final catalog=find.text('Каталог источников');
+    await tester.scrollUntilVisible(catalog,150,scrollable:find.byType(Scrollable).first);
+    await tester.ensureVisible(catalog);await tester.pumpAndSettle();
+    await tester.tap(catalog);await tester.pumpAndSettle();
+    expect(probes,0);expect(find.text('Включён · проверить резерв'),findsOneWidget);
+    expect(tester.widget<ListTile>(find.widgetWithText(ListTile,'Custom fixture')).enabled,isFalse);
+    await tester.tap(find.text('Authorized saved fixture'));await tester.pumpAndSettle();
+    expect(probes,0);expect(find.text('Проверить резервный адрес?'),findsOneWidget);
+    await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(probes,1);expect(find.text('Резервный адрес проверен'),findsOneWidget);
+    expect(find.textContaining('https://alternative.example.org/'),findsOneWidget);
+    expect(mutations,isEmpty);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(mutations,isEmpty);
+    expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('Server quick actions use saved settings and expose stale data', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);
     tester.view.devicePixelRatio = 2;

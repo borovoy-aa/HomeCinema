@@ -40,7 +40,10 @@ final class SourceSetup {
         try{
             if(data!=null){
                 c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
-                try(OutputStream o=c.getOutputStream()){o.write(data.toString().getBytes(StandardCharsets.UTF_8));}
+                byte[] bytes=data.toString().getBytes(StandardCharsets.UTF_8);
+                if(bytes.length>65536)throw new IOException("Request too large");
+                c.setFixedLengthStreamingMode(bytes.length);
+                try(OutputStream o=c.getOutputStream()){o.write(bytes);}
             }
             int code=c.getResponseCode();
             if(code<200||code>=300)throw new IOException("HTTP "+code);
@@ -57,9 +60,9 @@ final class SourceSetup {
             &&!item.optString("definitionName").isEmpty();
     }
     private JSONArray schemas()throws Exception{return new JSONArray(call("/api/v1/indexer/schema","GET",null));}
-    private Map<String,Boolean> existing()throws Exception{
+    private Map<String,Boolean> existing()throws Exception{return existing(new JSONArray(call("/api/v1/indexer","GET",null)));}
+    private static Map<String,Boolean> existing(JSONArray rows)throws Exception{
         Map<String,Boolean> result=new HashMap<>();
-        JSONArray rows=new JSONArray(call("/api/v1/indexer","GET",null));
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
             if(row!=null)result.merge(id(row),row.optBoolean("enable"),(a,b)->a||b);
@@ -67,7 +70,12 @@ final class SourceSetup {
         return result;
     }
     JSONArray catalog()throws Exception{
-        Map<String,Boolean> present=existing();JSONArray rows=schemas();
+        JSONArray installed=new JSONArray(call("/api/v1/indexer","GET",null));
+        Map<String,Boolean> present=existing(installed);JSONArray rows=schemas();
+        Map<String,JSONObject> unique=new HashMap<>();Set<String> duplicates=new HashSet<>();
+        for(int i=0;i<installed.length();i++){
+            JSONObject r=installed.optJSONObject(i);if(r!=null&&unique.put(id(r),r)!=null)duplicates.add(id(r));
+        }
         List<JSONObject> out=new ArrayList<>();Set<String> seen=new HashSet<>();
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
@@ -76,6 +84,10 @@ final class SourceSetup {
                 .put("installed",present.containsKey(id(row))).put("enabled",Boolean.TRUE.equals(present.get(id(row))));
             String token=present.containsKey(id(row))?null:ScopedProxyRoute.candidateToken(row);
             if(token!=null)item.put("connectionSelection",token);
+            if(!duplicates.contains(id(row))&&unique.containsKey(id(row))){
+                SavedSourceAlternate candidate=SavedSourceAlternate.prepare(unique.get(id(row)),row);
+                if(candidate!=null)item.put("reserveSourceId",candidate.source).put("reserveSelection",candidate.token);
+            }
             out.add(item);
         }
         out.sort(Comparator.comparing(r->r.optString("name").toLowerCase(Locale.ROOT)));
@@ -187,6 +199,83 @@ final class SourceSetup {
             saveSelected(new JSONObject(selected.toString()));
         }
     }
+    private SavedSourceAlternate savedAlternate(int source,String selection)throws Exception{
+        JSONObject about=new JSONObject(call("/api/v1/system/status","GET",null));
+        if(!"Prowlarr".equalsIgnoreCase(about.optString("appName"))||!ScopedProxyRoute.VERSION.equals(about.optString("version")))return null;
+        JSONArray rows=new JSONArray(call("/api/v1/indexer","GET",null));JSONObject selected=null;
+        if(rows.length()>512)return null;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(ScopedProxyRoute.positive(row.opt("id"),Integer.MAX_VALUE)==source){
+                if(selected!=null)return null;selected=row;
+            }
+        }
+        if(selected==null)return null;
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            if(row!=selected&&id(row).equals(id(selected)))return null;
+        }
+        // No existing configured proxy can be unexpectedly inherited by an
+        // unsaved test. Refuse while any indexed route or cooldown is present.
+        if(new JSONArray(call("/api/v1/indexerproxy","GET",null)).length()!=0)return null;
+        JSONArray status=new JSONArray(call("/api/v1/indexerstatus","GET",null));
+        if(status.length()>1024)return null;
+        for(int i=0;i<status.length();i++){
+            JSONObject st=status.getJSONObject(i);
+            if(ScopedProxyRoute.positive(st.opt("indexerId"),Integer.MAX_VALUE)==0)return null;
+            if(ScopedProxyRoute.positive(st.opt("indexerId"),Integer.MAX_VALUE)==source&&!st.isNull("disabledTill")&&
+                java.time.Instant.parse(st.getString("disabledTill")).isAfter(java.time.Instant.now()))return null;
+        }
+        JSONArray all=schemas();JSONObject schema=null;
+        for(int i=0;i<all.length();i++){
+            JSONObject row=all.getJSONObject(i);
+            if(id(row).equals(id(selected))){if(schema!=null)return null;schema=row;}
+        }
+        SavedSourceAlternate candidate=SavedSourceAlternate.prepare(selected,schema);
+        return candidate!=null&&candidate.token.equals(selection)?candidate:null;
+    }
+    interface AlternateConnection {SourceRouteChoice.Result check(String host);}
+    Map<String,Object> diagnoseSavedAlternate(int source,String token,boolean confirmed,
+            java.util.function.BooleanSupplier current,AlternateConnection connection)throws Exception{
+        synchronized(MUTATION){
+            Map<String,Object> result=new LinkedHashMap<>();
+            result.put("tested",false);result.put("saved",false);
+            result.put("message","Источник, его настройки или сеть не подтверждены. Обновите каталог.");
+            if(!confirmed||source<=0||token==null||!token.matches("[0-9a-f]{64}")||!current.getAsBoolean())return result;
+            SavedSourceAlternate candidate=savedAlternate(source,token);
+            if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
+            SourceRouteChoice.Result primary=connection.check(candidate.primaryHost);
+            if(!current.getAsBoolean())return result;
+            result.put("message",primary.ready()?"Основной адрес отвечает по TLS. Резерв не нужен для этой проверки; поиск не подтверждён.":primary.message());
+            if(!primary.canCheckDeclaredAlternate())return result;
+            candidate=savedAlternate(source,token);
+            if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
+            String primaryReason=primary.message();
+            SourceRouteChoice.Result alternate=connection.check(candidate.alternateHost);
+            result.put("message",alternate.message());
+            if(!current.getAsBoolean()){result.put("message","Сеть изменилась. Результат не подтверждён.");return result;}
+            if(!alternate.ready())return result;
+            candidate=savedAlternate(source,token);
+            if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
+            // Default unsaved definition: choose a local app profile, never
+            // reuse the saved resource or its settings.
+            JSONArray profiles=new JSONArray(call("/api/v1/appprofile","GET",null));
+            int profile=profiles.length()>0?ScopedProxyRoute.positive(profiles.getJSONObject(0).opt("id"),Integer.MAX_VALUE):0;
+            if(profile==0||!current.getAsBoolean()){result.put("message","Локальный профиль или сеть не подтверждены. Тест не запущен.");return result;}
+            JSONObject payload=candidate.testPayload(profile);
+            try{call("/api/v1/indexer/test","POST",payload);}
+            catch(Exception failed){
+                result.put("message","Prowlarr не подтвердил резервный адрес. Повторных запросов или изменений нет.");return result;
+            }
+            if(!current.getAsBoolean()||savedAlternate(source,token)==null||!current.getAsBoolean()){
+                result.put("message","Сеть или источник изменились во время проверки. Результат не подтверждён.");return result;
+            }
+            result.put("tested",true);result.put("address",candidate.alternate);
+            result.put("message",primaryReason+" Prowlarr проверил резервный адрес с настройками по умолчанию. Сохранённый источник не изменён, поиск не проверен.");
+            return result;
+        }
+    }
+
     private void prepare(JSONObject selected)throws Exception{
         String requested=id(selected);
         if(existing().containsKey(requested))throw new IOException("Already added");
