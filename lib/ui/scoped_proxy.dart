@@ -546,8 +546,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       CinemaStatusHeader(title:title,detail:detail,caption:'КИНО · ПОИСК',pending:checking),
       if(success)...[
-        CinemaStatusLine('Ответ источника','Найдено: ${v['count']}',tone:CinemaTone.confirmed),
-        CinemaStatusLine('Готовые ссылки',inline==null?'Не посчитаны':'Из них с готовой ссылкой: $inline',
+        CinemaStatusLine('Поиск','Найдено: ${v['count']}',tone:CinemaTone.confirmed),
+        CinemaStatusLine('Готовые ссылки',inline==null?'Не посчитаны':'$inline',
           tone:inline==null?CinemaTone.unknown:inline>0?CinemaTone.confirmed:CinemaTone.attention),
         if(inline==0)nodeNote('Нет готовых ссылок. Проверьте другой источник или откройте подробности.'),
       ]else...[
@@ -556,7 +556,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         if(tv.isNotEmpty)CinemaStatusLine('Телевизоры',statusLabel(tv),
           tone:tv['status']=='recent'?CinemaTone.confirmed:CinemaTone.unknown),
       ],
-      const CinemaStatusLine('Воспроизведение','Ещё не проверено'),
+      const CinemaStatusLine('Видео на ТВ','Не проверено'),
       if(success)nodeNote('Проверен поиск, не воспроизведение.'),
       if(success&&widget.cinemaEntry&&inline!=0)
         nodeButton('Проверить видео на ТВ',Icons.ondemand_video,locked?null:showPlaybackGuide),
@@ -757,7 +757,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
 
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:Text(widget.cinemaEntry?'Проверка просмотра':widget.networkEntry?'Сеть и поиск':'Подключение источника'),actions:[
+    appBar:AppBar(title:Text(widget.cinemaEntry?'Поиск':widget.networkEntry?'Сеть и поиск':'Подключение источника'),actions:[
       IconButton(tooltip:'Обновить состояние',onPressed:locked?null:refresh,icon:const Icon(Icons.refresh)),
     ]),
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[

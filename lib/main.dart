@@ -3007,7 +3007,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
       CinemaStatusLine('Источники',parser&&count>=0?'Включено: $count':'Не проверены',
         tone:parser&&count==0?CinemaTone.attention:CinemaTone.unknown),
-      CinemaStatusLine('Воспроизведение','Ещё не проверено'),
+      CinemaStatusLine('Видео на ТВ','Не проверено'),
       if(hasSources)
         nodeButton('Проверить поиск и подключение',Icons.search,operation.isEmpty?checkSearch:null),
       if(!enabled && !parserChanged)

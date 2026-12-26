@@ -449,6 +449,7 @@ void main(){
     }
     await tester.pumpAndSettle();
     expect(calls,0);expect(ordinary,0);
+    expect(find.widgetWithText(AppBar,'Поиск'),findsOneWidget);
     await capture('cinema-pdf-ready');
     await tap(tester,find.text('Проверить поиск'));
     expect(calls,0);
@@ -456,8 +457,10 @@ void main(){
     expect(calls,1);expect(ordinary,0);
     expect(find.text('Результаты поиска получены'),findsOneWidget);
     expect(find.text('Найдено: 12'),findsOneWidget);
-    expect(find.text('Из них с готовой ссылкой: 8'),findsOneWidget);
-    expect(find.text('Ещё не проверено'),findsOneWidget);
+    expect(find.text('Готовые ссылки'),findsOneWidget);
+    expect(find.text('8'),findsOneWidget);
+    expect(find.text('Видео на ТВ'),findsOneWidget);
+    expect(find.text('Не проверено'),findsOneWidget);
     expect(find.text('Проверить видео на ТВ'),findsOneWidget);
     expect(find.text('Проверить через ByeDPI'),findsNothing);
     expect(tester.takeException(),isNull);
