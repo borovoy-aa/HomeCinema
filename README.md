@@ -2,7 +2,7 @@
 
 # NODE01 (HomeCinema)
 
-**Текущий тестовый выпуск — [NODE01 0.2.0-alpha.15, сборка 22](https://github.com/borovoy-aa/HomeCinema/releases/tag/v0.2.0-alpha.15).** Обновление из приложения или [APK ARM64](https://github.com/borovoy-aa/HomeCinema/releases/download/v0.2.0-alpha.15/NODE01-22-arm64.apk).
+**Текущий тестовый выпуск — [NODE01 0.2.0-alpha.20, сборка 27](https://github.com/borovoy-aa/HomeCinema/releases/tag/v0.2.0-alpha.20).** Обновление из приложения или [APK ARM64](https://github.com/borovoy-aa/HomeCinema/releases/download/v0.2.0-alpha.20/NODE01-27-arm64.apk).
 
 Телефон запускает домашний сервер и передаёт настройки выбранным телевизорам. В APK для телефона уже есть NODE01 TV с кинотеатром Lampa. Телефон можно использовать как пульт. Через локальную веб-панель доступны управление и передача файлов.
 

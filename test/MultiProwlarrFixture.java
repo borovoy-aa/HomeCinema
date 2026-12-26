@@ -5,6 +5,7 @@ import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.Semaphore;
+import org.json.JSONObject;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Real pinned Prowlarr HTTP/API transactions through two production relays.
@@ -92,7 +93,7 @@ public final class MultiProwlarrFixture {
     }
     public static void main(String[] args)throws Exception{
         independentPreflight();
-        if(args.length!=3)throw new IOException("Args");
+        if(args.length!=3&&args.length!=4)throw new IOException("Args");
         int a=Integer.parseInt(args[0]),b=Integer.parseInt(args[1]);
         Path path=Path.of(args[2]);String key=System.getenv("NODE01_TEST_KEY");
         ScopedRouteSlots.Store store=new ScopedRouteSlots.Store(){
@@ -107,6 +108,35 @@ public final class MultiProwlarrFixture {
         ScopedRouteSlots slots=new ScopedRouteSlots(store,ScopedProxyRoute::slotIdentity,ScopedProxyRoute.parserBinding(key));
         try{
             require(store.read().isEmpty(),"Unexpected journal");
+            if(args.length==4){
+                // First keep another source's persistent route live. Add a
+                // fresh catalog definition through an exact provisional slot.
+                ScopedProxyRoute other=multi.source(b);
+                state(other.applyEmbedded(b,1,selection(other,b,"embeddedSelection"),true),"active");
+                ScopedRouteSlots.Entry kept=entry(slots,b);
+                Session session=engine.pool.current(kept.identity.marker);
+                JSONObject candidate=new JSONObject(Files.readString(Path.of(args[3])));
+                String token=ScopedProxyRoute.candidateToken(candidate);
+                ScopedProxyRoute fresh=multi.candidate();
+                require(fresh.candidateCapacity(candidate,token),"Candidate capacity");
+                int before=session.sourceHits.get();
+                Map<String,Object> added=fresh.addEmbedded(candidate,3,token,true);
+                state(added,"active");
+                int created=ScopedProxyRoute.positive(added.get("sourceId"),Integer.MAX_VALUE);
+                require(created>0&&created!=b,"Provisional slot acquired saved ID");
+                require(entry(slots,b).journal.equals(kept.journal)&&session.live()&&session.sourceHits.get()==before,
+                    "Pre-add interfered with ordinary source");
+                search(multi.source(created),created,"embedded",active(multi.source(created)));
+                require(session.sourceHits.get()==before,"New source leaked to existing relay");
+                state(multi.revert(created,String.valueOf(multi.source(created).status().get("revertSelection")),true),"off");
+                require(store.read().equals(kept.journal)&&session.live(),"New-source rollback interfered");
+                search(multi.source(b),b,"embedded",active(multi.source(b)));
+                require(session.sourceHits.get()>before,"Existing source stopped working");
+                state(multi.revert(b,String.valueOf(multi.source(b).status().get("revertSelection")),true),"off");
+                require(store.read().isEmpty()&&engine.pool.snapshot().isEmpty(),"Candidate cleanup");
+                System.out.println("Real multi-source catalog addition: Test/Save, isolated new source, exact rollback and existing route preserved PASS");
+                return;
+            }
             ScopedProxyRoute first=multi.source(a);state(first.applyEmbedded(a,1,selection(first,a,"embeddedSelection"),true),"active");
             String original=entry(slots,a).journal;
             ScopedProxyRoute second=multi.source(b);state(second.applyEmbedded(b,3,selection(second,b,"embeddedSelection"),true),"active");

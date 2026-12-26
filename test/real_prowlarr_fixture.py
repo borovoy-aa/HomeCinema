@@ -184,10 +184,10 @@ def java(action,source_id,port,journal):
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
         raise RuntimeError('ScopedProxyRoute transaction failed')
     print(result.stdout.strip(),flush=True)
-def java_multi(source,other,journal):
+def java_multi(source,other,journal,candidate=None):
     env=dict(os.environ,NODE01_TEST_KEY=KEY)
     result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.MultiProwlarrFixture',
-        str(source),str(other),str(journal)],env=env,capture_output=True,text=True,timeout=150)
+        str(source),str(other),str(journal)]+([str(candidate)] if candidate else []),env=env,capture_output=True,text=True,timeout=150)
     if result.returncode:
         print(result.stderr.replace(KEY,'[redacted]'),flush=True)
         raise RuntimeError('Multi-source real Prowlarr transaction failed')
@@ -370,6 +370,17 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             assert len(remaining)==1 and remaining[0]['id']==other['id'] and remaining[0]['tags']==other['tags']
             print('Durable pre-add: production transaction Test/Save and authorized search after renewal; rollback preserved saved source and unrelated source',flush=True)
         finally:native_pid_file=None;blocked=False
+        # Exact pre-add while another managed source remains assigned;
+        # use production API, relay and registry, not a second fake parser.
+        before_tags=api('GET','tag');before_proxies=api('GET','indexerproxy')
+        d,p=count(SOURCE,443),count(SOURCE,4443)
+        java_multi(0,other['id'],journal,candidate_file)
+        assert not journal.read_text()
+        assert count(SOURCE,443)==d and count(SOURCE,4443)>p
+        saved=[x for x in api('GET','indexer') if x.get('name')=='NODE01 Fixture']
+        assert len(saved)==1 and saved[0]['tags']==[]
+        assert api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
+        api('DELETE','indexer/'+str(saved[0]['id'])) # fixture cleanup, never production
         selected=add('NODE01 Fixture',SOURCE)
         i=selected['id'];j=other['id']
         assert selected['implementation']=='Cardigann' and selected['privacy']=='public'

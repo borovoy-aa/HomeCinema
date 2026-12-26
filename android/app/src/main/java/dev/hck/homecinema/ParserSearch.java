@@ -18,10 +18,13 @@ final class ParserSearch {
     static {WORKERS.allowCoreThreadTimeOut(true);}
 
     static final class Sources {
-        final int total, enabled;
+        final int total, enabled, paused;
         final List<Integer> ids;
         Sources(int t,int e){this(t,e,Collections.emptyList());}
-        Sources(int t,int e,List<Integer> ids){total=t;enabled=e;this.ids=Collections.unmodifiableList(new ArrayList<>(ids));}
+        Sources(int t,int e,List<Integer> ids){this(t,e,ids,-1);}
+        private Sources(int t,int e,List<Integer> ids,int paused){
+            total=t;enabled=e;this.ids=Collections.unmodifiableList(new ArrayList<>(ids));this.paused=paused;
+        }
         String label(){
             if(total<0)return "Источники: не проверены";
             if(total==0)return "Нет индексаторов · добавьте источник";
@@ -49,6 +52,15 @@ final class ParserSearch {
             }
             return new Sources(total,enabled,ids);
         }finally{c.disconnect();}
+    }
+    /** Local startup/readiness snapshot: two bounded API reads, no source
+     * request. A missing health response remains unknown, not zero pauses. */
+    static Sources localStatus(String base,String key)throws Exception{
+        Sources listed=sources(base,key);
+        if(listed.enabled==0)return new Sources(listed.total,0,listed.ids,0);
+        if(listed.ids.size()!=listed.enabled||listed.enabled>MAX_SOURCES)return listed;
+        Set<Integer> paused=blocked(base,key,listed,0);
+        return new Sources(listed.total,listed.enabled,listed.ids,paused==null?-1:paused.size());
     }
     static final class Result {
         final JSONArray rows;

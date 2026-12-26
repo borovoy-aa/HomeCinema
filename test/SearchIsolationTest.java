@@ -65,6 +65,14 @@ public final class SearchIsolationTest {
         server.start();
         try{
             String base="http://127.0.0.1:"+server.getAddress().getPort();
+            // The very first status check after startup reads health, never
+            // performs a search or mutates a source. Unknown != zero pauses.
+            mode.set(5);ParserSearch.Sources paused=ParserSearch.localStatus(base,"fixture-secret");
+            assert paused.enabled==3&&paused.paused==3&&seen.isEmpty();
+            mode.set(6);assert ParserSearch.localStatus(base,"fixture-secret").paused==1&&seen.isEmpty();
+            mode.set(8);assert ParserSearch.localStatus(base,"fixture-secret").paused==-1&&seen.isEmpty();
+            mode.set(10);assert ParserSearch.localStatus(base,"fixture-secret").paused==0&&seen.isEmpty();
+            mode.set(0);
             ParserSearch.Result partial=search(base,700);
             assert partial.partial()&&partial.responded==2&&partial.groups==3&&partial.timedOut==1:partial.status;
             assert partial.rows.length()==2;

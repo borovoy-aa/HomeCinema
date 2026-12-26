@@ -41,7 +41,7 @@ final class ManagedRuntime {
         long now=System.nanoTime();
         if(lastIndexerCheck!=0&&now-lastIndexerCheck<java.util.concurrent.TimeUnit.SECONDS.toNanos(45))return;
         lastIndexerCheck=now;
-        try{indexers=ParserSearch.sources(BASE,key());}
+        try{indexers=ParserSearch.localStatus(BASE,key());}
         catch(Exception e){indexers=new ParserSearch.Sources(-1,-1);}
     }
     synchronized ParserSearch.Sources refreshIndexers(){

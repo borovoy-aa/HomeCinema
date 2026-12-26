@@ -3013,6 +3013,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final parser=enabled&&state['parserReady']==true;
     final online=state['onlineReady']==true;
     final hasSources=parser&&count>0;
+    final paused=stateFresh&&parser?state['indexersPaused'] as int? ?? -1:-1;
+    final allPaused=hasSources&&paused==count;
     final tv=selectedTv;
     final tvName=tv?['name']?.toString()??'Не выбран';
     final tvConnected=tv!=null&&tvRecentlyConnected(tv['id'] as String);
@@ -3028,10 +3030,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       _=>'Не проверено',
     };
     final tvStatus=tv==null?'Не выбран':tvConnected?'На связи':'Нет свежего ответа';
-    final title=hasSources?'Проверим готовность к просмотру':
+    final title=allPaused?'Источники временно на паузе':hasSources?'Проверим готовность к просмотру':
       !enabled?'Поиск выключен':!parser?'Поиск пока не готов':
       count==0?'Нет источников для поиска':'Источники ещё не проверены';
-    final detail=hasSources?'Запустите проверку выбранного источника. Наличие ссылок ещё не означает, что видео играет.':
+    final detail=allPaused?'Prowlarr приостановил все включённые источники после ошибок. Откройте проверку, чтобы увидеть причину.':hasSources?'Запустите проверку выбранного источника. Наличие ссылок ещё не означает, что видео играет.':
       !enabled?'Включите поиск, чтобы найти доступные вам материалы.':
       !parser?'Дождитесь запуска службы или откройте настройки просмотра.':
       count==0?'Пока нет включённых источников. Выберите источник и проверьте подключение.':'Обновите состояние источников.';
@@ -3041,8 +3043,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       CinemaStatusHeader(title:title,detail:detail),
       CinemaStatusLine('Телевизор · $tvName',tvStatus,
         tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
-      CinemaStatusLine('Источники',parser&&count>=0?'Включено: $count':'Не проверены',
-        tone:parser&&count==0?CinemaTone.attention:CinemaTone.unknown),
+      CinemaStatusLine('Источники',parser&&count>=0?paused>0?'Включено: $count · Пауза: $paused':'Включено: $count':'Не проверены',
+        tone:parser&&(count==0||paused>0)?CinemaTone.attention:CinemaTone.unknown),
       CinemaStatusLine('Видео на ТВ',videoStatus,
         tone:video['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
       if(video['status']=='presented'||video['status']=='decoded')

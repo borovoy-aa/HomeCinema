@@ -114,7 +114,7 @@ public class Hub extends Service {
             if(sample!=null)videoChecks.add(sample);
         }
         data.put("playbackChecks",videoChecks);
-        data.put("sourcesEnabled",sources.enabled);data.put("sourcesTotal",sources.total);
+        data.put("sourcesEnabled",sources.enabled);data.put("sourcesTotal",sources.total);data.put("sourcesPaused",sources.paused);
         return data;
     }
     static Map<String,Object> p2pMeasure(Context c,int label){

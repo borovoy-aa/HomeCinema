@@ -349,9 +349,11 @@ final class ScopedProxyRoute {
     /** Before new work or an external search, every previously assigned slot
      * must be active, exclusive and live; own partial mutations are verified
      * by readback, never treated as a usable route. */
-    private void requireAllReady(Snapshot snapshot)throws Exception{
+    private void requireAllReady(Snapshot snapshot)throws Exception{requireOtherReady(snapshot,null);}
+    private void requireOtherReady(Snapshot snapshot,String transactionMarker)throws Exception{
         if(inventory==null)return;
         for(Journal j:snapshot.knownJournals){
+            if(j.marker.equals(transactionMarker))continue;
             Owned o=new Owned(snapshot,j);
             if(!"active".equals(j.phase)||!o.complete()||!eligible(o.source)||
                 snapshot.conflictingProxy(o.source,o.proxyId)||
@@ -725,41 +727,63 @@ final class ScopedProxyRoute {
             return selection(row);
         }
     }
+    /** Read-only gate for a fresh catalog entry. All existing managed slots
+     * must be live and exclusively owned, and an untagged candidate must not
+     * inherit an unscoped proxy. No search, recovery or mutation. */
+    boolean candidateCapacity(JSONObject candidate,String token)throws Exception{
+        synchronized(SourceSetup.MUTATION){
+            if(candidate==null||candidateOrigin(candidate,token)==null||candidate.has("id")||
+                !candidate.optBoolean("enable")||candidate.optJSONArray("tags")==null||
+                candidate.optJSONArray("tags").length()!=0||journal()!=null)throw new Refused();
+            Snapshot snapshot=new Snapshot();requireAllReady(snapshot);
+            if(snapshot.hasMarker()||duplicateDefinition(snapshot,candidate))throw new Conflict();
+            for(JSONObject proxy:snapshot.proxies.values())if(tags(proxy).isEmpty())throw new Conflict();
+            return snapshot.knownJournals.size()<ScopedRouteSlots.MAX;
+        }
+    }
+
     /** Add only a fresh, explicitly selected official catalog definition, using
      * Prowlarr's standard Test and Save. A provisional v3 journal has source=0
      * until a single owned tag proves the assigned ID. Recovery never deletes
      * an indexer, and never retries a lost Save response blindly. */
     Map<String,Object> addEmbedded(JSONObject candidate,int profile,String token,boolean confirmed){
+        return addEmbedded(candidate,profile,token,confirmed,()->true);
+    }
+    Map<String,Object> addEmbedded(JSONObject candidate,int profile,String token,boolean confirmed,
+                                  java.util.function.BooleanSupplier current){
         synchronized(SourceSetup.MUTATION){
             Lease lease=null;Journal j=null;
             String marker=PREFIX+UUID.randomUUID().toString().replace("-","");
             try{
-                if(!confirmed||engine==null||!EmbeddedByeDpi.validScopedProfile(profile)||token==null||
+                if(!confirmed||!current.getAsBoolean()||engine==null||!EmbeddedByeDpi.validScopedProfile(profile)||token==null||
                     !token.equals(candidateToken(candidate))||!candidate.optBoolean("enable")||candidate.has("id")||
                     candidate.optJSONArray("tags")==null||candidate.optJSONArray("tags").length()!=0||journal()!=null)
                     return failed(false);
-                Snapshot s=new Snapshot();requireAllReady(s);
-                if(s.hasMarker()||duplicateDefinition(s,candidate)||inventory==null&&engine.current()!=null)return failed(false);
+                if(!candidateCapacity(candidate,token)||inventory==null&&engine.current()!=null)return failed(false);
+                Snapshot s;
+                if(!current.getAsBoolean())return failed(false);
                 String host=originHost(candidate);
                 lease=engine.start(marker,profile,host);
                 if(lease==null||!lease.valid()||lease.profile!=profile||!host.equals(lease.host))throw new Refused();
                 j=new Journal(marker,token,binding,0,lease.port,0,0,"preadd",lease.username,hash(lease.password),hash(lease.host),profile);
                 persist(j);
                 api.request("POST",TAG,new JSONObject().put("label",marker));
-                s=new Snapshot();Owned o=new Owned(s,j);
+                s=new Snapshot();requireOtherReady(s,marker);Owned o=new Owned(s,j);
                 if(o.tagId==0||o.proxy!=null||o.attached||duplicateDefinition(s,candidate)||!j.matches(engine.current(j.marker)))throw new Conflict();
                 known(j,o);
                 api.request("POST",PROXY,proxyBody(j,lease));
-                s=new Snapshot();o=new Owned(s,j);
+                s=new Snapshot();requireOtherReady(s,marker);o=new Owned(s,j);
                 if(o.proxyId==0||o.attached||duplicateDefinition(s,candidate)||!j.matches(engine.current(j.marker)))throw new Conflict();
                 known(j,o);
                 JSONObject selected=new JSONObject(candidate.toString()).put("tags",new JSONArray().put(j.tag));
+                if(!current.getAsBoolean())throw new Refused();
                 api.request("POST",INDEX+"/test",selected);
-                s=new Snapshot();o=new Owned(s,j);
+                s=new Snapshot();requireOtherReady(s,marker);o=new Owned(s,j);
                 if(o.proxyId==0||o.attached||duplicateDefinition(s,candidate)||!j.matches(engine.usableForSearch(j.marker)))throw new Conflict();
                 known(j,o); // durable and re-read before the one ordinary Save
+                if(!current.getAsBoolean())throw new Refused();
                 api.request("POST",INDEX,selected);
-                s=new Snapshot();o=new Owned(s,j);
+                s=new Snapshot();requireOtherReady(s,marker);o=new Owned(s,j);
                 if(!o.complete()||!embeddedLive(j,o.source)||s.conflictingProxy(o.source,o.proxyId))throw new Conflict();
                 known(j,o);j.phase="active";persist(j);
                 return statusLocked();

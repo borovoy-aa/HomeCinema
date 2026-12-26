@@ -35,7 +35,7 @@ final class ScopedMultiRouteTest {
     }
     static final class Api implements ScopedProxyRoute.Api{
         final Map<Integer,JSONObject> indexers=new LinkedHashMap<>(),tags=new LinkedHashMap<>(),proxies=new LinkedHashMap<>();
-        int tagId=90,proxyId=190,searches,mutations;boolean failAfterProxy;
+        int tagId=90,proxyId=190,indexerId=100,searches,mutations,tests,saves;boolean failAfterProxy,failTest;
         Api()throws Exception{
             for(int i=1;i<=4;i++){
                 String origin="https://approved"+i+".example.org/";
@@ -90,6 +90,14 @@ final class ScopedMultiRouteTest {
                 if(failAfterProxy){failAfterProxy=false;throw new IOException("Synthetic lost proxy response");}
                 return "";
             }
+            if("POST".equals(method)&&path.equals(V+"indexer/test")){
+                tests++;if(failTest)throw new IOException("Synthetic Test rejected");
+                return "";
+            }
+            if("POST".equals(method)&&path.equals(V+"indexer")){
+                saves++;JSONObject saved=new JSONObject(body.toString()).put("id",++indexerId).put("added","2026-01-01T00:00:00Z");
+                indexers.put(indexerId,saved);return saved.toString();
+            }
             if("PUT".equals(method)&&path.equals(V+"indexer/bulk")){
                 int id=body.getJSONArray("ids").getInt(0),tag=body.getJSONArray("tags").getInt(0);
                 assert body.getJSONArray("ids").length()==1&&body.getJSONArray("tags").length()==1;
@@ -122,7 +130,52 @@ final class ScopedMultiRouteTest {
         for(ScopedRouteSlots.Entry e:registry(m).read())if(e.identity.source==source)return e;
         throw new AssertionError("Missing journal "+source);
     }
+    static JSONObject newCandidate(int n)throws Exception{
+        String origin="https://new"+n+".example.org/";
+        return new JSONObject().put("name","Candidate "+n).put("enable",true).put("supportsSearch",true)
+            .put("protocol","torrent").put("privacy","public").put("implementation","Cardigann")
+            .put("definitionName","new-"+n).put("tags",new JSONArray())
+            .put("indexerUrls",new JSONArray().put(origin)).put("fields",new JSONArray().put(new JSONObject().put("name","baseUrl").put("value",origin)));
+    }
+    static void candidateProof()throws Exception{
+        Memory m=new Memory();Api api=new Api();Engine engine=new Engine();
+        ScopedMultiRoute multi=new ScopedMultiRoute(api,m,KEY,engine);
+        state(apply(multi,1,1),"active");
+        state(apply(multi,2,2),"active");
+        String original1=entry(m,1).journal,original2=entry(m,2).journal;
+        JSONObject fresh=newCandidate(1);String token=ScopedProxyRoute.candidateToken(fresh);
+        ScopedProxyRoute candidate=multi.candidate();
+        int mutations=api.mutations;
+        assert candidate.candidateCapacity(fresh,token)&&api.mutations==mutations;
+        try{candidate.candidateCapacity(fresh,"0".repeat(64));throw new AssertionError("Invalid selection");}catch(IOException expected){}
+        assert api.mutations==mutations;
+        api.failTest=true;
+        state(candidate.addEmbedded(fresh,3,token,true),"off");
+        assert api.tests==1&&api.saves==0&&engine.live.size()==2;
+        assert entry(m,1).journal.equals(original1)&&entry(m,2).journal.equals(original2);
+        api.failTest=false;candidate=multi.candidate();
+        state(candidate.addEmbedded(fresh,3,token,true,()->api.tests==1),"off");
+        assert api.tests==2&&api.saves==0&&engine.live.size()==2;
+        assert entry(m,1).journal.equals(original1)&&entry(m,2).journal.equals(original2);
+        candidate=multi.candidate();
+        Map<String,Object> added=candidate.addEmbedded(fresh,3,token,true);
+        state(added,"active");assert api.tests==3&&api.saves==1&&engine.live.size()==3;
+        assert entry(m,1).journal.equals(original1)&&entry(m,2).journal.equals(original2);
+        assert entry(m,101).identity.source==101;
+        JSONObject fourth=newCandidate(2);String fourthToken=ScopedProxyRoute.candidateToken(fourth);
+        candidate=multi.candidate();mutations=api.mutations;int starts=engine.starts;
+        assert !candidate.candidateCapacity(fourth,fourthToken);
+        assert !"active".equals(candidate.addEmbedded(fourth,4,fourthToken,true).get("status"));
+        assert api.mutations==mutations&&engine.starts==starts;
+        state(multi.revert(101,(String)multi.source(101).status().get("revertSelection"),true),"off");
+        assert api.indexers.containsKey(101)&&api.memberships(api.indexers.get(101)).isEmpty();
+        assert entry(m,1).journal.equals(original1)&&entry(m,2).journal.equals(original2);
+        assert multi.candidate().candidateCapacity(fourth,fourthToken);
+        multi.stopManaged();assert m.value.isEmpty()&&engine.live.isEmpty();
+        System.out.println("Candidate scope: no duplicate Test/Save, capacity and failed-add isolation PASS");
+    }
     public static void main(String[] args)throws Exception{
+        candidateProof();
         Memory m=new Memory();Api api=new Api();Engine engine=new Engine();
         ScopedMultiRoute multi=new ScopedMultiRoute(api,m,KEY,engine);
         ScopedProxyRoute staleLegacy=multi.legacyRoute(),legacy=multi.legacyRoute();

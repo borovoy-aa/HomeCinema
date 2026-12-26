@@ -94,6 +94,20 @@ public final class SourceSetupTest {
             assert installed.size()==3&&!installed.containsKey(SourceSetup.id(extra));
             try{setup.starter(()->true);throw new AssertionError("Cancellation ignored");}catch(InterruptedException expected){}
             assert saves.get()==5;
+            // Direct candidate's Test succeeds, but a changed readiness gate
+            // before Save must never write the source.
+            installed.remove(SourceSetup.id(ru));
+            ru.put("fields",new JSONArray().put(new JSONObject().put("name","baseUrl").put("value","https://fixture.example.org/")))
+                .put("indexerUrls",new JSONArray().put("https://fixture.example.org/"));
+            JSONObject pending=setup.prepareCandidate(SourceSetup.id(ru));
+            int testsBefore=tests.get();AtomicInteger gates=new AtomicInteger();
+            try{
+                setup.addPrepared(pending,ScopedProxyRoute.candidateToken(pending),()->{
+                    if(gates.incrementAndGet()==2)throw new IOException("Synthetic network changed");
+                });
+                throw new AssertionError("Changed readiness saved source");
+            }catch(IOException expected){assert gates.get()==2;}
+            assert tests.get()==testsBefore+1&&saves.get()==5&&!installed.containsKey(SourceSetup.id(ru));
             System.out.println("Source wizard: three-source setup, independent failure, retry, disabled preserved, duplicate rejected, private excluded, no secrets, cancellation");
         }finally{server.stop(0);}
     }

@@ -45,6 +45,10 @@ final class EmbeddedRouteBridge {
         if(!Hub.parserReady())throw new IOException("Local parser unavailable");
         return exact?localCoordinator(context,config).source(source):route(context,config);
     }
+    static ScopedProxyRoute candidateRoute(Context context,SharedPreferences config)throws Exception{
+        if(!Hub.parserReady())throw new IOException("Local parser unavailable");
+        return localCoordinator(context,config).candidate();
+    }
     static Map<String,Object> sourceInventory(Context context,SharedPreferences config)throws Exception{
         if(!Hub.parserReady())throw new IOException("Local parser unavailable");
         return localCoordinator(context,config).sourceInventory();

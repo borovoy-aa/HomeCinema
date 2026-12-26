@@ -221,7 +221,7 @@ public class MainActivity extends FlutterActivity {
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
         s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());s.put("guestDnsWarning",Hub.guestDnsWarning());
-        ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexerStatus",sources.label());s.put("starterStatus",p.getString("managedStarterStatus",""));s.put("searchStatus",Hub.lastSearch);
+        ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexersPaused",sources.paused);s.put("indexerStatus",sources.label());s.put("starterStatus",p.getString("managedStarterStatus",""));s.put("searchStatus",Hub.lastSearch);
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
         s.put("adbResult",lastAdbResult);
@@ -929,28 +929,23 @@ public class MainActivity extends FlutterActivity {
                         try{
                             Context app=getApplicationContext();
                             SourceSetup setup=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""));
-                            ScopedProxyRoute route=EmbeddedRouteBridge.route(app,p);
-                            String routeState=String.valueOf(route.status().get("status"));
+                            ScopedProxyRoute route=EmbeddedRouteBridge.candidateRoute(app,p);
                             JSONObject candidate=setup.prepareCandidate(selected);
-                            if("active".equals(routeState)){
-                                try{
-                                    setup.addPrepared(candidate,token);
-                                    Hub.refreshIndexers();response.put("added",true);
-                                    response.put("message","Источник проверен обычным способом и добавлен. Подключение другого источника не изменено.");
-                                }catch(Exception e){
-                                    response.put("message","Источник не прошёл обычную проверку. Уже назначено отдельное подключение другому источнику; его не меняли.");
-                                }
-                                ui.post(()->result.success(response));return;
-                            }
-                            if(!"off".equals(routeState)||EmbeddedByeDpi.lease()!=null)
-                                throw new IOException("Existing connection or pending recovery");
+                            boolean capacity=route.candidateCapacity(candidate,token);
+                            if(EmbeddedByeDpi.temporaryActive())throw new IOException("Existing check");
                             String host=ScopedProxyRoute.candidateOrigin(candidate,token);
                             if(host==null)throw new IOException("Source selection changed");
                             int epoch=NetworkDoctor.stamp(app);
-                            SourceRouteChoice.Result choice=SourceConnectionCheck.run(app,host,Hub::parserReady);
+                            java.util.function.BooleanSupplier current=()->epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&
+                                !Thread.currentThread().isInterrupted();
+                            if(!current.getAsBoolean())throw new IOException("Network not confirmed");
+                            // A full managed registry still permits ordinary connections.
+                            // Temporary and persistent profiles never evict existing slots.
+                            SourceRouteChoice.Result choice=capacity?SourceConnectionCheck.runIndependent(app,host,current):
+                                SourceConnectionCheck.runDirect(app,host,current);
                             String acceptedToken=token,acceptedHost=host,acceptedAlternate=null;
                             if(choice.canCheckDeclaredAlternate()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&
-                                    !Thread.currentThread().isInterrupted()&&EmbeddedByeDpi.lease()==null){
+                                    !Thread.currentThread().isInterrupted()&&!EmbeddedByeDpi.temporaryActive()){
                                 // At most one additional ordinary TLS check, and only
                                 // for an HTTPS alternative declared by this definition.
                                 // A certificate error, access denial, unknown state or
@@ -968,7 +963,10 @@ public class MainActivity extends FlutterActivity {
                                     }
                                 }
                             }
-                            response.put("message",choice.message());
+                            response.put("message",!capacity&&!choice.ready()&&choice.state!=SourceRouteChoice.State.CERTIFICATE&&
+                                choice.state!=SourceRouteChoice.State.CHANGED?
+                                choice.message()+" Все три отдельных подключения заняты. Для нового подключения освободите одно в разделе «Подключения источников».":
+                                choice.message());
                             if(choice.ready()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&!Thread.currentThread().isInterrupted()){
                                 // TLS is only a candidate route check. Re-read the
                                 // schema and bind an alternate to its exact declared URL
@@ -981,13 +979,21 @@ public class MainActivity extends FlutterActivity {
                                 }
                                 if(!acceptedHost.equals(ScopedProxyRoute.candidateOrigin(candidate,acceptedToken))||NetworkDoctor.stamp(app)!=epoch||!Hub.parserReady())
                                     throw new IOException("Source or network changed");
+                                final JSONObject checkedCandidate=candidate;
+                                final String checkedToken=acceptedToken;
+                                final boolean stillHasCapacity=route.candidateCapacity(checkedCandidate,checkedToken);
+                                if(EmbeddedByeDpi.temporaryActive())throw new IOException("Check cleanup pending");
                                 if(choice.profile<0){
-                                    setup.addPrepared(candidate,acceptedToken);
+                                    setup.addPrepared(checkedCandidate,checkedToken,()->{
+                                        if(!current.getAsBoolean()||EmbeddedByeDpi.temporaryActive())throw new IOException("Connection changed");
+                                        route.candidateCapacity(checkedCandidate,checkedToken);
+                                    });
                                     response.put("added",true);response.put("message",acceptedAlternate==null?
                                         "Источник проверен и добавлен без дополнительного подключения.":
                                         "Источник проверен и добавлен через резервный адрес из каталога.");
                                 }else{
-                                    Map<String,Object> state=route.addEmbedded(candidate,choice.profile,acceptedToken,true);
+                                    if(!stillHasCapacity||!current.getAsBoolean())throw new IOException("Capacity or network changed");
+                                    Map<String,Object> state=route.addEmbedded(checkedCandidate,choice.profile,checkedToken,true,current);
                                     PhoneTrace.scopedRoute(state);
                                     boolean active="active".equals(state.get("status"));
                                     response.put("added",active);response.put("message",active?

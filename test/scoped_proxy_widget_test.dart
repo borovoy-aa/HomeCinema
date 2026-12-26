@@ -37,6 +37,26 @@ void setupSize(WidgetTester t,[double height=900]){
 }
 void main(){
 
+  testWidgets('Local pause state is not a successful search', (tester) async {
+    setupSize(tester,1000);
+    final calls=<MethodCall>[];
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call);
+      if(call.method=='networkReadiness')return {...ready(),'sourcesPaused':1};
+      if(call.method=='networkRouteStamp')return 1;
+      if(call.method=='scopedProxyStatus')return {...off(),'sourcesEnabled':1};
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));
+    await tester.pumpAndSettle();
+    expect(find.text('Включено: 1 · на паузе: 1 (локальное состояние)'),findsOneWidget);
+    expect(calls.where((call)=>call.method=='scopedProxySearchCheck'||call.method=='autoSelectConnection'),isEmpty);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Independent source picker uses exact source and undo token, no automatic search', (tester) async {
     setupSize(tester,1200);
     final messenger=tester.binding.defaultBinaryMessenger;

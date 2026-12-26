@@ -193,10 +193,14 @@ final class SourceSetup {
         }
         return null;
     }
+    interface SaveGate {void verify()throws Exception;}
     void addPrepared(JSONObject selected,String token)throws Exception{
+        addPrepared(selected,token,()->{});
+    }
+    void addPrepared(JSONObject selected,String token,SaveGate gate)throws Exception{
         synchronized(MUTATION){
             if(ScopedProxyRoute.candidateOrigin(selected,token)==null)throw new IOException("Source changed");
-            saveSelected(new JSONObject(selected.toString()));
+            saveSelected(new JSONObject(selected.toString()),gate);
         }
     }
     private SavedSourceAlternate savedAlternate(int source,String selection)throws Exception{
@@ -287,12 +291,14 @@ final class SourceSetup {
             selected.put("appProfileId",profiles.getJSONObject(0).getInt("id"));
         }
     }
-    private void saveSelected(JSONObject selected)throws Exception{
-        String requested=id(selected);prepare(selected);
+    private void saveSelected(JSONObject selected)throws Exception{saveSelected(selected,()->{});}
+    private void saveSelected(JSONObject selected,SaveGate gate)throws Exception{
+        String requested=id(selected);prepare(selected);gate.verify();
         // Never save an untested source. For credentials or extra configuration
         // the caller offers Prowlarr's full UI, without trying to bypass challenges.
         call("/api/v1/indexer/test","POST",selected);
         if(existing().containsKey(requested))throw new IOException("Already added");
+        gate.verify();
         call("/api/v1/indexer","POST",selected);
     }
 }

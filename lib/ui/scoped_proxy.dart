@@ -74,6 +74,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   int get sourceCount=>report['sourcesEnabled'] is int?report['sourcesEnabled'] as int:
       readiness['sourcesEnabled'] is int?readiness['sourcesEnabled'] as int:-1;
+  int get sourcePaused {
+    final paused=readiness['sourcesPaused'];
+    return readiness['sourcesEnabled']==sourceCount&&paused is int&&paused>=0&&paused<=sourceCount?paused:-1;
+  }
   bool get parserReady=>parser['status']=='ready'&&sourceCount!=0;
   Map get parserDisplay=>parser['status']=='ready'&&sourceCount==0?
       {...parser,'status':'no_sources','detail':'Сервис запущен'}:parser;
@@ -578,7 +582,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(busy)const LinearProgressIndicator(),
     const SizedBox(height:6),
     serviceRow('Сервис поиска',parserDisplay,showReadyDetail:false,extra:sourceCount>=0?
-      report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Источников: $sourceCount (последние данные)':null),
+      sourcePaused>0?'Включено: $sourceCount · на паузе: $sourcePaused (локальное состояние)':report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Источников: $sourceCount (последние данные)':null),
     serviceRow('Сервис передачи',torrent,showReadyDetail:false,extra:'Наличие пиров и скорость проверяются отдельно.'),
     if(online.isNotEmpty)serviceRow('Онлайн',online),
     if(tv.isNotEmpty)serviceRow('Телевизор',tv),
