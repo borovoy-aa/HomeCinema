@@ -43,7 +43,9 @@ public final class SearchAccountingTest {
         String base="http://127.0.0.1:"+server.getAddress().getPort();
         AtomicInteger downloads=new AtomicInteger(),searches=new AtomicInteger(),config=new AtomicInteger(),paused=new AtomicInteger();
         List<Integer> attempted=Collections.synchronizedList(new ArrayList<>());
-        AtomicInteger invalid=new AtomicInteger();
+        AtomicInteger invalid=new AtomicInteger(),proxyState=new AtomicInteger();
+        server.createContext("/api/v1/indexerproxy",x->SearchIsolationTest.respond(x,proxyState.get()==2?500:200,
+            proxyState.get()==1?"[{\"id\":1,\"name\":\"Fixture external proxy\"}]":"[]"));
         server.createContext("/api/v1/indexer",x->SearchIsolationTest.respond(x,200,
             new JSONArray().put(new JSONObject().put("protocol","torrent").put("enable",true).put("id",1).put("name","Fixture "+config.get())).toString()));
         server.createContext("/api/v1/indexerstatus",x->SearchIsolationTest.respond(x,paused.get()==2?500:200,paused.get()==0?"[]":
@@ -120,6 +122,19 @@ public final class SearchAccountingTest {
                 expires.deadline=System.nanoTime()-1;
                 assert registry.take("tv",te)==null&&expires.pending==null;
             }
+            for(int mode=1;mode<=2;mode++){
+                proxyState.set(mode);attempted.clear();
+                int beforeSearches=searches.get();
+                ParserSearch.Result ordinary=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+                assert ordinary.continuation==null&&ordinary.rows.length()==4&&searches.get()==beforeSearches+1&&attempted.equals(List.of(1,2,3,4));
+            }
+            proxyState.set(0);attempted.clear();
+            ParserSearch.Result direct=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+            assert direct.continuation!=null;
+            proxyState.set(1);
+            try{direct.continuation.resume(base,"fixture-secret",()->true);throw new AssertionError("proxy mutation");}catch(ParserSearch.ApiError expected){}
+            assert attempted.equals(List.of(1,2,3,4));
+            proxyState.set(0);
             paused.set(2);attempted.clear();
             ParserSearch.Result unknown=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
             assert unknown.continuation==null&&attempted.equals(List.of(1,2,3,4)); // unknown health never enables continuation

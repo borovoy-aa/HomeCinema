@@ -140,7 +140,7 @@ public class Cinema extends Activity {
     volatile String applied="";
     int checks=0;
     String notified="";
-    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online")+"|"+c.optBoolean("diagnosticMedia")+"|"+c.optBoolean("contentEvidence");}
+    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online")+"|"+c.optBoolean("diagnosticMedia")+"|"+c.optBoolean("contentEvidence")+"|"+c.optBoolean("searchContinuation");}
     public void onCreate(Bundle b){
         super.onCreate(b);
         if(b!=null&&b.containsKey(TvHubNavigation.SAVED_RETURN))hubNavigation.restore(b.getBoolean(TvHubNavigation.SAVED_RETURN));
@@ -591,7 +591,7 @@ public class Cinema extends Activity {
                         return text("application/javascript","window.hcProfile="+config.toString()+";");
                     }
                     if("/hc-search-more".equals(path)){
-                        if(!visible||w!=web||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!LocalResourcePolicy.allowed(request.getRequestHeaders()))return searchUnavailable();
+                        if(!config.optBoolean("searchContinuation")||!visible||w!=web||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!LocalResourcePolicy.allowed(request.getRequestHeaders()))return searchUnavailable();
                         String group=requestHeader(request,"X-Node01-Search-Group"),handle=requestHeader(request,"X-Node01-Search-Handle");
                         int revision=config.optInt("rev",-1);String scope=link.searchScope(revision);
                         SearchMoreWindow.Claim claim=searchMoreWindow.take(group,scope,handle);
@@ -608,7 +608,7 @@ public class Cinema extends Activity {
                         }catch(Exception failure){searchMoreWindow.discard(claim.slot);log("tv.search_more",3,0,(System.nanoTime()-moreStarted)/1000000);return searchUnavailable();}
                     }
                     if("/hc-search-clear".equals(path)){
-                        if(!visible||w!=web||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!LocalResourcePolicy.allowed(request.getRequestHeaders()))return searchUnavailable();
+                        if(!config.optBoolean("searchContinuation")||!visible||w!=web||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!LocalResourcePolicy.allowed(request.getRequestHeaders()))return searchUnavailable();
                         searchMoreWindow.cancel(requestHeader(request,"X-Node01-Search-Group"));
                         return text("application/json","{}");
                     }
@@ -619,7 +619,7 @@ public class Cinema extends Activity {
                         String group=requestHeader(request,"X-Node01-Search-Group");
                         boolean opted=!group.isEmpty();
                         int revision=config.optInt("rev",-1);
-                        if(opted&&(!SearchMoreWindow.validToken(group)||!visible||w!=web||!LocalResourcePolicy.allowed(request.getRequestHeaders())))return searchUnavailable();
+                        if(opted&&(!config.optBoolean("searchContinuation")||!SearchMoreWindow.validToken(group)||!visible||w!=web||!LocalResourcePolicy.allowed(request.getRequestHeaders())))return searchUnavailable();
                         String scope=opted?link.searchScope(revision):"";
                         if(opted&&scope.isEmpty())return searchUnavailable();
                         SearchMoreWindow.Slot slot=opted?searchMoreWindow.begin(group,scope):null;

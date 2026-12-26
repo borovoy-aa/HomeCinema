@@ -65,7 +65,10 @@ final class Link {
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
         if(!clientCode.isEmpty()&&(path.equals("/profile")||path.equals("/ack")||path.startsWith("/search?")))con.setRequestProperty("X-Node01-Client-Code",clientCode);
-        if(path.equals("/profile"))con.setRequestProperty("X-Node01-Content-Capability","1");
+        if(path.equals("/profile")){
+            con.setRequestProperty("X-Node01-Content-Capability","1");
+            con.setRequestProperty("X-Node01-Search-Capability","1");
+        }
         return con;
     }
     private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{
@@ -395,6 +398,7 @@ final class Link {
         if(!profile.has("rev")||!profile.has("plugins"))throw new IOException("Invalid profile");
         if(!profile.has("diagnosticMedia"))profile.put("diagnosticMedia",false);
         if(!profile.has("contentEvidence"))profile.put("contentEvidence",false);
+        if(!profile.has("searchContinuation"))profile.put("searchContinuation",false);
         return profile;
     }
     // Do not overwrite a newer ADB request while the network operation was running.
@@ -460,8 +464,8 @@ final class Link {
         String previousRaw=p.getString("profile","{}");
         JSONObject previous=decoded(previousRaw);
         boolean forced=p.getBoolean("forceProfile",false);
-        int revision=forced||!previous.has("diagnosticMedia")||!previous.has("contentEvidence")?-1:previous.optInt("rev",-1);
-        String version=(previous.optBoolean("online")?"online":"offline")+(previous.optBoolean("diagnosticMedia")?".diag":"")+(previous.optBoolean("contentEvidence")?".content":"")+(previous.optString("torr").isEmpty()?".no-torr":".torr");
+        int revision=forced||!previous.has("diagnosticMedia")||!previous.has("contentEvidence")||!previous.has("searchContinuation")?-1:previous.optInt("rev",-1);
+        String version=(previous.optBoolean("online")?"online":"offline")+(previous.optBoolean("diagnosticMedia")?".diag":"")+(previous.optBoolean("contentEvidence")?".content":"")+(previous.optBoolean("searchContinuation")?".more":"")+(previous.optString("torr").isEmpty()?".no-torr":".torr");
         JSONObject candidate;
         try{candidate=traceOffer(new JSONObject(get(cfg,"/profile",revision,version)));}
         catch(Exception original){
@@ -489,14 +493,19 @@ final class Link {
         if(candidate.has("rev")&&candidate.has("plugins")){
             if(!candidate.has("diagnosticMedia"))candidate.put("diagnosticMedia",false);
             if(!candidate.has("contentEvidence"))candidate.put("contentEvidence",false);
+            if(!candidate.has("searchContinuation"))candidate.put("searchContinuation",false);
             return acceptProfile(cfg,candidate,"");
         }
         if(forced||revision==-1)throw new IOException("Invalid profile");
         String latest=p.getString("profile","{}");
-        if(previousRaw.equals(latest)&&previous.optBoolean("contentEvidence")&&!candidate.optBoolean("contentEvidence")){
-            // Old phone (or downgraded server): lack of the new capability on an
-            // unchanged profile is authoritative; never send an unknown endpoint.
-            previous.put("contentEvidence",false);return acceptProfile(cfg,previous,"");
+        if(previousRaw.equals(latest)){
+            boolean content=candidate.optBoolean("contentEvidence"),more=candidate.optBoolean("searchContinuation");
+            if(previous.optBoolean("contentEvidence")!=content||previous.optBoolean("searchContinuation")!=more){
+                // An unchanged profile still negotiates capabilities. Old
+                // servers omit them; don't call an unknown endpoint.
+                previous.put("contentEvidence",content).put("searchContinuation",more);
+                return acceptProfile(cfg,previous,"");
+            }
         }
         return previousRaw.equals(latest)?previous:decoded(latest);
     }

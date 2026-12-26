@@ -343,6 +343,7 @@
   window.addEventListener('error',function(){trace(5,1);});
   window.addEventListener('unhandledrejection',function(){trace(5,2);});
   var c=window.hcProfile||{}, s=window.localStorage, errors=0;
+  window.node01SearchMoreReady=!!(c.embedded&&c.parser&&c.searchContinuation);
   delete window.hcProfile;
   function set(k,v){
     s.setItem(k,String(v));

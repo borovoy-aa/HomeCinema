@@ -3,7 +3,7 @@ import json, mimetypes, os, zipfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
 
 source = os.environ.get("HC_LAMPA_SOURCE") == "1"
@@ -13,7 +13,7 @@ def asset(path):
         return (Path("tv/src/main/assets")/path if path in ("bridge.js","search_more.js") else Path("tv/generated/assets/lampa")/path).read_bytes()
     return apk.read(("assets/" if path in ("bridge.js","search_more.js") else "assets/lampa/")+path)
 
-profile=dict(rev=99,embedded=True,parser="http://127.0.0.1:19696",torr="",plugins=[],online=False)
+profile=dict(rev=99,embedded=True,searchContinuation=True,parser="http://127.0.0.1:19696",torr="",plugins=[],online=False)
 calls={"search":0,"more":0,"clear":0}
 handles={}
 def row(n):
@@ -33,7 +33,9 @@ class App(BaseHTTPRequestHandler):
                 body=json.dumps([row(1)]).encode()
             else:
                 handle=("%032x"%calls["search"]);handles[handle]=group
-                body=json.dumps(dict(rows=[row(1)],more=handle,answered=0,total=0)).encode()
+                query=parse_qs(urlparse(self.path).query).get("query",[""])[0]
+                rows=[] if query=="Zero" else [row(1),row(3)] if query=="Дубль" else [row(1)]
+                body=json.dumps(dict(rows=rows,more=handle,answered=0,total=0)).encode()
             mime="application/json"
         elif path=="hc-search-more":
             calls["more"]+=1
@@ -64,23 +66,50 @@ with ThreadingHTTPServer(("127.0.0.1",0),App) as server:
         with sync_playwright() as pw, pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox"]) as browser:
             page=browser.new_page(viewport={"width":1280,"height":720})
             page.route("**/*",lambda route:route.continue_() if route.request.url.startswith(base+"/") else route.abort())
-            page.add_init_script("window.Node01Trace={event:function(){}};window.node01SearchMoreReady=true;")
+            page.add_init_script("window.Node01Trace={event:function(){}};")
             page.goto(base+"/index.html")
             page.wait_for_function("window.hcResult==='ok' && window.Lampa && window.appready && window.Node01SearchMore",timeout=30000)
             page.wait_for_timeout(5000)
             page.evaluate("""()=>{Lampa.Storage.set('parser_use','true');Lampa.Storage.set('parser_torrent_type','prowlarr');Lampa.Storage.set('parser_use_link','one');Lampa.Storage.set('prowlarr_url',location.origin);Lampa.Storage.set('prowlarr_key','');Lampa.Storage.set('parse_timeout','30');
             Lampa.Activity.push({url:'',title:'Fixture search',component:'torrents',search:'Fixture',movie:{id:12345,title:'Fixture',original_title:'Fixture',genres:[],original_language:'en',release_date:'2026-01-01',runtime:100,source:'tmdb'},page:1});}""")
             try:
-                page.wait_for_selector(".node01-more.selector",timeout=15000)
+                page.wait_for_selector(".node01-more.selector:visible",timeout=15000)
                 assert page.locator(".torrent-item").count()==1
                 assert calls=={"search":1,"more":0,"clear":0},calls
                 # Use the pinned component's actual D-pad enter event.
-                page.locator(".node01-more.selector").evaluate("(el)=>$(el).trigger('hover:enter')")
-                page.wait_for_function("document.querySelectorAll('.torrent-item').length===2",timeout=10000)
+                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("Array.from(document.querySelectorAll('.torrent-item')).filter(x=>x.getClientRects().length).length===2",timeout=10000)
                 assert calls["search"]==1 and calls["more"]==1,calls
                 assert page.locator(".node01-more.selector").count()==0
                 assert page.locator(".node01-more").inner_text().strip()=="Новых готовых ссылок: 1"
                 print("Actual pinned Lampa component: one search, explicit continue, 1→2 unique rows, original retained, no repeated search")
+                def open_search(name,original,ident):
+                    page.evaluate("""p=>Lampa.Activity.push({url:'',title:'Fixture '+p[0],component:'torrents',search:p[1],movie:{id:p[2],title:p[0],original_title:p[1],genres:[],original_language:'en',release_date:'2026-01-01',runtime:100,source:'tmdb'},page:1})""",[name,original,ident])
+                    page.wait_for_selector(".node01-more.selector:visible",timeout=15000)
+                # No initial playable rows must not hide continuation behind the
+                # normal empty component or replace its start callback.
+                open_search("Zero","Zero",12346)
+                assert page.locator(".torrent-item:visible").count()==0
+                assert calls["search"]==2
+                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("Array.from(document.querySelectorAll('.torrent-item')).filter(x=>x.getClientRects().length).length===2",timeout=10000)
+                assert calls["search"]==2 and calls["more"]==2,calls
+                # Real starter-pack wrapper, primary and alternate names, one
+                # component/group. The two continuations remain independent.
+                raw=Path("lib/starter_pack.dart").read_text()
+                script=raw.split("const smartSearchScript = r'''",1)[1].split("'''",1)[0]
+                page.evaluate(script)
+                open_search("Дубль","Fixture",12347)
+                assert calls["search"]==4,calls
+                assert page.locator(".torrent-item:visible").count()==2
+                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("Array.from(document.querySelectorAll('.torrent-item')).filter(x=>x.getClientRects().length).length===3",timeout=10000)
+                assert calls["more"]==3 and calls["search"]==4
+                page.wait_for_selector(".node01-more.selector:visible",timeout=5000)
+                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("!document.querySelector('.node01-more.selector')",timeout=10000)
+                assert calls["search"]==4 and calls["more"]==4 and page.locator(".torrent-item:visible").count()==3,calls
+                print("Actual pinned Lampa: zero initial rows, two name variants, two one-shot continuations, deduplication, no automatic search")
             except Exception:
                 print("browser fixture failure counts",calls,"visible text",page.locator("body").inner_text()[-2000:],flush=True);raise
     finally:

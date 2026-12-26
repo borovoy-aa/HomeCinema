@@ -1097,10 +1097,12 @@ public class Hub extends Service {
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");
                 boolean hadTorr=!last.endsWith(".no-torr"); // old client assumes its last TorrServer was available
                 boolean contentCapable="1".equals(req.getHeaders().get("x-node01-content-capability"));
+                boolean moreCapable="1".equals(req.getHeaders().get("x-node01-search-capability"));
                 long traceRequest=PhoneTrace.traceOffer(id);
-                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag.")&&(!contentCapable||last.contains(".content."))){
+                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag.")&&(!contentCapable||last.contains(".content."))&&(!moreCapable||last.contains(".more."))){
                     JSONObject unchanged=new JSONObject();if(traceRequest>0)unchanged.put("traceRequest",traceRequest);
                     if(contentCapable)unchanged.put("contentEvidence",true);
+                    if(moreCapable)unchanged.put("searchContinuation",true);
                     return json(unchanged.toString());
                 }
                 // Full profile is request-local. No projected settings or plugin
@@ -1109,6 +1111,7 @@ public class Hub extends Service {
                 profile.put("online",online);
                 profile.put("diagnosticMedia",diagnosticMedia!=null);
                 if(contentCapable)profile.put("contentEvidence",true);else profile.remove("contentEvidence");
+                if(moreCapable)profile.put("searchContinuation",true);else profile.remove("searchContinuation");
                 profile.remove("apiKey");
                 profile.put("parser",header.managedParser?managedBase:"");
                 profile.put("embedded",true);profile.remove("torr");

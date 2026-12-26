@@ -50,6 +50,7 @@ public class Protocol {
         connect.setAccessible(true);
         javax.net.ssl.HttpsURLConnection c=(javax.net.ssl.HttpsURLConnection)connect.invoke(null,cfg,"/profile",revision,result,6500);
         c.setRequestProperty("X-Node01-Content-Capability","0");
+        c.setRequestProperty("X-Node01-Search-Capability","0");
         try{return new String(c.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}finally{c.disconnect();}
     }
     static final class SearchPage {
@@ -144,6 +145,11 @@ public class Protocol {
                 x.sendResponseHeaders(401,-1);x.close();return;
             }
             byte[] data=(hasSources.get()?"[{\"id\":1,\"protocol\":\"torrent\",\"enable\":true},{\"id\":2,\"protocol\":\"torrent\",\"enable\":false},{\"id\":3,\"protocol\":\"usenet\",\"enable\":true}]":"[]").getBytes("UTF-8");
+            x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
+        });
+        java.util.concurrent.atomic.AtomicBoolean externalProxy=new java.util.concurrent.atomic.AtomicBoolean(false);
+        parser.createContext("/api/v1/indexerproxy",x->{
+            byte[] data=(externalProxy.get()?"[{\"id\":1}]":"[]").getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
         parser.createContext("/api/v1/indexerstatus",x->{
@@ -264,8 +270,8 @@ public class Protocol {
             assert !profile.contains(secret)&&!profile.contains("legacy-secret")&&!profile.contains("invalid.example")&&new JSONObject(profile).getInt("rev")==12;
             assert !profile.contains("must-not-send") && new JSONObject(profile).getJSONArray("plugins").length()==1;
             assert legacyProfile(cfg,12,"ok").equals("{}");
-            JSONObject upgraded=new JSONObject(request(cfg,"/profile",12));assert upgraded.optBoolean("contentEvidence")&&upgraded.has("rev");
-            JSONObject same=new JSONObject(requestResult(cfg,"/profile",12,"offline.content.torr"));assert same.optBoolean("contentEvidence")&&!same.has("rev");
+            JSONObject upgraded=new JSONObject(request(cfg,"/profile",12));assert upgraded.optBoolean("contentEvidence")&&upgraded.optBoolean("searchContinuation")&&upgraded.has("rev");
+            JSONObject same=new JSONObject(requestResult(cfg,"/profile",12,"offline.content.more.torr"));assert same.optBoolean("contentEvidence")&&same.optBoolean("searchContinuation")&&!same.has("rev");
             assert new JSONObject(request(cfg,"/profile",-1)).getString("torr").equals("http://127.0.0.1:18090");
             // Online profile remains available when the Torrent service is down.
             torrReady.set(false);onlineReady.set(true);
@@ -457,6 +463,15 @@ public class Protocol {
             values.put("config",new JSONObject(oldProfile).put("fixtureChange",true).toString());
             assert searchPage(cfg,more,12,null,differentProfile.token).status==403;
             values.put("config",oldProfile);
+            SearchPage beforeProxy=searchPage(cfg,path,12,otherGroup,null);
+            assert beforeProxy.token!=null;
+            int attemptsBeforeProxy=continuationDownloads.get();
+            externalProxy.set(true);
+            assert searchPage(cfg,more,12,null,beforeProxy.token).status==503;
+            assert continuationDownloads.get()==attemptsBeforeProxy;
+            SearchPage fallback=linkSearchPage(cfg,12,otherGroup,null);
+            assert fallback.status==200&&fallback.rows.length()==4&&fallback.token==null;
+            externalProxy.set(false);
             continuationFixture.set(false);api.diagnosticEpoch=()->0;api.continuationDirect=()->false;
             System.out.println("Search continuation HTTPS: opt-in only, two isolated tokens, no repeated search, single-use, TV/revision/network/route/config rejection");
             denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-lan");

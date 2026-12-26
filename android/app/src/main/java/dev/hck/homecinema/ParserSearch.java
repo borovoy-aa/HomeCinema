@@ -130,10 +130,27 @@ final class ParserSearch {
     static Result searchRetained(String base,String key,String query,String type,List<String> cats,int trace)throws Exception{
         return searchRetained(base,key,query,type,cats,QUERY_MS,trace);
     }
+    /** For this increment only a demonstrably empty local proxy inventory
+     * qualifies. A masked or unknown external profile is not proof of direct
+     * connectivity. No writes or external network checks. */
+    private static boolean directInventory(String base,String key){
+        HttpURLConnection c=null;
+        try{
+            long deadline=ReadBudget.deadline(600);
+            c=open(base+"/api/v1/indexerproxy",key,600);
+            if(c.getResponseCode()!=200)return false;
+            JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),128*1024,deadline));
+            return rows.length()==0;
+        }catch(Exception unavailable){return false;}
+        finally{if(c!=null)c.disconnect();}
+    }
     private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace,boolean retain)throws Exception{
         if(!SEARCHES.tryAcquire())throw new Busy();
         final int correlation=trace>0&&trace<=999999999?trace:ThreadLocalRandom.current().nextInt(1,1000000000);
         try{
+            // Unknown/proxied route falls back to the original search, not an
+            // error or a second external search.
+            if(retain&&!directInventory(base,key))retain=false;
             Sources sources;
             try{sources=sources(base,key,retain);}
             catch(SocketTimeoutException e){throw new ApiTimeout();}
@@ -291,6 +308,7 @@ final class ParserSearch {
         if(responded<n)status+=" · тайм-ауты "+timedOut+" · ошибки/занято "+(n-responded-timedOut);
         if(authFailures>0)status+=" · доступ отклонён в группах "+authFailures;
         if(malformed>0)status+=" · неверный формат в группах "+malformed;
+        if(accounting.remaining()>0&&!directInventory(base,key))accounting.discardPending();
         Continuation continuation=accounting.remaining()>0?new Continuation(base,key,sources,accounting,correlation,n,responded,timedOut,authFailures,malformed):null;
         return new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation);
     }
@@ -319,6 +337,7 @@ final class ParserSearch {
             try{
                 // Only the local configuration and cooldown API may be read.
                 // Unknown health or source mutation is not permission to retry.
+                if(!directInventory(base,currentKey)){discard();throw new ApiError();}
                 Sources now=sources(base,currentKey,true);
                 Set<Integer> blocked=blocked(base,currentKey,now,2);
                 Set<Integer> candidates=projection.pendingSources();
@@ -328,7 +347,7 @@ final class ParserSearch {
                 }
                 int processed=SearchResults.resume(projection,currentKey,link->eligibleDownload(base,link),
                     (link,end)->resolve(base,currentKey,link,end),4,ReadBudget.deadline(4000),System::nanoTime,()->current(allowed));
-                if(!current(allowed)){discard();throw new ApiError();}
+                if(!current(allowed)||!directInventory(base,currentKey)){discard();throw new ApiError();}
                 if(processed==0)throw new ApiTimeout();
                 // Log only numeric aggregate, using the original correlation.
                 int[] counts={projection.input,projection.inline,projection.converted,projection.duplicates(),

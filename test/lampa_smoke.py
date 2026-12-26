@@ -40,6 +40,7 @@ with sync_playwright() as pw:
         actual=p.evaluate("""()=>['torrserver_url','parser_use','parser_torrent_type','prowlarr_url','prowlarr_key'].map(k=>Lampa.Storage.field(k))""")
         print(actual)
         assert actual==[profile['torr'],True,'prowlarr','http://localhost','']
+        assert not p.evaluate("window.node01SearchMoreReady")
         assert str(p.evaluate("Lampa.Storage.field('parse_timeout')")) == '30'
         assert p.evaluate("window.hcAddonStatus()") == [1]
         profile.update(rev=5,plugins=[{},{}])
