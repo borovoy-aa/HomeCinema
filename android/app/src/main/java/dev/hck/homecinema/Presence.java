@@ -60,6 +60,16 @@ final class Presence {
     Map<String,Object> playbackResult(String id,String key,int revision,int epoch){
         PlaybackEvidence s=playback.get(id);return s==null||!s.context(revision,epoch)?null:s.snapshot(key,now());
     }
+    private final ConcurrentHashMap<String,ContentPlaybackEvidence> contentPlayback=new ConcurrentHashMap<>();
+    String startContent(String id,String key,int revision,int epoch,int engine,int format){
+        if(revision<=0||epoch<=0||!dev.hck.diag.ContentPlaybackReport.route(engine,format))return null;
+        ContentPlaybackEvidence sample=new ContentPlaybackEvidence(key,revision,epoch,engine,format,now());
+        contentPlayback.put(id,sample);return sample.token;
+    }
+    ContentPlaybackEvidence contentAttempt(String id){return contentPlayback.get(id);}
+    Map<String,Object> contentResult(String id,String key,int revision,int epoch){
+        ContentPlaybackEvidence sample=contentPlayback.get(id);return sample==null?null:sample.snapshot(key,revision,epoch,now());
+    }
     static long now(){return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());}
     void record(String id,String key,String ip){record(id,key,ip,null);}
     void record(String id,String key,String ip,String clientCode){
@@ -113,5 +123,5 @@ final class Presence {
         if(freshProfile)out.put("profileAge",Math.max(0,now-p.at)/1000);
         return out;
     }
-    void forget(String id){seen.remove(id);lan.remove(id);playback.remove(id);profiles.remove(id);acks.remove(id);}
+    void forget(String id){seen.remove(id);lan.remove(id);playback.remove(id);contentPlayback.remove(id);profiles.remove(id);acks.remove(id);}
 }

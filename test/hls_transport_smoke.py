@@ -190,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
             # Authentic bundled VAST SDK + real ad video + actual Lampa
             # Preroll.show callback into extensionless authorized HLS.
             adpage=browser.new_page()
-            adpage.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}}")
+            adpage.add_init_script("window.traceEvents=[];window.contentStarts=[];window.contentResults=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.Node01Diagnostics={contentStart:function(){contentStarts.push(Array.from(arguments));return true;},contentResult:function(){contentResults.push(Array.from(arguments));}}")
             adpage.route("**/*",intercept)
             adpage.goto(app_origin+"/index.html")
             adpage.wait_for_function("window.hcResult==='ok' && window.Lampa",timeout=20000)
@@ -217,11 +217,13 @@ with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
                 # Require hls.js manifest/fragment callbacks, not merely a
                 # browser-native decoder that happens to accept HLS.
                 adpage.wait_for_function("traceEvents.some(v=>v[0]===10&&v[1]===1&&(v[3]&2))&&traceEvents.some(v=>v[0]===10&&v[1]===3&&(v[3]&2))",timeout=10000)
+                adpage.wait_for_function("contentResults.some(r=>r[1]===1&&r[4]===640&&r[5]===360&&(r[2]&4)!==0)",timeout=12000)
+                assert adpage.evaluate("contentStarts.length===1 && contentStarts[0][1]===2 && contentResults.length===1 && contentResults[0][0]===contentStarts[0][0]")
                 assert adpage.evaluate("Lampa.Player.playdata() && Lampa.Player.playdata().node01_media_format==='hls' && Lampa.Player.playdata().isonline")
                 assert adpage.evaluate("()=>{let i=traceEvents.findIndex(v=>v[0]===11&&v[1]===2);return i>0&&traceEvents.slice(0,i).some(v=>v[0]===3&&v[1]===10)}")
 
             except Exception:
-                print("Ad transition fixture requests",counts,"numeric trace",adpage.evaluate("traceEvents.slice(-80)"),flush=True)
+                print("Ad transition fixture requests",counts,"numeric trace",adpage.evaluate("traceEvents.slice(-80)"),"content",adpage.evaluate("[contentStarts,contentResults]"),flush=True)
                 raise
             assert counts.get("ad.mp4",0)>0 and counts.get("signed-stream",0)>0
             print("Bundled VAST ad decoded and transitioned to extensionless HLS content.")

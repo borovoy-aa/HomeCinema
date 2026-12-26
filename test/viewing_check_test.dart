@@ -59,6 +59,21 @@ void main(){
     m.beginSample(selected:true);m.accept(m.beginRead(),snapshot(epoch:3,revision:6,gateway:8,localId:6));expect(m.sampleActive,false);
     final late=m.beginRead();m.invalidate();expect(m.accept(late,snapshot()),false);expect(m.fresh,false);
   });
+  test('online uses only a new scoped player attempt; external display is never certified',(){
+    final m=ViewingCheckModel()..select(ViewingMode.online);
+    Map<String,Object?> online(int id,String status,{int epoch=2})=>{...snapshot(epoch:epoch),'contentPlayback':{
+      'attemptId':id,'status':status,'format':2,'stageMask':15,'frames':2,'width':1920,'height':1080,'elapsedMs':1200,
+      'url':'https://secret.invalid',
+    }};
+    m.accept(m.beginRead(),online(4,'player_frames'));expect(m.beginOnline(selected:true),true);
+    expect(m.onlineState,'unknown');m.accept(m.beginRead(),online(4,'player_frames'));expect(m.onlineState,'unknown');
+    m.accept(m.beginRead(),online(5,'checking'));expect(m.onlineState,'checking');
+    m.accept(m.beginRead(),online(5,'player_frames'));expect(m.next(selected:true).title,'Плеер сообщил о кадрах');
+    expect(m.onlineStage(4),true);expect(m.observed('height'),1080);
+    expect(m.report(selected:true),contains('Внешний основной кадр: нет подтверждения'));
+    expect(m.report(selected:true),isNot(contains('https://')));
+    m.accept(m.beginRead(),online(6,'player_frames',epoch:7));expect(m.onlineActive,false);
+  });
   testWidgets('small screen: only local snapshot, choose local test and refresh, no auto search', (tester) async {
     tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
@@ -89,14 +104,19 @@ void main(){
       });
     }
     await tester.pumpAndSettle();expect(calls.map((x)=>x.method),['viewingCheckSnapshot']);await capture('node01-31-viewing-ready');
-    final choice=find.text('Тестовое видео');await tester.scrollUntilVisible(choice,100,scrollable:find.byType(Scrollable).first);await tester.tap(choice);await tester.pumpAndSettle();
-    final start=find.text('Начать локальный тест');await tester.scrollUntilVisible(start,100,scrollable:find.byType(Scrollable).first);await tester.tap(start);await tester.pumpAndSettle();
+    Future<void> tapVisible(Finder target)async{
+      if(target.evaluate().isEmpty)await tester.scrollUntilVisible(target,120,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(target);await tester.pumpAndSettle();
+      expect(target.hitTestable(),findsOneWidget);await tester.tap(target);await tester.pumpAndSettle();
+    }
+    await tapVisible(find.widgetWithText(ChoiceChip,'Тестовое видео'));
+    await tapVisible(find.text('Начать локальный тест'));
     expect(find.text('Ожидаем новый тест на ТВ'),findsOneWidget);expect(calls.length,1);
-    local=2;final update=find.text('Обновить результат');await tester.scrollUntilVisible(update,100,scrollable:find.byType(Scrollable).first);await tester.tap(update);await tester.pumpAndSettle();
+    local=2;await tapVisible(find.text('Обновить результат'));
     expect(find.text('Тестовое видео работает'),findsOneWidget);expect(calls.length,2);
     await tester.ensureVisible(find.text('Тестовое видео работает'));await tester.pumpAndSettle();await capture('node01-31-viewing-local');
     expect(calls.last.arguments['refreshSources'],false);
-    final report=find.text('Поделиться отчётом');await tester.scrollUntilVisible(report,100,scrollable:find.byType(Scrollable).first);await tester.tap(report);await tester.pumpAndSettle();
+    await tapVisible(find.text('Поделиться отчётом'));
     expect(calls.length,2);expect(find.text('Отчёт о проверке'),findsOneWidget);
     await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
     expect(tester.takeException(),isNull);

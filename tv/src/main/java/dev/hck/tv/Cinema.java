@@ -54,6 +54,14 @@ public class Cinema extends Activity {
     private volatile Link.DiagnosticPlayback videoTrial;
     private WebView videoOwner;
     private int videoSequence;
+    private final java.util.concurrent.atomic.AtomicBoolean contentSending=new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile ContentTrial contentTrial;
+    private volatile WebView lastContentOwner;private volatile int lastContentSequence;
+    private static final class ContentTrial {
+        final WebView owner;final int sequence,revision,engine,format;final long started=SystemClock.elapsedRealtime();
+        Link.ContentPlayback remote;int[] result;boolean attempted;
+        ContentTrial(WebView owner,int sequence,int revision,int engine,int format){this.owner=owner;this.sequence=sequence;this.revision=revision;this.engine=engine;this.format=format;}
+    }
     // One bounded timeout, only while a user-requested local test is running.
     private final Runnable videoTimeout=()->finishVideoCheck(4,0);
     private void searchNotice(String message){
@@ -118,7 +126,7 @@ public class Cinema extends Activity {
     volatile String applied="";
     int checks=0;
     String notified="";
-    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online")+"|"+c.optBoolean("diagnosticMedia");}
+    static String profileVersion(JSONObject c){return c.optInt("rev",-1)+"|"+c.optString("torr")+"|"+c.optBoolean("online")+"|"+c.optBoolean("diagnosticMedia")+"|"+c.optBoolean("contentEvidence");}
     public void onCreate(Bundle b){
         super.onCreate(b);
         if(b!=null&&b.containsKey(TvHubNavigation.SAVED_RETURN))hubNavigation.restore(b.getBoolean(TvHubNavigation.SAVED_RETURN));
@@ -175,7 +183,7 @@ public class Cinema extends Activity {
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause(){
-        finishVideoCheck(5,0);if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
+        finishVideoCheck(5,0);contentTrial=null;if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
         ui.removeCallbacks(tick);ui.removeCallbacks(initialOpen);ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;super.onPause();
     }
     @Override protected void onStop(){
@@ -209,6 +217,7 @@ public class Cinema extends Activity {
     }
     private void disposeDetached(WebView old){
         if(old!=null&&old==videoOwner)finishVideoCheck(5,0);
+        if(old!=null&&lastContentOwner==old){contentTrial=null;lastContentOwner=null;lastContentSequence=0;}
         ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;webPaused=false;
         if(old==null)return;
         android.view.ViewParent parent=old.getParent();
@@ -295,9 +304,63 @@ public class Cinema extends Activity {
             if(outcome<1||outcome>5||frames<0||frames>10000||outcome<=2&&frames<2||outcome>=3&&frames!=0)return;
             ui.post(()->{if(owner==web&&owner==videoOwner&&sequence==videoSequence&&visible)finishVideoCheck(outcome,frames);});
         }
+        @JavascriptInterface public boolean contentStart(int sequence,int engine,int format){
+            JSONObject profile=active;
+            if(owner!=web||!visible||profile==null||!profile.optBoolean("contentEvidence")||sequence<=0||!dev.hck.diag.ContentPlaybackReport.route(engine,format))return false;
+            ui.post(()->beginContent(owner,sequence,engine,format));return true;
+        }
+        @JavascriptInterface public void contentResult(int sequence,int outcome,int mask,int frames,int width,int height,int failure,int http,int elapsed){
+            if(sequence<=0||owner!=web||!visible||(!dev.hck.diag.ContentPlaybackReport.result(1,outcome,mask,frames,width,height,failure,http,elapsed)&&
+                !dev.hck.diag.ContentPlaybackReport.result(2,outcome,mask,frames,width,height,failure,http,elapsed)))return;
+            ui.post(()->{
+                ContentTrial t=contentTrial;
+                if(t==null||t.owner!=owner||owner!=web||sequence!=t.sequence||!visible||t.result!=null||
+                    !dev.hck.diag.ContentPlaybackReport.result(t.format,outcome,mask,frames,width,height,failure,http,elapsed))return;
+                t.result=new int[]{outcome,mask,frames,width,height,failure,http,elapsed};
+                finishContentIfReady(t);
+            });
+        }
         @JavascriptInterface public void profileStatus(String status){
             if(status!=null&&status.length()<=1024)ui.post(()->{if(owner==web)showProfileStatus(status);});
         }
+    }
+    private void beginContent(WebView owner,int sequence,int engine,int format){
+        JSONObject profile=active;
+        if(owner!=web||!visible||isFinishing()||isDestroyed()||!LocalResourcePolicy.localIndex(owner.getUrl())||
+            profile==null||!profile.optBoolean("contentEvidence"))return;
+        if(lastContentOwner!=owner){lastContentOwner=owner;lastContentSequence=0;}
+        if(sequence<=lastContentSequence)return;
+        lastContentSequence=sequence;
+        contentTrial=new ContentTrial(owner,sequence,profile.optInt("rev",-1),engine,format);
+        pumpContent();
+    }
+    private void pumpContent(){
+        ContentTrial t=contentTrial;
+        if(t==null||!visible||t.owner!=web)return;
+        if(t.remote!=null){finishContentIfReady(t);return;}
+        // Latest route replaces any pending one. The existing serial log lane
+        // gets at most one start/finish from this observer, no extra worker.
+        if(t.attempted||!contentSending.compareAndSet(false,true))return;
+        t.attempted=true;
+        try{logWorker.execute(()->{
+            Link.ContentPlayback remote=null;
+            try{if(contentTrial==t&&visible&&SystemClock.elapsedRealtime()-t.started<=5000)remote=link.startContent(t.revision,t.engine,t.format);}
+            catch(Exception unavailable){}
+            final Link.ContentPlayback result=remote;
+            ui.post(()->{
+                contentSending.set(false);
+                if(contentTrial==t&&t.owner==web&&visible){t.remote=result;if(result==null)contentTrial=null;}
+                pumpContent();
+            });
+        });}catch(RejectedExecutionException closed){contentSending.set(false);if(contentTrial==t)contentTrial=null;}
+    }
+    private void finishContentIfReady(ContentTrial t){
+        if(contentTrial!=t||t.remote==null||t.result==null||!contentSending.compareAndSet(false,true))return;
+        Link.ContentPlayback remote=t.remote;int[] result=t.result;contentTrial=null;
+        try{logWorker.execute(()->{
+            try{if(visible&&t.owner==web&&t.owner==lastContentOwner&&t.sequence==lastContentSequence)link.finishContent(remote,result);}
+            finally{ui.post(()->{contentSending.set(false);pumpContent();});}
+        });}catch(RejectedExecutionException closed){contentSending.set(false);}
     }
     private void chooseVideoCheck(WebView owner){
         if(!visible||isDestroyed()||isFinishing()||owner!=web||!LocalResourcePolicy.localIndex(owner.getUrl())
@@ -687,7 +750,7 @@ public class Cinema extends Activity {
         }catch(RuntimeException error){if(span!=null)span.end(ActionTrace.ERROR);throw error;}
     }
     @Override protected void onDestroy(){
-        finishVideoCheck(5,0);log("tv.stop",1,0,0);finishClick(ActionTrace.UNOBSERVED);flushTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
+        finishVideoCheck(5,0);contentTrial=null;log("tv.stop",1,0,0);finishClick(ActionTrace.UNOBSERVED);flushTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
         disposeWeb();active=null;root.removeAllViews();super.onDestroy();
     }
 }

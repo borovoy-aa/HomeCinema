@@ -242,6 +242,18 @@ public class Hub extends Service {
             return h==current&&h.ready&&h.session==session?sample:null;
         }catch(Exception unavailable){return null;}
     }
+    static Map<String,Object> contentResult(String id,String key){
+        Hub h=current;Presence session=h==null?null:h.session;
+        if(h==null||!h.active||h.destroyed||!h.ready||session==null)return null;
+        ContentPlaybackEvidence attempt=session.contentAttempt(id);
+        if(attempt==null||!attempt.visible(key,Presence.now()))return null;
+        try{
+            int revision=profileReads.header(prefs(h).getString("config","{}")).revision;
+            int epoch=NetworkDoctor.stamp(h.getApplicationContext());
+            Map<String,Object> sample=session.contentResult(id,key,revision,epoch);
+            return h==current&&h.ready&&h.session==session?sample:null;
+        }catch(Exception unavailable){return null;}
+    }
     static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);if(h!=null)h.toolboxCache.remove(id);}
     static final class ToolboxTarget {
         final String host,key;final int port;
@@ -930,6 +942,34 @@ public class Hub extends Service {
                     result.addHeader("Cache-Control","no-store");
                     return result;
                 }
+                // Scoped local telemetry from the supported built-in online player.
+                // No media relay/download or content URL is involved.
+                if(req.getUri().startsWith("/content-attempt/")){
+                    if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||!key.equals(p.getString("key."+id,"")))return deny();
+                    int revision=diagnosticRevision(),epoch=diagnosticEpoch.getAsInt();
+                    if(revision<=0||epoch<=0||!Integer.toString(revision).equals(req.getHeaders().get("x-rev")))return deny();
+                    String value=req.getHeaders().getOrDefault("x-result","");
+                    if(req.getUri().equals("/content-attempt/start")){
+                        if(!onlineAvailable.getAsBoolean()||!value.matches("1:1|2:2"))return deny();
+                        String token=presence.startContent(id,key,revision,epoch,value.charAt(0)-'0',value.charAt(2)-'0');
+                        if(token==null)return deny();
+                        ContentPlaybackEvidence sample=presence.contentAttempt(id);
+                        if(sample!=null&&token.equals(sample.token))PhoneTrace.log("phone.content_attempt",sample.attemptId,1,0);
+                        return json(new JSONObject().put("attempt",token).toString());
+                    }
+                    if(req.getUri().equals("/content-attempt/result")){
+                        if(!value.matches("[a-f0-9]{32}:[1-5]:[0-9]{1,2}:[0-9]{1,5}:[0-9]{1,5}:[0-9]{1,5}:[0-9]{1,2}:[0-9]{1,3}:[0-9]{1,5}"))return deny();
+                        String[] parts=value.split(":");int[] n=new int[8];for(int i=0;i<8;i++)n[i]=Integer.parseInt(parts[i+1]);
+                        ContentPlaybackEvidence sample=presence.contentAttempt(id);
+                        if(sample==null||!sample.finish(key,parts[0],revision,epoch,n[0],n[1],n[2],n[3],n[4],n[5],n[6],n[7],Presence.now()))return deny();
+                        PhoneTrace.log("phone.content_attempt",sample.attemptId,n[0]+1,n[7]);
+                        PhoneTrace.log("phone.content_stages",sample.attemptId,n[1],sample.format);
+                        if(n[0]<=2)PhoneTrace.log("phone.content_size",sample.attemptId,n[3],n[4]);
+                        if(n[0]==3)PhoneTrace.log("phone.content_error",sample.attemptId,n[5],n[6]);
+                        return json("{}");
+                    }
+                    return deny();
+                }
                 if(req.getUri().startsWith("/diagnostic-playback/")){
                     if(diagnosticMedia==null||!req.getParms().isEmpty()||!key.equals(p.getString("key."+id,"")))return deny();
                     String value=req.getHeaders().getOrDefault("x-result","");
@@ -1031,14 +1071,19 @@ public class Hub extends Service {
                 String last=req.getHeaders().getOrDefault("x-result","");
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");
                 boolean hadTorr=!last.endsWith(".no-torr"); // old client assumes its last TorrServer was available
+                boolean contentCapable="1".equals(req.getHeaders().get("x-node01-content-capability"));
                 long traceRequest=PhoneTrace.traceOffer(id);
-                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag."))
-                    return json(traceRequest>0?new JSONObject().put("traceRequest",traceRequest).toString():"{}");
+                if(Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&online==hadOnline&&torr==hadTorr&&(diagnosticMedia!=null)==last.contains(".diag.")&&(!contentCapable||last.contains(".content."))){
+                    JSONObject unchanged=new JSONObject();if(traceRequest>0)unchanged.put("traceRequest",traceRequest);
+                    if(contentCapable)unchanged.put("contentEvidence",true);
+                    return json(unchanged.toString());
+                }
                 // Full profile is request-local. No projected settings or plugin
                 // arrays are shared across authenticated TV clients.
                 JSONObject profile=profileReads.full(profileRaw);
                 profile.put("online",online);
                 profile.put("diagnosticMedia",diagnosticMedia!=null);
+                if(contentCapable)profile.put("contentEvidence",true);else profile.remove("contentEvidence");
                 profile.remove("apiKey");
                 profile.put("parser",header.managedParser?managedBase:"");
                 profile.put("embedded",true);profile.remove("torr");

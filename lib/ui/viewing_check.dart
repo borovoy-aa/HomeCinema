@@ -53,9 +53,10 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
       setState(()=>model.beginSample(selected:selected));return;
     }
     if(action==ViewingAction.onlineInstructions){
+      setState(()=>model.beginOnline(selected:selected));
       showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
         title:const Text('Проверить онлайн на ТВ'),
-        content:const Text('Откройте Lampa на выбранном ТВ и выберите доступный вам материал. Не считайте ответ службы доказательством запуска. Автоматического подтверждения кадра основного видео пока нет.'),
+        content:const Text('Откройте Lampa на выбранном ТВ, выберите доступный вам материал и дождитесь основного видео или ошибки. Вернитесь сюда и обновите результат. Встроенный MP4/HLS-плеер может сообщить о кадрах; внешний плеер и другие форматы пока не подтверждаются.'),
         actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Понятно'))]));
       return;
     }
@@ -77,7 +78,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
     ViewingAction.chooseTv=>'Выбрать ТВ',ViewingAction.server=>'Открыть сервер',ViewingAction.profile=>'Проверить телевизор',
     ViewingAction.sources=>'Открыть источники',ViewingAction.search=>'Проверить поиск',ViewingAction.refresh=>'Обновить результат',
     ViewingAction.localSample=>model.sampleActive?'Повторить локальный тест':'Начать локальный тест',
-    ViewingAction.onlineInstructions=>'Как проверить онлайн',
+    ViewingAction.onlineInstructions=>model.onlineActive?'Новая онлайн-попытка':'Начать проверку онлайн',
   };
   String n(int value)=>value>=0?'$value':'Нет данных';
   @override
@@ -117,8 +118,17 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
             ],
             if(model.mode==ViewingMode.online)...[
               CinemaStatusLine('Онлайн API',s.flag('onlineReady')?'Отвечает':'Не готов'),
-              const CinemaStatusLine('Ссылка / доставка','Не проверено'),
-              const CinemaStatusLine('Кадр основного видео','Нет данных'),
+              CinemaStatusLine('Маршрут плеера',model.observed('format')==2?'HLS':model.observed('format')==1?'MP4':'Нет данных'),
+              if(model.observed('format')==2)...[
+                CinemaStatusLine('Манифест',model.onlineStage(1)?'Плеер получил':'Нет данных'),
+                CinemaStatusLine('Плейлист',model.onlineStage(2)?'Плеер получил':'Нет данных'),
+                CinemaStatusLine('Медиасегмент',model.onlineStage(4)?'Плеер получил':'Нет данных'),
+              ],
+              CinemaStatusLine('Кадр основного ролика',model.onlineState=='player_frames'?'Сигнал плеера':model.onlineState=='decoded'?'Декодирование':model.onlineState=='failed'?'Ошибка':'Нет данных'),
+              if(model.onlineState=='player_frames'||model.onlineState=='decoded')nodeNote('Показ на физическом экране не измерен независимо.'),
+              if(model.observed('width')>0&&model.observed('height')>0)CinemaStatusLine('Размер кадра плеера','${model.observed('width')}×${model.observed('height')}'),
+              if(model.observedElapsedMs>=0)CinemaStatusLine('Время до результата','${model.observedElapsedMs} мс'),
+              if(model.onlineActive)nodeNote('После запуска основного видео обновите результат. Старые сеансы не засчитываются.'),
             ],
             if(model.mode==ViewingMode.sample)...[
               CinemaStatusLine('Новый локальный тест',model.sampleState=='presented'?'Кадр подтверждён':model.sampleState=='decoded'?'Декодирование':model.sampleState=='checking'?'Выполняется':model.sampleState=='failed'?'Сбой':'Нет подтверждения',tone:model.sampleState=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
@@ -129,7 +139,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
             nodeNote('Снимок: ${DateTime.fromMillisecondsSinceEpoch(s.number('checkedAt')).toLocal().toString().substring(0,16)}'),
           ],
           nodeButton(label(result.action),Icons.arrow_forward,busy?null:()=>follow(result.action)),
-          if(model.sampleActive)TextButton.icon(onPressed:busy?null:()=>setState(model.cancelSample),icon:const Icon(Icons.close),label:const Text('Отменить проверку на телефоне')),
+          if(model.attemptActive)TextButton.icon(onPressed:busy?null:()=>setState(model.cancelSample),icon:const Icon(Icons.close),label:const Text('Отменить проверку на телефоне')),
           if(result.action!=ViewingAction.refresh)TextButton.icon(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние')),
         ],focus:true),
         TextButton.icon(onPressed:busy?null:shareReport,icon:const Icon(Icons.share_outlined),label:const Text('Поделиться отчётом')),

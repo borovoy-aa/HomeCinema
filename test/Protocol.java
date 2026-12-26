@@ -32,14 +32,25 @@ public class Protocol {
         try{return (String)get.invoke(null,cfg,path,rev,"ok");}
         catch(InvocationTargetException e){throw (Exception)e.getCause();}
     }
-    static String requestResult(JSONObject cfg,String path,String result)throws Exception{
+    static String requestResult(JSONObject cfg,String path,String result)throws Exception{return requestResult(cfg,path,-1,result);}
+    static String requestResult(JSONObject cfg,String path,int revision,String result)throws Exception{
         Method get=Class.forName("dev.hck.tv.Link").getDeclaredMethod("get",JSONObject.class,String.class,int.class,String.class);
         get.setAccessible(true);
-        try{return (String)get.invoke(null,cfg,path,-1,result);}
+        try{return (String)get.invoke(null,cfg,path,revision,result);}
         catch(InvocationTargetException e){throw (Exception)e.getCause();}
     }
     static void deniedResult(JSONObject cfg,String path,String result)throws Exception{
         try{requestResult(cfg,path,result);throw new AssertionError("Unexpected diagnostic access");}catch(IOException expected){}
+    }
+    static void deniedContent(JSONObject cfg,String path,int rev,String value)throws Exception{
+        try{requestResult(cfg,path,rev,value);throw new AssertionError("Unexpected content evidence acceptance");}catch(IOException expected){}
+    }
+    static String legacyProfile(JSONObject cfg,int revision,String result)throws Exception{
+        Method connect=Class.forName("dev.hck.tv.Link").getDeclaredMethod("connect",JSONObject.class,String.class,int.class,String.class,int.class);
+        connect.setAccessible(true);
+        javax.net.ssl.HttpsURLConnection c=(javax.net.ssl.HttpsURLConnection)connect.invoke(null,cfg,"/profile",revision,result,6500);
+        c.setRequestProperty("X-Node01-Content-Capability","0");
+        try{return new String(c.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}finally{c.disconnect();}
     }
     static byte[] diagnostic(JSONObject cfg,String name,String token)throws Exception{
         Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("diagnostic",JSONObject.class,String.class,String.class);
@@ -207,7 +218,9 @@ public class Protocol {
             assert new Presence().age(id,key)==-1;
             assert !profile.contains(secret)&&!profile.contains("legacy-secret")&&!profile.contains("invalid.example")&&new JSONObject(profile).getInt("rev")==12;
             assert !profile.contains("must-not-send") && new JSONObject(profile).getJSONArray("plugins").length()==1;
-            assert request(cfg,"/profile",12).equals("{}");
+            assert legacyProfile(cfg,12,"ok").equals("{}");
+            JSONObject upgraded=new JSONObject(request(cfg,"/profile",12));assert upgraded.optBoolean("contentEvidence")&&upgraded.has("rev");
+            JSONObject same=new JSONObject(requestResult(cfg,"/profile",12,"offline.content.torr"));assert same.optBoolean("contentEvidence")&&!same.has("rev");
             assert new JSONObject(request(cfg,"/profile",-1)).getString("torr").equals("http://127.0.0.1:18090");
             // Online profile remains available when the Torrent service is down.
             torrReady.set(false);onlineReady.set(true);
@@ -273,6 +286,22 @@ public class Protocol {
             deniedResult(cfg,finishPath,staleProfile+":3:0");
             assert api.presence.playbackResult(id,key,13,6)==null;
             values.put("config",beforeChange);api.diagnosticEpoch=()->0;
+            // Same authenticated gateway, exact revision and network, no URL or external I/O.
+            onlineReady.set(true);diagnosticEpoch.set(11);api.diagnosticEpoch=diagnosticEpoch::get;
+            final String contentStart="/content-attempt/start",contentEnd="/content-attempt/result";
+            deniedContent(cfg,contentStart,11,"2:2");deniedContent(cfg,contentStart,12,"1:2");
+            String contentOld=new JSONObject(requestResult(cfg,contentStart,12,"2:2")).getString("attempt");
+            String contentCurrent=new JSONObject(requestResult(cfg,contentStart,12,"2:2")).getString("attempt");
+            String valid=":1:15:2:1920:1080:0:0:100";
+            deniedContent(cfg,contentEnd,12,contentOld+valid);
+            deniedContent(cfg,contentEnd,12,contentCurrent+":1:8:2:1920:1080:0:0:100");
+            diagnosticEpoch.set(12);deniedContent(cfg,contentEnd,12,contentCurrent+valid);diagnosticEpoch.set(11);
+            deniedContent(cfg,contentEnd,11,contentCurrent+valid);
+            assert "{}".equals(requestResult(cfg,contentEnd,12,contentCurrent+valid));
+            assert "player_frames".equals(api.presence.contentResult(id,key,12,11).get("status"));
+            deniedContent(cfg,contentEnd,12,contentCurrent+valid);
+            assert api.presence.contentResult(id,key,12,12)==null;
+            onlineReady.set(false);api.diagnosticEpoch=()->0;
             PlaybackEvidence videoSample=new PlaybackEvidence(key,2160,1);
             assert videoSample.permits(key,videoSample.token,"2160.m3u8",2);
             assert !videoSample.permits(key,videoSample.token,"2160.m3u8",1+PlaybackEvidence.RUN_MS+1);
@@ -314,7 +343,7 @@ public class Protocol {
             assert new JSONObject(request(cfg,"/profile",12)).getInt("rev")==14;
             long cachedHeaders=Hub.profileReads.headerParseCount(),cachedFull=Hub.profileReads.fullParseCount();
             for(int i=0;i<20;i++){
-                assert request(cfg,"/profile",14).equals("{}");
+                assert legacyProfile(cfg,14,"ok").equals("{}");
                 assert request(cfg,"/ack",14).equals("{}");
             }
             assert Hub.profileReads.headerParseCount()==cachedHeaders&&Hub.profileReads.fullParseCount()==cachedFull;

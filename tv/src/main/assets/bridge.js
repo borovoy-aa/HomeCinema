@@ -64,6 +64,7 @@
     var events=window.Hls&&Hls.Events;
     if(!events||!hls||typeof hls.on!=='function')return;
     var errors=Object.create(null),success=Object.create(null),count=0;
+    observeContentHls(hls,src,parser,events);
     hls.on(events.ERROR,function(_,data){
       if(!data)return;
       var stage=hlsFailure(data),status=hlsStatus(data),flags=(data.fatal?1:0)|hlsCrossOrigin(data,src)|(parser?4:0);
@@ -84,7 +85,7 @@
   // enum engine: 1 HTML, 2 hls.js, 3 HLS parser, 4 DASH, 5 TS, 6 embedded.
   // format: 0 unknown, 1 direct, 2 HLS, 3 DASH. Flags: cross-origin=1,
   // HTTPS=2, headers supplied=4, online=8, format hint=16, invalid URL=32.
-  window.hcPlaybackRoute=function(engine,src,format,data){
+  window.hcPlaybackRoute=function(engine,src,format,data,video,explicitContent){
     var flags=0;
     try{
       var u=new URL(src,location.href);
@@ -96,6 +97,7 @@
     if(data&&data.node01_media_format==='hls')flags|=16;
     trace(11,engine,({direct:1,hls:2,dash:3})[format]||0,flags);
     diagnosticRoute(src,format,data);
+    observeContentRoute(engine,src,format,data,video,explicitContent);
   };
   window.hcVideoError=function(error){
     var code=Number(error&&error.code)||0,msg=String(error&&error.message||'').toLowerCase(),kind=0;
@@ -185,6 +187,100 @@
       }
     }
   }
+  // Ordinary ONLINE content, distinct from the explicit synthetic sample.
+  // Only the pinned post-Preroll path supplies explicitContent and its media
+  // element. Parser/DASH/TS/external/unknown routes do not provide proof here.
+  // URLs only stay in JS memory for equality; native sees numeric evidence.
+  var actualTrial=null, actualSequence=0;
+  function stopContent(trial){
+    if(!trial)return;
+    try{if(trial.callback!==null&&typeof trial.video.cancelVideoFrameCallback==='function')trial.video.cancelVideoFrameCallback(trial.callback);}catch(e){}
+    if(trial.timer!==null)clearTimeout(trial.timer);
+    trial.callback=null;trial.timer=null;
+  }
+  function finishContent(trial,outcome,frames){
+    if(!trial||trial!==actualTrial)return;
+    actualTrial=null;stopContent(trial);
+    var width=outcome<=2?Math.round(trial.video.videoWidth||0):0,height=outcome<=2?Math.round(trial.video.videoHeight||0):0;
+    try{if(window.Node01Diagnostics)window.Node01Diagnostics.contentResult(trial.sequence,outcome,trial.mask,frames||0,width,height,trial.failure,trial.http,Math.max(0,Math.min(35000,Math.round(nowMs()-trial.started))));}catch(e){}
+  }
+  function observeContentRoute(engine,src,format,data,video,explicitContent){
+    if(actualTrial)finishContent(actualTrial,5,0);
+    if(!explicitContent||!data||data.node01_diag_sequence||data.isonline!==true||!video||
+       !window.Node01Diagnostics||typeof window.Node01Diagnostics.contentStart!=='function')return;
+    var kind=engine===1&&format==='direct'?1:engine===2&&format==='hls'?2:0;
+    if(!kind)return;
+    var url;
+    try{url=new URL(src,location.href);if(!/^https?:$/.test(url.protocol))return;}catch(e){return;}
+    // Only explicit MP4/M4V and hls.js program; other containers/engines remain unknown.
+    if(kind===1&&!/\.(mp4|m4v)$/i.test(url.pathname))return;
+    var trial={sequence:++actualSequence,kind:kind,source:url.href,video:video,hls:null,loaded:false,mask:0,
+      timer:null,callback:null,frameTime:null,frameCount:0,baseTime:null,baseFrames:null,failure:0,http:0,started:nowMs()};
+    actualTrial=trial;
+    try{if(window.Node01Diagnostics.contentStart(trial.sequence,engine,kind)!==true){actualTrial=null;return;}}catch(e){actualTrial=null;return;}
+    trial.timer=setTimeout(function(){finishContent(trial,4,0);},32000);
+  }
+  function contentSource(trial,v){
+    if(!trial||trial!==actualTrial||v!==trial.video)return false;
+    try{
+      if(v!==Lampa.PlayerVideo.video()||!document.contains(v))return false;
+      if(trial.kind===1)return new URL(v.currentSrc,location.href).href===trial.source;
+      return trial.hls!==null&&trial.hls.media===v&&/^blob:/.test(v.currentSrc||'');
+    }catch(e){return false;}
+  }
+  function observeContentHls(hls,src,parser,events){
+    var trial=actualTrial;
+    if(!trial||trial.kind!==2||parser||trial.hls!==null)return;
+    try{if(new URL(src,location.href).href!==trial.source)return;}catch(e){return;}
+    trial.hls=hls;
+    [[events.MANIFEST_LOADED,1],[events.LEVEL_LOADED,2],[events.FRAG_LOADED,4]].forEach(function(item){
+      if(item[0])hls.on(item[0],function(){if(trial===actualTrial)trial.mask|=item[1];});
+    });
+    if(events.ERROR)hls.on(events.ERROR,function(_,data){
+      if(trial!==actualTrial||!data||!data.fatal)return;
+      trial.failure=hlsFailure(data);trial.http=hlsStatus(data);finishContent(trial,3,0);
+    });
+  }
+  function contentFrameReady(trial,v){
+    return trial.loaded&&contentSource(trial,v)&&!v.paused&&!v.seeking&&v.readyState>=2&&v.videoWidth>0&&v.videoHeight>0&&
+      (trial.kind===1||(trial.mask&4)!==0);
+  }
+  function contentFrameCallback(trial,v){
+    function frame(_,meta){
+      trial.callback=null;
+      if(trial!==actualTrial)return;
+      if(contentFrameReady(trial,v)&&meta&&Number.isFinite(meta.mediaTime)&&Number.isFinite(meta.presentedFrames)){
+        trial.mask|=8;
+        if(trial.frameTime===null){trial.frameTime=meta.mediaTime;trial.frameCount=meta.presentedFrames;}
+        else if(meta.mediaTime>trial.frameTime&&meta.presentedFrames>trial.frameCount){
+          finishContent(trial,1,Math.min(10000,meta.presentedFrames-trial.frameCount+1));return;
+        }
+      }
+      if(trial===actualTrial)try{trial.callback=v.requestVideoFrameCallback(frame);}catch(e){finishContent(trial,4,0);}
+    }
+    try{trial.callback=v.requestVideoFrameCallback(frame);}catch(e){finishContent(trial,4,0);}
+  }
+  function contentMediaEvent(name,v){
+    var trial=actualTrial;
+    if(!trial||v!==trial.video)return;
+    if(name==='loadstart'){
+      if(contentSource(trial,v)){trial.loaded=true;trial.mask|=8;}
+      else if(trial.loaded)finishContent(trial,5,0);
+      return;
+    }
+    if(!trial.loaded||!contentSource(trial,v))return;
+    if(name==='error'){trial.failure=12;finishContent(trial,3,0);return;}
+    if(name==='seeking'||name==='ended'){finishContent(trial,4,0);return;}
+    if(!contentFrameReady(trial,v)||(name!=='playing'&&name!=='timeupdate'))return;
+    if(trial.baseTime===null){
+      trial.baseTime=v.currentTime;trial.baseFrames=decodedFrames(v);
+      if(typeof v.requestVideoFrameCallback==='function')contentFrameCallback(trial,v);
+    }
+    if(typeof v.requestVideoFrameCallback!=='function'&&name==='timeupdate'&&trial.baseFrames!==null&&v.currentTime-trial.baseTime>=.2){
+      var frames=decodedFrames(v);
+      if(frames!==null&&frames-trial.baseFrames>=2)finishContent(trial,2,Math.min(10000,frames-trial.baseFrames));
+    }
+  }
   var actions=['main','movie','tv','search','favorite','history','settings','play','online','torrent','book','like','back'];
   document.addEventListener('click',function(e){
     var el=e.target&&e.target.closest?e.target.closest('[data-action],button,.selector'):null;
@@ -217,6 +313,7 @@
       var v=e.target;
       if(!v||v.tagName!=='VIDEO')return;
       diagnosticMediaEvent(name,v);
+      contentMediaEvent(name,v);
       trace(3,media.indexOf(name)+1,Math.min(100000,Math.round(v.currentTime||0)),v.error?v.error.code:0);
       var state=playbackState(v);
       if(name==='loadstart'){endWait(state,3);state.started=false;state.width=0;state.height=0;beginWait(state,1);}
@@ -242,7 +339,7 @@
       }
     },true);
   });
-  document.addEventListener('timeupdate',function(e){if(e.target&&e.target.tagName==='VIDEO')diagnosticMediaEvent('timeupdate',e.target);},true);
+  document.addEventListener('timeupdate',function(e){if(e.target&&e.target.tagName==='VIDEO'){diagnosticMediaEvent('timeupdate',e.target);contentMediaEvent('timeupdate',e.target);}},true);
   window.addEventListener('error',function(){trace(5,1);});
   window.addEventListener('unhandledrejection',function(){trace(5,2);});
   var c=window.hcProfile||{}, s=window.localStorage, errors=0;

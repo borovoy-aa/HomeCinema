@@ -1,0 +1,42 @@
+'use strict';
+// Production bridge, synthetic video callbacks only; no external media or I/O.
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const listeners={},starts=[],results=[];let video,frame,clock=0,enabled=true;
+const context={URL,Date,performance:{now(){return ++clock;}},location:{href:'http://localhost/index.html',origin:'http://localhost'},
+  document:{contains(v){return v===video;},addEventListener(name,fn){listeners[name]=fn;}},addEventListener(){},setTimeout(){return 1;},clearTimeout(){},
+  localStorage:{getItem(){return 'ru';},setItem(){}},hcProfile:{},Lampa:{PlayerVideo:{video(){return video;}}},
+  Node01Diagnostics:{contentStart(...v){starts.push(v);return enabled;},contentResult(...v){results.push(v);}},
+  Hls:{Events:{ERROR:'error',MANIFEST_LOADED:'manifest',LEVEL_LOADED:'level',FRAG_LOADED:'frag'}}};
+context.window=context;vm.createContext(context);vm.runInContext(fs.readFileSync('tv/src/main/assets/bridge.js','utf8'),context);
+const direct='https://example.invalid/video.mp4?private=secret',hls='https://example.invalid/video.m3u8?secret=x';
+function make(src){video={tagName:'VIDEO',currentSrc:src,videoWidth:1920,videoHeight:1080,readyState:2,paused:false,seeking:false,currentTime:0,
+  requestVideoFrameCallback(cb){frame=cb;return 1;},cancelVideoFrameCallback(){}};return video;}
+function send(name,target=video){listeners[name]({target});}
+function firstFrames(){frame(0,{mediaTime:0,presentedFrames:1});frame(1,{mediaTime:0,presentedFrames:2});frame(2,{mediaTime:.1,presentedFrames:3});}
+function route(engine,src,format,data={isonline:true},explicit=true){context.hcPlaybackRoute(engine,src,format,data,video,explicit);}
+// preroll/diagnostic/unknown/external or no capability must not create evidence
+make(direct);route(1,direct,'direct',{isonline:true},false);route(1,direct,'direct',{isonline:true,node01_diag_sequence:2});route(3,hls,'hls');assert.equal(starts.length,0);
+enabled=false;route(1,direct,'direct');send('loadstart');send('playing');assert.equal(results.length,0);enabled=true;
+make(direct);route(1,direct,'direct');const directSeq=starts.at(-1)[0];send('playing');assert.equal(results.length,0); // loadstart required
+send('loadstart');send('playing');frame(0,{mediaTime:0,presentedFrames:1});assert.equal(results.length,0);
+frame(1,{mediaTime:0,presentedFrames:2});assert.equal(results.length,0);frame(2,{mediaTime:.1,presentedFrames:3});
+assert.deepEqual(results.at(-1).slice(0,8),[directSeq,1,8,3,1920,1080,0,0]);
+// Same element now points to different media: no proof for the requested route.
+make('https://example.invalid/ad.mp4');route(1,direct,'direct');send('loadstart');send('playing');assert.equal(results.length,1);
+route(1,direct,'direct');assert.equal(results.at(-1)[1],5);
+// Exact HLS instance, old event and missing fragment cannot certify a frame.
+make('blob:http://localhost/one');route(2,hls,'hls');const seq=starts.at(-1)[0];const events={};
+const engine={media:video,on(name,fn){(events[name]??=[]).push(fn);}};context.hcHlsObserve(engine,hls,false);send('loadstart');
+for(const fn of events.manifest)fn(0,{});for(const fn of events.level)fn(0,{});send('playing');const before=results.length;
+for(const fn of events.error)fn(0,{fatal:false,details:'fragLoadError',response:{code:503}});assert.equal(results.length,before);
+for(const fn of events.frag)fn(0,{});send('timeupdate');firstFrames();assert.deepEqual(results.at(-1).slice(0,8),[seq,1,15,3,1920,1080,0,0]);
+// Decoded fallback remains separate.
+make(direct);delete video.requestVideoFrameCallback;let decoded=9;video.getVideoPlaybackQuality=()=>({totalVideoFrames:decoded,droppedVideoFrames:1});
+route(1,direct,'direct');send('loadstart');send('playing');video.currentTime=.3;send('timeupdate');decoded+=2;send('timeupdate');assert.equal(results.at(-1)[1],2);
+// Stale callbacks from an old route, fatal segment failure, and no secret in bridge messages.
+make(direct);route(1,direct,'direct');send('loadstart');send('playing');const old=frame;
+make('blob:http://localhost/two');route(2,hls,'hls');const failing={};context.hcHlsObserve({media:video,on(name,fn){(failing[name]??=[]).push(fn);}},hls,false);
+const prior=results.length;old(0,{mediaTime:2,presentedFrames:40});assert.equal(results.length,prior);
+for(const fn of failing.error)fn(0,{fatal:true,details:'fragLoadError',response:{code:503}});
+assert.equal(results.at(-1)[1],3);assert.equal(results.at(-1)[6],6);assert.equal(results.at(-1)[7],503);
+assert(!JSON.stringify({results,starts}).includes('secret'));console.log('Content bridge: explicit post-preroll MP4/HLS, route/element, two frames, recovered 503, fatal segment, decoded fallback, no secrets OK');

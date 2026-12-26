@@ -44,6 +44,8 @@ final class ViewingCheckSnapshot {
                     if(tv.recent()&&tv.profileState().equals("confirmed")){
                         Map<String,Object> local=Hub.playbackResult(target,key);
                         if(local!=null)snapshot.put("localPlayback",local);
+                        Map<String,Object> content=Hub.contentResult(target,key);
+                        if(content!=null)snapshot.put("contentPlayback",content);
                     }
                 }
             }

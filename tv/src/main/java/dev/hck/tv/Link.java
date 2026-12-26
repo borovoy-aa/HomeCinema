@@ -64,6 +64,7 @@ final class Link {
         con.setRequestProperty("X-Access",cfg.has("ticket")?cfg.getString("ticket"):cfg.getString("key"));
         con.setRequestProperty("X-Rev",""+rev);con.setRequestProperty("X-Result",status);
         if(!clientCode.isEmpty()&&(path.equals("/profile")||path.equals("/ack")||path.startsWith("/search?")))con.setRequestProperty("X-Node01-Client-Code",clientCode);
+        if(path.equals("/profile"))con.setRequestProperty("X-Node01-Content-Capability","1");
         return con;
     }
     private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit)throws Exception{
@@ -174,6 +175,27 @@ final class Link {
                 !cfg.optString("host").equals(trial.cfg.optString("host")))return false;
             return "{}".equals(get(trial.cfg,"/diagnostic-playback/result",-1,trial.token+":"+outcome+":"+frames));
         }catch(Exception e){return false;}
+    }
+    static final class ContentPlayback {
+        final JSONObject cfg;final String token;final int rev,format;
+        ContentPlayback(JSONObject cfg,String token,int rev,int format){this.cfg=cfg;this.token=token;this.rev=rev;this.format=format;}
+    }
+    ContentPlayback startContent(int revision,int engine,int format)throws Exception{
+        JSONObject profile=current(),cfg=home();
+        if(!profile.optBoolean("contentEvidence")||profile.optInt("rev",-1)!=revision||!validHome(cfg)||!dev.hck.diag.ContentPlaybackReport.route(engine,format))throw new IOException();
+        String token=new JSONObject(get(cfg,"/content-attempt/start",revision,engine+":"+format)).optString("attempt");
+        if(!token.matches("[a-f0-9]{32}"))throw new IOException();
+        return new ContentPlayback(cfg,token,revision,format);
+    }
+    boolean finishContent(ContentPlayback trial,int[] n){
+        if(n==null||n.length!=8||!dev.hck.diag.ContentPlaybackReport.result(trial.format,n[0],n[1],n[2],n[3],n[4],n[5],n[6],n[7]))return false;
+        try{
+            JSONObject cfg=home(),profile=current();
+            if(!profile.optBoolean("contentEvidence")||profile.optInt("rev",-1)!=trial.rev||!sameIdentity(cfg,trial.cfg)||
+                !cfg.optString("key").equals(trial.cfg.optString("key"))||!cfg.optString("host").equals(trial.cfg.optString("host")))return false;
+            StringBuilder value=new StringBuilder(trial.token);for(int v:n)value.append(':').append(v);
+            return "{}".equals(get(trial.cfg,"/content-attempt/result",trial.rev,value.toString()));
+        }catch(Exception unavailable){return false;}
     }
     private static byte[] diagnostic(JSONObject cfg,String name)throws Exception{return diagnostic(cfg,name,"");}
     private static byte[] diagnostic(JSONObject cfg,String name,String attempt)throws Exception{
@@ -326,6 +348,7 @@ final class Link {
         JSONObject profile=traceOffer(new JSONObject(get(cfg,"/profile",-1,"")));
         if(!profile.has("rev")||!profile.has("plugins"))throw new IOException("Invalid profile");
         if(!profile.has("diagnosticMedia"))profile.put("diagnosticMedia",false);
+        if(!profile.has("contentEvidence"))profile.put("contentEvidence",false);
         return profile;
     }
     // Do not overwrite a newer ADB request while the network operation was running.
@@ -391,8 +414,8 @@ final class Link {
         String previousRaw=p.getString("profile","{}");
         JSONObject previous=decoded(previousRaw);
         boolean forced=p.getBoolean("forceProfile",false);
-        int revision=forced||!previous.has("diagnosticMedia")?-1:previous.optInt("rev",-1);
-        String version=(previous.optBoolean("online")?"online":"offline")+(previous.optBoolean("diagnosticMedia")?".diag":"")+(previous.optString("torr").isEmpty()?".no-torr":".torr");
+        int revision=forced||!previous.has("diagnosticMedia")||!previous.has("contentEvidence")?-1:previous.optInt("rev",-1);
+        String version=(previous.optBoolean("online")?"online":"offline")+(previous.optBoolean("diagnosticMedia")?".diag":"")+(previous.optBoolean("contentEvidence")?".content":"")+(previous.optString("torr").isEmpty()?".no-torr":".torr");
         JSONObject candidate;
         try{candidate=traceOffer(new JSONObject(get(cfg,"/profile",revision,version)));}
         catch(Exception original){
@@ -419,10 +442,16 @@ final class Link {
         }
         if(candidate.has("rev")&&candidate.has("plugins")){
             if(!candidate.has("diagnosticMedia"))candidate.put("diagnosticMedia",false);
+            if(!candidate.has("contentEvidence"))candidate.put("contentEvidence",false);
             return acceptProfile(cfg,candidate,"");
         }
         if(forced||revision==-1)throw new IOException("Invalid profile");
         String latest=p.getString("profile","{}");
+        if(previousRaw.equals(latest)&&previous.optBoolean("contentEvidence")&&!candidate.optBoolean("contentEvidence")){
+            // Old phone (or downgraded server): lack of the new capability on an
+            // unchanged profile is authoritative; never send an unknown endpoint.
+            previous.put("contentEvidence",false);return acceptProfile(cfg,previous,"");
+        }
         return previousRaw.equals(latest)?previous:decoded(latest);
     }
 }

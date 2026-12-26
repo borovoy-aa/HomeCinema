@@ -32,6 +32,12 @@ class ViewingSnapshot {
     'presented' => 'presented', 'decoded' => 'decoded', 'checking' => 'checking', 'failed' => 'failed',
     'cancelled' => 'cancelled', 'unverified' => 'unverified', _ => 'unknown',
   };
+  Map get content => data['contentPlayback'] is Map ? data['contentPlayback'] as Map : const {};
+  int? get contentId => content['attemptId'] is int && (content['attemptId'] as int) > 0 ? content['attemptId'] as int : null;
+  String get contentState => switch(content['status']) {
+    'player_frames' => 'player_frames', 'decoded' => 'decoded', 'checking' => 'checking', 'failed' => 'failed',
+    'cancelled' => 'cancelled', 'unverified' => 'unverified', _ => 'unknown',
+  };
 }
 
 class ViewingNext {
@@ -46,11 +52,14 @@ class ViewingCheckModel {
   int _serial = 0;
   int? _sampleIdBefore, _attemptId, _observedSampleId;
   String _observedState = 'unknown';
+  Map<String,int> _observedData = {};
   String? _attemptScope;
   bool contextChanged = false;
   bool _fresh = false;
   bool get fresh => _fresh && snapshot != null;
-  bool get sampleActive => _attemptId != null;
+  bool get attemptActive => _attemptId != null;
+  bool get sampleActive => mode==ViewingMode.sample&&attemptActive;
+  bool get onlineActive => mode==ViewingMode.online&&attemptActive;
   int? get attemptId => _attemptId;
   int beginRead() { _fresh = false; return ++_serial; }
   bool accept(int request, Object? result) {
@@ -72,40 +81,60 @@ class ViewingCheckModel {
   }
   void _clearAttempt() {
     _sampleIdBefore=null; _attemptId=null; _attemptScope=null;
-    _observedSampleId=null; _observedState='unknown';
+    _observedSampleId=null; _observedState='unknown';_observedData={};
   }
   void _observe(ViewingSnapshot s) {
-    if (!sampleActive || s.scope != _attemptScope || _observedState=='stale') return;
-    if (_observedSampleId!=null&&s.localId!=_observedSampleId) {_observedState='stale';return;}
-    if (s.localId==null||s.localId==_sampleIdBefore) return;
-    _observedSampleId??=s.localId;
-    // Same physical test may be polled many times. Its terminal result cannot
-    // be replaced by a later duplicate, and another TV test needs a new attempt.
-    if (['presented','decoded','failed','cancelled','unverified'].contains(_observedState)) return;
-    _observedState=s.localState;
+    if (!attemptActive || s.scope != _attemptScope || _observedState=='stale') return;
+    final id=sampleActive?s.localId:s.contentId;
+    if (_observedSampleId!=null&&id!=_observedSampleId) {_observedState='stale';return;}
+    if (id==null||id==_sampleIdBefore) return;
+    _observedSampleId??=id;
+    if (['presented','player_frames','decoded','failed','cancelled','unverified'].contains(_observedState)) return;
+    _observedState=sampleActive?s.localState:s.contentState;
+    final evidence=sampleActive?s.local:s.content;
+    _observedData={for(final key in ['height','width','frames','elapsedMs','format','stageMask','failure','http'])
+      if(evidence[key] is int&&(evidence[key] as int)>=0) key:evidence[key] as int};
   }
   bool beginSample({required bool selected}) {
-    if (mode != ViewingMode.sample || next(selected: selected).action != ViewingAction.localSample || !fresh) return false;
-    final s = snapshot!;
-    if (!s.localScopeKnown) return false;
+    if(mode!=ViewingMode.sample||next(selected:selected).action!=ViewingAction.localSample)return false;
+    return _begin();
+  }
+  bool beginOnline({required bool selected}) {
+    if(mode!=ViewingMode.online||next(selected:selected).action!=ViewingAction.onlineInstructions)return false;
+    return _begin();
+  }
+  bool _begin(){
+    final s=snapshot;
+    if(!fresh||s==null||!s.localScopeKnown)return false;
     _clearAttempt();
-    _sampleIdBefore = s.localId;
-    _attemptScope = s.scope;
-    _attemptId = Random.secure().nextInt(999999999) + 1;
-    return true;
+    _sampleIdBefore=mode==ViewingMode.sample?s.localId:s.contentId;
+    _attemptScope=s.scope;_attemptId=Random.secure().nextInt(999999999)+1;return true;
+  }
+  String get attemptState {
+    final s = snapshot;
+    if (!fresh || !attemptActive || s == null || s.scope != _attemptScope) return 'unknown';
+    return _observedState;
+  }
+  String get sampleState=>sampleActive?attemptState:'unknown';
+  String get onlineState=>onlineActive?attemptState:'unknown';
+  int observed(String key) {
+    if(attemptState=='unknown'||attemptState=='stale')return -1;
+    final value=_observedData[key];return value??-1;
   }
   int get observedSampleHeight {
-    if(sampleState=='unknown'||sampleState=='stale')return -1;
-    final h=snapshot?.local['height'];return h is int&&(h==360||h==1080||h==2160)?h:-1;
+    final h=sampleActive?observed('height'):-1;return h==360||h==1080||h==2160?h:-1;
   }
   int get observedElapsedMs {
-    if(sampleState=='unknown'||sampleState=='stale'||sampleState=='checking')return -1;
-    final ms=snapshot?.local['elapsedMs'];return ms is int&&ms>=0&&ms<=45000?ms:-1;
+    final ms=observed('elapsedMs');return ms>=0&&ms<=45000?ms:-1;
   }
-  String get sampleState {
-    final s = snapshot;
-    if (!fresh || !sampleActive || s == null || s.scope != _attemptScope) return 'unknown';
-    return _observedState;
+  bool onlineStage(int mask)=>onlineActive&&observed('stageMask')>=0&&(observed('stageMask')&mask)!=0;
+  String get onlineFailure {
+    final http=observed('http'),reason=observed('failure');
+    if(http==401||http==403)return 'Источник отказал в доступе (HTTP $http).';
+    if(http>=400&&http<=599)return 'Ошибка HTTP $http.';
+    return switch(reason){1||2=>'Манифест не загрузился.',3=>'Манифест не распознан.',4||5=>'Плейлист не загрузился.',
+      6||7=>'Первый медиасегмент не загрузился.',8=>'Ошибка ключа или защищённого потока.',9=>'Ошибка буферизации.',
+      10||12=>'Плеер сообщил об ошибке видео.',_=>'Плеер сообщил об ошибке, подробностей нет.'};
   }
   ViewingNext next({required bool selected}) {
     if (!fresh) return const ViewingNext('Нет свежих данных', 'Обновите локальное состояние. Поиск при этом не запускается.', ViewingAction.refresh);
@@ -132,6 +161,15 @@ class ViewingCheckModel {
         return const ViewingNext('Можно проверить локальное видео', 'Это отдельный тест связи и декодирования; он не обращается к внешним источникам.', ViewingAction.localSample);
       case ViewingMode.online:
         if (!s.flag('onlineReady')) return const ViewingNext('Онлайн-модуль не готов', 'Проверьте Lampac в разделе источников.', ViewingAction.sources);
+        if(!s.localScopeKnown)return const ViewingNext('Сеть или профиль не подтверждены','Обновите локальное состояние перед попыткой.',ViewingAction.refresh);
+        if(onlineActive)return switch(onlineState){
+          'player_frames'=>const ViewingNext('Плеер сообщил о кадрах','Получены два меняющихся кадра встроенного проигрывателя основного маршрута. Физический экран и внешний источник независимо не подтверждены.',ViewingAction.onlineInstructions),
+          'decoded'=>const ViewingNext('Декодирование подтверждено плеером','Декодер работает, показ кадра не подтверждён.',ViewingAction.onlineInstructions),
+          'failed'=>ViewingNext('Онлайн не запустился',onlineFailure,ViewingAction.onlineInstructions),
+          'stale'=>const ViewingNext('Попытка больше не актуальна','Источник, тест или срок результата изменился. Начните новый.',ViewingAction.onlineInstructions),
+          'unverified'||'cancelled'=>const ViewingNext('Нет данных о первом кадре','Внешний или неподдерживаемый плеер не считаем успешным.',ViewingAction.onlineInstructions),
+          _=>const ViewingNext('Ожидаем основной ролик на ТВ','Выберите доступный вам материал. После рекламы или ошибки обновите результат; неподдерживаемый плеер всегда остаётся неизвестным.',ViewingAction.refresh),
+        };
         return const ViewingNext('Онлайн-служба отвечает', 'Ссылка, доставка фрагмента и кадр основного видео ещё не проверены.', ViewingAction.onlineInstructions);
       case ViewingMode.torrents:
         if (!s.flag('parserEnabled') || !s.flag('parserReady')) return const ViewingNext('Поиск пока не готов', 'Проверьте состояние Prowlarr в разделе источников.', ViewingAction.sources);
@@ -162,6 +200,12 @@ class ViewingCheckModel {
       if(sampleActive) 'Локальная попытка: $_attemptId, результат: $sampleState',
       if(sampleState!='unknown'&&sampleState!='stale'&&_observedSampleId!=null) 'Метка тестового видео ТВ: $_observedSampleId',
       if(observedSampleHeight>0) 'Качество теста: ${observedSampleHeight}p',
+      if(onlineActive) 'Онлайн-попытка: $_attemptId, результат плеера: $onlineState',
+      if(onlineActive&&attemptState!='unknown'&&attemptState!='stale'&&_observedSampleId!=null) 'Метка плеера ТВ: $_observedSampleId',
+      if(onlineActive&&observed('format')>0) 'Формат плеера: ${observed('format')==2?'HLS':'MP4'}',
+      if(onlineActive&&observed('stageMask')>=0) 'Этапы HLS: ${observed('stageMask')} (1 манифест, 2 плейлист, 4 фрагмент, 8 совпал медиаплеер)',
+      if(onlineActive&&observed('width')>0&&observed('height')>0) 'Кадры плеера: ${observed('width')}×${observed('height')}',
+      if(onlineState=='failed') onlineFailure,
       if(observedElapsedMs>=0) 'Время теста: $observedElapsedMs мс',
       'Итог: ${result.title}', result.detail,
       'Внешний основной кадр: нет подтверждения',

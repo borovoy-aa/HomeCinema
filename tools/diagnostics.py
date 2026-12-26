@@ -106,6 +106,15 @@ def label(r, legends):
         return f'Health Guard warning mask={a}, critical mask={r["b"]}, known mask={r["c"]}'
     if r["code"]=="phone.test_mark":
         return f'test {"start" if a==1 else "end" if a==2 else "unknown"}, service mask={r["b"]}, fresh TVs={r["c"]}'
+    if r["code"]=="phone.content_attempt":
+        stage={1:"start",2:"player reports frames",3:"decoded only",4:"failed",5:"unverified",6:"cancelled"}.get(r["b"],"unknown")
+        return f'Online player attempt {a}; {stage}; {r["c"]}ms'
+    if r["code"]=="phone.content_stages":
+        return f'Online attempt {a}; manifest={bool(r["b"]&1)}, playlist={bool(r["b"]&2)}, fragment={bool(r["b"]&4)}, matched media={bool(r["b"]&8)}, format={r["c"]}'
+    if r["code"]=="phone.content_size":
+        return f'Online attempt {a}; player observed {r["b"]}x{r["c"]}'
+    if r["code"]=="phone.content_error":
+        return f'Online attempt {a}; reason={r["b"]}, HTTP={r["c"]}'
     if r["code"]=="phone.diag_attempt":
         stage={1:"start",2:"presented",3:"decoded",4:"failed",5:"unverified",6:"cancelled"}.get(r["b"],"unknown")
         return f'Local sample {a}; {stage}; {r["c"]}ms'

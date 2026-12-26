@@ -43,7 +43,7 @@ def patch_hls(js):
     # Keep provider-declared format only when URL does not already signal a
     # specific container. Observe the actual route after preroll, not ad media.
     replace("    var node01Format = window.hcMediaFormat ? window.hcMediaFormat(src) : '';",
-            "    var node01Data = Player.playdata() || {};\n    var node01Format = window.hcMediaFormat ? window.hcMediaFormat(src, node01Data.node01_media_format) : '';\n    function node01Route(engine) { if (window.hcPlaybackRoute) window.hcPlaybackRoute(engine, src, node01Format, node01Data); }")
+            "    var node01Data = Player.playdata() || {};\n    var node01Format = window.hcMediaFormat ? window.hcMediaFormat(src, node01Data.node01_media_format) : '';\n    function node01Route(engine) { if (window.hcPlaybackRoute) window.hcPlaybackRoute(engine, src, node01Format, node01Data, _video, !!node01PlaybackData); }")
     replace("      DashStream.create(src, _video, {", "      node01Format = 'dash'; node01Route(4);\n      DashStream.create(src, _video, {")
     replace("      if (navigator.userAgent.toLowerCase().indexOf('maple') > -1) src += '|COMPONENT=HLS';", "      node01Format = 'hls';\n      if (navigator.userAgent.toLowerCase().indexOf('maple') > -1) src += '|COMPONENT=HLS';")
     replace("        if (use_program) {\n          HlsStream.createProgram", "        if (use_program) {\n          node01Route(2);\n          HlsStream.createProgram")
