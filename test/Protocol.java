@@ -258,14 +258,14 @@ public class Protocol {
             deniedResult(cfg,finishPath,attempt+":3:0"); // previous attempt cannot overwrite
             assert "{}".equals(requestResult(cfg,finishPath,next+":3:0"));
             assert "failed".equals(api.presence.playbackResult(id,key).get("status"));
-            PlaybackEvidence sample=new PlaybackEvidence(key,2160,1);
-            assert sample.permits(key,sample.token,"2160.m3u8",2);
-            assert !sample.permits(key,sample.token,"2160.m3u8",1+PlaybackEvidence.RUN_MS+1);
-            sample.delivered(key,sample.token,"2160.m3u8",2);
-            sample.delivered(key,sample.token,"2160_0.ts",3);
-            assert sample.finish(key,sample.token,2,3,4);
-            assert "decoded".equals(sample.snapshot(key,5).get("status"));
-            assert sample.snapshot(key,4+PlaybackEvidence.FRESH_MS+1)==null;
+            PlaybackEvidence videoSample=new PlaybackEvidence(key,2160,1);
+            assert videoSample.permits(key,videoSample.token,"2160.m3u8",2);
+            assert !videoSample.permits(key,videoSample.token,"2160.m3u8",1+PlaybackEvidence.RUN_MS+1);
+            videoSample.delivered(key,videoSample.token,"2160.m3u8",2);
+            videoSample.delivered(key,videoSample.token,"2160_0.ts",3);
+            assert videoSample.finish(key,videoSample.token,2,3,4);
+            assert "decoded".equals(videoSample.snapshot(key,5).get("status"));
+            assert videoSample.snapshot(key,4+PlaybackEvidence.FRESH_MS+1)==null;
             System.out.println("Local playback evidence: exact TV/session/quality, manifest+segment, separate decoded/presented, one-shot and expiry");
             api.diagnosticMedia=assetName->new ByteArrayInputStream(new byte[262145]);
             deniedResult(cfg,"/diagnostic-media/360.m3u8","");
