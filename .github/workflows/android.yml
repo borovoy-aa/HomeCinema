@@ -48,6 +48,7 @@ jobs:
           export FLUTTER_ROOT="${FLUTTER_ROOT:-$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")}"
           HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'Install, server and catalog on a small screen'
           HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'Network search screen review'
+          HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'Cinema starts one guided check and distinguishes source count from playback'
       - uses: actions/upload-artifact@v4
         with:
           name: NODE01-UI-previews

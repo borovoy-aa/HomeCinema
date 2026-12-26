@@ -427,9 +427,29 @@ void main(){
       }
       return null;
     });
-    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
+    final shots=Platform.environment.containsKey('HC_SHOTS');
+    if(shots)await tester.runAsync(()async{
+      await (FontLoader('Onest')..addFont(File('android/app/src/main/assets/panel/onest.ttf').readAsBytes().then(ByteData.sublistView))).load();
+      final fonts="${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts";
+      await (FontLoader('MaterialIcons')..addFont(File('$fonts/MaterialIcons-Regular.otf').readAsBytes().then(ByteData.sublistView))).load();
+    });
+    final boundary=GlobalKey();
+    await tester.pumpWidget(shots?RepaintBoundary(key:boundary,child:Builder(builder:(ctx){
+      final app=const HomeCinema().build(ctx) as MaterialApp;
+      return MaterialApp(debugShowCheckedModeBanner:false,theme:app.theme,
+        home:const NetworkRoutesScreen(native:native,cinemaEntry:true));
+    })):const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
+    Future<void> capture(String name)async{
+      if(!shots)return;
+      await tester.runAsync(()async{
+        final image=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final bytes=await image.toByteData(format:ui.ImageByteFormat.png);
+        File('build/$name.png').writeAsBytesSync(bytes!.buffer.asUint8List());image.dispose();
+      });
+    }
     await tester.pumpAndSettle();
     expect(calls,0);expect(ordinary,0);
+    await capture('cinema-pdf-ready');
     await tap(tester,find.text('Проверить поиск'));
     expect(calls,0);
     await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
@@ -441,10 +461,12 @@ void main(){
     expect(find.text('Проверить видео на ТВ'),findsOneWidget);
     expect(find.text('Проверить через ByeDPI'),findsNothing);
     expect(tester.takeException(),isNull);
+    await capture('cinema-pdf-success');
     epoch=2;
     await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     expect(find.text('Найдено: 12'),findsNothing);
     expect(calls,1);expect(ordinary,0);
+    await capture('cinema-pdf-stale');
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
@@ -510,7 +532,9 @@ void main(){
     await capture('network-search-timeout');
     fixture='success';
     await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
-    expect(find.text('Найдено: 12'),findsOneWidget);
+    expect(find.textContaining('Найдено: 12'),findsOneWidget);
+    expect(find.textContaining('Из них с готовой ссылкой: 8'),findsOneWidget);
+    expect(find.textContaining('Воспроизведение ещё не проверено'),findsOneWidget);
     await capture('network-search-success');
     for(final scenario in ['no-sources','disabled','unavailable']){
       fixture=scenario;

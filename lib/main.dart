@@ -2927,10 +2927,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> serverOverview() => [
     if(stateFresh && running)...[
-      Row(children:[
-        const Expanded(child:Text('Сервер работает',style:TextStyle(color:cyan,fontWeight:FontWeight.w600))),
-        if(serverActive)TextButton.icon(onPressed:operation.isEmpty?()=>run('Останавливаем сервисы…',stopServer):null,
-          icon:const Icon(Icons.stop_circle_outlined),label:const Text('Остановить сервер')),
+      Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,children:[
+        const Text('Сервер работает',style:TextStyle(color:cyan,fontWeight:FontWeight.w600)),
+        if(serverActive)TextButton(onPressed:operation.isEmpty?()=>run('Останавливаем сервисы…',stopServer):null,
+          child:const Text('Остановить сервер',textAlign:TextAlign.center)),
       ]),
       viewingStatus(),
     ],
