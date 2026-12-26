@@ -927,20 +927,25 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     finally{if(mounted){setState(()=>openingDetails=false);await refresh();}}
   }
 
+  Future<void> openSourceConnections()async{
+    if(locked)return;
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder:(_)=>SourceConnectionsScreen(native:widget.native)));
+    if(mounted)await refresh();
+  }
+
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text(widget.exactSourceId!=null?'Подключение источника':(widget.cinemaEntry?'Поиск':widget.networkEntry?'Сеть и поиск':'Подключение источника')),actions:[
+      if(widget.networkEntry&&widget.exactSourceId==null)
+        IconButton(tooltip:'Подключения источников',onPressed:locked?null:openSourceConnections,icon:const Icon(Icons.route_outlined)),
       IconButton(tooltip:'Обновить состояние',onPressed:locked?null:refresh,icon:const Icon(Icons.refresh)),
     ]),
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
+      if(!parserReady)readinessCard()else searchCard(),
       if(widget.networkEntry&&widget.exactSourceId==null)nodeCard([
         ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.route_outlined),
           title:const Text('Подключения источников'),subtitle:const Text('Отдельная проверка и настройки каждого источника'),
-          trailing:const Icon(Icons.chevron_right),onTap:locked?null:()async{
-            await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder:(_)=>SourceConnectionsScreen(native:widget.native)));
-            if(mounted)await refresh();
-          }),
+          trailing:const Icon(Icons.chevron_right),onTap:locked?null:openSourceConnections),
       ]),
-      if(!parserReady)readinessCard()else searchCard(),
       if(widget.networkEntry&&widget.exactSourceId==null&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(parserReady)
