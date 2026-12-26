@@ -29,7 +29,7 @@ public final class ScopedProxyRouteTest {
         String version=ScopedProxyRoute.VERSION,failAfter="",failBefore="";
         int foreignNotification=0;
         FakeEngine embedded;
-        boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch;
+        boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch,preAdd,foreignOnSave;
         int searchCalls; String expiryOverride; boolean omittedPause;
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
@@ -47,9 +47,10 @@ public final class ScopedProxyRouteTest {
             assert !journal.value.isEmpty():"Remote mutation without durable journal";
             JSONObject record=new JSONObject(journal.value);
             assert record.getString("marker").startsWith("node01-socks5-");
-            assert record.getInt("source")==1&&record.getInt("port")== (embedded==null?1080:embedded.port);
+            int source=record.getInt("source");
+            assert (preAdd?(source==0||source==3):source==1)&&record.getInt("port")== (embedded==null?1080:embedded.port);
             if(embedded!=null){
-                assert record.getInt("version")==2&&record.getString("kind").equals("embedded");
+                assert record.getInt("version")== (source==0?3:2)&&record.getString("kind").equals("embedded");
                 assert record.getString("username").equals(embedded.username);
                 assert !journal.value.contains(embedded.password)&&!journal.value.contains("authorized.example.org");
             }
@@ -112,17 +113,31 @@ public final class ScopedProxyRouteTest {
                 }}
                 proxies.put(200,masked);mutated("proxy");return "";
             }
+            if(preAdd&&method.equals("POST")&&(path.equals(V+"indexer/test")||path.equals(V+"indexer"))){
+                String step=path.endsWith("/test")?"test-source":"save-source";
+                durable(step);
+                assert new JSONObject(journal.value).getInt("source")==0&&new JSONObject(journal.value).getInt("version")==3;
+                assert body!=null&&!body.has("id")&&ids(body.getJSONArray("tags")).equals(Collections.singleton(100));
+                assert body.getString("definitionName").equals("new-fixture");
+                assert !indexers.containsKey(3);
+                if(step.equals("save-source")){
+                    JSONObject added=new JSONObject(body.toString()).put("id",3).put("added","2026-12-26T10:00:00Z");
+                    if(foreignOnSave)added.put("tags",new JSONArray().put(100).put(5));
+                    indexers.put(3,added);
+                }
+                mutated(step);return "";
+            }
             if(method.equals("PUT")&&path.equals(V+"indexer/bulk")){
                 assert body.keySet().equals(new HashSet<>(Arrays.asList("ids","tags","applyTags")));
-                assert ids(body.getJSONArray("ids")).equals(Collections.singleton(1));
+                assert ids(body.getJSONArray("ids")).equals(Collections.singleton(preAdd?3:1));
                 assert ids(body.getJSONArray("tags")).equals(Collections.singleton(100));
                 String step=body.getString("applyTags");assert step.equals("add")||step.equals("remove");durable(step);
-                JSONObject target=indexers.get(1);Set<Integer> current=ids(target.getJSONArray("tags"));
+                JSONObject target=indexers.get(preAdd?3:1);Set<Integer> current=ids(target.getJSONArray("tags"));
                 if(step.equals("add"))current.add(100);else current.remove(100);
                 target.put("tags",new JSONArray(current));mutated(step);return "";
             }
             if(method.equals("DELETE")&&path.equals(V+"indexerproxy/200")){
-                durable("delete-proxy");assert body==null&&!has(indexers.get(1),100);proxies.remove(200);mutated("delete-proxy");return "";
+                durable("delete-proxy");assert body==null&&!has(indexers.get(1),100)&&(!indexers.containsKey(3)||!has(indexers.get(3),100));proxies.remove(200);mutated("delete-proxy");return "";
             }
             if(method.equals("DELETE")&&path.equals(V+"tag/100")){
                 durable("delete-tag");assert body==null&&!proxies.containsKey(200)&&!has(indexers.get(1),100);tags.remove(100);mutated("delete-tag");return "";
@@ -360,6 +375,44 @@ public final class ScopedProxyRouteTest {
         assertState(apply(direct,1,1080,true),"active");
         int n=legacy.mutations.size();assertState(direct.stopEmbedded(true),"active");assert legacy.mutations.size()==n;clean(legacy,direct);
     }
+    static JSONObject freshCandidate()throws Exception{
+        JSONObject candidate=index(3,5).put("definitionName","new-fixture").put("tags",new JSONArray());
+        candidate.remove("id");candidate.remove("added");return candidate;
+    }
+    static void preAddChecks()throws Exception{
+        for(String failure:new String[]{"","test-source","save-source","lost-save","foreign-save","proxy"}){
+            try(FakeEngine e=new FakeEngine()){
+                Fake f=new Fake(new Memory());f.embedded=e;f.preAdd=true;
+                ScopedProxyRoute route=embeddedRoute(f);
+                JSONObject candidate=freshCandidate();
+                String token=ScopedProxyRoute.candidateToken(candidate);
+                assert token!=null&&token.matches("[0-9a-f]{64}");
+                assertState(route.addEmbedded(candidate,1,token,false),"off");assert f.mutations.isEmpty();
+                assertState(route.addEmbedded(candidate,1,"a".repeat(64),true),"off");assert f.mutations.isEmpty();
+                if(failure.equals("test-source")||failure.equals("save-source"))f.failBefore=failure;
+                if(failure.equals("lost-save")||failure.equals("foreign-save"))f.failAfter="save-source";
+                if(failure.equals("foreign-save"))f.foreignOnSave=true;
+                if(failure.equals("proxy"))f.failAfter="proxy";
+                Map<String,Object> state=route.addEmbedded(candidate,1,token,true);
+                if(failure.isEmpty()||failure.equals("lost-save")){
+                    assertState(state,"active");assert state.get("sourceId").equals(3);
+                    assert new JSONObject(f.journal.value).getInt("version")==2;
+                    assert f.mutations.stream().filter(v->v.equals("save-source")).count()==1;
+                    assertState(route.revert(true),"off");
+                    assert f.indexers.containsKey(3)&&!has(f.indexers.get(3),100);
+                }else if(failure.equals("foreign-save")){
+                    assertState(state,"conflict");assert f.indexers.containsKey(3)&&has(f.indexers.get(3),100);
+                    assert f.proxies.containsKey(200)&&f.tags.containsKey(100)&&!f.journal.value.isEmpty();
+                    assert e.current()==null;
+                }else{
+                    assertState(state,"off");assert !f.indexers.containsKey(3)&&f.journal.value.isEmpty();
+                    assert !f.proxies.containsKey(200)&&!f.tags.containsKey(100)&&e.current()==null;
+                }
+                assert has(f.indexers.get(1),5)&&has(f.indexers.get(2),6)&&f.proxies.containsKey(20);
+                assert f.searchCalls==0;
+            }
+        }
+    }
     static void searchLifecycle()throws Exception{
         Fake empty=new Fake(new Memory());
         assert engine(empty).beforeSearch()==ScopedProxyRoute.SearchGuard.READY;
@@ -464,7 +517,7 @@ public final class ScopedProxyRouteTest {
         assert f.searchCalls==0&&f.mutations.isEmpty();
     }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();
+        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

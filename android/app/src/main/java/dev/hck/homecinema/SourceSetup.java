@@ -72,8 +72,11 @@ final class SourceSetup {
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
             if(!supported(row)||!seen.add(id(row)))continue;
-            out.add(new JSONObject().put("id",id(row)).put("name",row.getString("name"))
-                .put("installed",present.containsKey(id(row))).put("enabled",Boolean.TRUE.equals(present.get(id(row)))));
+            JSONObject item=new JSONObject().put("id",id(row)).put("name",row.getString("name"))
+                .put("installed",present.containsKey(id(row))).put("enabled",Boolean.TRUE.equals(present.get(id(row))));
+            String token=present.containsKey(id(row))?null:ScopedProxyRoute.candidateToken(row);
+            if(token!=null)item.put("connectionSelection",token);
+            out.add(item);
         }
         out.sort(Comparator.comparing(r->r.optString("name").toLowerCase(Locale.ROOT)));
         return new JSONArray(out);
@@ -127,7 +130,21 @@ final class SourceSetup {
         if(selected==null)throw new IOException("Unknown source");
         saveSelected(selected);
     }
-    private void saveSelected(JSONObject selected)throws Exception{
+    JSONObject prepareCandidate(String requested)throws Exception{
+        synchronized(MUTATION){
+            if(requested==null||requested.length()>256||existing().containsKey(requested))throw new IOException("Source not available");
+            JSONArray rows=schemas();
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(supported(row)&&id(row).equals(requested)){
+                    JSONObject selected=new JSONObject(row.toString());
+                    prepare(selected);selected.put("tags",new JSONArray());return selected;
+                }
+            }
+            throw new IOException("Unknown source");
+        }
+    }
+    private void prepare(JSONObject selected)throws Exception{
         String requested=id(selected);
         if(existing().containsKey(requested))throw new IOException("Already added");
         selected.remove("id");selected.put("enable",true);
@@ -137,6 +154,9 @@ final class SourceSetup {
             if(profiles.length()==0||profiles.getJSONObject(0).optInt("id")<1)throw new IOException("No profile");
             selected.put("appProfileId",profiles.getJSONObject(0).getInt("id"));
         }
+    }
+    private void saveSelected(JSONObject selected)throws Exception{
+        String requested=id(selected);prepare(selected);
         // Never save an untested source. For credentials or extra configuration
         // the caller offers Prowlarr's full UI, without trying to bypass challenges.
         call("/api/v1/indexer/test","POST",selected);
