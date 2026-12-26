@@ -388,6 +388,22 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             assert not pidfile.exists() and not journal.read_text()
             print('Managed native relay renewal: actual native sockets, no direct fallback, cleanup verified',flush=True)
         finally:native_pid_file=None
+        # Real Prowlarr Test/Search through production scoped DNS dial; the
+        # resolver answer is synthetic and the fixture has no default route.
+        for profile in (6,7):
+            native_profile=profile;native_pid_file=pidfile
+            try:
+                java_native(profile,i,j,0,journal,pidfile)
+                with LOCK:observed=[(host,path,owned) for q,host,path,owned in native_hits if q==profile]
+                assert (VALID,'/v1/ping',True) in observed,observed
+                assert (SOURCE,'/search',True) in observed,observed
+                assert (OTHER,'/search',False) in observed,observed
+                assert not any(host in (SOURCE,VALID) and not owned for host,path,owned in observed),observed
+                assert not any(host==OTHER and owned for host,path,owned in observed),observed
+                assert not pidfile.exists() and not journal.read_text()
+                print(f'Real Prowlarr scoped DNS {profile}: synthetic DNS, actual numeric relay sockets, unrelated direct, rollback clean',flush=True)
+            finally:native_pid_file=None
+            d=count(SOURCE,443);assert result_ok(search(i)) and count(SOURCE,443)>d
         # A real local trusted SOCKS relay with no authentication, matching the
         # external UI path. Observe distinct port, independent source and rollback.
         d=count(SOURCE,443);p=count(SOURCE,4443);o=count(OTHER,443);v=count(VALID,4443,'/v1/ping')

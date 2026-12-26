@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 d="$PWD/build/real-prowlarr"
-mkdir -p "$d/classes" "$d/stubs/dev/hck/homecinema" "$d/bin"
+mkdir -p "$d/classes" "$d/stubs/dev/hck/homecinema" "$d/stubs/android/content/pm" "$d/stubs/android/os" "$d/bin"
 python3 tools/fetch_pinned.py https://github.com/Prowlarr/Prowlarr/releases/download/v3.1.0.5799/Prowlarr.master.3.1.0.5799.linux-core-x64.tar.gz e9c66fd3d2c5e94ca51e2495eb9e99ee16004dc396cac4e74905d1408fe31767 "$d/prowlarr.tar.gz"
 tar -xf "$d/prowlarr.tar.gz" -C "$d/bin"
 exe="$(find "$d/bin" -type f -name Prowlarr -print -quit)"
@@ -20,10 +20,16 @@ python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json
 # Test-only adapters for the process and shared lock. Real production route
 # source, ReadBudget and HTTP/API implementation compiled unchanged.
 printf '%s\n' 'package dev.hck.homecinema; final class SourceSetup {static final Object MUTATION=new Object();}' >"$d/stubs/dev/hck/homecinema/SourceSetup.java"
-printf '%s\n' 'package dev.hck.homecinema; final class EmbeddedByeDpi {static final int MAX_PROFILE=4,MAX_SCOPED_PROFILE=7; static boolean validScopedProfile(int v){return v==6||v==7||validProfile(v);} static boolean validProfile(Object v){return v instanceof Number&&((Number)v).doubleValue()>=0&&((Number)v).doubleValue()<=4&&((Number)v).doubleValue()==((Number)v).intValue();}}' >"$d/stubs/dev/hck/homecinema/EmbeddedByeDpi.java"
+# Only Android platform access is stubbed; the scoped DNS connector is real.
+rm -f "$d/stubs/dev/hck/homecinema/EmbeddedByeDpi.java"
+printf '%s\n' 'package android.content.pm; public class ApplicationInfo {public String nativeLibraryDir="/nonexistent";}' >"$d/stubs/android/content/pm/ApplicationInfo.java"
+printf '%s\n' 'package android.content; public class Context {public Context getApplicationContext(){return this;} public android.content.pm.ApplicationInfo getApplicationInfo(){return new android.content.pm.ApplicationInfo();}}' >"$d/stubs/android/content/Context.java"
+printf '%s\n' 'package android.os; public class SystemClock {public static long elapsedRealtime(){return System.nanoTime()/1000000;}}' >"$d/stubs/android/os/SystemClock.java"
+printf '%s\n' 'package dev.hck.homecinema; final class NetworkDoctor {static int stamp(android.content.Context context){return 1;}}' >"$d/stubs/dev/hck/homecinema/NetworkDoctor.java"
+printf '%s\n' 'package dev.hck.homecinema; final class LocalProxyProbe {static final String CONTROL_HOST="dl-cdn.alpinelinux.org";}' >"$d/stubs/dev/hck/homecinema/LocalProxyProbe.java"
 read_budget="$(find . -path '*/dev/hck/diag/ReadBudget.java' -print -quit)"
 test -n "$read_budget"
-javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" "$d"/stubs/dev/hck/homecinema/*.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/SearchResults.java android/app/src/main/java/dev/hck/homecinema/ScopedRelay.java android/app/src/main/java/dev/hck/homecinema/ScopedChildPool.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java
+javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" $(find "$d/stubs" -name '*.java') android/app/src/main/java/dev/hck/homecinema/{EmbeddedByeDpi,DohProbe,SourceRouteChoice,SourceConnectionCheck}.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/SearchResults.java android/app/src/main/java/dev/hck/homecinema/ScopedRelay.java android/app/src/main/java/dev/hck/homecinema/ScopedChildPool.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java
 # No default route, no physical NIC, localhost-only fixture hosts.
 printf '%s\n' '127.0.0.1 localhost indexers.prowlarr.com' '11.255.255.254 authorized.example.org independent.example.org prowlarr.servarr.com' '::1 localhost' >"$d/hosts"
 sudo unshare --net --mount --propagation private bash -euc '

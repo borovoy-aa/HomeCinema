@@ -84,6 +84,17 @@ def exercise(w,h,density):
     time.sleep(2.4)
     adb("shell","am","force-stop","dev.hck.tv")
     result=adb("shell","am","instrument","-r","-w","-e","node01Kind",kind,"dev.hck.tv.test/dev.hck.tv.test.HubInstrumentation",timeout=180)
+    (out/f"instrumentation-{h}p.txt").write_text(result,encoding="utf-8")
+    if "NODE01 TV hub real Activity/D-pad/exit tests PASSED" not in result:
+        # A failing emulator run must expose the lifecycle and numeric traces,
+        # rather than being retried blindly. This fixture contains no user data.
+        for name,args in (
+            ("activities",("shell","dumpsys","activity","activities")),
+            ("windows",("shell","dumpsys","window","windows")),
+            ("journal",("shell","run-as","dev.hck.tv","cat","files/node01-diagnostics/events.tsv")),
+            ("logcat",("logcat","-d","-t","800","ActivityTaskManager:I","AndroidRuntime:E","WindowManager:I","*:S"))):
+            try:(out/f"{name}-{h}p.txt").write_text(adb(*args),encoding="utf-8")
+            except (OSError,subprocess.SubprocessError) as error:print(f"Diagnostic {name} unavailable: {type(error).__name__}")
     assert "NODE01 TV hub real Activity/D-pad/exit tests PASSED" in result,result
     assert re.search(r"INSTRUMENTATION_CODE:\s*-1",result),result
     if has_files:assert "NODE01 TV Files offline + PNG + D-pad Back tests PASSED" in result,result

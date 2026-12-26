@@ -111,6 +111,53 @@ public final class NativeProwlarrFixture {
             clock.set(580_000);
         }
     }
+    /** Two synthetic DNS answers, no external resolver traffic. A real client
+     * socket is opened by production openDnsRoute to the exact numeric address
+     * under an isolated network namespace. Python observes ownership. */
+    static final class DnsEngine implements ScopedProxyRoute.EmbeddedEngine {
+        final Path pid;final String user,password;
+        final java.util.concurrent.atomic.AtomicInteger sourceLookups=new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger validatorLookups=new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger dials=new java.util.concurrent.atomic.AtomicInteger();
+        ScopedRelay relay;ScopedProxyRoute.Lease front;
+        DnsEngine(Path pid,String user,String password){this.pid=pid;this.user=user;this.password=password;}
+        @Override public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
+            if(!EmbeddedByeDpi.dohProfile(profile)||!SOURCE.equals(host)||relay!=null)throw new IOException("DNS fixture scope");
+            Files.writeString(pid,Long.toString(ProcessHandle.current().pid()));
+            relay=new ScopedRelay(host,user,password,(target,port)->EmbeddedByeDpi.openDnsRoute(
+                host,target,port,()->true,
+                name->{
+                    if(!SOURCE.equals(name))throw new IOException("Unexpected DNS name");
+                    sourceLookups.incrementAndGet();
+                    byte[] query=DohProbe.query(name);
+                    byte[] rr={(byte)0xc0,12,0,1,0,1,0,0,0,60,0,4,11,(byte)255,(byte)255,(byte)254};
+                    byte[] reply=Arrays.copyOf(query,query.length+rr.length);
+                    reply[2]=(byte)0x81;reply[3]=(byte)0x80;reply[7]=1;
+                    System.arraycopy(rr,0,reply,query.length,rr.length);
+                    DohProbe.Result result=DohProbe.parse(reply,name);
+                    if(result.kind!=DohProbe.ANSWER||result.addresses.size()!=1)throw new IOException("Synthetic DNS answer");
+                    return result.addresses.get(0);
+                },
+                name->{
+                    if(!"prowlarr.servarr.com".equals(name))throw new IOException("Validator DNS scope");
+                    validatorLookups.incrementAndGet();return InetAddress.getByName(name);
+                },
+                (address,number)->{
+                    if(!address.getHostAddress().equals("11.255.255.254")||number!=443)throw new IOException("Numeric destination");
+                    dials.incrementAndGet();Socket socket=new Socket();
+                    try{socket.connect(new InetSocketAddress(address,number),2000);return socket;}
+                    catch(IOException e){socket.close();throw e;}
+                }));
+            front=new ScopedProxyRoute.Lease(relay.port(),profile,user,password,host);
+            return front;
+        }
+        @Override public ScopedProxyRoute.Lease current(){return relay!=null&&relay.running()?front:null;}
+        @Override public void stop()throws Exception{if(relay!=null)relay.close();relay=null;front=null;Files.deleteIfExists(pid);}
+        void verify()throws IOException{
+            if(sourceLookups.get()<1||validatorLookups.get()<1||dials.get()<2)throw new IOException("Scoped DNS resolver and numeric socket not observed");
+            System.out.println("Scoped DNS: synthetic exact-name answer, ordinary validator, numeric real sockets");
+        }
+    }
     static String token(Map<String,Object> report,int source,boolean embedded)throws IOException{
         Object rows=report.get("sources");
         if(rows instanceof List<?>)for(Object raw:(List<?>)rows)if(raw instanceof Map<?,?>){
@@ -131,7 +178,7 @@ public final class NativeProwlarrFixture {
         Path journal=Path.of(a[4]),pidFile=Path.of(System.getenv("NODE01_NATIVE_PID"));
         String key=System.getenv("NODE01_TEST_KEY"),username=System.getenv("NODE01_TEST_USER"),password=System.getenv("NODE01_TEST_PASS");
         Path binary=Path.of(System.getenv("NODE01_NATIVE_EXECUTABLE"));
-        ScopedProxyRoute.EmbeddedEngine engine=managed?new ManagedEngine(binary,pidFile,username,password):embedded?new Engine(binary,pidFile,username,password):null;
+        ScopedProxyRoute.EmbeddedEngine engine=managed?new ManagedEngine(binary,pidFile,username,password):EmbeddedByeDpi.dohProfile(profile)?new DnsEngine(pidFile,username,password):embedded?new Engine(binary,pidFile,username,password):null;
         ScopedProxyRoute.HttpApi api=new ScopedProxyRoute.HttpApi("http://127.0.0.1:9696",key);
         ScopedProxyRoute route=new ScopedProxyRoute(api,new ScopedProxyRoute.Store(){
             public String read()throws Exception{return Files.exists(journal)?Files.readString(journal):"";}
@@ -169,9 +216,10 @@ public final class NativeProwlarrFixture {
                     throw new IOException("Child was not rotated under stable scoped route");
                 System.out.println("Managed relay: actual Prowlarr search after child renewal, same front port and journal");
             }
+            if(engine instanceof DnsEngine)((DnsEngine)engine).verify();
             JSONArray otherResults=new JSONArray(api.request("GET","/api/v1/search?query=NODE01+synthetic&type=search&indexerIds="+other,null));
             if(otherResults.length()!=1||otherResults.getJSONObject(0).optInt("indexerId")!=other)throw new IOException("Unrelated source changed");
-            System.out.println((embedded?"Native profile "+profile:"External SOCKS5")+": actual Prowlarr scoped count=1, independent count=1");
+            System.out.println((engine instanceof DnsEngine?"Scoped DNS profile "+profile:embedded?"Native profile "+profile:"External SOCKS5")+": actual Prowlarr scoped count=1, independent count=1");
         }finally{
             try{
                 Map<String,Object> reverted=route.revert(true);
