@@ -108,6 +108,12 @@ public final class SourceSetupTest {
                 throw new AssertionError("Changed readiness saved source");
             }catch(IOException expected){assert gates.get()==2;}
             assert tests.get()==testsBefore+1&&saves.get()==5&&!installed.containsKey(SourceSetup.id(ru));
+            try{
+                setup.starter(()->tests.get()>testsBefore+1);
+                throw new AssertionError("Cancelled Test was saved");
+            }catch(InterruptedException expected){
+                assert tests.get()==testsBefore+2&&saves.get()==5&&!installed.containsKey(SourceSetup.id(ru));
+            }
             System.out.println("Source wizard: three-source setup, independent failure, retry, disabled preserved, duplicate rejected, private excluded, no secrets, cancellation");
         }finally{server.stop(0);}
     }

@@ -103,12 +103,12 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
       if(r['status']=='active'&&r['sourceId'] is int&&r['searchSelection'] is String&&
           (r['mode']=='embedded'||r['mode']=='external'))
         {'id':r['sourceId'],'name':r['sourceName']?.toString()??'Источник','scope':r['mode'],'selection':r['searchSelection']},
-    for(final r in available.take(24))
+    for(final r in available)
       if(r['eligible']==true&&r['selection'] is String)
         {'id':r['id'],'name':r['name']?.toString()??'Источник','scope':'direct','selection':r['selection']},
   ];
   Future<void> openBatch()async {
-    final targets=batchTargets.take(24).toList(growable:false);
+    final targets=batchTargets;
     if(busy||pending||!ready||targets.length<2)return;
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
       builder:(_)=>SourceBatchScreen(native:widget.native,targets:targets)));

@@ -13,6 +13,14 @@ import java.net.*;
 import java.io.*;
 
 public class MainActivity extends FlutterActivity {
+    // A worker queued before pause must stay cancelled even after resume.
+    private volatile Object searchVisit;
+    private java.util.function.BooleanSupplier searchAllowed(int epoch){
+        final Object visit=searchVisit;
+        Context app=getApplicationContext();
+        return ()->visit!=null&&searchVisit==visit&&epoch>0&&!Thread.currentThread().isInterrupted()
+            &&Hub.parserReady()&&NetworkDoctor.stamp(app)==epoch&&searchVisit==visit;
+    }
     private boolean oledScreenActive, priorKeepScreen;
     private float priorBrightness=-1f;
     private boolean setOledScreen(boolean enabled,boolean keepAwake){
@@ -776,26 +784,21 @@ public class MainActivity extends FlutterActivity {
                 final String scope=rawScope instanceof String?(String)rawScope:"",selection=rawToken instanceof String?(String)rawToken:"",
                     query=rawQuery instanceof String?(String)rawQuery:"";
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
-                final Object rawEpoch=call.argument("networkEpoch");
-                final int scopedEpoch=ScopedProxyRoute.positive(rawEpoch,Integer.MAX_VALUE);
+                final int scopedEpoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
                 if(source==0||!confirmed||query.isEmpty()||query.length()>120||!selection.matches("[0-9a-f]{64}")||
-                    rawEpoch!=null&&(scopedEpoch==0||!("direct".equals(scope)||exact&&("embedded".equals(scope)||"external".equals(scope))))){
+                    scopedEpoch==0||!("direct".equals(scope)||"embedded".equals(scope)||"external".equals(scope))){
                     result.error("proxy","Подтвердите источник и запрос.",null);return;
                 }
+                final java.util.function.BooleanSupplier allowed=searchAllowed(scopedEpoch);
                 try{worker.execute(()->{
                     Map<String,Object> report;
                     try{
-                        if(scopedEpoch==0)report=EmbeddedRouteBridge.selectedRoute(this,p,source,exact).checkSearch(source,scope,selection,query,confirmed);
-                        else synchronized(SourceSetup.MUTATION){
-                            // Explicit batch consent pins this source's exact token
-                            // and the current network. A changed network cannot
-                            // trigger the next query or publish stale evidence.
-                            Context app=getApplicationContext();
-                            if(NetworkDoctor.stamp(app)==scopedEpoch&&Hub.parserReady()){
-                                report=EmbeddedRouteBridge.selectedRoute(this,p,source,exact).checkSearch(source,scope,selection,query,confirmed,
-                                    ()->NetworkDoctor.stamp(app)==scopedEpoch&&Hub.parserReady());
-                            }else report=null;
-                            if(report==null||!Hub.parserReady()||NetworkDoctor.stamp(app)!=scopedEpoch){
+                        synchronized(SourceSetup.MUTATION){
+                            // Both the legacy single-slot and exact source views validate
+                            // their own token. Gate the actual dispatch after local reads.
+                            report=allowed.getAsBoolean()?EmbeddedRouteBridge.selectedRoute(this,p,source,exact)
+                                .checkSearch(source,scope,selection,query,confirmed,allowed):null;
+                            if(report==null||!allowed.getAsBoolean()){
                                 report=new LinkedHashMap<>();report.put("status","network_changed");
                                 report.put("detail","Сеть или сервис поиска изменились. Нужна новая проверка.");
                                 report.put("mode",scope);report.put("sourceId",source);
@@ -820,6 +823,8 @@ public class MainActivity extends FlutterActivity {
                 }
                 final String token=(String)t,query=(String)q;
                 final boolean initialCheck=Boolean.TRUE.equals(call.argument("initialCheck"));
+                final int epoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
+                final java.util.function.BooleanSupplier allowed=searchAllowed(epoch);
                 try{worker.execute(()->{
                     Map<String,Object> response;
                     synchronized(SourceSetup.MUTATION){
@@ -827,18 +832,18 @@ public class MainActivity extends FlutterActivity {
                             Context app=getApplicationContext();ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(app,p,source,exact);
                             String host=route.existingOrigin(source,token);
                             if(exact?EmbeddedByeDpi.temporaryActive():EmbeddedByeDpi.lease()!=null)throw new IOException("Existing session");
-                            int epoch=NetworkDoctor.stamp(app);
-                            SourceRouteChoice.Result choice=exact?SourceConnectionCheck.runIndependent(app,host,Hub::parserReady):
-                                SourceConnectionCheck.run(app,host,Hub::parserReady);
+                            if(!allowed.getAsBoolean())throw new IOException("Check expired");
+                            SourceRouteChoice.Result choice=exact?SourceConnectionCheck.runIndependent(app,host,allowed):
+                                SourceConnectionCheck.run(app,host,allowed);
                             response=route.status();
                             response.put("notice",choice.message());
                             response.put("connectionState",choice.state.name());
-                            if(choice.ready()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&!Thread.currentThread().isInterrupted()){
+                            if(choice.ready()&&allowed.getAsBoolean()){
                                 if(choice.profile<0){
                                     if(initialCheck){
                                         String directToken=route.existingDirectSelection(source,token,host);
-                                        if(NetworkDoctor.stamp(app)==epoch){
-                                            Map<String,Object> checked=route.checkSearch(source,"direct",directToken,query,true);
+                                        if(allowed.getAsBoolean()){
+                                            Map<String,Object> checked=route.checkSearch(source,"direct",directToken,query,true,allowed);
                                             PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
                                             response.put("searchSelection",directToken);
                                             response.put("searchSourceId",source);
@@ -846,11 +851,11 @@ public class MainActivity extends FlutterActivity {
                                         }
                                     }else response.put("notice","Обычное защищённое соединение отвечает. Причина сбоя поиска не подтверждена; другой профиль не назначен.");
                                 }
-                                else if(host.equals(route.existingOrigin(source,token))){
+                                else if(host.equals(route.existingOrigin(source,token))&&allowed.getAsBoolean()){
                                     response=route.applyEmbedded(source,choice.profile,token,true);
                                     PhoneTrace.scopedRoute(response);
                                     if("active".equals(response.get("status"))){
-                                        Map<String,Object> checked=route.checkSearch(source,"embedded",String.valueOf(response.get("searchSelection")),query,true);
+                                        Map<String,Object> checked=route.checkSearch(source,"embedded",String.valueOf(response.get("searchSelection")),query,true,allowed);
                                         PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
                                     }
                                 }
@@ -985,8 +990,8 @@ public class MainActivity extends FlutterActivity {
                                 if(EmbeddedByeDpi.temporaryActive())throw new IOException("Check cleanup pending");
                                 if(choice.profile<0){
                                     setup.addPrepared(checkedCandidate,checkedToken,()->{
-                                        if(!current.getAsBoolean()||EmbeddedByeDpi.temporaryActive())throw new IOException("Connection changed");
-                                        route.candidateCapacity(checkedCandidate,checkedToken);
+                                        route.verifyDirectCandidate(checkedCandidate,checkedToken,
+                                            ()->current.getAsBoolean()&&!EmbeddedByeDpi.temporaryActive());
                                     });
                                     response.put("added",true);response.put("message",acceptedAlternate==null?
                                         "Источник проверен и добавлен без дополнительного подключения.":
@@ -1319,7 +1324,7 @@ public class MainActivity extends FlutterActivity {
         ui.postDelayed(()->{done.set(true);if(multicast!=null&&multicast.isHeld())multicast.release();for(NsdManager.DiscoveryListener d:listeners)try{nsd.stopServiceDiscovery(d);}catch(Exception ignored){}
             result.success(new HashMap<>(found));},5200);
     }
-    @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
-    @Override protected void onPause(){stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
+    @Override protected void onResume(){searchVisit=new Object();super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
+    @Override protected void onPause(){searchVisit=null;stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
     @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

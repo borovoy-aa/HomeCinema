@@ -214,6 +214,37 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
+  testWidgets('An interrupted ordinary comparison never sends the next request', (tester) async {
+    setupSize(tester,1200);
+    final messenger=tester.binding.defaultBinaryMessenger;
+    final searches=<int>[];
+    messenger.setMockMethodCallHandler(native,(call) async {
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'networkReadiness':return ready();
+        case 'scopedProxyStatus':return {...off(),'sourcesEnabled':2,'sources':[
+          for(int n=1;n<=2;n++){'id':n,'name':'Источник №$n','eligible':true,'selection':'token-$n'}
+        ]};
+        case 'scopedProxySearchCheck':
+          searches.add(call.arguments['sourceId'] as int);
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          return {'sourceId':1,'mode':'direct','status':'ok','count':7,'inlineCount':4};
+      }
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
+    await tester.pumpAndSettle();
+    await tap(tester,find.text('Проверить несколько источников'));
+    for(var n=1;n<=2;n++)await tap(tester,find.widgetWithText(CheckboxListTile,'Источник №$n'));
+    await tap(tester,find.text('Проверить выбранные источники'));
+    await tester.tap(find.text('Проверить выбранные'));await tester.pumpAndSettle();
+    expect(searches,[1]);
+    expect(find.textContaining('Найдено: 7'),findsNothing);
+    expect(tester.takeException(),isNull);
+  });
+
   testWidgets('Primary network page shows real search, not DNS or external port', (tester)async{
     setupSize(tester);
     final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
@@ -333,7 +364,7 @@ void main(){
         case 'scopedProxyStatus':return route;
         case 'scopedProxySearchCheck':return {'status':'timeout','detail':'Нет ответа'};
         case 'autoSelectConnection':
-          expect(call.arguments,{'sourceId':1,'selection':'embedded-token','query':'synthetic fixture','confirmed':true});
+          expect(call.arguments,{'sourceId':1,'selection':'embedded-token','query':'synthetic fixture','confirmed':true,'networkEpoch':1});
           route=active(3);
           return {...route,'searchCheck':{'status':'ok','count':2,'inlineCount':1,'detail':'Проверка поиска'}};
       }
@@ -367,7 +398,7 @@ void main(){
           mutations.add('apply');route=active(1);return route;
         case 'scopedProxySearchCheck':
           final args=call.arguments as Map;final scope=args['scope'];
-          expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'fixture-token':'active-token','query':'synthetic fixture','confirmed':true});
+          expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'fixture-token':'active-token','query':'synthetic fixture','confirmed':true,'networkEpoch':1});
           scopes.add(scope as String);
           return scope=='direct'?{'status':'timeout','elapsedMs':10,'detail':'Нет ответа'}:
             {'status':'ok','count':2,'inlineCount':1,'elapsedMs':20,'profile':1,'detail':'Ответ'};
@@ -598,7 +629,7 @@ void main(){
         case 'autoSelectConnection':
           calls++;
           expect(call.arguments,{'sourceId':1,'selection':'embedded-token',
-            'query':'Big Buck Bunny','confirmed':true,'initialCheck':true});
+            'query':'Big Buck Bunny','confirmed':true,'networkEpoch':1,'initialCheck':true});
           return {...off(),'connectionState':'OK','searchSourceId':1,
             'searchSelection':'fixture-token','searchCheck':{
               'status':'ok','count':12,'inlineCount':8}};

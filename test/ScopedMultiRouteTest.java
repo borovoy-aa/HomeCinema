@@ -149,6 +149,11 @@ final class ScopedMultiRouteTest {
         assert candidate.candidateCapacity(fresh,token)&&api.mutations==mutations;
         try{candidate.candidateCapacity(fresh,"0".repeat(64));throw new AssertionError("Invalid selection");}catch(IOException expected){}
         assert api.mutations==mutations;
+        java.util.concurrent.atomic.AtomicInteger reads=new java.util.concurrent.atomic.AtomicInteger();
+        try{
+            candidate.verifyDirectCandidate(fresh,token,()->reads.incrementAndGet()==1);
+            throw new AssertionError("Network changed during route inventory");
+        }catch(IOException expected){assert reads.get()==2&&api.mutations==mutations;}
         api.failTest=true;
         state(candidate.addEmbedded(fresh,3,token,true),"off");
         assert api.tests==1&&api.saves==0&&engine.live.size()==2;
@@ -218,8 +223,11 @@ final class ScopedMultiRouteTest {
         direct.verifySavedAlternate(3);
         assert api.mutations==beforeAlternate&&engine.live.size()==2;
         try{multi.source(1).verifySavedAlternate(1);throw new AssertionError("Owned target");}catch(IOException expected){}
+        String beforeForeign=select(direct,3,"selection");
         api.proxies.put(777,new JSONObject().put("id",777).put("name","Unrelated").put("tags",new JSONArray()));
         try{direct.verifySavedAlternate(3);throw new AssertionError("Unknown global provider");}catch(IOException expected){}
+        assert direct.checkSearch(3,"direct",beforeForeign,"NODE01 synthetic",true).get("status").equals("stale");
+        assert api.searches==3;
         api.proxies.remove(777);api.indexers.get(3).put("tags",new JSONArray().put(3));
         assert api.mutations==beforeAlternate;
         // Unknown marker poisons the global gate; no adoption or external query.

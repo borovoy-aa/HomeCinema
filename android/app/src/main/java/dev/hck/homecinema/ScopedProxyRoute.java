@@ -319,7 +319,10 @@ final class ScopedProxyRoute {
         }
         boolean conflictingProxy(JSONObject source,int own)throws Exception{
             Set<Integer> sourceTags=tags(source);
-            for(JSONObject proxy:proxies.values())if(id(proxy)!=own&&!Collections.disjoint(sourceTags,tags(proxy)))return true;
+            for(JSONObject proxy:proxies.values())if(id(proxy)!=own){
+                Set<Integer> proxyTags=tags(proxy);
+                if(proxyTags.isEmpty()||!Collections.disjoint(sourceTags,proxyTags))return true;
+            }
             return false;
         }
     }
@@ -757,6 +760,14 @@ final class ScopedProxyRoute {
             for(JSONObject proxy:snapshot.proxies.values())if(tags(proxy).isEmpty())throw new Conflict();
             return snapshot.knownJournals.size()<ScopedRouteSlots.MAX;
         }
+    }
+
+    /** Local inventory reads can outlast the network on which Test was approved.
+     * A full registry still permits a direct connection. */
+    void verifyDirectCandidate(JSONObject candidate,String token,java.util.function.BooleanSupplier current)throws Exception{
+        if(!current.getAsBoolean())throw new Refused();
+        candidateCapacity(candidate,token);
+        if(!current.getAsBoolean())throw new Refused();
     }
 
     /** Add only a fresh, explicitly selected official catalog definition, using

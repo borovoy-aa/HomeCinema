@@ -52,6 +52,7 @@ public final class SavedSourceAlternateTest{
         assert SavedSourceAlternate.prepare(copy,schema)==null;
         assert c.token.equals(SavedSourceAlternate.prepare(new JSONObject(saved.toString()),new JSONObject(schema.toString())).token);
 
+        AtomicBoolean editDuringTest=new AtomicBoolean();
         AtomicReference<JSONObject> resource=new AtomicReference<>(saved);
         AtomicReference<String> proxies=new AtomicReference<>("[]"),pauses=new AtomicReference<>("[]");
         AtomicInteger tests=new AtomicInteger(),mutations=new AtomicInteger(),calls=new AtomicInteger(),testStatus=new AtomicInteger(200);
@@ -67,6 +68,7 @@ public final class SavedSourceAlternateTest{
                 JSONObject b=new JSONObject(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8));
                 assert "POST".equals(x.getRequestMethod())&&!b.has("id")&&b.optInt("appProfileId")==3;
                 assert c.alternate.equals(SourceSetup.candidateAddress(b))&&!b.toString().contains("cookie");
+                if(editDuringTest.get())resource.set(new JSONObject(saved.toString()).put("name","Concurrent edit"));
                 send(x,testStatus.get(),"{}");
             }catch(Exception e){send(x,500,"{}");}
         });
@@ -105,6 +107,11 @@ public final class SavedSourceAlternateTest{
             assert !result.containsKey("address")&&calls.get()==5&&tests.get()==2&&mutations.get()==0;
             result=setup.diagnoseSavedAlternate(7,token,true,current::get,host->{current.set(false);return new SourceRouteChoice.Result(SourceRouteChoice.State.TCP,-2);});
             assert !result.containsKey("address")&&tests.get()==2&&mutations.get()==0;
+            // A successful HTTP Test can finish after a concurrent Prowlarr edit.
+            current.set(true);testStatus.set(200);editDuringTest.set(true);
+            result=setup.diagnoseSavedAlternate(7,token,true,current::get,checked);
+            assert !result.containsKey("address")&&!Boolean.TRUE.equals(result.get("tested"));
+            assert tests.get()==3&&mutations.get()==0&&"Concurrent edit".equals(resource.get().getString("name"));
         }finally{server.stop(0);}
         System.out.println("Saved alternate diagnostic: exact fresh URL/token, no custom fields/tags, one unsaved Test, certificate/pause/429/epoch refusal, no PUT/Save");
     }

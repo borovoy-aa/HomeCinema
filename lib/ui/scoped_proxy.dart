@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
+import 'comparison_window.dart';
 import 'cinema_status.dart';
 import 'byedpi_profiles.dart';
 import 'source_connections.dart';
@@ -28,6 +29,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   final List<Map<String,dynamic>> batchResults=[];
   String? batchNotice;
   int batchStamp=0;
+  final window=ComparisonWindow();
   // -1 = ordinary route. 0..4 are the existing native profiles.
   // 5 = the separately supplied local SOCKS5 proxy.
   int method=-1;
@@ -124,14 +126,24 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     portText=TextEditingController(text:port?.toString()??'');refresh();
   }
   @override void dispose(){
+    window.background();
     WidgetsBinding.instance.removeObserver(this);scroll.dispose();portText.dispose();queryText.dispose();super.dispose();
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
-    if(state==AppLifecycleState.resumed&&!locked)refresh();
+    if(state==AppLifecycleState.resumed){
+      window.resume();
+      if(!locked)refresh();
+    }else{
+      window.background();
+      if(mounted)setState((){
+        clearChecks();
+        if(batchChecking)batchNotice=ComparisonWindow.interrupted;
+      });
+    }
   }
   void clearChecks(){
     checks.clear();
-    batchResults.clear();batchNotice=null;batchStamp=0;
+    window.clear();batchResults.clear();batchNotice=null;batchStamp=0;
     checkedSource=null;
     directIdentity=null;
     activeIdentity=null;
@@ -183,7 +195,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         readiness=ready;stamp=endStamp;playbackStamp=startStamp==current&&current==endStamp?current:0;playbackReadAt=DateTime.now();statusReadAt=DateTime.now();
         // A manual/foreground refresh reads current local state. Do not retain
         // yesterday's positive batch evidence after an unverified transition.
-        batchResults.clear();batchNotice=null;batchStamp=0;
+        window.clear();batchResults.clear();batchNotice=null;batchStamp=0;
         report=result??{'status':'unavailable','message':'Нет подтверждённых данных. Повторите проверку.'};
         if(status=='off'){
           chosen=eligible.any((row)=>row['id']==previousSource)?previousSource:null;
@@ -243,6 +255,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
 
   Future<void> apply() async{
     if(locked||!canApply)return;
+    final visit=window.visit;
     final id=chosen!,targetPort=port,selectedMethod=method;
     final useEmbedded=selectedMethod!=5;
     final selected=chosenRow!;
@@ -253,7 +266,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       useEmbedded?'Источник: ${selected['name']}. ${methodName(selectedMethod)}. Подтвердите, что вам разрешён доступ к этому источнику. NODE01 назначит локальное подключение только выбранному источнику.  ${guided?'После назначения выполним один разрешённый запрос «$query», без скачивания.':'Поиск проверьте после назначения.'} Сеть телефона, другие источники и передача файлов не изменятся.':
       'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Прочие настройки не изменятся.',
       guided?'Применить и проверить':'Применить');
-    if(!mounted||!agreed||locked||!canApply||chosen!=id||port!=targetPort||method!=selectedMethod)return;
+    if(!mounted||!window.accepts(visit)||!agreed||locked||!canApply||chosen!=id||port!=targetPort||method!=selectedMethod)return;
     if(widget.networkEntry){
       final now=await currentStamp();
       if(!mounted||locked)return;
@@ -267,7 +280,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }
     if(mounted&&active){
       goToSearch();
-      if(guided&&queryText.text.trim()==query&&report['sourceId']==id&&report['profile']==selectedMethod)
+      if(guided&&window.accepts(visit)&&queryText.text.trim()==query&&report['sourceId']==id&&report['profile']==selectedMethod)
         await checkSearch(false,alreadyConfirmed:true);
     }
   }
@@ -278,21 +291,26 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final id=chosen;
     final token=chosenRow?['embeddedSelection'];
     final query=queryText.text.trim();
-    final before=stamp;
-    if(id==null||token is! String||query.isEmpty)return;
+    final before=stamp,visit=window.visit;
+    if(id==null||token is! String||query.isEmpty||before<=0)return;
     final approved=await confirm('Подобрать подключение?',
       'Сначала обычное подключение. При ошибке DNS проверим адрес выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS проверим локальные варианты. Затем, если подходящий вариант найден, выполним один разрешённый поисковый запрос. Без скачивания и изменения сети телефона.',
       'Подобрать и проверить');
-    if(!mounted||!approved||locked||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query||
+    if(!mounted||!window.accepts(visit)||!approved||locked||stamp!=before||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query||
       (initial&&!canInitialGuided))return;
     setState((){checking=true;if(initial)clearChecks();});
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',sourceArgs({
-        'sourceId':id,'selection':token,'query':query,'confirmed':true,if(initial)'initialCheck':true}));
+        'sourceId':id,'selection':token,'query':query,'confirmed':true,'networkEpoch':before,if(initial)'initialCheck':true}));
       final after=await currentStamp();
       if(!mounted)return;
       setState((){
         checking=false;stamp=after;statusReadAt=DateTime.now();
+        if(!window.accepts(visit)||before!=after){
+          clearChecks();
+          report={'status':'unavailable','message':'Проверка прервана. Обновите состояние.'};
+          return;
+        }
         report=result??{'status':'unavailable','message':'Нет подтверждения подключения.'};
         if(initial&&status=='off'&&report['searchSourceId']==id&&
             chosenRow?['selection']==report['searchSelection']&&report['searchCheck'] is Map&&
@@ -349,6 +367,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
 
   Future<void> checkBatch()async{
     if(locked||!canBatch)return;
+    final visit=window.visit;
+    bool valid()=>mounted&&window.accepts(visit)&&ModalRoute.of(context)?.isCurrent==true;
     final query=queryText.text.trim(),before=stamp;
     final targets=batchTargets.map((r)=><String,dynamic>{
       'id':r['id'],'name':r['name']?.toString()??'Источник','selection':r['selection'],
@@ -357,23 +377,23 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final approved=await confirm('Проверить несколько источников?',
       'Обычное подключение, по одному запросу «$query» к каждому выбранному источнику, без скачивания. Подтвердите, что имеете разрешённый доступ к ним и тестовому материалу.\n\n$names\n\nНикакие профили не будут изменены.',
       'Проверить выбранные');
-    if(!mounted||!approved||locked||!canBatch||stamp!=before||queryText.text.trim()!=query||
+    if(!valid()||!approved||locked||!canBatch||stamp!=before||queryText.text.trim()!=query||
       targets.any((t)=>!batchTargets.any((r)=>r['id']==t['id']&&r['selection']==t['selection'])))return;
     setState((){
-      batchChecking=true;batchResults.clear();batchNotice=null;batchStamp=before;
+      window.clear();batchChecking=true;batchResults.clear();batchNotice=null;batchStamp=before;
     });
     try{
       final ready=await readReadiness();
       final parserState=ready['parser'];
-      if(!mounted)return;
+      if(!valid())return;
       if(parserState is! Map||parserState['status']!='ready'){
         setState(()=>batchNotice='Сначала запустите сервис поиска. Запросы не отправлены.');
         return;
       }
       for(final target in targets){
-        if(!mounted)return; // Leaving the screen stops before another dispatch.
+        if(!valid())return; // Leaving the screen stops before another dispatch.
         final actual=await currentStamp();
-        if(!mounted)return;
+        if(!valid())return;
         if(actual!=before){
           setState((){stamp=actual;batchResults.clear();batchStamp=0;batchNotice='Сеть изменилась. Нужна новая проверка.';});return;
         }
@@ -384,9 +404,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
             'query':query,'confirmed':true,'networkEpoch':before,
           })??{'status':'error'};
         }catch(_){row={'status':'error'};}
-        if(!mounted)return;
+        if(!valid())return;
         final after=await currentStamp();
-        if(!mounted)return;
+        if(!valid())return;
         if(after!=before||row['status']=='network_changed'){
           setState((){stamp=after;batchResults.clear();batchStamp=0;batchNotice='Сеть изменилась. Нужна новая проверка.';});return;
         }
@@ -394,7 +414,12 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           setState(()=>batchNotice='Ответ не подтверждён; оставшиеся источники не проверялись.');return;
         }
         setState(()=>batchResults.add({...row,'name':target['name']}));
-        if(row['status']=='stale'||row['status']=='unavailable'){
+        window.expireOnce((){
+          if(mounted&&batchResults.isNotEmpty)setState((){
+            batchResults.clear();batchNotice=ComparisonWindow.expired;batchStamp=0;
+          });
+        });
+        if(!ComparisonWindow.canContinue(row['status'])){
           if(batchResults.length<targets.length)
             setState(()=>batchNotice='Проверьте состояние поиска. Остальные источники не проверялись.');
           return;
@@ -432,7 +457,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
             onChanged:locked||(!batchSelected.contains(row['id'])&&batchSelected.length>=batchLimit)?null:(value)=>setState((){
               final id=row['id'] as int;
               if(value==true){batchSelected.add(id);}else{batchSelected.remove(id);}
-              batchResults.clear();batchNotice=null;batchStamp=0;
+              window.clear();batchResults.clear();batchNotice=null;batchStamp=0;
             }),
           ),
         if(eligible.length>24)nodeNote('Показаны первые 24 доступных источника; остальные можно проверить отдельно.'),
@@ -451,6 +476,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     ),
   ]);
   Future<void> checkSearch(bool direct,{bool alreadyConfirmed=false})async{
+    final visit=window.visit,approvedStamp=stamp;
     final query=queryText.text.trim();
     if(locked||!parserReady||query.isEmpty||query.length>120)return;
     final int? id=direct?chosen:report['sourceId'] as int?;
@@ -462,7 +488,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final routeName=direct?methodName(-1):activeMethod;
     final agreed=alreadyConfirmed||await confirm('Проверить поиск?',
       'Выполним один запрос к источнику «$sourceName» и посчитаем результаты. Без скачивания и открытия ссылок. Подтвердите, что вам разрешён доступ к источнику и тестовому материалу.', 'Проверить');
-    if(!mounted||!agreed||locked||queryText.text.trim()!=query||
+    if(!mounted||!window.accepts(visit)||!agreed||locked||queryText.text.trim()!=query||
       (direct?(status!='off'||chosen!=id||chosenRow?['selection']!=token):
         (status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
     setState((){
@@ -484,11 +510,18 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       goToSearch();
       return;
     }
-    final before=await currentStamp();
+    final before=finishReadinessStamp;
+    if(!window.accepts(visit)||approvedStamp<=0||before!=approvedStamp||readinessStamp!=before){
+      setState((){
+        checking=false;stamp=before;clearChecks();
+        report['notice']='Проверка прервана. Обновите состояние и подтвердите поиск заново.';
+      });
+      return;
+    }
     Map<String,dynamic> result;
     try{
       result=await widget.native.invokeMapMethod<String,dynamic>('scopedProxySearchCheck',
-        sourceArgs({'sourceId':id,'scope':scope,'selection':token,'query':query,'confirmed':true}))??
+        sourceArgs({'sourceId':id,'scope':scope,'selection':token,'query':query,'confirmed':true,'networkEpoch':before}))??
         {'status':'error','detail':'Результат не получен.'};
     }catch(_){result={'status':'error','detail':'Ответ проверки не подтверждён.'};}
     final after=await currentStamp();
@@ -501,6 +534,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(mounted){
       setState((){
         checking=false;stamp=after;
+        if(!window.accepts(visit)){
+          clearChecks();
+          return;
+        }
         if(updated!=null){
           report=updated;
           statusReadAt=DateTime.now();

@@ -118,7 +118,12 @@ final class SourceSetup {
                     (enabled[i]?connected:disabled).add(name);continue;
                 }
                 if(candidates[i]==null){failed.add(name+" (нет в каталоге)");continue;}
-                try{saveSelected(candidates[i]);connected.add(name);}
+                try{
+                    saveSelected(candidates[i],()->{
+                        if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedException();
+                    });
+                    connected.add(name);
+                }catch(InterruptedException stopped){throw stopped;}
                 catch(Exception e){failed.add(name+" (не прошёл проверку)");}
             }
             String status="Основные источники: "+connected.size()+" из "+STARTER_NAMES.length+" включено";
