@@ -237,14 +237,83 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         schema=api('GET','indexer/schema')
         profiles=api('GET','appprofile')
         assert profiles
-        def add(name,host):
-            row=next(x for x in schema if x.get('name')==name)
+        def candidate(name,host):
+            row=json.loads(json.dumps(next(x for x in schema if x.get('name')==name)))
+            row.pop('id',None)
             row['name']=name;row['enable']=True;row['tags']=[];row['appProfileId']=profiles[0]['id']
             for field in row['fields']:
                 if field['name']=='baseUrl':
                     if host==SOURCE:field.pop('value',None) # Fresh default: nullable value omitted by pinned serializer.
                     else:field['value']='https://'+host+'/'
-            return api('POST','indexer',row)
+            return row
+        def add(name,host):
+            return api('POST','indexer',candidate(name,host))
+
+        # Answer the pre-add deadlock in the route audit using the pinned API,
+        # not a forced save or database write. This experiment is isolated:
+        # a temporary tag and proxy cannot affect a stored indexer.
+        assert api('GET','indexer')==[]
+        before_tags=api('GET','tag');before_proxies=api('GET','indexerproxy')
+        probe=candidate('NODE01 Fixture',SOURCE);blocked=True
+        d=count(SOURCE,443);p=count(SOURCE,4443)
+        try:
+            api('POST','indexer/test',probe)
+        except RuntimeError as exc:
+            assert 'HTTP 400' in str(exc),str(exc)
+        else:raise AssertionError('Unreachable fresh source unexpectedly passed ordinary Test')
+        assert count(SOURCE,443)>d and count(SOURCE,4443)==p and api('GET','indexer')==[]
+        tag=None;provider=None;created=None
+        try:
+            marker='node01-fixture-preadd-'+secrets.token_hex(8)
+            tag=api('POST','tag',{'label':marker})
+            assert tag['id']>0
+            fields=[{'name':'host','value':'127.0.0.1'},
+                {'name':'port','value':proxy.server_address[1]},
+                {'name':'username','value':USER},{'name':'password','value':PASS}]
+            provider=api('POST','indexerproxy',{'name':marker,'implementation':'Socks5',
+                'configContract':'Socks5Settings','fields':fields,'tags':[tag['id']]})
+            assert provider['id']>0 and api('GET','indexer')==[]
+            probe['tags']=[tag['id']]
+            d=count(SOURCE,443);p=count(SOURCE,4443)
+            tested=True
+            try:api('POST','indexer/test',probe)
+            except RuntimeError as exc:
+                assert 'HTTP 400' in str(exc),str(exc)
+                tested=False
+            direct_delta=count(SOURCE,443)-d;proxy_delta=count(SOURCE,4443)-p
+            assert api('GET','indexer')==[]
+            if tested and proxy_delta>0 and direct_delta==0:
+                # A separate standard Save, and then real scoped search.
+                # Both are allowed only in this synthetic namespace.
+                d=count(SOURCE,443);p=count(SOURCE,4443)
+                try:
+                    created=api('POST','indexer',probe)
+                except RuntimeError as exc:
+                    assert 'HTTP 400' in str(exc),str(exc)
+                    print('Pre-add evidence: tagged Test succeeded via proxy; standard Save refused. No forceSave.',flush=True)
+                else:
+                    assert created['id']>0 and created['tags']==[tag['id']]
+                    assert count(SOURCE,443)==d
+                    assert result_ok(search(created['id']))
+                    assert count(SOURCE,4443)>p and count(SOURCE,443)==d
+                    print('Pre-add evidence: tagged unsaved Test, standard Save and selected search via relay; no direct fallback',flush=True)
+            elif not tested and direct_delta>0 and proxy_delta==0:
+                print('Pre-add limitation: pinned indexer/test ignored temporary tag on unsaved definition; no Save attempted',flush=True)
+            elif not tested and proxy_delta>0 and direct_delta==0:
+                print('Pre-add limitation: pinned indexer/test used proxy but failed validation; no Save attempted',flush=True)
+            else:
+                # Ambiguous tests must never be interpreted as passing.
+                print(f'Pre-add inconclusive: test={tested}, direct={direct_delta}, proxy={proxy_delta}; no Save attempted',flush=True)
+        finally:
+            # No pre-existing sources; require exact known ID/marker and remove
+            # only fixture-owned objects, in dependency order.
+            if created is not None:api('DELETE','indexer/'+str(created['id']))
+            if provider is not None:api('DELETE','indexerproxy/'+str(provider['id']))
+            if tag is not None:api('DELETE','tag/'+str(tag['id']))
+            blocked=False
+        assert api('GET','indexer')==[] and api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
+        print('Pre-add fixture cleanup confirmed: no indexer, tag or proxy left',flush=True)
+
         selected=add('NODE01 Fixture',SOURCE);other=add('NODE01 Other',OTHER)
         i=selected['id'];j=other['id']
         assert selected['implementation']=='Cardigann' and selected['privacy']=='public'
