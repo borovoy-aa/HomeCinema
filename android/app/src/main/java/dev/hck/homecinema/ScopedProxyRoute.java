@@ -40,6 +40,7 @@ final class ScopedProxyRoute {
     interface EmbeddedEngine {
         Lease start(int profile,String host)throws Exception;
         Lease current();
+        default Lease usableForSearch(){return current();}
         void stop()throws Exception;
     }
     ScopedProxyRoute(Api api,Store store,String parserKey)throws Exception{this(api,store,parserKey,null);}
@@ -417,6 +418,28 @@ final class ScopedProxyRoute {
             out.put("hasProfile",j!=null||locallyPresent());out.put("searchState","unavailable");return out;
         }
     }
+    /** Gate the actual TV/phone search, not just the settings-page check.
+     * An expired owned route may be removed, never silently replaced with a
+     * different path for the same request. A conflict preserves all records. */
+    enum SearchGuard { READY, RESTORED, PENDING }
+    SearchGuard beforeSearch(){
+        synchronized(SourceSetup.MUTATION){
+            try{
+                Journal j=journal();
+                if(j==null)return SearchGuard.READY;
+                verifyBinding(j);
+                Snapshot s=new Snapshot();Owned o=new Owned(s,j);
+                if(j.embedded()&&(engine==null||!j.matches(engine.usableForSearch()))){
+                    Map<String,Object> restored=revert(true);
+                    return "off".equals(restored.get("status"))?SearchGuard.RESTORED:SearchGuard.PENDING;
+                }
+                if(!"active".equals(j.phase)||!o.complete()||!eligible(o.source)||
+                    s.conflictingProxy(o.source,o.proxyId)||j.embedded()&&!embeddedLive(j,o.source))
+                    return SearchGuard.PENDING;
+                return SearchGuard.READY;
+            }catch(Exception e){return SearchGuard.PENDING;}
+        }
+    }
     private boolean embeddedLive(Journal j,JSONObject source)throws Exception{
         String host=embeddedHost(source);
         return host!=null&&j.hostHash.equals(hash(host))&&engine!=null&&j.matches(engine.current());
@@ -457,7 +480,7 @@ final class ScopedProxyRoute {
         if(j==null||j.source!=source||!"active".equals(j.phase)||!scope.equals(j.embedded()?"embedded":"external")||
             !token.equals(activeSelection(j)))throw new Conflict();
         verifyBinding(j);Owned owned=new Owned(snap,j);
-        if(!owned.complete()||snap.conflictingProxy(row,owned.proxyId)||j.embedded()&&!embeddedLive(j,row))throw new Conflict();
+        if(!owned.complete()||snap.conflictingProxy(row,owned.proxyId)||j.embedded()&&(!embeddedLive(j,row)||!j.matches(engine.usableForSearch())))throw new Conflict();
         return j.embedded()?j.profile:-1;
     }
     /** Read the local indexer status once, never send an external query here.
@@ -529,7 +552,11 @@ final class ScopedProxyRoute {
                 if(after!=profile)throw new Conflict();
                 retry=searchBackoff(source);
                 if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
-                return searchResult(count==0?"empty":"ok",count==0?"Prowlarr вернул корректный пустой ответ поиска.":"Поиск источника вернул результаты.",scope,source,profile,count,started);
+                Map<String,Object> result=searchResult(count==0?"empty":"ok",count==0?
+                    "Prowlarr вернул пустой ответ. Доступность самого источника не подтверждена.":
+                    "Получены строки поиска. Воспроизведение отдельно не проверено.",scope,source,profile,count,started);
+                result.put("inlineCount",SearchResults.inlineCount(rows));
+                return result;
             }catch(SearchNotReady notReady){
                 String detail="no_sources".equals(notReady.status)?"В Prowlarr нет настроенных торрент-источников.":
                     "source_disabled".equals(notReady.status)?"Выбранный источник выключен. Проверьте список источников.":"Выбранный источник удалён. Обновите список.";

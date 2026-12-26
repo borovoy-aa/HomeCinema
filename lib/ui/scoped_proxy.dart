@@ -376,7 +376,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   String checkLabel(Map<String,dynamic> value)=>switch(value['status']){
     'ok'=>'Найдено: ${value['count']}',
-    'empty'=>'Найдено: 0 (источник ответил)',
+    'empty'=>'Найдено: 0 (ответ Prowlarr)',
     'backoff'=>value['retryAfterSeconds'] is num?
       'Источник на паузе · осталось около ${((value['retryAfterSeconds'] as num)/60).ceil()} мин':
       'Источник временно на паузе',
@@ -434,9 +434,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final unavailable=status=='unavailable';
     final title=unavailable?'Состояние поиска неизвестно':checking?'Проверяем поиск…':!parserReady?'Поиск недоступен':
       !valid?(v==null?'Поиск ещё не проверен':'Нужна новая проверка'):
-      success?'Поиск работает':
+      success?'Результаты поиска получены':
       switch(result){
-        'empty'=>'Источник ответил',
+        'empty'=>'В выдаче нет результатов',
         'backoff'=>cooldownCleared?'Пауза закончилась':'Поиск временно приостановлен',
         'timeout'||'transport_error'=>'Поиск не работает',
         _=>'Результат поиска не подтверждён',
@@ -444,9 +444,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ожидаем результат запроса.':
       !parserReady?'Сначала запустите сервис поиска и подключите источники.':
       !valid?(v==null?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть изменилась. Проверьте поиск ещё раз.'):
-      success?'Найдено: ${v['count']}. ${active?'Работает выбранное подключение.':'Обычное подключение работает, дополнительный профиль не нужен.'}':
+      success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено.':
       switch(result){
-        'empty'=>'Найдено: 0. Источник доступен. Попробуйте другой запрос.',
+        'empty'=>'Prowlarr вернул 0. Доступность источника не подтверждена. Попробуйте другой запрос.',
         'backoff'=>cooldownCleared?'Можно повторить обычный поиск. Причина прошлого сбоя не подтверждена.':pauseText(v),
         'timeout'||'transport_error'=>active?'Выбранное подключение не получило ответа. Верните обычное подключение, прежде чем пробовать другой способ.':
           canEmbedded?'Нет ответа источника. Можно проверить другой способ подключения.':

@@ -202,17 +202,7 @@ public class MainActivity extends FlutterActivity {
     }
     @Override public void configureFlutterEngine(FlutterEngine engine){
         super.configureFlutterEngine(engine);PhoneTrace.init(this);PhoneTrace.log("phone.lifecycle",1,0,0);
-        final Context byeContext=getApplicationContext();
-        EmbeddedRouteBridge.installEngine(new ScopedProxyRoute.EmbeddedEngine(){
-            public ScopedProxyRoute.Lease start(int profile,String host)throws Exception {
-                return convert(EmbeddedByeDpi.start(byeContext,profile,host));
-            }
-            public ScopedProxyRoute.Lease current(){return convert(EmbeddedByeDpi.lease());}
-            public void stop(){EmbeddedByeDpi.stop();}
-            private ScopedProxyRoute.Lease convert(EmbeddedByeDpi.Lease l){
-                return l==null?null:new ScopedProxyRoute.Lease(l.port,l.profile,l.username,l.password,l.host);
-            }
-        });
+        EmbeddedRouteBridge.installEngine(getApplicationContext());
 
         new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"homecinema/android").setMethodCallHandler(this::handle);
     }
@@ -713,9 +703,16 @@ public class MainActivity extends FlutterActivity {
                     String message;
                     try{
                         String key=p.getString("managedParserKey","");
-                        ParserSearch.Result found=ParserSearch.search(ManagedRuntime.BASE,key,q,"search",Collections.emptyList());
-                        message=found.status;
-                        PhoneTrace.log("phone.search_groups",found.groups,found.responded,found.timedOut);
+                        ScopedProxyRoute.SearchGuard guard=EmbeddedRouteBridge.beforeSearch(getApplicationContext(),p);
+                        if(guard!=ScopedProxyRoute.SearchGuard.READY){
+                            message=guard==ScopedProxyRoute.SearchGuard.RESTORED?
+                                "Старое подключение восстановлено. Повторите поиск.":"Подключение не подтверждено. Откройте проверку поиска в NODE01.";
+                            PhoneTrace.log("phone.search_result",guard==ScopedProxyRoute.SearchGuard.RESTORED?10:11,-1,0);
+                        }else{
+                            ParserSearch.Result found=ParserSearch.search(ManagedRuntime.BASE,key,q,"search",Collections.emptyList());
+                            message=found.status;
+                            PhoneTrace.log("phone.search_groups",found.groups,found.responded,found.timedOut);
+                        }
                     }catch(ParserSearch.NoSources e){message=e.sources.label();}
                     catch(ParserSearch.SourceBackoff e){message=e.label();PhoneTrace.log("phone.search_result",9,-1,0);}
                     catch(ParserSearch.Busy e){message="Поиск занят другими запросами · повторите позже";}
@@ -1095,5 +1092,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();try{EmbeddedByeDpi.stop();}catch(RuntimeException ignored){}timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

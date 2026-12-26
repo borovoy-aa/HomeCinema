@@ -101,7 +101,7 @@ void main(){
           expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'fixture-token':'active-token','query':'synthetic fixture','confirmed':true});
           scopes.add(scope as String);
           return scope=='direct'?{'status':'timeout','elapsedMs':10,'detail':'Нет ответа'}:
-            {'status':'ok','count':2,'elapsedMs':20,'profile':1,'detail':'Ответ'};
+            {'status':'ok','count':2,'inlineCount':1,'elapsedMs':20,'profile':1,'detail':'Ответ'};
         case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});mutations.add('revert');route=off();return route;
       }
       return null;
@@ -118,8 +118,10 @@ void main(){
     expect(find.text('Проверить поиск через ByeDPI?'),findsOneWidget);expect(mutations,isEmpty);
     await tester.tap(find.text('Применить и проверить').last);await tester.pumpAndSettle();
     expect(mutations,['apply']);expect(scopes,['direct','embedded']);
-    expect(find.text('Поиск работает'),findsOneWidget);
+    expect(find.text('Результаты поиска получены'),findsOneWidget);
     expect(find.textContaining('Найдено: 2'),findsOneWidget);
+    expect(find.textContaining('Из них с готовой ссылкой: 1'),findsOneWidget);
+    expect(find.textContaining('Воспроизведение ещё не проверено'),findsOneWidget);
     epoch=2;await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     expect(find.text('Нужна новая проверка'),findsOneWidget);
     await tap(tester,find.text('Вернуть обычное подключение'));expect(mutations,['apply']);

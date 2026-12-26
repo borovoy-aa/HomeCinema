@@ -211,15 +211,12 @@ final class ParserSearch {
             JSONObject item=src.optJSONObject(i);
             if(item==null||!"torrent".equalsIgnoreCase(item.optString("protocol")))continue;
             torrents++;
-            String target=item.optString("magnetUrl");
-            if(!target.startsWith("magnet:?"))target=item.optString("downloadUrl");
-            if(!target.startsWith("magnet:?")&&item.optString("infoHash").matches("(?i)[a-f0-9]{40}")&&!item.optBoolean("private"))
-                target="magnet:?xt=urn:btih:"+item.optString("infoHash");
+            String target=SearchResults.inlineTarget(item);
             if(!target.startsWith("magnet:?")&&attempts<4&&System.nanoTime()<deadline){
                 attempts++;
                 target=resolve(base,key,item.optString("downloadUrl"),deadline);
             }
-            if(!target.startsWith("magnet:?")||target.toLowerCase(Locale.ROOT).contains("apikey=")){unresolved++;continue;}
+            if(!SearchResults.validTarget(target)){unresolved++;continue;}
             JSONObject result=new JSONObject().put("downloadUrl",target).put("protocol","torrent");
             for(String field:new String[]{"title","indexer","size","publishDate","seeders","leechers"})
                 if(item.has(field))result.put(field,item.get(field));

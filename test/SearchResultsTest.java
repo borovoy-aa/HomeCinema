@@ -6,7 +6,7 @@ public final class SearchResultsTest {
         return new JSONObject().put("downloadUrl",target).put("title",title).put("size",size)
             .put("seeders",seeds).put("indexer",indexer);
     }
-    public static void main(String[] args){
+    public static void main(String[] args)throws Exception{
         SearchResults results=new SearchResults();
         String target="magnet:?xt=urn:btih:synthetic";
         results.add(row(target,"Sample 1080p",1000,2,"first"));
@@ -22,6 +22,14 @@ public final class SearchResultsTest {
         assert rows.getJSONObject(0).getString("indexer").equals("second");
         assert rows.getJSONObject(0).getInt("seeders")==20;
         assert rows.getJSONObject(1).getString("indexer").equals("tracker");
+        JSONArray metadata=new JSONArray()
+            .put(row(target,"Sample",1000,1,"first").put("protocol","torrent"))
+            .put(row(target,"Sample",1000,2,"second").put("protocol","torrent"))
+            .put(row("https://never-fetch.example.org/","Remote",2000,5,"other").put("protocol","torrent"))
+            .put(new JSONObject().put("protocol","torrent").put("infoHash","a".repeat(40)).put("private",true))
+            .put(new JSONObject().put("protocol","torrent").put("infoHash","b".repeat(40)))
+            .put(new JSONObject().put("protocol","torrent").put("magnetUrl",target+"&apikey=secret"));
+        assert SearchResults.inlineCount(metadata)==2;
         SearchResults many=new SearchResults();
         JSONArray raw=new JSONArray();
         for(int i=0;i<5000;i++){

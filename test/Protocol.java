@@ -277,6 +277,14 @@ public class Protocol {
             assert queries.get()==0;
             assert Hub.lastSearch.contains("Нет индексаторов");
             hasSources.set(true);
+            api.searchGuard=()->ScopedProxyRoute.SearchGuard.RESTORED;
+            try{request(cfg,"/search?query=example", -1);throw new AssertionError("Stale route released query");}
+            catch(IOException expected){assert expected.getClass().getSimpleName().equals("RouteRestored"):expected;}
+            api.searchGuard=()->ScopedProxyRoute.SearchGuard.PENDING;
+            try{request(cfg,"/search?query=example", -1);throw new AssertionError("Pending route released query");}
+            catch(IOException expected){assert expected.getClass().getSimpleName().equals("RoutePending"):expected;}
+            assert queries.get()==0;
+            api.searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
             String results=request(cfg,"/search?query=example&categories=2000",-1);
             assert queries.get()==1;
             assert !results.contains(secret)&&new JSONArray(results).length()==3&&results.contains("magnet:")&&results.contains(hash);

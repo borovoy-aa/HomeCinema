@@ -68,6 +68,12 @@ final class EmbeddedByeDpi {
         }
         return current;
     }
+    /** Search can take up to ~25 seconds including local checks. Never
+     * start a new bounded search on a listener about to reach its hard TTL. */
+    static synchronized Lease usableForSearch(){
+        Lease l=lease();
+        return l!=null&&l.deadline-SystemClock.elapsedRealtime()>=30_000L?l:null;
+    }
     static synchronized Lease start(Context context,int profile,String host)throws IOException {
         if(!validProfile(profile))throw new IOException("Invalid profile");
         String approved=approvedHost(host);
@@ -141,7 +147,7 @@ final class EmbeddedByeDpi {
      * a process on the Flutter platform thread. Cleanup stays on worker paths. */
     static Map<String,Object> snapshot(boolean available,long now){
         Lease l=current;Process pending=unconfirmed;
-        boolean running=l!=null&&l.process.isAlive();
+        boolean running=l!=null&&l.process.isAlive()&&now<l.deadline;
         Map<String,Object> out=new LinkedHashMap<>();
         out.put("available",available);out.put("running",running);
         out.put("profile",running?l.profile:1);out.put("scoped",running&&!l.host.isEmpty());

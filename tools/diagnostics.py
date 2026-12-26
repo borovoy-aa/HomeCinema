@@ -52,7 +52,7 @@ def label(r, legends):
     if group and 0<a<=len(legends.get(group,[])):
         return legends[group][a-1]
     if r["code"]=="phone.search_result":
-        outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked"]
+        outcomes=["success","parser unavailable","no enabled sources","busy","upstream timeout","search API error","partial","local source-list timeout","local source-list API error","indexers temporarily blocked","expired route restored; repeat search","route pending; search not sent"]
         return f'{outcomes[a] if 0<=a<len(outcomes) else "unknown"}; results={r["b"] if r["b"]>=0 else "unknown"}; {r["c"]}ms'
     if r["code"]=="phone.doh_test":
         provider={1:"Cloudflare",2:"Google"}

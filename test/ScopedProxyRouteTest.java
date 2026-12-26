@@ -155,7 +155,7 @@ public final class ScopedProxyRouteTest {
     }
     static final class FakeEngine implements ScopedProxyRoute.EmbeddedEngine,AutoCloseable{
         final String username="node01-"+"e".repeat(32),password="f".repeat(64);
-        volatile ScopedProxyRoute.Lease current;ServerSocket listener;Thread thread;int port,starts,stops;volatile int auth;
+        volatile ScopedProxyRoute.Lease current;ServerSocket listener;Thread thread;int port,starts,stops;volatile int auth;boolean nearExpiry;
         volatile Throwable error;
         public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
             if(current!=null)throw new IOException("Already running");
@@ -180,6 +180,7 @@ public final class ScopedProxyRouteTest {
             thread.setDaemon(true);thread.start();return current;
         }
         public ScopedProxyRoute.Lease current(){return current;}
+        public ScopedProxyRoute.Lease usableForSearch(){return nearExpiry?null:current;}
         public void stop()throws Exception{
             if(current==null)return;
             current=null;stops++;listener.close();thread.join(2500);
@@ -359,6 +360,41 @@ public final class ScopedProxyRouteTest {
         assertState(apply(direct,1,1080,true),"active");
         int n=legacy.mutations.size();assertState(direct.stopEmbedded(true),"active");assert legacy.mutations.size()==n;clean(legacy,direct);
     }
+    static void searchLifecycle()throws Exception{
+        Fake empty=new Fake(new Memory());
+        assert engine(empty).beforeSearch()==ScopedProxyRoute.SearchGuard.READY;
+        assert empty.mutations.isEmpty()&&empty.searchCalls==0;
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+            assertState(route.applyEmbedded(1,3,embeddedSelection(route,1),true),"active");
+            assert route.beforeSearch()==ScopedProxyRoute.SearchGuard.READY;
+            e.nearExpiry=true;
+            String token=String.valueOf(route.status().get("searchSelection"));
+            assert route.checkSearch(1,"embedded",token,"NODE01 synthetic",true).get("status").equals("stale");
+            assert f.searchCalls==0;
+            assert route.beforeSearch()==ScopedProxyRoute.SearchGuard.RESTORED;
+            assert e.current()==null&&f.journal.value.isEmpty()&&!has(f.indexers.get(1),100)&&!has(f.indexers.get(2),100);
+            assert route.beforeSearch()==ScopedProxyRoute.SearchGuard.READY&&f.searchCalls==0;
+            assert e.starts==1&&e.stops==1;
+        }
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
+            assertState(route.applyEmbedded(1,1,embeddedSelection(route,1),true),"active");
+            e.stop(); // app process restart or native expiration
+            f.indexers.get(2).put("tags",new JSONArray().put(100));
+            int mutations=f.mutations.size();
+            assert route.beforeSearch()==ScopedProxyRoute.SearchGuard.PENDING;
+            assert f.mutations.size()==mutations&&!f.journal.value.isEmpty()&&f.searchCalls==0;
+            f.indexers.get(2).put("tags",new JSONArray());
+            assert route.beforeSearch()==ScopedProxyRoute.SearchGuard.RESTORED;
+            assert f.journal.value.isEmpty()&&f.searchCalls==0;
+        }
+        Fake legacy=new Fake(new Memory());ScopedProxyRoute external=engine(legacy);
+        assertState(apply(external,1,1080,true),"active");
+        int count=legacy.mutations.size();
+        assert external.beforeSearch()==ScopedProxyRoute.SearchGuard.READY&&legacy.mutations.size()==count;
+        clean(legacy,external);
+    }
     static void additionalProfiles()throws Exception {
         for(int profile=2;profile<=4;profile++){
             try(FakeEngine e=new FakeEngine()){
@@ -383,7 +419,7 @@ public final class ScopedProxyRouteTest {
         Map<String,Object> denied=route.checkSearch(1,"direct",token,"NODE01 synthetic",false);
         assert denied.get("status").equals("refused")&&f.searchCalls==0;
         Map<String,Object> found=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
-        assert found.get("status").equals("ok")&&found.get("count").equals(1)&&f.searchCalls==1;
+        assert found.get("status").equals("ok")&&found.get("count").equals(1)&&found.get("inlineCount").equals(0)&&f.searchCalls==1;
         assert !found.toString().contains("private-results-fixture")&&!found.toString().contains("NODE01 synthetic")&&!found.toString().contains("never-fetch");
         f.searchEmpty=true;
         assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("empty");
@@ -428,7 +464,7 @@ public final class ScopedProxyRouteTest {
         assert f.searchCalls==0&&f.mutations.isEmpty();
     }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();additionalProfiles();countOnlyChecks();readinessChecks();
+        roundTrip();interrupted();conflicts();localHttp();embedded();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

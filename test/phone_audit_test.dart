@@ -156,11 +156,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Проверить').last);
       await tester.pumpAndSettle();
-      expect(find.text('Поиск работает'), findsOneWidget);
+      expect(find.text('Результаты поиска получены'), findsOneWidget);
       refreshed = true;
       await tester.tap(find.byTooltip('Обновить состояние'));
       await tester.pumpAndSettle();
-      expect(find.text('Поиск работает'), findsNothing);
+      expect(find.text('Результаты поиска получены'), findsNothing);
       if (change == 'paused') {
         expect(find.text('Поиск временно приостановлен'), findsOneWidget);
       }

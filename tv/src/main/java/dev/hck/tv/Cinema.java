@@ -465,6 +465,8 @@ public class Cinema extends Activity {
                             final String reason=ex instanceof Link.NoSources
                                 ?"Нет включённых источников. На телефоне: NODE01 → Сервер → Выбрать источники поиска."
                                  :ex instanceof Link.SourceBackoff?"Prowlarr приостановил недоступные источники после ошибок. На телефоне откройте «Сервер → Источники → Полные настройки Prowlarr», чтобы проверить их состояние."
+                                :ex instanceof Link.RouteRestored?"Старое подключение восстановлено. Повторите поиск один раз."
+                                :ex instanceof Link.RoutePending?"Подключение не подтверждено. На телефоне откройте NODE01 → Кино → Проверить поиск."
                                 :ex instanceof Link.Busy?"Поиск занят. Повторите чуть позже."
                                 :ex instanceof Link.SearchUpstreamTimeout?"NODE01 получил тайм-аут поиска от Prowlarr. Ни одна группа результатов не получена вовремя."
                                 :ex instanceof Link.SearchApiTimeout?"Телефон не получил ответ локального Prowlarr при проверке источников."

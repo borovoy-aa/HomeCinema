@@ -32,8 +32,8 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
         "tv.lan_test" if !phone&&a==8*1024*1024&&b>0&&valid_ms(b)&&valid_ms(c)=>(3,1,0),
         "tv.request" if !phone&&(1..=11).contains(&a)&&valid_ms(b)&&(c==0||c==1||(100..=599).contains(&c))=>
             (4,if a==1{2}else if a==11{1}else{3},if a==1&&c==206{1}else{http_level(c)}),
-        "phone.search_result" if phone&&(0..=9).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
-            (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3||a==6{1}else{2}),
+        "phone.search_result" if phone&&((0..=9).contains(&a)&&(-1..=10_000).contains(&b)||matches!(a,10|11)&&b==-1)&&valid_ms(c)=>
+            (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3||a==6||a==10{1}else{2}),
         "phone.search_groups" if phone&&(1..=4).contains(&a)&&(0..=a).contains(&b)&&(0..=a-b).contains(&c)=>
             (16,2,if a==b{0}else{1}),
         "phone.search_http" if phone&&(1..=4).contains(&a)&&(b==0||(100..=599).contains(&b))&&valid_ms(c)=>(17,2,http_level(b)),

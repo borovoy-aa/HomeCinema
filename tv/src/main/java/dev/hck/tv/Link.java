@@ -15,6 +15,8 @@ final class Link {
     static final class NoSources extends IOException {}
     static final class Busy extends IOException {}
     static final class SourceBackoff extends IOException {}
+    static final class RouteRestored extends IOException {}
+    static final class RoutePending extends IOException {}
     static final class SearchUpstreamTimeout extends SocketTimeoutException {}
     static final class SearchApiTimeout extends SocketTimeoutException {}
     static final class SearchApiError extends IOException {}
@@ -85,6 +87,8 @@ final class Link {
                         String code=ReadBudget.text(error,64,deadline);
                         if("NO_SOURCES".equals(code))throw new NoSources();
                         if("SOURCE_BACKOFF".equals(code))throw new SourceBackoff();
+                        if("ROUTE_RESTORED".equals(code))throw new RouteRestored();
+                        if("ROUTE_PENDING".equals(code))throw new RoutePending();
                         if("SEARCH_BUSY".equals(code)||"ONLINE_BUSY".equals(code))throw new Busy();
                         if("SEARCH_TIMEOUT".equals(code)||"Search timeout".equals(code))throw new SearchUpstreamTimeout();
                         if("SEARCH_API_TIMEOUT".equals(code))throw new SearchApiTimeout();

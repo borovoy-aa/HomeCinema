@@ -10,12 +10,28 @@ import java.util.Map;
 final class EmbeddedRouteBridge {
     private static volatile ScopedProxyRoute.EmbeddedEngine engine;
     private EmbeddedRouteBridge(){}
-    static void installEngine(ScopedProxyRoute.EmbeddedEngine value){engine=value;}
+    static void installEngine(Context context){
+        final Context app=context.getApplicationContext();
+        engine=new ScopedProxyRoute.EmbeddedEngine(){
+            public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
+                return convert(EmbeddedByeDpi.start(app,profile,host));
+            }
+            public ScopedProxyRoute.Lease current(){return convert(EmbeddedByeDpi.lease());}
+            public ScopedProxyRoute.Lease usableForSearch(){return convert(EmbeddedByeDpi.usableForSearch());}
+            public void stop(){EmbeddedByeDpi.stop();}
+            private ScopedProxyRoute.Lease convert(EmbeddedByeDpi.Lease l){
+                return l==null?null:new ScopedProxyRoute.Lease(l.port,l.profile,l.username,l.password,l.host);
+            }
+        };
+    }
     static SharedPreferences journal(Context context){
         return context.getApplicationContext().getSharedPreferences("node01_scoped_proxy",Context.MODE_PRIVATE);
     }
     static ScopedProxyRoute route(Context context,SharedPreferences config)throws Exception{
         if(!Hub.parserReady())throw new IOException("Local parser unavailable");
+        return localRoute(context,config);
+    }
+    private static ScopedProxyRoute localRoute(Context context,SharedPreferences config)throws Exception{
         final SharedPreferences state=journal(context);
         String apiKey=config.getString("managedParserKey","");
         return new ScopedProxyRoute(new ScopedProxyRoute.HttpApi(ManagedRuntime.BASE,apiKey),new ScopedProxyRoute.Store(){
@@ -26,6 +42,27 @@ final class EmbeddedRouteBridge {
                 if(!editor.commit())throw new IOException("Journal not saved");
             }
         },apiKey,engine);
+    }
+    static ScopedProxyRoute.SearchGuard beforeSearch(Context context,SharedPreferences config){
+        synchronized(SourceSetup.MUTATION){
+            try{
+                if(journal(context).getString("journal","").isEmpty())return ScopedProxyRoute.SearchGuard.READY;
+                return route(context,config).beforeSearch();
+            }catch(Exception e){return ScopedProxyRoute.SearchGuard.PENDING;}
+        }
+    }
+    /** Hub owns the lifetime, not an Activity. Stop before shutting down the
+     * local parser; if it is absent, keep the journal for the next start. */
+    static void stopForShutdown(Context context,SharedPreferences config,boolean parserReady){
+        synchronized(SourceSetup.MUTATION){
+            try{
+                if(parserReady&&!journal(context).getString("journal","").isEmpty()){
+                    localRoute(context,config).stopEmbedded(true);
+                    return;
+                }
+            }catch(Exception ignored){}
+            try{EmbeddedByeDpi.stop();}catch(RuntimeException ignored){}
+        }
     }
     static Map<String,Object> unavailable(Context context){
         boolean pending=true;

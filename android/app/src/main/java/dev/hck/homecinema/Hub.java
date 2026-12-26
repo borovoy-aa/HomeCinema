@@ -589,6 +589,7 @@ public class Hub extends Service {
     @Override public void onCreate(){
         super.onCreate();
         PhoneTrace.init(this);PhoneTrace.log("phone.start",1,0,0);
+        EmbeddedRouteBridge.installEngine(getApplicationContext());
         runtime=new ManagedRuntime(this);
         defaultNetworkWatch=new DefaultNetworkWatch(getSystemService(android.net.ConnectivityManager.class));
         final PanelRemote remote=new PanelRemote(new PanelRemote.Provider(){
@@ -667,6 +668,7 @@ public class Hub extends Service {
         if(destroyed)return;
         API candidate=new API(local,prefs(this),ManagedRuntime.BASE,runtime::ready,this::isTorrReady,runtime::onlineReady,runtime::onlineLocalAccess);
         candidate.accepting=()->active&&!destroyed&&current==this;
+        candidate.searchGuard=()->EmbeddedRouteBridge.beforeSearch(getApplicationContext(),prefs(this));
         candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
             candidate.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
@@ -793,7 +795,8 @@ public class Hub extends Service {
                 try{closeGateway();}finally{panel.close();}
             }finally{
                 try{
-                    runtime.stop();
+                    try{EmbeddedRouteBridge.stopForShutdown(getApplicationContext(),prefs(this),runtime.ready());}
+                    finally{runtime.stop();}
                     if(runtime.busy()||runtime.onlineProbeBusy())retiring=runtime;
                 }finally{
                     try{stopTorrent();}
@@ -812,6 +815,7 @@ public class Hub extends Service {
         final TvFileShare tvFiles=new TvFileShare();
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
+        volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
         volatile dev.hck.diag.DiagnosticMedia.Source diagnosticMedia;
         private final String managedBase, boundHost;
         private final java.util.function.BooleanSupplier parserAvailable;
@@ -992,6 +996,14 @@ public class Hub extends Service {
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
             }
             try{
+                ScopedProxyRoute.SearchGuard guard=searchGuard.get();
+                if(guard!=ScopedProxyRoute.SearchGuard.READY){
+                    lastSearch=guard==ScopedProxyRoute.SearchGuard.RESTORED?
+                        "Старое подключение восстановлено. Повторите поиск.":"Подключение не подтверждено. Откройте проверку поиска в NODE01.";
+                    PhoneTrace.log("phone.search_result",guard==ScopedProxyRoute.SearchGuard.RESTORED?10:11,-1,(System.nanoTime()-started)/1000000);
+                    return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain",guard==ScopedProxyRoute.SearchGuard.RESTORED?
+                        "ROUTE_RESTORED":"ROUTE_PENDING");
+                }
                 ParserSearch.Result result=ParserSearch.search(base,key,q,req.getParms().get("type"),
                     req.getParameters().getOrDefault("categories",Collections.emptyList()));
                 lastSearch=result.status;

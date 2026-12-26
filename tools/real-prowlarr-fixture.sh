@@ -23,7 +23,7 @@ printf '%s\n' 'package dev.hck.homecinema; final class SourceSetup {static final
 printf '%s\n' 'package dev.hck.homecinema; final class EmbeddedByeDpi {static final int MAX_PROFILE=4; static boolean validProfile(Object v){return v instanceof Number&&((Number)v).doubleValue()>=0&&((Number)v).doubleValue()<=4&&((Number)v).doubleValue()==((Number)v).intValue();}}' >"$d/stubs/dev/hck/homecinema/EmbeddedByeDpi.java"
 read_budget="$(find . -path '*/dev/hck/diag/ReadBudget.java' -print -quit)"
 test -n "$read_budget"
-javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" "$d"/stubs/dev/hck/homecinema/*.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java
+javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" "$d"/stubs/dev/hck/homecinema/*.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/SearchResults.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java
 # No default route, no physical NIC, localhost-only fixture hosts.
 printf '%s\n' '127.0.0.1 localhost indexers.prowlarr.com' '11.255.255.254 authorized.example.org independent.example.org prowlarr.servarr.com' '::1 localhost' >"$d/hosts"
 sudo unshare --net --mount --propagation private bash -euc '
