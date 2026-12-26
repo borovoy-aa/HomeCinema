@@ -449,7 +449,7 @@ public final class ScopedProxyRouteTest {
         clean(legacy,external);
     }
     static void additionalProfiles()throws Exception {
-        for(int profile=2;profile<=4;profile++){
+        for(int profile:new int[]{2,3,4,6,7}){
             try(FakeEngine e=new FakeEngine()){
                 Fake f=new Fake(new Memory());f.embedded=e;ScopedProxyRoute route=embeddedRoute(f);
                 String consent=embeddedSelection(route,1);

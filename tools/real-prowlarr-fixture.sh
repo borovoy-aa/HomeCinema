@@ -20,7 +20,7 @@ python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json
 # Test-only adapters for the process and shared lock. Real production route
 # source, ReadBudget and HTTP/API implementation compiled unchanged.
 printf '%s\n' 'package dev.hck.homecinema; final class SourceSetup {static final Object MUTATION=new Object();}' >"$d/stubs/dev/hck/homecinema/SourceSetup.java"
-printf '%s\n' 'package dev.hck.homecinema; final class EmbeddedByeDpi {static final int MAX_PROFILE=4; static boolean validProfile(Object v){return v instanceof Number&&((Number)v).doubleValue()>=0&&((Number)v).doubleValue()<=4&&((Number)v).doubleValue()==((Number)v).intValue();}}' >"$d/stubs/dev/hck/homecinema/EmbeddedByeDpi.java"
+printf '%s\n' 'package dev.hck.homecinema; final class EmbeddedByeDpi {static final int MAX_PROFILE=4,MAX_SCOPED_PROFILE=7; static boolean validScopedProfile(int v){return v==6||v==7||validProfile(v);} static boolean validProfile(Object v){return v instanceof Number&&((Number)v).doubleValue()>=0&&((Number)v).doubleValue()<=4&&((Number)v).doubleValue()==((Number)v).intValue();}}' >"$d/stubs/dev/hck/homecinema/EmbeddedByeDpi.java"
 read_budget="$(find . -path '*/dev/hck/diag/ReadBudget.java' -print -quit)"
 test -n "$read_budget"
 javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" "$d"/stubs/dev/hck/homecinema/*.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/SearchResults.java android/app/src/main/java/dev/hck/homecinema/ScopedRelay.java android/app/src/main/java/dev/hck/homecinema/ScopedChildPool.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java

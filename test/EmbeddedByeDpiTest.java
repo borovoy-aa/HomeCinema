@@ -7,6 +7,8 @@ final class EmbeddedByeDpiTest {
     public static void main(String[] args)throws Exception{
         for(int i=0;i<=4;i++)assert EmbeddedByeDpi.validProfile(i);
         assert !EmbeddedByeDpi.validProfile(5);
+        assert !EmbeddedByeDpi.validProfile(6)&&!EmbeddedByeDpi.validProfile(7);
+        assert EmbeddedByeDpi.validScopedProfile(6)&&EmbeddedByeDpi.validScopedProfile(7)&&!EmbeddedByeDpi.validScopedProfile(5);
         assert !EmbeddedByeDpi.validProfile(-1);
         assert !EmbeddedByeDpi.validProfile(Double.NaN);
         assert !EmbeddedByeDpi.validProfile(Double.POSITIVE_INFINITY);
@@ -17,8 +19,28 @@ final class EmbeddedByeDpiTest {
         for(String host:new String[]{"127.0.0.1","localhost","EXAMPLE.org","foo..org","bad-.org","-bad.org","https://example.org","a.org:443","a.org/","a@b.org","a.org\n","a.org."}){
             try{EmbeddedByeDpi.approvedHost(host);throw new AssertionError(host);}catch(IOException expected){}
         }
-        lifecycle();
+        lifecycle();dnsRoute();
         System.out.println("Embedded ByeDPI profile, host, nonblocking state and verified stop gates PASS");
+    }
+    static void dnsRoute()throws Exception{
+        String source="authorized.example.org";
+        java.net.InetAddress address=java.net.InetAddress.getByName("11.255.255.254");
+        java.net.InetAddress denied=java.net.InetAddress.getByName("127.0.0.1");
+        java.util.List<String> names=new java.util.ArrayList<>();
+        java.util.concurrent.atomic.AtomicBoolean current=new java.util.concurrent.atomic.AtomicBoolean(true);
+        EmbeddedByeDpi.AddressLookup secure=host->{names.add("doh:"+host);return address;};
+        EmbeddedByeDpi.AddressLookup ordinary=host->{names.add("system:"+host);return address;};
+        EmbeddedByeDpi.AddressDialer dial=(ip,port)->{assert ip.equals(address)&&port==443;names.add("dial");return new java.net.Socket();};
+        EmbeddedByeDpi.openDnsRoute(source,source,443,current::get,secure,ordinary,dial).close();
+        assert names.equals(java.util.Arrays.asList("doh:"+source,"dial"));names.clear();
+        EmbeddedByeDpi.openDnsRoute(source,"prowlarr.servarr.com",443,current::get,secure,ordinary,dial).close();
+        assert names.equals(java.util.Arrays.asList("system:prowlarr.servarr.com","dial"));names.clear();
+        try{EmbeddedByeDpi.openDnsRoute(source,"other.example.org",443,current::get,secure,ordinary,dial);throw new AssertionError();}catch(IOException expected){}
+        assert names.isEmpty();
+        try{EmbeddedByeDpi.openDnsRoute(source,source,443,current::get,h->denied,ordinary,dial);throw new AssertionError();}catch(IOException expected){}
+        assert names.isEmpty();
+        try{EmbeddedByeDpi.openDnsRoute(source,source,443,current::get,h->{current.set(false);return address;},ordinary,dial);throw new AssertionError();}catch(IOException expected){}
+        assert names.isEmpty();
     }
     static final class FakeProcess extends Process {
         boolean alive=true,forceWorks=true;int waits,forced;

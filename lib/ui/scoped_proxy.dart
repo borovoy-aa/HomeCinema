@@ -184,6 +184,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     3=>'ByeDPI · вариант 3',
     4=>'ByeDPI · вариант 4',
     5=>'Свой локальный прокси',
+    6=>'Защищённый DNS · Cloudflare',
+    7=>'Защищённый DNS · Google',
     _=>'Неизвестный способ',
   };
   String get activeMethod=>report['mode']=='embedded'&&report['profile'] is int?
@@ -228,7 +230,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final before=stamp;
     if(id==null||token is! String||query.isEmpty)return;
     final approved=await confirm('Подобрать подключение?',
-      'Сравним обычное подключение и встроенные варианты только при подтверждённом обрыве TLS. Затем, если подходящий вариант найден, выполним один разрешённый поисковый запрос. Без скачивания и изменения сети телефона.',
+      'Сначала обычное подключение. При ошибке DNS проверим адрес выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS проверим локальные варианты. Затем, если подходящий вариант найден, выполним один разрешённый поисковый запрос. Без скачивания и изменения сети телефона.',
       'Подобрать и проверить');
     if(!mounted||!approved||locked||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query)return;
     setState(()=>checking=true);

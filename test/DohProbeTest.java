@@ -24,6 +24,19 @@ public final class DohProbeTest {
         byte[] wrong=valid.clone();wrong[13]='x';assert DohProbe.parse(wrong).kind==DohProbe.MALFORMED;
         byte[] loop=valid.clone();loop[q.length+1]=(byte)q.length;assert DohProbe.parse(loop).kind==DohProbe.MALFORMED;
         assert !DohProbe.parse(valid).description().contains("192.0.2.1");
-        System.out.println("DoH neutral A wire test: fixed HTTPS providers, compressed record, NXDOMAIN, no data, malformed/truncated/pointer loop");
+        byte[] target=DohProbe.query("authorized.example.org");
+        DohProbe.Result scoped=DohProbe.parse(response(target,0x8180,1,answer),"authorized.example.org");
+        assert scoped.kind==DohProbe.ANSWER&&scoped.addresses.size()==1;
+        assert scoped.addresses.get(0).getHostAddress().equals("192.0.2.1");
+        assert DohProbe.parse(response(target,0x8180,1,answer),"other.example.org").kind==DohProbe.MALFORMED;
+        // CNAME to alias.example.org followed by A, even if unrelated A precedes it.
+        byte[] cname={(byte)0xc0,12,0,5,0,1,0,0,0,60,0,19,5,'a','l','i','a','s',7,'e','x','a','m','p','l','e',3,'o','r','g',0};
+        byte[] aliasA={5,'a','l','i','a','s',7,'e','x','a','m','p','l','e',3,'o','r','g',0,0,1,0,1,0,0,0,60,0,4,11,(byte)255,(byte)255,(byte)254};
+        byte[] chain=new byte[cname.length+aliasA.length];System.arraycopy(cname,0,chain,0,cname.length);System.arraycopy(aliasA,0,chain,cname.length,aliasA.length);
+        assert DohProbe.parse(response(target,0x8180,2,chain),"authorized.example.org").addresses.get(0).getHostAddress().equals("11.255.255.254");
+        assert DohProbe.parse(response(target,0x8180,1,aliasA),"authorized.example.org").kind==DohProbe.NO_ANSWER;
+        byte[] loopAlias={(byte)0xc0,12,0,5,0,1,0,0,0,60,0,2,(byte)0xc0,12};
+        assert DohProbe.parse(response(target,0x8180,1,loopAlias),"authorized.example.org").kind==DohProbe.MALFORMED;
+        System.out.println("DoH neutral A wire test: fixed HTTPS providers, exact name, validated CNAME chain, unrelated A rejected, NXDOMAIN, malformed/truncated/pointer loop");
     }
 }

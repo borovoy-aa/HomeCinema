@@ -46,9 +46,10 @@ final class SourceConnectionCheck {
         long deadline=android.os.SystemClock.elapsedRealtime()+remaining;
         SourceRouteChoice.State result;
         try{
-            if(profile<0){
+            if(profile<0||EmbeddedByeDpi.dohProfile(profile)){
                 InetAddress chosen=null;
-                for(InetAddress a:InetAddress.getAllByName(host))if(publicV4(a)){chosen=a;break;}
+                if(EmbeddedByeDpi.dohProfile(profile))chosen=EmbeddedByeDpi.resolveDnsRoute(host,profile);
+                else for(InetAddress a:InetAddress.getAllByName(host))if(publicV4(a)){chosen=a;break;}
                 if(chosen==null)return SourceRouteChoice.State.DNS;
                 if(Thread.currentThread().isInterrupted()||NetworkDoctor.stamp(app)!=epoch||android.os.SystemClock.elapsedRealtime()>=deadline)
                     return SourceRouteChoice.State.CHANGED;

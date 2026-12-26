@@ -33,7 +33,7 @@ final class ScopedProxyRoute {
             this.port=port;this.profile=profile;this.username=username;this.password=password;this.host=host;
         }
         boolean valid(){
-            return port>=1&&port<=65535&&EmbeddedByeDpi.validProfile(profile)&&username!=null&&username.matches("node01-[a-f0-9]{32}")&&
+            return port>=1&&port<=65535&&EmbeddedByeDpi.validScopedProfile(profile)&&username!=null&&username.matches("node01-[a-f0-9]{32}")&&
                 password!=null&&password.matches("[a-f0-9]{64}")&&host!=null&&dnsHost(host);
         }
     }
@@ -140,7 +140,8 @@ final class ScopedProxyRoute {
             if(version>=2){
                 if(!"embedded".equals(str(o,"kind",12)))throw new Conflict();
                 username=str(o,"username",39);credentialHash=str(o,"credentialHash",64);hostHash=str(o,"hostHash",64);
-                profile=boundInt(o,"profile",EmbeddedByeDpi.MAX_PROFILE,true);
+                profile=boundInt(o,"profile",EmbeddedByeDpi.MAX_SCOPED_PROFILE,true);
+                if(!EmbeddedByeDpi.validScopedProfile(profile))throw new Conflict();
                 if(!username.matches("node01-[a-f0-9]{32}")||!credentialHash.matches("[a-f0-9]{64}")||!hostHash.matches("[a-f0-9]{64}"))throw new Conflict();
             }else if(o.has("username")||o.has("credentialHash")||o.has("hostHash")||o.has("kind")||o.has("profile"))throw new Conflict();
             int source=boundInt(o,"source",Integer.MAX_VALUE,version==3);
@@ -641,7 +642,7 @@ final class ScopedProxyRoute {
         synchronized(SourceSetup.MUTATION){
             Lease lease=null;Journal j=null;
             try{
-                if(!confirmed||engine==null||!EmbeddedByeDpi.validProfile(profile)||token==null||
+                if(!confirmed||engine==null||!EmbeddedByeDpi.validScopedProfile(profile)||token==null||
                     !token.equals(candidateToken(candidate))||!candidate.optBoolean("enable")||candidate.has("id")||
                     candidate.optJSONArray("tags")==null||candidate.optJSONArray("tags").length()!=0||journal()!=null)
                     return failed(false);
@@ -696,7 +697,7 @@ final class ScopedProxyRoute {
     }
     Map<String,Object> applyEmbedded(int source,int profile,String expected,boolean confirmed){
         synchronized(SourceSetup.MUTATION){
-            if(engine==null||!confirmed||source<=0||!EmbeddedByeDpi.validProfile(profile)||expected==null||!expected.matches("[0-9a-f]{64}"))
+            if(engine==null||!confirmed||source<=0||!EmbeddedByeDpi.validScopedProfile(profile)||expected==null||!expected.matches("[0-9a-f]{64}"))
                 return failed(false);
             Lease lease=null;
             try{

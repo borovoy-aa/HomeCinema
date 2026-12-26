@@ -15,7 +15,7 @@ import javax.net.ssl.*;
  * authentication, exact allowlist and parent-death cleanup. */
 final class EmbeddedByeDpi {
     static final String HOST=LocalProxyProbe.CONTROL_HOST;
-    static final int MAX_PROFILE=4;
+    static final int MAX_PROFILE=4, DOH_CLOUD=6, DOH_GOOGLE=7, MAX_SCOPED_PROFILE=7;
     private static final long SESSION=600_000L;
     private static final SecureRandom RANDOM=new SecureRandom();
     private static final ThreadPoolExecutor CHECKS=new ThreadPoolExecutor(1,1,10,TimeUnit.SECONDS,
@@ -39,6 +39,15 @@ final class EmbeddedByeDpi {
         final ScopedRelay relay;final ScopedChildPool pool;final Lease front;
         ScopedState(Context app,int profile,String approved,int epoch)throws IOException{
             pool=new ScopedChildPool(()->{
+                if(dohProfile(profile))return new ScopedChildPool.Child(){
+                    private boolean alive=true;
+                    public boolean alive(){return alive;}
+                    public long deadline(){return Long.MAX_VALUE;}
+                    public Socket open(String target,int port)throws IOException{
+                        return openDnsRoute(approved,target,port,profile,()->NetworkDoctor.stamp(app)==epoch);
+                    }
+                    public void stop(){alive=false;}
+                };
                 Lease child=spawn(app,profile,approved);
                 return new ScopedChildPool.Child(){
                     public boolean alive(){return child.process.isAlive();}
@@ -69,6 +78,47 @@ final class EmbeddedByeDpi {
         if(!(value instanceof Number))return false;
         double n=((Number)value).doubleValue();
         return n>=0&&n<=MAX_PROFILE&&n==(int)n;
+    }
+    static boolean dohProfile(int profile){return profile==DOH_CLOUD||profile==DOH_GOOGLE;}
+    static boolean validScopedProfile(int profile){return validProfile(profile)||dohProfile(profile);}
+    static InetAddress resolveDnsRoute(String target,int profile)throws IOException{
+        if(!dohProfile(profile))throw new IOException("Invalid DNS profile");
+        DohProbe.Result result=DohProbe.request(profile==DOH_CLOUD?DohProbe.CLOUD:DohProbe.GOOGLE,target);
+        if(result.kind==DohProbe.NO_ANSWER)throw new UnknownHostException("No verified DNS answer");
+        if(result.kind!=DohProbe.ANSWER)throw new IOException("Resolver response is not confirmed");
+        for(InetAddress address:result.addresses)if(SourceConnectionCheck.publicV4(address))return address;
+        throw new UnknownHostException("No public IPv4 address");
+    }
+    interface AddressLookup {InetAddress lookup(String host)throws IOException;}
+    interface AddressDialer {Socket open(InetAddress address,int port)throws IOException;}
+    private static InetAddress systemPublicV4(String target)throws IOException{
+        for(InetAddress a:InetAddress.getAllByName(target))if(SourceConnectionCheck.publicV4(a))return a;
+        throw new UnknownHostException("No public IPv4");
+    }
+    static Socket openDnsRoute(String approved,String target,int port,int profile,java.util.function.BooleanSupplier current)throws IOException{
+        if(!dohProfile(profile))throw new IOException("Invalid DNS route profile");
+        return openDnsRoute(approved,target,port,current,
+            host->resolveDnsRoute(host,profile),EmbeddedByeDpi::systemPublicV4,(address,number)->{
+                Socket socket=new Socket();
+                try{socket.connect(new InetSocketAddress(address,number),2000);return socket;}
+                catch(IOException|RuntimeException e){try{socket.close();}catch(IOException ignored){}throw e;}
+            });
+    }
+    static Socket openDnsRoute(String approved,String target,int port,java.util.function.BooleanSupplier current,
+                               AddressLookup secure,AddressLookup system,AddressDialer dialer)throws IOException{
+        if(port!=443||!DohProbe.validHost(approved)||!(approved.equals(target)||"prowlarr.servarr.com".equals(target))||!current.getAsBoolean())
+            throw new IOException("DNS route scope");
+        // Validator stays on ordinary DNS. Never send unrelated names to DoH.
+        InetAddress address=approved.equals(target)?secure.lookup(target):system.lookup(target);
+        // Recheck at point of dial; the numeric address is used without further
+        // resolution. The remote application's original TLS name is untouched.
+        if(!SourceConnectionCheck.publicV4(address)||!current.getAsBoolean())throw new IOException("DNS route changed");
+        Socket socket=dialer.open(address,port);
+        if(socket==null)throw new IOException("DNS route dial");
+        try{
+            if(!current.getAsBoolean())throw new IOException("DNS route changed");
+            return socket;
+        }catch(IOException|RuntimeException e){try{socket.close();}catch(IOException ignored){}throw e;}
     }
     static String approvedHost(String in)throws IOException {
         if(in==null||in.isEmpty())return "";
@@ -127,8 +177,8 @@ final class EmbeddedByeDpi {
         }catch(IOException|RuntimeException e){try{socket.close();}catch(IOException ignored){}throw e;}
     }
     static synchronized Lease start(Context context,int profile,String host)throws IOException {
-        if(!validProfile(profile))throw new IOException("Invalid profile");
         String approved=approvedHost(host);
+        if(!validScopedProfile(profile)||dohProfile(profile)&&approved.isEmpty())throw new IOException("Invalid profile");
         clearUnconfirmed();
         Lease existing=lease();
         if(existing!=null){
@@ -136,7 +186,7 @@ final class EmbeddedByeDpi {
             throw new IOException("Existing session");
         }
         File exe=binary(context);
-        if(!exe.isFile()||!exe.canExecute())throw new IOException("Engine not packaged");
+        if(!dohProfile(profile)&&(!exe.isFile()||!exe.canExecute()))throw new IOException("Engine not packaged");
         if(!approved.isEmpty()){
             Context app=context.getApplicationContext();
             int epoch=NetworkDoctor.stamp(app);

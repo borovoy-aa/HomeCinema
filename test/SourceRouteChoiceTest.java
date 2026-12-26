@@ -14,11 +14,20 @@ final class SourceRouteChoiceTest {
             calls.add(p);return p==3?SourceRouteChoice.State.OK:SourceRouteChoice.State.TLS_TRANSPORT;
         },()->true,()->0,18000);
         assert r.ready()&&r.profile==3&&calls.equals(Arrays.asList(-1,0,3));
-        for(SourceRouteChoice.State stop:Arrays.asList(SourceRouteChoice.State.DNS,SourceRouteChoice.State.TCP,SourceRouteChoice.State.CERTIFICATE,SourceRouteChoice.State.UNKNOWN)){
+        for(SourceRouteChoice.State stop:Arrays.asList(SourceRouteChoice.State.TCP,SourceRouteChoice.State.CERTIFICATE,SourceRouteChoice.State.UNKNOWN)){
             calls.clear();
             r=SourceRouteChoice.select((p,t)->{calls.add(p);return stop;},()->true,()->0,18000);
             assert !r.ready()&&r.state==stop&&calls.equals(Arrays.asList(-1));
         }
+        calls.clear();
+        r=SourceRouteChoice.select((p,t)->{calls.add(p);return p==7?SourceRouteChoice.State.OK:SourceRouteChoice.State.DNS;},()->true,()->0,18000);
+        assert r.ready()&&r.profile==7&&calls.equals(Arrays.asList(-1,6,7));
+        calls.clear();
+        r=SourceRouteChoice.select((p,t)->{calls.add(p);return p==-1?SourceRouteChoice.State.DNS:SourceRouteChoice.State.CERTIFICATE;},()->true,()->0,18000);
+        assert r.state==SourceRouteChoice.State.CERTIFICATE&&calls.equals(Arrays.asList(-1,6));
+        calls.clear();
+        r=SourceRouteChoice.select((p,t)->{calls.add(p);return SourceRouteChoice.State.DNS;},()->true,()->0,18000);
+        assert r.state==SourceRouteChoice.State.DNS&&calls.equals(Arrays.asList(-1,6,7));
         calls.clear();AtomicLong now=new AtomicLong(0);
         r=SourceRouteChoice.select((p,t)->{calls.add(p);now.addAndGet(8000);return SourceRouteChoice.State.TLS_TRANSPORT;},()->true,now::get,18000);
         assert r.state==SourceRouteChoice.State.TIMEOUT&&calls.equals(Arrays.asList(-1,0,3));
@@ -38,6 +47,6 @@ final class SourceRouteChoiceTest {
         cert.initCause(new java.security.cert.CertificateException());
         assert SourceConnectionCheck.classifyTls(cert)==SourceRouteChoice.State.CERTIFICATE;
         assert SourceConnectionCheck.classifyTls(new javax.net.ssl.SSLHandshakeException("unclassified"))==SourceRouteChoice.State.UNKNOWN;
-        System.out.println("Connection choice: direct first, bounded TLS transport comparison, certificate/DNS/TCP stop, network epoch and reserved address gates PASS");
+        System.out.println("Connection choice: direct first, bounded TLS transport comparison, DNS-only fallback, certificate/TCP stop, network epoch and reserved address gates PASS");
     }
 }
