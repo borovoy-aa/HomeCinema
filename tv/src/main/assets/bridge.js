@@ -95,6 +95,7 @@
     if(data&&data.isonline)flags|=8;
     if(data&&data.node01_media_format==='hls')flags|=16;
     trace(11,engine,({direct:1,hls:2,dash:3})[format]||0,flags);
+    diagnosticRoute(src,format,data);
   };
   window.hcVideoError=function(error){
     var code=Number(error&&error.code)||0,msg=String(error&&error.message||'').toLowerCase(),kind=0;
@@ -109,6 +110,81 @@
     if(code===2)return 'Соединение с источником прервано (код 2).';
     return 'Ошибка воспроизведения.';
   };
+  // Exactly one explicit fixed local check. 'playing' and a media clock alone
+  // are not frame evidence. Never send URL, film, overlay, or source metadata.
+  var diagnosticTrial=null;
+  function diagnosticFinish(trial,code,frames){
+    if(!trial||trial!==diagnosticTrial)return;
+    diagnosticTrial=null;
+    try{if(trial.video&&trial.callback!==null&&typeof trial.video.cancelVideoFrameCallback==='function')
+      trial.video.cancelVideoFrameCallback(trial.callback);}catch(e){}
+    try{if(window.Node01Diagnostics)window.Node01Diagnostics.videoResult(trial.sequence,code,frames||0);}catch(e){}
+  }
+  window.hcStopDiagnosticVideo=function(sequence){
+    var trial=diagnosticTrial;if(!trial||trial.sequence!==sequence)return;
+    diagnosticTrial=null;
+    try{if(trial.video&&trial.callback!==null&&typeof trial.video.cancelVideoFrameCallback==='function')
+      trial.video.cancelVideoFrameCallback(trial.callback);}catch(e){}
+  };
+  function diagnosticRoute(src,format,data){
+    var trial=diagnosticTrial;if(!trial)return;
+    if(src!==location.origin+'/hc-diag/'+trial.height+'.m3u8'||format!=='hls'||!data||data.node01_diag_sequence!==trial.sequence){
+      diagnosticFinish(trial,5,0);return;
+    }
+    trial.armed=true;
+  }
+  function genuineVideo(trial,v){
+    try{return trial===diagnosticTrial&&trial.armed&&v===Lampa.PlayerVideo.video()&&document.contains(v)&&
+      v.videoHeight===trial.height&&v.videoWidth===trial.height*16/9&&!v.paused&&!v.seeking&&v.readyState>=2;}
+    catch(e){return false;}
+  }
+  function decodedFrames(v){
+    try{
+      if(typeof v.getVideoPlaybackQuality==='function'){
+        var q=v.getVideoPlaybackQuality();
+        if(Number.isFinite(q.totalVideoFrames)&&Number.isFinite(q.droppedVideoFrames))
+          return Math.max(0,q.totalVideoFrames-q.droppedVideoFrames);
+      }
+      if(Number.isFinite(v.webkitDecodedFrameCount))return Math.max(0,v.webkitDecodedFrameCount);
+    }catch(e){}
+    return null;
+  }
+  function frameCallback(trial,v){
+    function frame(_,meta){
+      trial.callback=null;
+      if(trial!==diagnosticTrial||trial.video!==v||Date.now()-trial.started>32000)return;
+      if(genuineVideo(trial,v)&&Number.isFinite(meta.mediaTime)&&Number.isFinite(meta.presentedFrames)){
+        if(trial.frameTime===null){trial.frameTime=meta.mediaTime;trial.frames=meta.presentedFrames;}
+        else if(meta.mediaTime>trial.frameTime&&meta.presentedFrames>trial.frames){
+          diagnosticFinish(trial,1,Math.min(10000,meta.presentedFrames-trial.frames+1));return;
+        }
+      }
+      if(trial===diagnosticTrial)trial.callback=v.requestVideoFrameCallback(frame);
+    }
+    trial.callback=v.requestVideoFrameCallback(frame);
+  }
+  function diagnosticMediaEvent(name,v){
+    var trial=diagnosticTrial;
+    if(!trial||!trial.armed)return;
+    if(name==='error'&&v===Lampa.PlayerVideo.video()){diagnosticFinish(trial,3,0);return;}
+    if(name==='seeking'&&trial.video===v){diagnosticFinish(trial,4,0);return;}
+    if(!genuineVideo(trial,v))return;
+    if(trial.video&&trial.video!==v){diagnosticFinish(trial,4,0);return;}
+    if(name==='playing'||name==='timeupdate'){
+      if(!trial.video){
+        trial.video=v;trial.baseTime=v.currentTime;trial.baseFrames=decodedFrames(v);
+        if(typeof v.requestVideoFrameCallback==='function'){
+          try{frameCallback(trial,v);}catch(e){diagnosticFinish(trial,4,0);}
+        }
+      }
+      // A bounded fallback for older TV WebView; separate from presented frames.
+      if(typeof v.requestVideoFrameCallback!=='function'&&name==='timeupdate'&&trial.baseFrames!==null&&
+          v.currentTime-trial.baseTime>=0.2){
+        var count=decodedFrames(v);
+        if(count!==null&&count-trial.baseFrames>=2)diagnosticFinish(trial,2,Math.min(10000,count-trial.baseFrames));
+      }
+    }
+  }
   var actions=['main','movie','tv','search','favorite','history','settings','play','online','torrent','book','like','back'];
   document.addEventListener('click',function(e){
     var el=e.target&&e.target.closest?e.target.closest('[data-action],button,.selector'):null;
@@ -140,6 +216,7 @@
     document.addEventListener(name,function(e){
       var v=e.target;
       if(!v||v.tagName!=='VIDEO')return;
+      diagnosticMediaEvent(name,v);
       trace(3,media.indexOf(name)+1,Math.min(100000,Math.round(v.currentTime||0)),v.error?v.error.code:0);
       var state=playbackState(v);
       if(name==='loadstart'){endWait(state,3);state.started=false;state.width=0;state.height=0;beginWait(state,1);}
@@ -165,6 +242,7 @@
       }
     },true);
   });
+  document.addEventListener('timeupdate',function(e){if(e.target&&e.target.tagName==='VIDEO')diagnosticMediaEvent('timeupdate',e.target);},true);
   window.addEventListener('error',function(){trace(5,1);});
   window.addEventListener('unhandledrejection',function(){trace(5,2);});
   var c=window.hcProfile||{}, s=window.localStorage, errors=0;
@@ -226,14 +304,25 @@
     timer=setTimeout(function(){done(3);},Math.max(1,Math.min(4000,addonDeadline-Date.now())));
     document.body.appendChild(node);
   }
+  window.hcStartDiagnosticVideo=function(height,sequence){
+    if(!c.diagnosticMedia||[360,1080,2160].indexOf(height)<0||!Number.isInteger(sequence)||sequence<0)return;
+    if(diagnosticTrial)diagnosticFinish(diagnosticTrial,5,0);
+    if(sequence>0)diagnosticTrial={sequence:sequence,height:height,started:Date.now(),armed:false,video:null,callback:null,frameTime:null,frames:0};
+    var q={360:location.origin+'/hc-diag/360.m3u8',1080:location.origin+'/hc-diag/1080.m3u8',2160:location.origin+'/hc-diag/2160.m3u8'};
+    // Each native test chooses one format. Do not let the default user quality
+    // override it. Ordinary legacy diagnostic can retain quality switching.
+    var data={title:'NODE01 — тест без звука',url:q[height],quality:sequence>0?{[height]:q[height]}:q,
+      launch_player:'lampa',hls_type:'hlsjs',node01_diag_sequence:sequence};
+    try{Lampa.Player.play(data);}catch(e){if(diagnosticTrial)diagnosticFinish(diagnosticTrial,3,0);}
+  };
   var diagnosticAdded=false;
   function addDiagnosticMenu(){
     if(diagnosticAdded||!Lampa.Menu||!Lampa.Menu.addButton)return;
     diagnosticAdded=true;
     if(c.diagnosticMedia)Lampa.Menu.addButton('<span>01</span>','NODE01 · Проверка видео',function(){
-      var q={360:location.origin+'/hc-diag/360.m3u8',1080:location.origin+'/hc-diag/1080.m3u8',2160:location.origin+'/hc-diag/2160.m3u8'};
       Lampa.Menu.close();
-      Lampa.Player.play({title:'NODE01 — тест без звука',url:q[360],quality:q,launch_player:'lampa',hls_type:'hlsjs'});
+      if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.videoCheck==='function')window.Node01Diagnostics.videoCheck();
+      else window.hcStartDiagnosticVideo(360,0); // old client: playback only, no proof
     });
     if(window.Node01Diagnostics&&typeof window.Node01Diagnostics.profileStatus==='function'){
       Lampa.Menu.addButton('<span>01</span>','NODE01 · Расширения и связь',function(){
@@ -268,7 +357,9 @@
           pendingQuality=n>0&&n<=4320?n:0;trace(7,pendingQuality,0,0);
         });
         if(Lampa.Player&&Lampa.Player.listener)['create','start','ready','destroy','external'].forEach(function(phase,i){
-          Lampa.Player.listener.follow(phase,function(){if(phase==='create'||phase==='destroy'||phase==='external')pendingQuality=0;trace(8,i+1,0,0);});
+          Lampa.Player.listener.follow(phase,function(){if(phase==='create'||phase==='destroy'||phase==='external')pendingQuality=0;
+            if(diagnosticTrial&&(phase==='external'||phase==='destroy'&&diagnosticTrial.armed))diagnosticFinish(diagnosticTrial,5,0);
+            trace(8,i+1,0,0);});
         });
       }catch(e){}
       next(0);

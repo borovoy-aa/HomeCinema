@@ -49,6 +49,15 @@ final class Presence {
         out.put("mbps",s.bytes*8.0/(s.transfer*1000.0));out.put("transferMs",s.transfer);out.put("setupMs",s.setup);out.put("received",s.received);
         return out;
     }
+    private final ConcurrentHashMap<String,PlaybackEvidence> playback=new ConcurrentHashMap<>();
+    String startPlayback(String id,String key,int height){
+        if(!PlaybackEvidence.validHeight(height))return null;
+        PlaybackEvidence sample=new PlaybackEvidence(key,height,now());playback.put(id,sample);return sample.token;
+    }
+    PlaybackEvidence playbackAttempt(String id){return playback.get(id);}
+    Map<String,Object> playbackResult(String id,String key){
+        PlaybackEvidence s=playback.get(id);return s==null?null:s.snapshot(key,now());
+    }
     static long now(){return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());}
     void record(String id,String key,String ip){record(id,key,ip,null);}
     void record(String id,String key,String ip,String clientCode){
@@ -102,5 +111,5 @@ final class Presence {
         if(freshProfile)out.put("profileAge",Math.max(0,now-p.at)/1000);
         return out;
     }
-    void forget(String id){seen.remove(id);lan.remove(id);profiles.remove(id);acks.remove(id);}
+    void forget(String id){seen.remove(id);lan.remove(id);playback.remove(id);profiles.remove(id);acks.remove(id);}
 }

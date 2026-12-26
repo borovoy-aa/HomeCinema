@@ -210,6 +210,7 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
     root=pathlib.Path(temp);data=root/'data';custom=data/'Definitions'/'Custom';custom.mkdir(parents=True)
     for id,name,host in [('node01fixture','NODE01 Fixture',SOURCE),('node01other','NODE01 Other',OTHER)]:
         (custom/(id+'.yml')).write_text(DEFINITION.format(id=id,name=name,host=host))
+    (custom/'node01alternate.yml').write_text(DEFINITION.format(id='node01alternate',name='NODE01 Alternate',host=SOURCE).replace('  - https://'+SOURCE+'/','  - https://'+SOURCE+'/\n  - https://'+OTHER+'/'))
     # Private isolated namespace; bind only to loopback. Do not globally trust fixture CA.
     ca=root/'ca.pem';cakey=root/'ca.key';cert=root/'server.pem';key=root/'server.key';csr=root/'server.csr';ext=root/'server.ext'
     ext.write_text('subjectAltName=DNS:'+SOURCE+',DNS:'+OTHER+',DNS:'+VALID+',DNS:indexers.prowlarr.com\nextendedKeyUsage=serverAuth\n')
@@ -313,6 +314,18 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             blocked=False
         assert api('GET','indexer')==[] and api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
         print('Pre-add fixture cleanup confirmed: no indexer, tag or proxy left',flush=True)
+        # Production SourceSetup reads the real offered definition, picks the
+        # alternate from indexerUrls, and uses ordinary Test/Save, no forceSave.
+        # No external connection, no download, and no primary-host HTTP request.
+        d=count(SOURCE,443);o=count(OTHER,443)
+        java('alternate-add',0,0,journal)
+        alternate_rows=api('GET','indexer')
+        assert len(alternate_rows)==1 and alternate_rows[0]['definitionName']=='node01alternate'
+        assert next(x for x in alternate_rows[0]['fields'] if x['name']=='baseUrl')['value']=='https://'+OTHER+'/'
+        assert result_ok(search(alternate_rows[0]['id'])) and count(OTHER,443)>o and count(SOURCE,443)==d
+        api('DELETE','indexer/'+str(alternate_rows[0]['id']))
+        assert api('GET','indexer')==[] and api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
+        print('Declared alternate: real Prowlarr Test/Save/search at catalog address, no primary request, clean fixture rollback',flush=True)
 
         other=add('NODE01 Other',OTHER)
         # Exercise the production provisional journal and saved-ID transition,

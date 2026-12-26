@@ -253,6 +253,7 @@ public class MainActivity extends FlutterActivity {
                     info.putAll(Hub.linkEvidence(this,id,0));s.put("link."+id,info);
                 }
                 Map<String,Object> lan=Hub.lanResult(id,key);if(lan!=null)for(Map.Entry<String,Object> item:lan.entrySet())s.put("lan."+item.getKey()+"."+id,item.getValue());
+                Map<String,Object> playback=Hub.playbackResult(id,key);if(playback!=null)s.put("playback."+id,playback);
                 long age=Hub.seenAge(id,key);
                 if(age>=0){s.put("seen."+id,age/1000);s.put("peer."+id,Hub.seenPeer(id,key));}
             }
@@ -748,12 +749,32 @@ public class MainActivity extends FlutterActivity {
                 final String scope=rawScope instanceof String?(String)rawScope:"",selection=rawToken instanceof String?(String)rawToken:"",
                     query=rawQuery instanceof String?(String)rawQuery:"";
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
-                if(source==0||!confirmed||query.isEmpty()||query.length()>120||!selection.matches("[0-9a-f]{64}")){
+                final Object rawEpoch=call.argument("networkEpoch");
+                final int scopedEpoch=ScopedProxyRoute.positive(rawEpoch,Integer.MAX_VALUE);
+                if(source==0||!confirmed||query.isEmpty()||query.length()>120||!selection.matches("[0-9a-f]{64}")||
+                    rawEpoch!=null&&(scopedEpoch==0||!"direct".equals(scope))){
                     result.error("proxy","Подтвердите источник и запрос.",null);return;
                 }
                 try{worker.execute(()->{
                     Map<String,Object> report;
-                    try{report=EmbeddedRouteBridge.route(this,p).checkSearch(source,scope,selection,query,confirmed);}
+                    try{
+                        if(scopedEpoch==0)report=EmbeddedRouteBridge.route(this,p).checkSearch(source,scope,selection,query,confirmed);
+                        else synchronized(SourceSetup.MUTATION){
+                            // Explicit batch consent pins this source's exact token
+                            // and the current network. A changed network cannot
+                            // trigger the next query or publish stale evidence.
+                            Context app=getApplicationContext();
+                            if(NetworkDoctor.stamp(app)==scopedEpoch&&Hub.parserReady()){
+                                report=EmbeddedRouteBridge.route(this,p).checkSearch(source,scope,selection,query,confirmed,
+                                    ()->NetworkDoctor.stamp(app)==scopedEpoch&&Hub.parserReady());
+                            }else report=null;
+                            if(report==null||!Hub.parserReady()||NetworkDoctor.stamp(app)!=scopedEpoch){
+                                report=new LinkedHashMap<>();report.put("status","network_changed");
+                                report.put("detail","Сеть или сервис поиска изменились. Нужна новая проверка.");
+                                report.put("mode",scope);report.put("sourceId",source);
+                            }
+                        }
+                    }
                     catch(Exception e){report=new LinkedHashMap<>();
                         report.put("status","unavailable");report.put("detail","Локальный API Prowlarr недоступен. Проверьте состояние поиска.");
                         report.put("mode",scope);report.put("sourceId",source);}
@@ -896,17 +917,46 @@ public class MainActivity extends FlutterActivity {
                             if(host==null)throw new IOException("Source selection changed");
                             int epoch=NetworkDoctor.stamp(app);
                             SourceRouteChoice.Result choice=SourceConnectionCheck.run(app,host,Hub::parserReady);
+                            String acceptedToken=token,acceptedHost=host,acceptedAlternate=null;
+                            if(choice.canCheckDeclaredAlternate()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&
+                                    !Thread.currentThread().isInterrupted()&&EmbeddedByeDpi.lease()==null){
+                                // At most one additional ordinary TLS check, and only
+                                // for an HTTPS alternative declared by this definition.
+                                // A certificate error, access denial, unknown state or
+                                // timeout is not a reason to switch addresses.
+                                JSONObject alternate=SourceSetup.alternateCandidate(candidate,token);
+                                if(alternate!=null){
+                                    String altToken=ScopedProxyRoute.candidateToken(alternate);
+                                    String altHost=ScopedProxyRoute.candidateOrigin(alternate,altToken);
+                                    String altAddress=SourceSetup.candidateAddress(alternate);
+                                    if(altHost!=null&&altAddress!=null){
+                                        choice=SourceConnectionCheck.runDirect(app,altHost,()->Hub.parserReady()&&NetworkDoctor.stamp(app)==epoch);
+                                        if(choice.ready()){
+                                            acceptedToken=altToken;acceptedHost=altHost;acceptedAlternate=altAddress;
+                                        }
+                                    }
+                                }
+                            }
                             response.put("message",choice.message());
                             if(choice.ready()&&epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&!Thread.currentThread().isInterrupted()){
-                                // TLS is only a candidate route check. The authorized
-                                // source is saved once, only after Prowlarr Test.
+                                // TLS is only a candidate route check. Re-read the
+                                // schema and bind an alternate to its exact declared URL
+                                // before the one ordinary Test/Save. No retry on Test failure.
                                 candidate=setup.prepareCandidate(selected);
                                 if(!host.equals(ScopedProxyRoute.candidateOrigin(candidate,token)))throw new IOException("Source changed");
+                                if(acceptedAlternate!=null){
+                                    candidate=SourceSetup.alternateCandidate(candidate,token);
+                                    if(candidate==null||!acceptedAlternate.equals(SourceSetup.candidateAddress(candidate)))throw new IOException("Alternate address changed");
+                                }
+                                if(!acceptedHost.equals(ScopedProxyRoute.candidateOrigin(candidate,acceptedToken))||NetworkDoctor.stamp(app)!=epoch||!Hub.parserReady())
+                                    throw new IOException("Source or network changed");
                                 if(choice.profile<0){
-                                    setup.addPrepared(candidate,token);
-                                    response.put("added",true);response.put("message","Источник проверен и добавлен без дополнительного подключения.");
+                                    setup.addPrepared(candidate,acceptedToken);
+                                    response.put("added",true);response.put("message",acceptedAlternate==null?
+                                        "Источник проверен и добавлен без дополнительного подключения.":
+                                        "Источник проверен и добавлен через резервный адрес из каталога.");
                                 }else{
-                                    Map<String,Object> state=route.addEmbedded(candidate,choice.profile,token,true);
+                                    Map<String,Object> state=route.addEmbedded(candidate,choice.profile,acceptedToken,true);
                                     PhoneTrace.scopedRoute(state);
                                     boolean active="active".equals(state.get("status"));
                                     response.put("added",active);response.put("message",active?

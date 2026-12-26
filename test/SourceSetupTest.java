@@ -14,7 +14,31 @@ public final class SourceSetupTest {
             .put("implementation","Cardigann").put("protocol","torrent").put("privacy",privacy)
             .put("supportsSearch",true).put("fields",new JSONArray().put(new JSONObject().put("name","secret").put("value","never-leak")));
     }
+    private static void declaredAlternative()throws Exception{
+        JSONObject source=source("open-fixture","Open Fixture","public")
+            .put("enable",true).put("tags",new JSONArray())
+            .put("fields",new JSONArray().put(new JSONObject().put("name","baseUrl").put("value","https://primary.example.com/")))
+            .put("indexerUrls",new JSONArray().put("https://primary.example.com/")
+                .put("https://primary.example.com/another/").put("http://insecure.example.com/")
+                .put("https://user:secret@untrusted.example.com/").put("https://alt.example.com/?query=1")
+                .put("https://127.0.0.1/").put("https://alt.example.com/root/").put("https://third.example.com/"))
+            .put("legacyUrls",new JSONArray().put("https://legacy.example.com/"));
+        String primary=ScopedProxyRoute.candidateToken(source);
+        assert primary!=null;
+        assert SourceSetup.alternateCandidate(source,"stale")==null;
+        JSONObject alternate=SourceSetup.alternateCandidate(source,primary);
+        assert alternate!=null&&"https://alt.example.com/root/".equals(SourceSetup.candidateAddress(alternate));
+        assert "alt.example.com".equals(ScopedProxyRoute.candidateOrigin(alternate,ScopedProxyRoute.candidateToken(alternate)));
+        assert "https://primary.example.com/".equals(SourceSetup.candidateAddress(source));
+        assert SourceSetup.alternateCandidate(new JSONObject(source.toString()).put("id",12),primary)==null;
+        assert SourceSetup.alternateCandidate(new JSONObject(source.toString()).put("tags",new JSONArray().put(1)),primary)==null;
+        assert SourceSetup.alternateCandidate(new JSONObject(source.toString()).put("privacy","private"),primary)==null;
+        JSONObject without=new JSONObject(source.toString()).put("indexerUrls",new JSONArray().put("https://primary.example.com/"));
+        assert SourceSetup.alternateCandidate(without,primary)==null;
+        System.out.println("Declared alternate: exact fresh catalog URL, bounded choice, no mutation, invalid/legacy/private/saved source refused");
+    }
     public static void main(String[] args)throws Exception{
+        declaredAlternative();
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         Map<String,JSONObject> installed=new java.util.concurrent.ConcurrentHashMap<>();
         AtomicBoolean testPass=new AtomicBoolean(false);

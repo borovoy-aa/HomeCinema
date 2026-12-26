@@ -149,10 +149,32 @@ final class Link {
             return LanProbe.receive(con.getInputStream(),started,bodyStarted);
         }finally{con.disconnect();}
     }
-    byte[] diagnostic(String name)throws Exception{return diagnostic(home(),name);}
-    private static byte[] diagnostic(JSONObject cfg,String name)throws Exception{
+    byte[] diagnostic(String name)throws Exception{return diagnostic(home(),name,"");}
+    static final class DiagnosticPlayback{
+        final JSONObject cfg;final String token;final int height;
+        DiagnosticPlayback(JSONObject cfg,String token,int height){this.cfg=cfg;this.token=token;this.height=height;}
+    }
+    DiagnosticPlayback startPlayback(int height)throws Exception{
+        JSONObject cfg=home();if(!cfg.has("key"))throw new IOException();
+        String token=new JSONObject(get(cfg,"/diagnostic-playback/start",-1,Integer.toString(height))).optString("attempt");
+        if(!token.matches("[0-9a-f]{32}"))throw new IOException();
+        return new DiagnosticPlayback(cfg,token,height);
+    }
+    byte[] diagnostic(String name,DiagnosticPlayback trial)throws Exception{
+        return diagnostic(trial.cfg,name,trial.token);
+    }
+    boolean finishPlayback(DiagnosticPlayback trial,int outcome,int frames){
+        try{
+            JSONObject cfg=home();
+            if(!sameIdentity(cfg,trial.cfg)||!cfg.optString("key").equals(trial.cfg.optString("key"))||
+                !cfg.optString("host").equals(trial.cfg.optString("host")))return false;
+            return "{}".equals(get(trial.cfg,"/diagnostic-playback/result",-1,trial.token+":"+outcome+":"+frames));
+        }catch(Exception e){return false;}
+    }
+    private static byte[] diagnostic(JSONObject cfg,String name)throws Exception{return diagnostic(cfg,name,"");}
+    private static byte[] diagnostic(JSONObject cfg,String name,String attempt)throws Exception{
         if(!dev.hck.diag.DiagnosticMedia.allowed(name))throw new IOException();
-        return requestBytes(cfg,"/diagnostic-media/"+name,-1,"",null,dev.hck.diag.DiagnosticMedia.MAX_BYTES);
+        return requestBytes(cfg,"/diagnostic-media/"+name,-1,attempt,null,dev.hck.diag.DiagnosticMedia.MAX_BYTES);
     }
     static final class TvFileOffer {
         final String name,mime,ticket;final long size;

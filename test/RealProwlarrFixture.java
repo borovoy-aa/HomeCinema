@@ -8,6 +8,16 @@ public final class RealProwlarrFixture {
     public static void main(String[] a)throws Exception{
         if(a.length!=4)throw new IOException("Args");
         String action=a[0],key=System.getenv("NODE01_TEST_KEY");
+        if(action.equals("alternate-add")){
+            SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
+            org.json.JSONObject primary=setup.prepareCandidate("Cardigann|node01alternate");
+            String token=ScopedProxyRoute.candidateToken(primary);
+            org.json.JSONObject alternative=SourceSetup.alternateCandidate(primary,token);
+            if(alternative==null||!"https://independent.example.org/".equals(SourceSetup.candidateAddress(alternative)))
+                throw new IOException("Expected declared alternate from real schema");
+            setup.addPrepared(alternative,ScopedProxyRoute.candidateToken(alternative));
+            System.out.println("Production SourceSetup ordinary Test/Save with declared alternate address");return;
+        }
         int source=Integer.parseInt(a[1]),port=Integer.parseInt(a[2]);
         Path journal=Path.of(a[3]);
         ScopedProxyRoute.Lease lease=new ScopedProxyRoute.Lease(port,1,System.getenv("NODE01_TEST_USER"),System.getenv("NODE01_TEST_PASS"),"authorized.example.org");

@@ -35,6 +35,59 @@ void setupSize(WidgetTester t,[double height=900]){
   addTearDown(t.view.resetPhysicalSize);addTearDown(t.view.resetDevicePixelRatio);
 }
 void main(){
+
+  testWidgets('Explicit multi-source check is bounded, sequential, read-only and invalidates changed network', (tester)async{
+    setupSize(tester,1200);
+    final messenger=tester.binding.defaultBinaryMessenger;
+    int epoch=1;
+    bool changeAfterFirst=false;
+    final searches=<Map<String,dynamic>>[];
+    final mutations=<String>[];
+    final fixture={...off(),'sourcesEnabled':4,'sources':[
+      for(int n=1;n<=4;n++){'id':n,'name':'Источник №$n','eligible':true,'selection':'token-$n'}
+    ]};
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'networkRouteStamp':return epoch;
+        case 'networkReadiness':return ready();
+        case 'scopedProxyStatus':return fixture;
+        case 'scopedProxySearchCheck':
+          final args=Map<String,dynamic>.from(call.arguments as Map);
+          searches.add(args);
+          if(changeAfterFirst){epoch++;}
+          return args['sourceId']==1?
+            {'status':'ok','mode':'direct','sourceId':1,'count':7,'inlineCount':4}:
+            {'status':'empty','mode':'direct','sourceId':args['sourceId'],'count':0};
+        default:mutations.add(call.method);return null;
+      }
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
+    await tester.pumpAndSettle();
+    expect(searches,isEmpty);
+    await tap(tester,find.text('Проверить несколько источников'));
+    for(var n=1;n<=3;n++)await tap(tester,find.widgetWithText(CheckboxListTile,'Источник №$n'));
+    final fourth=find.widgetWithText(CheckboxListTile,'Источник №4');
+    await visible(tester,fourth);
+    expect(tester.widget<CheckboxListTile>(fourth).onChanged,isNull);
+    await tap(tester,find.text('Проверить выбранные источники'));
+    expect(searches,isEmpty);
+    await tester.tap(find.text('Проверить выбранные'));await tester.pumpAndSettle();
+    expect(searches.map((r)=>r['sourceId']).toList(),[1,2,3]);
+    expect(searches.every((r)=>r['networkEpoch']==1&&r['scope']=='direct'&&r['confirmed']==true&&
+      r['query']=='Big Buck Bunny'&&r['selection']=='token-${r['sourceId']}'),isTrue);
+    await visible(tester,find.text('Найдено: 7 · готовых ссылок: 4'));
+    expect(find.text('Нет результатов; доступность не подтверждена'),findsWidgets);
+    changeAfterFirst=true;
+    await tap(tester,find.text('Проверить выбранные источники'));
+    await tester.tap(find.text('Проверить выбранные'));await tester.pumpAndSettle();
+    expect(searches.length,4); // Changed epoch after first dispatch stops remaining two.
+    expect(find.text('Найдено: 7 · готовых ссылок: 4'),findsNothing);
+    expect(find.text('Сеть изменилась. Нужна новая проверка.'),findsOneWidget);
+    expect(mutations,isEmpty);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
   testWidgets('Primary network page shows real search, not DNS or external port', (tester)async{
     setupSize(tester);
     final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
@@ -470,6 +523,35 @@ void main(){
     expect(find.text('Найдено: 12'),findsNothing);
     expect(calls,1);expect(ordinary,0);
     await capture('cinema-pdf-stale');
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('Local video proof is separate from search and disappears on a new gateway', (tester) async{
+    setupSize(tester,1000);int epoch=1;
+    final messenger=tester.binding.defaultBinaryMessenger;
+    final calls=<String>[];
+    messenger.setMockMethodCallHandler(native,(call) async{
+      calls.add(call.method);
+      switch(call.method){
+        case 'networkRouteStamp':return epoch;
+        case 'networkReadiness':return {...ready(),'playbackChecks':epoch==1?[
+          {'status':'presented','height':1080,'ageMs':50,'frames':3}
+        ]:[]};
+        case 'scopedProxyStatus':return off();
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
+    await tester.pumpAndSettle();
+    expect(find.text('Поиск ещё не проверен'),findsOneWidget);
+    expect(find.text('Тест: 1080p'),findsOneWidget);
+    expect(find.textContaining('Результат только для локального ролика'),findsOneWidget);
+    expect(calls.where((c)=>c=='autoSelectConnection'||c=='scopedProxySearchCheck'),isEmpty);
+    epoch=2;
+    await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
+    expect(find.text('Тест: 1080p'),findsNothing);
+    expect(find.text('Не проверено'),findsOneWidget);
+    expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 

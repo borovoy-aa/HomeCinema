@@ -6,6 +6,10 @@ import java.util.concurrent.atomic.*;
 
 final class SourceRouteChoiceTest {
     public static void main(String[] args)throws Exception{
+        for(SourceRouteChoice.State state:SourceRouteChoice.State.values()){
+            boolean allowed=state==SourceRouteChoice.State.DNS||state==SourceRouteChoice.State.TCP||state==SourceRouteChoice.State.TLS_TRANSPORT;
+            assert new SourceRouteChoice.Result(state,-2).canCheckDeclaredAlternate()==allowed;
+        }
         List<Integer> calls=new ArrayList<>();
         SourceRouteChoice.Result r=SourceRouteChoice.select((p,t)->{calls.add(p);return SourceRouteChoice.State.OK;},()->true,()->0,18000);
         assert r.ready()&&r.profile==-1&&calls.equals(Arrays.asList(-1));

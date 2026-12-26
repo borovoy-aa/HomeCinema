@@ -32,6 +32,21 @@ public class Protocol {
         try{return (String)get.invoke(null,cfg,path,rev,"ok");}
         catch(InvocationTargetException e){throw (Exception)e.getCause();}
     }
+    static String requestResult(JSONObject cfg,String path,String result)throws Exception{
+        Method get=Class.forName("dev.hck.tv.Link").getDeclaredMethod("get",JSONObject.class,String.class,int.class,String.class);
+        get.setAccessible(true);
+        try{return (String)get.invoke(null,cfg,path,-1,result);}
+        catch(InvocationTargetException e){throw (Exception)e.getCause();}
+    }
+    static void deniedResult(JSONObject cfg,String path,String result)throws Exception{
+        try{requestResult(cfg,path,result);throw new AssertionError("Unexpected diagnostic access");}catch(IOException expected){}
+    }
+    static byte[] diagnostic(JSONObject cfg,String name,String token)throws Exception{
+        Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("diagnostic",JSONObject.class,String.class,String.class);
+        method.setAccessible(true);
+        try{return (byte[])method.invoke(null,cfg,name,token);}
+        catch(InvocationTargetException e){throw (Exception)e.getCause();}
+    }
     static byte[] diagnostic(JSONObject cfg,String name)throws Exception{
         Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("diagnostic",JSONObject.class,String.class);
         method.setAccessible(true);
@@ -219,13 +234,41 @@ public class Protocol {
                 assert dev.hck.diag.DiagnosticMedia.allowed(fileName);
                 assert java.util.Arrays.equals(diagnostic(cfg,fileName),Files.readAllBytes(new File(media,fileName).toPath()));
             }
-            denied(cfg,"/diagnostic-media/../../tv.apk");
-            denied(cfg,"/diagnostic-media/360_6.ts");
-            denied(cfg,"/diagnostic-media/360.m3u8?external=url");
-            denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-media/360.m3u8");
-            denied(new JSONObject(cfg.toString()).put("pin",Identity.token()),"/diagnostic-media/360.m3u8");
+            deniedResult(cfg,"/diagnostic-media/../../tv.apk","");
+            deniedResult(cfg,"/diagnostic-media/360_6.ts","");
+            deniedResult(cfg,"/diagnostic-media/360.m3u8?external=url","");
+            deniedResult(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-media/360.m3u8","");
+            deniedResult(new JSONObject(cfg.toString()).put("pin",Identity.token()),"/diagnostic-media/360.m3u8","");
+            final String finishPath="/diagnostic-playback/result";
+            deniedResult(cfg,"/diagnostic-playback/start","720");
+            String attempt=new JSONObject(requestResult(cfg,"/diagnostic-playback/start","360")).getString("attempt");
+            assert "checking".equals(api.presence.playbackResult(id,key).get("status"));
+            deniedResult(cfg,finishPath,attempt+":1:2"); // no transfer is not playback
+            diagnostic(cfg,"360.m3u8",attempt);
+            deniedResult(cfg,finishPath,attempt+":1:2"); // manifest alone is not playback
+            try{diagnostic(cfg,"1080_0.ts",attempt);throw new AssertionError("Wrong quality accepted");}catch(IOException expected){}
+            diagnostic(cfg,"360_0.ts",attempt);
+            deniedResult(cfg,finishPath,attempt+":1:1"); // at least two presented frames
+            assert "{}".equals(requestResult(cfg,finishPath,attempt+":1:2"));
+            assert "presented".equals(api.presence.playbackResult(id,key).get("status"));
+            assert api.presence.playbackResult(id,"other-key")==null;
+            deniedResult(cfg,finishPath,attempt+":1:2"); // one-shot
+            assert new Presence().playbackResult(id,key)==null; // new gateway session
+            String next=new JSONObject(requestResult(cfg,"/diagnostic-playback/start","1080")).getString("attempt");
+            deniedResult(cfg,finishPath,attempt+":3:0"); // previous attempt cannot overwrite
+            assert "{}".equals(requestResult(cfg,finishPath,next+":3:0"));
+            assert "failed".equals(api.presence.playbackResult(id,key).get("status"));
+            PlaybackEvidence sample=new PlaybackEvidence(key,2160,1);
+            assert sample.permits(key,sample.token,"2160.m3u8",2);
+            assert !sample.permits(key,sample.token,"2160.m3u8",1+PlaybackEvidence.RUN_MS+1);
+            sample.delivered(key,sample.token,"2160.m3u8",2);
+            sample.delivered(key,sample.token,"2160_0.ts",3);
+            assert sample.finish(key,sample.token,2,3,4);
+            assert "decoded".equals(sample.snapshot(key,5).get("status"));
+            assert sample.snapshot(key,4+PlaybackEvidence.FRESH_MS+1)==null;
+            System.out.println("Local playback evidence: exact TV/session/quality, manifest+segment, separate decoded/presented, one-shot and expiry");
             api.diagnosticMedia=assetName->new ByteArrayInputStream(new byte[262145]);
-            denied(cfg,"/diagnostic-media/360.m3u8");
+            deniedResult(cfg,"/diagnostic-media/360.m3u8","");
             api.diagnosticMedia=null;
             System.out.println("Diagnostic media: exact bytes for 21 fixed assets, TLS/auth, traversal and size checks");
             request(cfg,"/ack",11);assert !values.containsKey("ack."+id);

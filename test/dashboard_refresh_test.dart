@@ -2,6 +2,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/dashboard_refresh.dart';
 
 void main() {
+  test('local playback evidence redraws on result and expiry, not age', () {
+    final a=normalizeDashboardState({'playback.tv':{'height':360,'status':'presented','frames':2,'ageMs':1}});
+    final b=normalizeDashboardState({'playback.tv':{'height':360,'status':'presented','frames':2,'ageMs':1000}});
+    expect(dashboardVisibleEqual(a,b,showHealth:false,showWifi:false),isTrue);
+    expect(dashboardVisibleEqual(a,{},showHealth:false,showWifi:false),isFalse);
+    final c=normalizeDashboardState({'playback.tv':{'height':1080,'status':'decoded','frames':2,'ageMs':1}});
+    expect(dashboardVisibleEqual(a,c,showHealth:false,showWifi:false),isFalse);
+  });
+
   const id='0123456789abcdef0123456789abcdef';
   Map poll(int n,{String link='confirmed',bool ready=true,int drop=0}) => {
     'ready':ready,'active':true,'seen.$id':n%40,

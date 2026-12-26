@@ -436,7 +436,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (selection is String) {
       final approved = await confirm(
         'Проверить и добавить источник?',
-        'Сначала проверим обычное подключение. При ошибке DNS проверим адрес только выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS сравним встроенные варианты. Затем Prowlarr проверит источник перед добавлением. Только для источников, к которым у вас разрешён доступ. Ничего скачивать не будем.',
+        'Сначала проверим обычное подключение. При ошибке DNS проверим адрес только выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS сравним встроенные варианты. Если связь не восстановится, проверим один резервный HTTPS-адрес из официального каталога, если он есть. Затем Prowlarr проверит источник перед добавлением. Только для источников, к которым у вас разрешён доступ. Ничего скачивать не будем.',
         'Проверить и добавить',
       );
       if (!mounted || !approved) return;
@@ -2991,6 +2991,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final tv=selectedTv;
     final tvName=tv?['name']?.toString()??'Не выбран';
     final tvConnected=tv!=null&&tvRecentlyConnected(tv['id'] as String);
+    final video=tv!=null&&stateFresh&&running&&state['linked.${tv['id']}']==true&&state['playback.${tv['id']}'] is Map?state['playback.${tv['id']}'] as Map:const {};
+    final videoHeight=video['height'];
+    final videoStatus=switch(video['status']){
+      'presented'=>'Тест: ${videoHeight}p',
+      'decoded'=>'Декодирование: ${videoHeight}p',
+      'checking'=>'Проверяется',
+      'failed'=>'Ошибка теста',
+      'unverified'=>'Не подтверждено',
+      'cancelled'=>'Отменено',
+      _=>'Не проверено',
+    };
     final tvStatus=tv==null?'Не выбран':tvConnected?'На связи':'Нет свежего ответа';
     final title=hasSources?'Проверим готовность к просмотру':
       !enabled?'Поиск выключен':!parser?'Поиск пока не готов':
@@ -3007,7 +3018,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
       CinemaStatusLine('Источники',parser&&count>=0?'Включено: $count':'Не проверены',
         tone:parser&&count==0?CinemaTone.attention:CinemaTone.unknown),
-      CinemaStatusLine('Видео на ТВ','Не проверено'),
+      CinemaStatusLine('Видео на ТВ',videoStatus,
+        tone:video['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
+      if(video['status']=='presented'||video['status']=='decoded')
+        nodeNote('Подтверждён локальный тестовый ролик. Онлайн-видео проверяется отдельно.'),
       if(hasSources)
         nodeButton('Проверить поиск и подключение',Icons.search,operation.isEmpty?checkSearch:null),
       if(!enabled && !parserChanged)

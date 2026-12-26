@@ -16,6 +16,10 @@ Map normalizeDashboardState(Map raw) {
       final age=row['profileAge'];
       if(age is int&&age>=0) row['profileAge']=_ageBucket(age);
       result[k]=row;
+    } else if(k.startsWith('playback.')&&value is Map) {
+      // The gateway removes expired evidence. Its increasing age is not shown
+      // on the dashboard and must not trigger a redraw every status poll.
+      result[k]=Map.of(value)..remove('ageMs');
     } else if(k=='health'&&value is Map) {
       final health=Map.of(value);
       final age=health['sampleAgeSec'];

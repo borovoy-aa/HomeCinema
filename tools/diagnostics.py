@@ -103,6 +103,9 @@ def label(r, legends):
         return f'Health Guard warning mask={a}, critical mask={r["b"]}, known mask={r["c"]}'
     if r["code"]=="phone.test_mark":
         return f'test {"start" if a==1 else "end" if a==2 else "unknown"}, service mask={r["b"]}, fresh TVs={r["c"]}'
+    if r["code"] in ("phone.diag_playback","tv.diag_playback"):
+        status={1:"presented frames",2:"decoded frames and advancing clock",3:"player failed",4:"not proven",5:"cancelled"}.get(r["b"],"unknown")
+        return f'Local synthetic playback: {a}p, {status}, {r["c"]} observed frames'
     if r["code"] in ("phone.diag_media","tv.diag_media"):
         return f'local silent test {a}p {r["b"]}ms status={r["c"]}'
     if r["code"]=="tv.buffer":

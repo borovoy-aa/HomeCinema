@@ -50,6 +50,12 @@ public class Cinema extends Activity {
     private final java.util.concurrent.atomic.AtomicLong lastOnlineNotice=new java.util.concurrent.atomic.AtomicLong(-8000);
     private final java.util.concurrent.atomic.AtomicLong lastSearchNotice=new java.util.concurrent.atomic.AtomicLong(-10000);
     private boolean searchDialog,profileDialog;
+    private boolean videoPrompt,videoStarting;
+    private volatile Link.DiagnosticPlayback videoTrial;
+    private WebView videoOwner;
+    private int videoSequence;
+    // One bounded timeout, only while a user-requested local test is running.
+    private final Runnable videoTimeout=()->finishVideoCheck(4,0);
     private void searchNotice(String message){
         long now=SystemClock.elapsedRealtime(),old=lastSearchNotice.get();
         if(now-old<10000||!lastSearchNotice.compareAndSet(old,now))return;
@@ -169,7 +175,7 @@ public class Cinema extends Activity {
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause(){
-        if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
+        finishVideoCheck(5,0);if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
         ui.removeCallbacks(tick);ui.removeCallbacks(initialOpen);ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;super.onPause();
     }
     @Override protected void onStop(){
@@ -202,6 +208,7 @@ public class Cinema extends Activity {
         disposeDetached(old);
     }
     private void disposeDetached(WebView old){
+        if(old!=null&&old==videoOwner)finishVideoCheck(5,0);
         ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;webPaused=false;
         if(old==null)return;
         android.view.ViewParent parent=old.getParent();
@@ -283,9 +290,69 @@ public class Cinema extends Activity {
         DiagnosticsBridge(WebView owner){this.owner=owner;}
         @JavascriptInterface public void lanTest(){ui.post(()->{if(owner==web)runLanTest();});}
         @JavascriptInterface public void syncLogs(){ui.post(()->{if(owner==web&&visible&&!isDestroyed()&&LocalResourcePolicy.localIndex(owner.getUrl()))syncTrace(true);});}
+        @JavascriptInterface public void videoCheck(){ui.post(()->{if(owner==web)chooseVideoCheck(owner);});}
+        @JavascriptInterface public void videoResult(int sequence,int outcome,int frames){
+            if(outcome<1||outcome>5||frames<0||frames>10000||outcome<=2&&frames<2||outcome>=3&&frames!=0)return;
+            ui.post(()->{if(owner==web&&owner==videoOwner&&sequence==videoSequence&&visible)finishVideoCheck(outcome,frames);});
+        }
         @JavascriptInterface public void profileStatus(String status){
             if(status!=null&&status.length()<=1024)ui.post(()->{if(owner==web)showProfileStatus(status);});
         }
+    }
+    private void chooseVideoCheck(WebView owner){
+        if(!visible||isDestroyed()||isFinishing()||owner!=web||!LocalResourcePolicy.localIndex(owner.getUrl())
+            ||active==null||!active.optBoolean("diagnosticMedia")||videoPrompt||videoStarting||videoTrial!=null)return;
+        if(searchDialog||profileDialog||lanPrompt)return;
+        videoPrompt=true;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Проверка видео")
+            .setItems(new String[]{"360p · быстрый тест","1080p · Full HD","2160p · 4K"},(d,w)->startVideoCheck(owner,new int[]{360,1080,2160}[w]))
+            .setNegativeButton("Отмена",null).create();
+        dialog.setOnDismissListener(d->videoPrompt=false);dialog.show();
+    }
+    private void startVideoCheck(WebView owner,int height){
+        if(!visible||owner!=web||videoStarting||videoTrial!=null||isFinishing()||isDestroyed())return;
+        videoStarting=true;videoOwner=owner;final int sequence=++videoSequence;
+        try{worker.execute(()->{
+            Link.DiagnosticPlayback trial=null;
+            try{trial=link.startPlayback(height);}catch(Exception unavailable){}
+            final Link.DiagnosticPlayback started=trial;
+            ui.post(()->{
+                videoStarting=false;
+                if(sequence!=videoSequence||!visible||owner!=web||owner!=videoOwner||isFinishing()||isDestroyed()){
+                    if(started!=null)try{logWorker.execute(()->link.finishPlayback(started,5,0));}catch(RejectedExecutionException ignored){}
+                    return;
+                }
+                if(started==null){
+                    videoOwner=null;
+                    Toast.makeText(this,"Не удалось начать тест. Проверьте связь и обновите NODE01 на телефоне.",Toast.LENGTH_LONG).show();return;
+                }
+                videoTrial=started;ui.postDelayed(videoTimeout,32000);
+                owner.evaluateJavascript("window.hcStartDiagnosticVideo&&window.hcStartDiagnosticVideo("+height+","+sequence+")",null);
+            });
+        });}catch(RejectedExecutionException closed){videoOwner=null;videoStarting=false;}
+    }
+    private void finishVideoCheck(int outcome,int frames){
+        Link.DiagnosticPlayback trial=videoTrial;
+        videoTrial=null;videoOwner=null;ui.removeCallbacks(videoTimeout);
+        if(trial==null)return;
+        // A JS clock/playing event alone never turns into a successful result;
+        // the phone also requires this attempt's fetched manifest and segment.
+        // Clear any outstanding frame callback even on local timeout.
+        if(web!=null&&visible&&!isDestroyed())try{
+            web.evaluateJavascript("window.hcStopDiagnosticVideo&&window.hcStopDiagnosticVideo("+videoSequence+")",null);
+        }catch(RuntimeException ignored){}
+        try{logWorker.execute(()->{
+            boolean delivered=link.finishPlayback(trial,outcome,frames);
+            log("tv.diag_playback",trial.height,outcome,frames);
+            if(outcome!=5)ui.post(()->{
+                if(!visible||isDestroyed()||isFinishing())return;
+                String message=!delivered?"Телефон не подтвердил результат теста. Повторите проверку.":
+                    outcome==1?"Тестовый ролик: кадры выведены "+trial.height+"p":
+                    outcome==2?"Тестовый ролик: декодирование подтверждено "+trial.height+"p":
+                    outcome==3?"Тестовый ролик: ошибка плеера":"Тестовый ролик: результат не подтверждён";
+                Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+            });
+        });}catch(RejectedExecutionException ignored){}
     }
     private static String addonState(int code){
         switch(code){
@@ -485,7 +552,9 @@ public class Cinema extends Activity {
                         if(!config.optBoolean("diagnosticMedia")||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!dev.hck.diag.DiagnosticMedia.allowed(name)||origin!=null&&!ORIGIN.equals(origin))throw new IOException();
                         long started=System.nanoTime();
                         try{
-                            byte[] data=link.diagnostic(name);
+                            Link.DiagnosticPlayback trial=videoTrial;
+                            byte[] data=trial!=null&&owner==web&&dev.hck.diag.DiagnosticMedia.kind(name)==trial.height
+                                ?link.diagnostic(name,trial):link.diagnostic(name);
                             log("tv.diag_media",dev.hck.diag.DiagnosticMedia.kind(name),(System.nanoTime()-started)/1000000,200);
                             WebResourceResponse r=new WebResourceResponse(dev.hck.diag.DiagnosticMedia.mime(name),null,new ByteArrayInputStream(data));
                             r.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control","no-store"));return r;
@@ -616,7 +685,7 @@ public class Cinema extends Activity {
         }catch(RuntimeException error){if(span!=null)span.end(ActionTrace.ERROR);throw error;}
     }
     @Override protected void onDestroy(){
-        log("tv.stop",1,0,0);finishClick(ActionTrace.UNOBSERVED);flushTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
+        finishVideoCheck(5,0);log("tv.stop",1,0,0);finishClick(ActionTrace.UNOBSERVED);flushTrace();logWorker.shutdown();ui.removeCallbacksAndMessages(null);worker.shutdownNow();
         disposeWeb();active=null;root.removeAllViews();super.onDestroy();
     }
 }

@@ -525,8 +525,25 @@ public final class ScopedProxyRouteTest {
         assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("no_sources");
         assert f.searchCalls==0&&f.mutations.isEmpty();
     }
+
+    static void batchEpochChecks()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
+        String token=selection(route,1);
+        // Entry gate beats even local snapshot reads; no external dispatch.
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->false).get("status").equals("network_changed");
+        int[] checks={0};
+        // Change after snapshot/backoff, before the search request itself.
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->++checks[0]==1).get("status").equals("network_changed");
+        assert f.searchCalls==0&&f.mutations.isEmpty();
+        checks[0]=0;
+        // Change during one allowed search: discard its count, never retry.
+        Map<String,Object> stale=route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->++checks[0]<=2);
+        assert stale.get("status").equals("network_changed")&&!stale.containsKey("count")&&f.searchCalls==1;
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->true).get("status").equals("ok");
+        assert f.searchCalls==2&&f.mutations.isEmpty();
+    }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();
+        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();batchEpochChecks();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

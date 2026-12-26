@@ -555,12 +555,18 @@ final class ScopedProxyRoute {
         return result;
     }
     Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed){
+        return checkSearch(source,scope,token,query,confirmed,()->true);
+    }
+    /** Optional current-network predicate for explicit bounded batch requests. */
+    Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed,
+                                   java.util.function.BooleanSupplier currentNetwork){
         synchronized(SourceSetup.MUTATION){
             long started=System.nanoTime();int profile=-1;
             if(!confirmed||source<=0||!Arrays.asList("direct","embedded","external").contains(scope)||
                     token==null||!token.matches("[0-9a-f]{64}"))
                 return searchResult("refused","Выберите и подтвердите источник и запрос.","",0,-1,-1,started);
             try{
+                if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
                 cleanQuery(query);
                 profile=checkRoute(source,scope,token);
                 long retry=searchBackoff(source);
@@ -568,6 +574,9 @@ final class ScopedProxyRoute {
                 String path=V+"search?query="+URLEncoder.encode(query,"UTF-8")+"&type=search&indexerIds="+source;
                 // Never resolve, fetch or return download links, titles, or query text.
                 JSONArray rows;
+                // Snapshot and backoff reads can take time. Gate again immediately
+                // before the sole possible external dispatch, not only on worker entry.
+                if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
                 try{rows=new JSONArray(api.request("GET",path,null));}
                 catch(Exception failure){
                     // Prowlarr returns HTTP 400 when all selected sources are
@@ -586,10 +595,12 @@ final class ScopedProxyRoute {
                         throw new IOException("Unexpected search scope");
                     count++;
                 }
+                if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
                 int after=checkRoute(source,scope,token);
                 if(after!=profile)throw new Conflict();
                 retry=searchBackoff(source);
                 if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
+                if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
                 Map<String,Object> result=searchResult(count==0?"empty":"ok",count==0?
                     "Prowlarr вернул пустой ответ. Доступность самого источника не подтверждена.":
                     "Получены строки поиска. Воспроизведение отдельно не проверено.",scope,source,profile,count,started);

@@ -20,7 +20,13 @@ class ScopedProxyScreen extends StatefulWidget {
 
 class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindingObserver {
   Map<String,dynamic> report={},readiness={};
-  bool busy=false,checking=false,measuring=false,openingDetails=false;
+  bool busy=false,checking=false,measuring=false,openingDetails=false,batchChecking=false;
+  // Read-only checks on up to three sources. No route mutation or retry.
+  static const batchLimit=3;
+  final Set<int> batchSelected={};
+  final List<Map<String,dynamic>> batchResults=[];
+  String? batchNotice;
+  int batchStamp=0;
   // -1 = ordinary route. 0..4 are the existing native profiles.
   // 5 = the separately supplied local SOCKS5 proxy.
   int method=-1;
@@ -29,17 +35,42 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   final scroll=ScrollController();
   final Map<String,Map<String,dynamic>> checks={};
   int? checkedSource,chosen,port;
-  int stamp=0;
+  int stamp=0,playbackStamp=0;
+  DateTime playbackReadAt=DateTime.fromMillisecondsSinceEpoch(0);
   String? directIdentity, activeIdentity;
   DateTime statusReadAt=DateTime.now();
   Map<String,dynamic>? p2p;
   late TextEditingController portText;
   String get status=>report['status']?.toString()??'unavailable';
-  bool get locked=>busy||checking||measuring||openingDetails;
+  bool get locked=>busy||checking||measuring||openingDetails||batchChecking;
   Map get parser=>readiness['parser'] is Map?readiness['parser'] as Map:const {};
   Map get torrent=>readiness['torrent'] is Map?readiness['torrent'] as Map:const {};
   Map get online=>readiness['online'] is Map?readiness['online'] as Map:const {};
   Map get tv=>readiness['tv'] is Map?readiness['tv'] as Map:const {};
+  List<Map> get playbackChecks=>stamp<=0||playbackStamp!=stamp?const []:(readiness['playbackChecks'] is List?readiness['playbackChecks'] as List:const [])
+    .whereType<Map>().where((row){
+      final elapsed=DateTime.now().difference(playbackReadAt).inMilliseconds;
+      final existing=row['ageMs'] is num?row['ageMs'] as num:0;
+      return elapsed>=0&&elapsed+existing<=(row['status']=='checking'?45000:150000)&&const [360,1080,2160].contains(row['height']);
+    }).toList();
+  String get localVideoSummary{
+    final checks=playbackChecks;
+    if(checks.isEmpty)return 'Не проверено';
+    if(checks.length>1||(tv['linked'] is int&&(tv['linked'] as int)>1)){
+      final shown=checks.where((r)=>r['status']=='presented').length;
+      return shown>0?'Кадры выведены: $shown ТВ':'Есть результаты: ${checks.length} ТВ';
+    }
+    final r=checks.single;
+    return switch(r['status']){
+      'checking'=>'Проверяется',
+      'presented'=>'Тест: ${r['height']}p',
+      'decoded'=>'Декодирование: ${r['height']}p',
+      'failed'=>'Ошибка теста',
+      'unverified'=>'Не подтверждено',
+      'cancelled'=>'Отменено',
+      _=>'Не проверено',
+    };
+  }
   int get sourceCount=>report['sourcesEnabled'] is int?report['sourcesEnabled'] as int:
       readiness['sourcesEnabled'] is int?readiness['sourcesEnabled'] as int:-1;
   bool get parserReady=>parser['status']=='ready'&&sourceCount!=0;
@@ -95,6 +126,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   void clearChecks(){
     checks.clear();
+    batchResults.clear();batchNotice=null;batchStamp=0;
     checkedSource=null;
     directIdentity=null;
     activeIdentity=null;
@@ -134,12 +166,17 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final previousSource=chosen??(report['sourceId'] is int?report['sourceId'] as int:null);
     setState(()=>busy=true);
     try{
+      final startStamp=await currentStamp();
       final ready=await readReadiness();
       final current=await currentStamp();
       final result=await widget.native.invokeMapMethod<String,dynamic>(command,args);
+      final endStamp=await currentStamp();
       if(!mounted)return;
       setState((){
-        readiness=ready;stamp=current;statusReadAt=DateTime.now();
+        readiness=ready;stamp=endStamp;playbackStamp=startStamp==current&&current==endStamp?current:0;playbackReadAt=DateTime.now();statusReadAt=DateTime.now();
+        // A manual/foreground refresh reads current local state. Do not retain
+        // yesterday's positive batch evidence after an unverified transition.
+        batchResults.clear();batchNotice=null;batchStamp=0;
         report=result??{'status':'unavailable','message':'Нет подтверждённых данных. Повторите проверку.'};
         if(status=='off'){
           chosen=eligible.any((row)=>row['id']==previousSource)?previousSource:null;
@@ -147,6 +184,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           if(checkedSource!=null&&checkedSource!=chosen){clearChecks();}
 
         }else if(report['sourceId'] is int){chosen=report['sourceId'] as int;}
+        batchSelected.removeWhere((id)=>!batchOffered.any((row)=>row['id']==id));
         reconcileChecks();
       });
     }catch(_){
@@ -286,6 +324,116 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     await request('scopedProxyRevert',{'confirmed':true});
   }
 
+
+  List<Map> get batchOffered=>eligible.take(24).toList();
+  List<Map> get batchTargets=>batchOffered.where((row)=>batchSelected.contains(row['id'])).toList();
+  bool get canBatch=>widget.networkEntry&&status=='off'&&parserReady&&stamp>0&&
+      queryText.text.trim().isNotEmpty&&queryText.text.trim().length<=120&&
+      batchSelected.length>=2&&batchSelected.length<=batchLimit&&batchTargets.length==batchSelected.length;
+
+  Future<void> checkBatch()async{
+    if(locked||!canBatch)return;
+    final query=queryText.text.trim(),before=stamp;
+    final targets=batchTargets.map((r)=><String,dynamic>{
+      'id':r['id'],'name':r['name']?.toString()??'Источник','selection':r['selection'],
+    }).toList(growable:false);
+    final names=targets.map((r)=>'• ${r['name']}').join('\n');
+    final approved=await confirm('Проверить несколько источников?',
+      'Обычное подключение, по одному запросу «$query» к каждому выбранному источнику, без скачивания. Подтвердите, что имеете разрешённый доступ к ним и тестовому материалу.\n\n$names\n\nНикакие профили не будут изменены.',
+      'Проверить выбранные');
+    if(!mounted||!approved||locked||!canBatch||stamp!=before||queryText.text.trim()!=query||
+      targets.any((t)=>!batchTargets.any((r)=>r['id']==t['id']&&r['selection']==t['selection'])))return;
+    setState((){
+      batchChecking=true;batchResults.clear();batchNotice=null;batchStamp=before;
+    });
+    try{
+      final ready=await readReadiness();
+      final parserState=ready['parser'];
+      if(!mounted)return;
+      if(parserState is! Map||parserState['status']!='ready'){
+        setState(()=>batchNotice='Сначала запустите сервис поиска. Запросы не отправлены.');
+        return;
+      }
+      for(final target in targets){
+        if(!mounted)return; // Leaving the screen stops before another dispatch.
+        final actual=await currentStamp();
+        if(!mounted)return;
+        if(actual!=before){
+          setState((){stamp=actual;batchResults.clear();batchStamp=0;batchNotice='Сеть изменилась. Нужна новая проверка.';});return;
+        }
+        Map<String,dynamic> row;
+        try{
+          row=await widget.native.invokeMapMethod<String,dynamic>('scopedProxySearchCheck',{
+            'sourceId':target['id'],'scope':'direct','selection':target['selection'],
+            'query':query,'confirmed':true,'networkEpoch':before,
+          })??{'status':'error'};
+        }catch(_){row={'status':'error'};}
+        if(!mounted)return;
+        final after=await currentStamp();
+        if(!mounted)return;
+        if(after!=before||row['status']=='network_changed'){
+          setState((){stamp=after;batchResults.clear();batchStamp=0;batchNotice='Сеть изменилась. Нужна новая проверка.';});return;
+        }
+        if(row['sourceId']!=target['id']||row['mode']!='direct'){
+          setState(()=>batchNotice='Ответ не подтверждён; оставшиеся источники не проверялись.');return;
+        }
+        setState(()=>batchResults.add({...row,'name':target['name']}));
+        if(row['status']=='stale'||row['status']=='unavailable'){
+          if(batchResults.length<targets.length)
+            setState(()=>batchNotice='Проверьте состояние поиска. Остальные источники не проверялись.');
+          return;
+        }
+      }
+    }finally{if(mounted)setState(()=>batchChecking=false);}
+  }
+
+  String batchLabel(Map<String,dynamic> row){
+    final count=row['count'],inline=row['inlineCount'];
+    if(row['status']=='ok'&&count is int&&count>0){
+      return 'Найдено: $count${inline is int?' · готовых ссылок: $inline':''}';
+    }
+    return switch(row['status']){
+      'empty'=>'Нет результатов; доступность не подтверждена',
+      'backoff'=>'Источник временно приостановлен',
+      'timeout'||'transport_error'=>'Нет ответа',
+      'source_missing'||'source_disabled'||'no_sources'=>'Проверьте список источников',
+      'stale'=>'Источник или маршрут изменился',
+      'unavailable'=>'Сервис поиска недоступен',
+      _=>'Ответ не подтверждён',
+    };
+  }
+
+  Widget batchCard()=>nodeCard([
+    ExpansionTile(
+      title:const Text('Проверить несколько источников'),tilePadding:EdgeInsets.zero,
+      children:[
+        nodeNote('Выберите 2–3 источника. Выполним тот же тестовый запрос по очереди, обычным подключением. Это не назначает профили и не проверяет видео.'),
+        for(final row in batchOffered)
+          CheckboxListTile(
+            dense:true,contentPadding:EdgeInsets.zero,
+            title:Text(row['name']?.toString()??'Источник',maxLines:2,overflow:TextOverflow.ellipsis),
+            value:batchSelected.contains(row['id']),
+            onChanged:locked||(!batchSelected.contains(row['id'])&&batchSelected.length>=batchLimit)?null:(value)=>setState((){
+              final id=row['id'] as int;
+              if(value==true){batchSelected.add(id);}else{batchSelected.remove(id);}
+              batchResults.clear();batchNotice=null;batchStamp=0;
+            }),
+          ),
+        if(eligible.length>24)nodeNote('Показаны первые 24 доступных источника; остальные можно проверить отдельно.'),
+        if(batchChecking)const LinearProgressIndicator(),
+        nodeButton('Проверить выбранные источники',Icons.fact_check_outlined,!locked&&canBatch?checkBatch:null),
+        if(batchStamp==stamp&&batchResults.isNotEmpty)
+          for(final row in batchResults)
+            ListTile(
+              contentPadding:EdgeInsets.zero,
+              leading:Icon(row['status']=='ok'&&row['count'] is int&&(row['count'] as int)>0?Icons.check_circle_outline:Icons.info_outline),
+              title:Text(row['name']?.toString()??'Источник'),
+              subtitle:Text(batchLabel(row)),
+            ),
+        if(batchNotice!=null)nodeNote(batchNotice!),
+      ],
+    ),
+  ]);
   Future<void> checkSearch(bool direct,{bool alreadyConfirmed=false})async{
     final query=queryText.text.trim();
     if(locked||!parserReady||query.isEmpty||query.length>120)return;
@@ -310,9 +458,11 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     });
     // This read-only preflight belongs to the same user action. If the local
     // parser stopped after opening this page, don't issue an external query.
+    final readinessStamp=await currentStamp();
     final ready=await readReadiness();
+    final finishReadinessStamp=await currentStamp();
     if(!mounted)return;
-    setState(()=>readiness=ready);
+    setState((){readiness=ready;playbackStamp=readinessStamp==finishReadinessStamp?finishReadinessStamp:0;playbackReadAt=DateTime.now();});
     if(!parserReady){
       setState(()=>checking=false);
       goToSearch();
@@ -556,8 +706,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         if(tv.isNotEmpty)CinemaStatusLine('Телевизоры',statusLabel(tv),
           tone:tv['status']=='recent'?CinemaTone.confirmed:CinemaTone.unknown),
       ],
-      const CinemaStatusLine('Видео на ТВ','Не проверено'),
+      CinemaStatusLine('Видео на ТВ',localVideoSummary,
+        tone:playbackChecks.length==1&&playbackChecks.single['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
       if(success)nodeNote('Проверен поиск, не воспроизведение.'),
+      if(playbackChecks.isNotEmpty)nodeNote('Результат только для локального ролика. Онлайн и раздачи проверяются отдельно.'),
       if(success&&widget.cinemaEntry&&inline!=0)
         nodeButton('Проверить видео на ТВ',Icons.ondemand_video,locked?null:showPlaybackGuide),
       if(valid&&result=='backoff'&&!cooldownCleared)nodeNote('Источник временно на паузе после ошибки. Причина пока неизвестна.'),
@@ -733,7 +885,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       title:const Text('Проверка видео на ТВ'),
       content:const SingleChildScrollView(child:Text(
         '1. Подключите ТВ и телефон к одной Wi-Fi сети, запустите сервер NODE01 и откройте кинотеатр на ТВ.\n\n'
-        '2. В боковом меню кинотеатра выберите «NODE01 · Проверка видео», запустите ролик без звука и убедитесь, что изображение движется.\n\n'
+        '2. В боковом меню кинотеатра выберите «NODE01 · Проверка видео» и качество. После теста обновите состояние на телефоне, чтобы увидеть подтверждение кадров или декодирования.\n\n'
         '3. Если ролик не запускается, проблема может быть в связи с телефоном или плеере. Если он работает, а выбранное онлайн-видео нет, проблема может быть в доступе к источнику или формате.\n\n'
         'Этот тест не проверяет внешние источники и не гарантирует любой фильм.')),
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Понятно'))],
@@ -742,6 +894,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Widget playbackCard()=>nodeCard([
     nodeSection(Icons.play_circle_outline,'Воспроизведение на ТВ'),
     nodeNote('Доступность онлайн-сервиса и результаты поиска не подтверждают воспроизведение. Проверьте сам плеер отдельно.'),
+    if(playbackChecks.isNotEmpty)...[
+      CinemaStatusLine('Локальное видео',localVideoSummary),
+      nodeNote('Новый результат появляется при обновлении экрана. Он не подтверждает доступность онлайн-сайта.'),
+    ],
     ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.ondemand_video),
       title:const Text('Как проверить видео'),
       subtitle:const Text('Тестовый ролик из телефона, без интернета'),
@@ -762,6 +918,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     ]),
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
       if(!parserReady)readinessCard()else searchCard(),
+      if(widget.networkEntry&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(parserReady)
         if(widget.cinemaEntry)nodeCard([ExpansionTile(

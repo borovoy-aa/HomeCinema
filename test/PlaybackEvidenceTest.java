@@ -1,0 +1,45 @@
+package dev.hck.homecinema;
+
+public class PlaybackEvidenceTest {
+  public static void main(String[] args){
+    String key="test",other="other";
+    PlaybackEvidence p=new PlaybackEvidence(key,360,100);
+    assert p.token.matches("[0-9a-f]{32}");
+    assert p.snapshot(key,100).get("status").equals("checking");
+    assert p.snapshot(other,100)==null;
+    assert !p.permits(other,p.token,"360.m3u8",101);
+    assert !p.permits(key,"abc","360.m3u8",101);
+    assert !p.permits(key,p.token,"1080.m3u8",101);
+    assert !p.permits(key,p.token,"360_0.ts?file=bad",101);
+    assert !p.finish(key,p.token,1,3,102);
+    p.delivered(key,p.token,"360.m3u8",101);
+    assert !p.finish(key,p.token,1,3,102);
+    p.delivered(key,p.token,"360_0.ts",102);
+    assert !p.finish(key,p.token,1,1,103);
+    assert p.finish(key,p.token,1,2,103);
+    assert "presented".equals(p.snapshot(key,104).get("status"));
+    assert !p.finish(key,p.token,3,0,104);
+    assert p.snapshot(key,104+PlaybackEvidence.FRESH_MS)==null;
+    PlaybackEvidence decoder=new PlaybackEvidence(key,1080,10);
+    decoder.delivered(key,decoder.token,"1080.m3u8",11);
+    decoder.delivered(key,decoder.token,"1080_0.ts",12);
+    assert decoder.finish(key,decoder.token,2,2,13);
+    assert "decoded".equals(decoder.snapshot(key,14).get("status"));
+    PlaybackEvidence timeout=new PlaybackEvidence(key,2160,1);
+    assert !timeout.permits(key,timeout.token,"2160.m3u8",2+PlaybackEvidence.RUN_MS);
+    assert timeout.snapshot(key,2+PlaybackEvidence.RUN_MS)==null;
+    Presence context=new Presence();
+    String tv="tv";
+    String old=context.startPlayback(tv,key,360);
+    String fresh=context.startPlayback(tv,key,1080);
+    assert !old.equals(fresh);
+    PlaybackEvidence current=context.playbackAttempt(tv);
+    assert !current.finish(key,old,3,0,Presence.now());
+    assert current.finish(key,fresh,4,0,Presence.now());
+    assert "unverified".equals(context.playbackResult(tv,key).get("status"));
+    assert new Presence().playbackResult(tv,key)==null;
+    context.forget(tv);
+    assert context.playbackResult(tv,key)==null;
+    System.out.println("Local playback evidence: exact scope, manifest/segments, actual-frame count threshold, failure/expiry and new gateway passed");
+  }
+}

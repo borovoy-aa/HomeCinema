@@ -17,9 +17,8 @@ native="$d/native-byedpi-host-proof"
 cc -D_DEFAULT_SOURCE -I"$src" -std=c99 -O2 -Wall -Wextra -Wno-unused -Wno-unused-parameter -pedantic "${args[@]}" -o "$native"
 test -x "$native"
 python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$d/json.jar"
-# Test-only adapters for the process and shared lock. Real production route
-# source, ReadBudget and HTTP/API implementation compiled unchanged.
-printf '%s\n' 'package dev.hck.homecinema; final class SourceSetup {static final Object MUTATION=new Object();}' >"$d/stubs/dev/hck/homecinema/SourceSetup.java"
+# Test-only Android platform adapters; compile real route, SourceSetup and HTTP/API implementation.
+rm -f "$d/stubs/dev/hck/homecinema/SourceSetup.java"
 # Only Android platform access is stubbed; the scoped DNS connector is real.
 rm -f "$d/stubs/dev/hck/homecinema/EmbeddedByeDpi.java"
 printf '%s\n' 'package android.content.pm; public class ApplicationInfo {public String nativeLibraryDir="/nonexistent";}' >"$d/stubs/android/content/pm/ApplicationInfo.java"
@@ -29,7 +28,7 @@ printf '%s\n' 'package dev.hck.homecinema; final class NetworkDoctor {static int
 printf '%s\n' 'package dev.hck.homecinema; final class LocalProxyProbe {static final String CONTROL_HOST="dl-cdn.alpinelinux.org";}' >"$d/stubs/dev/hck/homecinema/LocalProxyProbe.java"
 read_budget="$(find . -path '*/dev/hck/diag/ReadBudget.java' -print -quit)"
 test -n "$read_budget"
-javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" $(find "$d/stubs" -name '*.java') android/app/src/main/java/dev/hck/homecinema/{EmbeddedByeDpi,DohProbe,SourceRouteChoice,SourceConnectionCheck}.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/SearchResults.java android/app/src/main/java/dev/hck/homecinema/ScopedRelay.java android/app/src/main/java/dev/hck/homecinema/ScopedChildPool.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java
+javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" $(find "$d/stubs" -name '*.java') android/app/src/main/java/dev/hck/homecinema/{EmbeddedByeDpi,DohProbe,SourceRouteChoice,SourceConnectionCheck,SourceSetup}.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/SearchResults.java android/app/src/main/java/dev/hck/homecinema/ScopedRelay.java android/app/src/main/java/dev/hck/homecinema/ScopedChildPool.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java
 # No default route, no physical NIC, localhost-only fixture hosts.
 printf '%s\n' '127.0.0.1 localhost indexers.prowlarr.com' '11.255.255.254 authorized.example.org independent.example.org prowlarr.servarr.com' '::1 localhost' >"$d/hosts"
 sudo unshare --net --mount --propagation private bash -euc '

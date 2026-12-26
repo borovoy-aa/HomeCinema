@@ -13,6 +13,7 @@ final class SourceRouteChoice {
         final int profile; // -1 direct, 0..4 native, 6/7 scoped DoH, -2 unconfirmed
         Result(State state,int profile){this.state=state;this.profile=profile;}
         boolean ready(){return state==State.OK;}
+        boolean canCheckDeclaredAlternate(){return state==State.DNS||state==State.TCP||state==State.TLS_TRANSPORT;}
         String message(){
             switch(state){
                 case OK:return "Защищённое соединение подтверждено. Проверяем сам источник.";

@@ -63,3 +63,35 @@ Based on NODE01-Route.pdf pp. 1, 3, 5, 6 and NODE01-audit-22.pdf pp. 1–3. The 
 Next acceptance: CI including narrow/130%-scale UI, exact source and network invalidation, zero/exhausted/paused results, real Prowlarr and TV regression. After physical tests, SIM binding (opt-in, no roaming, limit, Wi-Fi TV retained), verified alternate addresses, and multi-source coverage remain separate pending tasks. No claim of external source or 4K availability from local fixtures.
 
 Regression review: tested Settings as its own compact detailed entry (no altered evidence checks). Cinema's lightweight server controls wrap on narrow screens; screenshot proof explicitly captures the new guided Cinema card at 320 logical pixels / 130% text, not just the Settings page. Old published tag and signing key unchanged.
+
+## Next stage: declared alternate origin (SIM deferred)
+- For a fresh public Cardigann catalog selection only, after a confirmed DNS, TCP or exhausted TLS-transport preflight error, try at most one different HTTPS hostname already declared in that definition's ordered `indexerUrls`. The extra direct check has a four-second deadline. The user confirmation describes this behavior; no arbitrary URL, legacy mirror, redirect, credentials-in-URL or private address. Certificate/unknown/timeout/network-change conditions do not initiate alternate checks.
+- If that local TLS check succeeds, fetch fresh schema, re-verify the original selection and exact alternate URL, then use the normal Prowlarr Test/Save transaction once. Failure of Test/Save does not trigger more attempts. Existing saved sources (including their tags and credentials) are not silently rewritten; an explicit safe migration of an existing source is still pending. No background traffic or protected content download.
+- Local ECJ/JVM tests compile real SourceSetup, SourceConnectionCheck, ScopedProxyRoute and the real API test harness; SourceSetupTest, SourceRouteChoiceTest, ScopedProxyRouteTest passed. Added isolated pinned Prowlarr real-schema alternate Test/Save/search fixture; CI pending. Native Android and actual provider conditions require separate acceptance. SIM deferred at Artem's request (26 Dec 15:27 MSK).
+
+### Explicit local TV playback proof (candidate)
+The existing TV menu "NODE01 · Проверка видео" now offers 360p, 1080p or 2160p;
+it requests one fresh, authenticated, short-lived gateway attempt and plays the
+corresponding fixed silent synthetic HLS clip using the same bundled Lampa
+player. The exact gateway must supply this attempt's matching manifest and a
+segment. A playback report is sent only once, after distinct actual presented
+frame callbacks with advancing media timestamps. On older WebView, a decoded
+frame counter plus advancing media time is explicitly a lesser "decoded"
+result. Playing/clock/HTTP alone, external-player handoff, mismatched quality or
+route, seek, expired attempt, changed TV key, and replay cannot become positive
+proof. No background network search, polling or new permanent timer; only a
+32-second timeout while the user-requested local check is in progress. Results
+are volatile, exact-TV/current-gateway scoped and expire in 150 seconds. The
+phone displays fresh local evidence separately from search, online and P2P.
+This is not confirmation of external source or real TV 4K performance.
+
+Java pure evidence and Node bridge fixture tested locally, including wrong
+route/quality, no frames, clock-only and cancellation. Pinned Lampa HLS policy
+test passed. Actual browser smoke has been extended to assert the explicit
+menu generates true frame evidence on synthesized media; local Chromium
+binary was unavailable (browser installer was denied). Full Android CI must
+run the real browser + pinned HTTPS protocol + Flutter/TV tests before release.
+Physical Mi8/TCL and provider verification remain outstanding.
+
+### Candidate 25 multi-source comparison
+Read-only, bounded 2–3-source checks and independent journal foundation: see [ROUTE-MULTI-STAGE.md](ROUTE-MULTI-STAGE.md). Multi-profile simultaneous assignment is not enabled. SIM remains deferred.

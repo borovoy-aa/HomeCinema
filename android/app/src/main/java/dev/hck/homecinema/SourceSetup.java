@@ -144,6 +144,43 @@ final class SourceSetup {
             throw new IOException("Unknown source");
         }
     }
+    /** A fallback can only be the next HTTPS origin actually declared by the
+     * fresh public Cardigann definition. Never use an arbitrary URL, legacy
+     * URL, redirect, same host alias or a user-provided mirror. Work on a copy
+     * of an unsaved candidate only; no existing settings or secrets changed. */
+    static JSONObject alternateCandidate(JSONObject selected,String primaryToken)throws Exception{
+        if(selected==null||selected.has("id")||!selected.optBoolean("enable")||
+            selected.optJSONArray("tags")==null||selected.optJSONArray("tags").length()!=0)return null;
+        String primary=ScopedProxyRoute.candidateOrigin(selected,primaryToken);
+        JSONArray urls=selected.optJSONArray("indexerUrls");
+        if(primary==null||urls==null||urls.length()>64)return null;
+        JSONObject candidate=new JSONObject(selected.toString());
+        JSONArray fields=candidate.getJSONArray("fields");
+        JSONObject base=null;
+        for(int n=0;n<fields.length();n++){
+            JSONObject field=fields.getJSONObject(n);
+            if(!"baseUrl".equals(field.optString("name")))continue;
+            if(base!=null)return null;
+            base=field;
+        }
+        if(base==null)return null;
+        for(int i=0;i<urls.length();i++){
+            Object raw=urls.opt(i);if(!(raw instanceof String)||((String)raw).length()>1024)continue;
+            base.put("value",raw);
+            String alternativeToken=ScopedProxyRoute.candidateToken(candidate);
+            String alternative=ScopedProxyRoute.candidateOrigin(candidate,alternativeToken);
+            if(alternative!=null&&!primary.equals(alternative))return candidate;
+        }
+        return null;
+    }
+    static String candidateAddress(JSONObject selected)throws Exception{
+        JSONArray fields=selected.getJSONArray("fields");
+        for(int n=0;n<fields.length();n++){
+            JSONObject field=fields.getJSONObject(n);
+            if("baseUrl".equals(field.optString("name"))){Object value=field.opt("value");return value instanceof String?(String)value:null;}
+        }
+        return null;
+    }
     void addPrepared(JSONObject selected,String token)throws Exception{
         synchronized(MUTATION){
             if(ScopedProxyRoute.candidateOrigin(selected,token)==null)throw new IOException("Source changed");

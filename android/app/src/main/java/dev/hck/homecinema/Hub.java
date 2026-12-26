@@ -106,6 +106,14 @@ public class Hub extends Service {
             waitingNetwork(h),r!=null&&r.onlineReady(),onlineBusy,active&&h.healthDefers(),r==null?"Выключен":r.onlineProbeStatus()));
         int[] tv=tvCounts(prefs(c));
         data.put("tv",RuntimeReadiness.tv(tv[0],tv[1]));
+        // Only volatile reports from the currently authenticated gateway session.
+        // Never aggregate a successful port/profile ACK as playback.
+        List<Map<String,Object>> videoChecks=new ArrayList<>();
+        for(Map.Entry<String,?> e:prefs(c).getAll().entrySet())if(e.getKey().startsWith("key.")&&e.getValue() instanceof String){
+            Map<String,Object> sample=playbackResult(e.getKey().substring(4),(String)e.getValue());
+            if(sample!=null)videoChecks.add(sample);
+        }
+        data.put("playbackChecks",videoChecks);
         data.put("sourcesEnabled",sources.enabled);data.put("sourcesTotal",sources.total);
         return data;
     }
@@ -215,6 +223,12 @@ public class Hub extends Service {
     static Map<String,Object> lanResult(String id,String key){
         Hub h=current;Presence p=h==null?null:h.session;
         return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.lanResult(id,key):null;
+    }
+    static Map<String,Object> playbackResult(String id,String key){
+        Hub h=current;Presence session=h==null?null:h.session;
+        if(h==null||!h.active||h.destroyed||!h.ready||session==null)return null;
+        Map<String,Object> sample=session.playbackResult(id,key);
+        return h==current&&h.ready&&h.session==session?sample:null;
     }
     static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);if(h!=null)h.toolboxCache.remove(id);}
     static final class ToolboxTarget {
@@ -900,14 +914,37 @@ public class Hub extends Service {
                     result.addHeader("Cache-Control","no-store");
                     return result;
                 }
+                if(req.getUri().startsWith("/diagnostic-playback/")){
+                    if(diagnosticMedia==null||!req.getParms().isEmpty()||!key.equals(p.getString("key."+id,"")))return deny();
+                    String value=req.getHeaders().getOrDefault("x-result","");
+                    if(req.getUri().equals("/diagnostic-playback/start")){
+                        if(!value.matches("360|1080|2160"))return deny();
+                        String token=presence.startPlayback(id,key,Integer.parseInt(value));
+                        return token==null?deny():json(new JSONObject().put("attempt",token).toString());
+                    }
+                    if(req.getUri().equals("/diagnostic-playback/result")){
+                        if(!value.matches("[0-9a-f]{32}:[1-5]:[0-9]{1,5}"))return deny();
+                        String[] parts=value.split(":");
+                        PlaybackEvidence attempt=presence.playbackAttempt(id);
+                        int outcome=Integer.parseInt(parts[1]),frames=Integer.parseInt(parts[2]);
+                        if(attempt==null||!attempt.finish(key,parts[0],outcome,frames,Presence.now()))return deny();
+                        PhoneTrace.log("phone.diag_playback",attempt.height,outcome,frames);
+                        return json("{}");
+                    }
+                    return deny();
+                }
                 if(req.getUri().startsWith("/diagnostic-media/")){
                     String name=req.getUri().substring("/diagnostic-media/".length());
                     if(diagnosticMedia==null||!dev.hck.diag.DiagnosticMedia.allowed(name)||!req.getParms().isEmpty())return deny();
+                    String attemptToken=req.getHeaders().getOrDefault("x-result","");
+                    PlaybackEvidence attempt=attemptToken.isEmpty()?null:presence.playbackAttempt(id);
+                    if(!attemptToken.isEmpty()&&(attempt==null||!attempt.permits(key,attemptToken,name,Presence.now())))return deny();
                     long start=System.nanoTime();
                     try{
                         byte[] data=dev.hck.diag.DiagnosticMedia.read(diagnosticMedia.open(name),dev.hck.diag.DiagnosticMedia.MAX_BYTES);
                         Response r=newFixedLengthResponse(OK,dev.hck.diag.DiagnosticMedia.mime(name),new ByteArrayInputStream(data),data.length);
                         r.addHeader("Cache-Control","no-store");
+                        if(attempt!=null)attempt.delivered(key,attemptToken,name,Presence.now());
                         PhoneTrace.log("phone.diag_media",dev.hck.diag.DiagnosticMedia.kind(name),(System.nanoTime()-start)/1000000,200);
                         return r;
                     }catch(IOException bad){

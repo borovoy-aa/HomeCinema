@@ -17,16 +17,28 @@ final class SourceConnectionCheck {
     private static final long BUDGET_MS=18_000L;
     private SourceConnectionCheck(){}
     static SourceRouteChoice.Result run(Context context,String host,BooleanSupplier allowed){
+        return run(context,host,allowed,false,BUDGET_MS);
+    }
+    /** One short, ordinary connection check for a declared alternate origin. */
+    static SourceRouteChoice.Result runDirect(Context context,String host,BooleanSupplier allowed){
+        return run(context,host,allowed,true,4000L);
+    }
+    private static SourceRouteChoice.Result run(Context context,String host,BooleanSupplier allowed,boolean direct,long budget){
         long start=android.os.SystemClock.elapsedRealtime();
         Context app=context.getApplicationContext();int epoch=NetworkDoctor.stamp(app);
         if(epoch<=0)return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
         Future<SourceRouteChoice.Result> future=null;
         try{
-            future=WORKER.submit(()->SourceRouteChoice.select(
-                (profile,remaining)->check(app,host,profile,remaining,epoch),
-                ()->!Thread.currentThread().isInterrupted()&&allowed.getAsBoolean()&&NetworkDoctor.stamp(app)==epoch,
-                android.os.SystemClock::elapsedRealtime,BUDGET_MS));
-            return future.get(Math.max(1,BUDGET_MS-(android.os.SystemClock.elapsedRealtime()-start)),TimeUnit.MILLISECONDS);
+            BooleanSupplier current=()->!Thread.currentThread().isInterrupted()&&allowed.getAsBoolean()&&NetworkDoctor.stamp(app)==epoch;
+            future=WORKER.submit(()->{
+                if(!direct)return SourceRouteChoice.select((profile,remaining)->check(app,host,profile,remaining,epoch),current,
+                    android.os.SystemClock::elapsedRealtime,budget);
+                if(!current.getAsBoolean())return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
+                SourceRouteChoice.State state=check(app,host,-1,budget,epoch);
+                return current.getAsBoolean()?new SourceRouteChoice.Result(state,state==SourceRouteChoice.State.OK?-1:-2):
+                    new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
+            });
+            return future.get(Math.max(1,budget-(android.os.SystemClock.elapsedRealtime()-start)),TimeUnit.MILLISECONDS);
         }catch(InterruptedException e){Thread.currentThread().interrupt();return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);}
         catch(TimeoutException e){return new SourceRouteChoice.Result(SourceRouteChoice.State.TIMEOUT,-2);}
         catch(ExecutionException|RejectedExecutionException e){return new SourceRouteChoice.Result(SourceRouteChoice.State.UNKNOWN,-2);}
