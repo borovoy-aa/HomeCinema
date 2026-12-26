@@ -711,6 +711,7 @@ public class Hub extends Service {
         API candidate=new API(local,prefs(this),ManagedRuntime.BASE,runtime::ready,this::isTorrReady,runtime::onlineReady,runtime::onlineLocalAccess);
         candidate.accepting=()->active&&!destroyed&&current==this;
         candidate.searchGuard=()->EmbeddedRouteBridge.beforeSearch(getApplicationContext(),prefs(this));
+        candidate.continuationDirect=()->EmbeddedRouteBridge.continuationDirect(getApplicationContext());
         candidate.diagnosticEpoch=()->NetworkDoctor.stamp(getApplicationContext());
         candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
@@ -856,6 +857,11 @@ public class Hub extends Service {
         final SharedPreferences p;
         final Presence presence=new Presence();
         final TvFileShare tvFiles=new TvFileShare();
+        private final SearchContinuationRegistry searchContinuations=new SearchContinuationRegistry();
+        // Initially support only the unmodified direct route; managed route
+        // leases need separate read-only validation before opting in.
+        volatile java.util.function.BooleanSupplier continuationDirect=()->false;
+        @Override public void stop(){searchContinuations.close();super.stop();}
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
@@ -912,7 +918,7 @@ public class Hub extends Service {
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
                 if(authority==0)return deny();
-                if(authority==2)presence.forget(id);
+                if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);}
                 if(req.getUri().startsWith("/tv-file/")){
                     if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||(req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())||!key.equals(p.getString("key."+id,"")))return deny();
                     switch(req.getUri()){
@@ -1051,9 +1057,28 @@ public class Hub extends Service {
                     catch(Exception unavailable){PhoneTrace.log("phone.online_request",kind,(System.nanoTime()-ts)/1000000,503);return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Online unavailable");}
                 }
                 int rev=header.revision;
+                if(req.getUri().equals("/search-more")){
+                    if(!req.getParms().isEmpty()||(req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())||
+                        rev<=0||!Integer.toString(rev).equals(req.getHeaders().get("x-rev"))||
+                        !key.equals(p.getString("key."+id,"")))return deny();
+                    SearchContinuationRegistry.Lease lease=searchContinuations.take(id,req.getHeaders().getOrDefault("x-node01-search-more",""));
+                    if(lease==null)return deny();
+                    boolean offered=false;
+                    try{
+                        ParserSearch.Result result=lease.pending.resume(managedBase,p.getString("managedParserKey",""),lease::current);
+                        if(!lease.current())return deny();
+                        Response response=searchResponse(result);
+                        String next=searchContinuations.offer(lease,result);
+                        if(!next.isEmpty()){
+                            response.addHeader("X-Node01-Search-More",next);offered=true;
+                        }
+                        return response;
+                    }catch(Exception failure){return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_MORE_UNAVAILABLE");}
+                    finally{if(!offered)searchContinuations.remove(lease);}
+                }
                 if(searchRequest){
                     long ts=System.nanoTime();
-                    try{Response response=search(header.managedParser,p.getString("managedParserKey",""),req,searchTrace);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
+                    try{Response response=search(header.managedParser,p.getString("managedParserKey",""),req,searchTrace,id,key,profileRaw,rev);PhoneTrace.log("phone.search",response.getStatus().getRequestStatus(),(System.nanoTime()-ts)/1000000,0);return response;}
                     finally{if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,2,Math.min(100000,(System.nanoTime()-searchArrived)/1000000));}
                 }
                 if(req.getUri().equals("/ack")){
@@ -1094,10 +1119,17 @@ public class Hub extends Service {
             }catch(Exception ex){return newFixedLengthResponse(BAD_REQUEST,"text/plain","Request unavailable");}
         }
         Response search(boolean managedParser,String key,IHTTPSession req)throws Exception{
-            return search(managedParser,key,req,0);
+            return search(managedParser,key,req,0,"","","",0);
         }
-        Response search(boolean managedParser,String key,IHTTPSession req,int trace)throws Exception{
+        private Response searchResponse(ParserSearch.Result result){
+            Response response=json(result.rows.toString());
+            if(result.partial())response.addHeader("X-Node01-Search-Partial",result.responded+"/"+result.groups);
+            return response;
+        }
+        Response search(boolean managedParser,String key,IHTTPSession req,int trace,String id,String tvKey,String profileRaw,int rev)throws Exception{
             String base=managedBase,q=req.getParms().get("query");
+            String group=req.getHeaders().getOrDefault("x-node01-search-continuation","");
+            if(!id.isEmpty())searchContinuations.supersede(id,group.matches("[0-9a-f]{32}")?group:"");
             if(!managedParser||q==null||q.length()>256||q.isEmpty())return deny();
             long started=System.nanoTime();
             if(key.isEmpty()||!parserAvailable.getAsBoolean()){
@@ -1105,22 +1137,43 @@ public class Hub extends Service {
                 PhoneTrace.log("phone.search_result",1,-1,0);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
             }
+            SearchContinuationRegistry.Lease lease=null;
+            boolean offered=false;
             try{
                 ScopedProxyRoute.SearchGuard guard=searchGuard.get();
                 if(guard!=ScopedProxyRoute.SearchGuard.READY){
+                    if(!id.isEmpty())searchContinuations.cancelDevice(id);
                     lastSearch=guard==ScopedProxyRoute.SearchGuard.RESTORED?
                         "Старое подключение восстановлено. Повторите поиск.":"Подключение не подтверждено. Откройте проверку поиска в NODE01.";
                     PhoneTrace.log("phone.search_result",guard==ScopedProxyRoute.SearchGuard.RESTORED?10:11,-1,(System.nanoTime()-started)/1000000);
                     return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain",guard==ScopedProxyRoute.SearchGuard.RESTORED?
                         "ROUTE_RESTORED":"ROUTE_PENDING");
                 }
-                ParserSearch.Result result=ParserSearch.searchTraced(base,key,q,req.getParms().get("type"),
-                    req.getParameters().getOrDefault("categories",Collections.emptyList()),trace);
+                int epoch=diagnosticEpoch.getAsInt();
+                if(!id.isEmpty()&&group.matches("[0-9a-f]{32}")&&rev>0&&epoch>0&&
+                    Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&tvKey.equals(p.getString("key."+id,""))&&continuationDirect.getAsBoolean()){
+                    final String profileFingerprint=ParserSearch.fingerprint(profileRaw),tvFingerprint=ParserSearch.fingerprint(tvKey),
+                        parserFingerprint=ParserSearch.fingerprint(key);
+                    lease=searchContinuations.begin(id,group,()->{
+                        try{return accepting.getAsBoolean()&&parserAvailable.getAsBoolean()&&diagnosticEpoch.getAsInt()==epoch&&
+                            profileFingerprint.equals(ParserSearch.fingerprint(p.getString("config","{}")))&&
+                            tvFingerprint.equals(ParserSearch.fingerprint(p.getString("key."+id,"")))&&
+                            parserFingerprint.equals(ParserSearch.fingerprint(p.getString("managedParserKey","")))&&continuationDirect.getAsBoolean();}
+                        catch(Exception unavailable){return false;}
+                    });
+                }else if(!id.isEmpty())searchContinuations.cancelDevice(id);
+                ParserSearch.Result result=lease==null?ParserSearch.searchTraced(base,key,q,req.getParms().get("type"),
+                    req.getParameters().getOrDefault("categories",Collections.emptyList()),trace):
+                    ParserSearch.searchRetained(base,key,q,req.getParms().get("type"),
+                        req.getParameters().getOrDefault("categories",Collections.emptyList()),trace);
                 lastSearch=result.status;
                 PhoneTrace.log("phone.search_result",result.partial()?6:0,result.rows.length(),(System.nanoTime()-started)/1000000);
                 PhoneTrace.log("phone.search_groups",result.groups,result.responded,result.timedOut);
-                Response response=json(result.rows.toString());
-                if(result.partial())response.addHeader("X-Node01-Search-Partial",result.responded+"/"+result.groups);
+                Response response=searchResponse(result);
+                if(lease!=null){
+                    String token=searchContinuations.offer(lease,result);
+                    if(!token.isEmpty()){response.addHeader("X-Node01-Search-More",token);offered=true;}
+                }
                 return response;
             }catch(ParserSearch.NoSources e){
                 lastSearch=e.sources.label();
@@ -1160,7 +1213,7 @@ public class Hub extends Service {
                 lastSearch="Ошибка поискового API Prowlarr";
                 PhoneTrace.log("phone.search_result",5,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_ERROR");
-            }
+            }finally{if(!offered)searchContinuations.remove(lease);}
         }
     }
 }

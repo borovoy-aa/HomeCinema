@@ -42,7 +42,7 @@ final class ParserSearch {
     }
     static Sources sources(String base,String key)throws Exception{return sources(base,key,false);}
     private static String identity(JSONObject row)throws Exception{return fingerprint(row.toString());}
-    private static String fingerprint(String value)throws Exception{
+    static String fingerprint(String value)throws Exception{
         byte[] digest=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
         return Base64.getEncoder().encodeToString(digest);
     }
@@ -126,6 +126,9 @@ final class ParserSearch {
     }
     static Result searchRetained(String base,String key,String query,String type,List<String> cats,int queryMs,int trace)throws Exception{
         return search(base,key,query,type,cats,queryMs,trace,true);
+    }
+    static Result searchRetained(String base,String key,String query,String type,List<String> cats,int trace)throws Exception{
+        return searchRetained(base,key,query,type,cats,QUERY_MS,trace);
     }
     private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace,boolean retain)throws Exception{
         if(!SEARCHES.tryAcquire())throw new Busy();

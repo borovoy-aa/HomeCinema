@@ -73,6 +73,10 @@ final class EmbeddedRouteBridge {
             }
         },apiKey,engine);
     }
+    static boolean continuationDirect(Context context){
+        try{return journal(context).getString("journal","").isEmpty();}
+        catch(Exception ignored){return false;}
+    }
     static ScopedProxyRoute.SearchGuard beforeSearch(Context context,SharedPreferences config){
         synchronized(SourceSetup.MUTATION){
             try{

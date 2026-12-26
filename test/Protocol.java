@@ -52,6 +52,22 @@ public class Protocol {
         c.setRequestProperty("X-Node01-Content-Capability","0");
         try{return new String(c.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);}finally{c.disconnect();}
     }
+    static final class SearchPage {
+        final JSONArray rows;final String token;final int status;
+        SearchPage(JSONArray rows,String token,int status){this.rows=rows;this.token=token;this.status=status;}
+    }
+    static SearchPage searchPage(JSONObject cfg,String path,int rev,String group,String token)throws Exception{
+        Method connect=Class.forName("dev.hck.tv.Link").getDeclaredMethod("connect",JSONObject.class,String.class,int.class,String.class,int.class);
+        connect.setAccessible(true);
+        HttpsURLConnection c=(HttpsURLConnection)connect.invoke(null,cfg,path,rev,"ok",28000);
+        if(group!=null)c.setRequestProperty("X-Node01-Search-Continuation",group);
+        if(token!=null)c.setRequestProperty("X-Node01-Search-More",token);
+        try{
+            int status=c.getResponseCode();
+            return new SearchPage(status==200?new JSONArray(new String(c.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8)):new JSONArray(),
+                c.getHeaderField("X-Node01-Search-More"),status);
+        }finally{c.disconnect();}
+    }
     static byte[] diagnostic(JSONObject cfg,String name,String token)throws Exception{
         Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("diagnostic",JSONObject.class,String.class,String.class);
         method.setAccessible(true);
@@ -128,10 +144,27 @@ public class Protocol {
         parser.createContext("/1/download",x->{
             x.sendResponseHeaders(200,torrent.length);x.getResponseBody().write(torrent);x.close();
         });
+        java.util.concurrent.atomic.AtomicBoolean continuationFixture=new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicInteger continuationDownloads=new java.util.concurrent.atomic.AtomicInteger();
+        for(int n=10;n<16;n++){
+            final int index=n;
+            parser.createContext("/"+index+"/download",x->{
+                continuationDownloads.incrementAndGet();
+                x.getResponseHeaders().set("Location","magnet:?xt=urn:btih:fixture"+index);
+                x.sendResponseHeaders(302,-1);x.close();
+            });
+        }
         parser.createContext("/api/v1/search",x->{
             queries.incrementAndGet();
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
                 x.sendResponseHeaders(401,-1);x.close();return;
+            }
+            if(continuationFixture.get()){
+                JSONArray rows=new JSONArray();
+                for(int n=10;n<16;n++)rows.put(new JSONObject().put("protocol","torrent").put("indexerId",1)
+                    .put("title","Fixture "+n).put("downloadUrl",base+"/"+n+"/download"));
+                byte[] data=rows.toString().getBytes("UTF-8");
+                x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();return;
             }
             byte[] data=new JSONArray()
                 .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example")
@@ -377,6 +410,43 @@ public class Protocol {
             assert !results.contains(secret)&&new JSONArray(results).length()==3&&results.contains("magnet:")&&results.contains(hash);
             assert new JSONArray(results).getJSONObject(0).getInt("seeders")==9;
             assert Hub.lastSearch.contains("дублей 1");
+            continuationFixture.set(true);
+            diagnosticEpoch.set(21);api.diagnosticEpoch=diagnosticEpoch::get;
+            java.util.concurrent.atomic.AtomicBoolean direct=new java.util.concurrent.atomic.AtomicBoolean(true);
+            api.continuationDirect=direct::get;
+            final String path="/search?query=fixture",more="/search-more";
+            final String group=Identity.token().substring(0,32),otherGroup=Identity.token().substring(0,32);
+            SearchPage legacy=searchPage(cfg,path,12,null,null);
+            assert legacy.status==200&&legacy.rows.length()==4&&legacy.token==null;
+            SearchPage first=searchPage(cfg,path,12,group,null),alt=searchPage(cfg,path,12,group,null);
+            assert first.status==200&&first.rows.length()==4&&first.token!=null&&first.token.matches("[0-9a-f]{32}");
+            assert alt.token!=null&&!alt.token.equals(first.token);
+            int beforeQueries=queries.get(),beforeDownloads=continuationDownloads.get();
+            assert searchPage(second,more,12,null,first.token).status==403;
+            assert searchPage(cfg,more,11,null,first.token).status==403;
+            assert searchPage(cfg,more+"?query=fixture",12,null,first.token).status==403;
+            assert searchPage(cfg,more,12,null,"bad").status==403;
+            SearchPage continued=searchPage(cfg,more,12,null,first.token);
+            assert continued.status==200&&continued.rows.length()==6&&continued.token==null;
+            assert queries.get()==beforeQueries&&continuationDownloads.get()==beforeDownloads+2;
+            assert searchPage(cfg,more,12,null,first.token).status==403;
+            SearchPage latest=searchPage(cfg,path,12,otherGroup,null);
+            assert latest.token!=null&&searchPage(cfg,more,12,null,alt.token).status==403;
+            diagnosticEpoch.incrementAndGet();
+            assert searchPage(cfg,more,12,null,latest.token).status==403;
+            SearchPage changed=searchPage(cfg,path,12,otherGroup,null);
+            assert changed.token!=null;
+            direct.set(false);
+            assert searchPage(cfg,more,12,null,changed.token).status==403;
+            assert searchPage(cfg,path,12,otherGroup,null).token==null;
+            direct.set(true);
+            SearchPage differentProfile=searchPage(cfg,path,12,otherGroup,null);
+            assert differentProfile.token!=null;
+            values.put("config",new JSONObject(oldProfile).put("fixtureChange",true).toString());
+            assert searchPage(cfg,more,12,null,differentProfile.token).status==403;
+            values.put("config",oldProfile);
+            continuationFixture.set(false);api.diagnosticEpoch=()->0;api.continuationDirect=()->false;
+            System.out.println("Search continuation HTTPS: opt-in only, two isolated tokens, no repeated search, single-use, TV/revision/network/route/config rejection");
             denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-lan");
             denied(cfg,"/diagnostic-lan?size=1");
             dev.hck.diag.LanProbe.Result sample=lan(cfg);

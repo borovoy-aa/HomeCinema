@@ -100,6 +100,26 @@ public final class SearchAccountingTest {
             try{interrupted.continuation.resume(base,"fixture-secret",()->attempted.size()<5);throw new AssertionError("changed scope");}
             catch(ParserSearch.ApiError expected){}
             assert attempted.equals(List.of(1,2,3,4,5))&&interrupted.continuation.remaining()==0;
+            // Registry: a new group cancels earlier claims, two simultaneous
+            // queries of one group are independent, and an expired lease
+            // cannot be taken even before its scheduled cleanup runs.
+            try(SearchContinuationRegistry registry=new SearchContinuationRegistry()){
+                SearchContinuationRegistry.Lease a=registry.begin("tv","g1",()->true),b=registry.begin("tv","g1",()->true);
+                assert a!=null&&b!=null&&registry.begin("other","g2",()->true)==null;
+                ParserSearch.Result ra=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+                ParserSearch.Result rb=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+                String ta=registry.offer(a,ra),tb=registry.offer(b,rb);
+                assert ta.matches("[0-9a-f]{32}")&&tb.matches("[0-9a-f]{32}")&&!ta.equals(tb);
+                assert registry.take("other",ta)==null;
+                assert registry.take("tv",ta)==a&&registry.take("tv",ta)==null;
+                assert registry.begin("tv","g2",()->true)!=null&&!a.current()&&!b.current();
+                assert a.pending==null&&b.pending==null&&registry.take("tv",tb)==null;
+                SearchContinuationRegistry.Lease expires=registry.begin("tv","g2",()->true);
+                ParserSearch.Result exp=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
+                String te=registry.offer(expires,exp);assert !te.isEmpty();
+                expires.deadline=System.nanoTime()-1;
+                assert registry.take("tv",te)==null&&expires.pending==null;
+            }
             paused.set(2);attempted.clear();
             ParserSearch.Result unknown=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);
             assert unknown.continuation==null&&attempted.equals(List.of(1,2,3,4)); // unknown health never enables continuation
