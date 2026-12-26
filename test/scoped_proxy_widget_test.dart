@@ -62,6 +62,29 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
+  testWidgets('Local service and recent TV do not imply video readiness', (tester)async{
+    setupSize(tester,1200);
+    final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call.method);
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'scopedProxyStatus':return off();
+        case 'networkReadiness':return {...ready(),
+          'online':{'status':'ready','detail':'Локальный онлайн-модуль отвечает. Источники и запуск видео не проверены.'},
+          'tv':{'status':'recent','detail':'Недавно ответили 1 из 1 ТВ. Воспроизведение отдельно не проверено.'}};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
+    expect(find.text('Онлайн · Служба отвечает'),findsOneWidget);
+    expect(find.textContaining('Источники и запуск видео не проверены'),findsOneWidget);
+    expect(find.text('Телевизор · Недавно на связи'),findsOneWidget);
+    expect(find.textContaining('Наличие пиров и скорость проверяются отдельно'),findsOneWidget);
+    expect(calls.where((c)=>c=='scopedProxySearchCheck'||c=='p2pMeasure'||c=='startOnlineProbe'),isEmpty);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
   testWidgets('Stopped or disabled runtime is actionable; readiness never starts services', (tester)async{
     setupSize(tester);
     final calls=<String>[],opened=<bool>[];final messenger=tester.binding.defaultBinaryMessenger;
@@ -383,7 +406,7 @@ void main(){
       if(scenario=='no-sources'){
         expect(find.textContaining('Нет включённых источников'),findsOneWidget);
         expect(find.text('Сервис поиска · Нет источников'),findsOneWidget);
-        expect(find.text('Сервис поиска · Готов'),findsNothing);
+        expect(find.text('Сервис поиска · Служба отвечает'),findsNothing);
       }
       if(scenario=='disabled')expect(find.text('Сервис поиска · Выключен'),findsOneWidget);
       if(scenario=='unavailable')expect(find.textContaining('Готовность сервера не подтверждена'),findsOneWidget);

@@ -56,6 +56,29 @@ final class RuntimeReadiness {
             default:return row("starting","TorrServer ещё не подтвердил запуск.");
         }
     }
+    static Map<String,Object> online(boolean active,boolean initialized,boolean requested,boolean waitingNetwork,
+                                     boolean ready,boolean busy,boolean deferred,String detail){
+        if(!active)return row("stopped","Сервер NODE01 выключен.");
+        if(!initialized)return row("starting","Читаем настройки онлайн-модуля.");
+        if(!requested)return row("disabled","Онлайн выключен в настройках кинотеатра.");
+        if(waitingNetwork)return row("wait_network","Онлайн ожидает домашнюю сеть.");
+        switch(ServerNotice.online(true,true,ready,busy,deferred,detail)){
+            case READY:return row("ready","Локальный онлайн-модуль отвечает. Источники и запуск видео не проверены.");
+            case FAILED:return row("error","Онлайн-модуль не запустился. Откройте настройки кинотеатра.");
+            case DEFERRED:return row("deferred","Защита ресурсов отложила запуск онлайн-модуля.");
+            case STARTING:return row("starting","Онлайн-модуль запускается.");
+            default:return row("unverified","Ответ онлайн-модуля ещё не подтверждён.");
+        }
+    }
+    static Map<String,Object> tv(int fresh,int linked){
+        int count=Math.max(0,linked),recent=Math.min(count,Math.max(0,fresh));
+        Map<String,Object> result;
+        if(count==0)result=row("unverified","Нет привязанных телевизоров.");
+        else if(recent==0)result=row("unverified","Ни один привязанный ТВ недавно не ответил. Проверьте связь в разделе «ТВ».");
+        else if(recent<count)result=row("partial","Недавно ответили "+recent+" из "+count+" ТВ. Воспроизведение отдельно не проверено.");
+        else result=row("recent","Недавно ответили "+recent+" из "+count+" ТВ. Воспроизведение отдельно не проверено.");
+        result.put("linked",count);result.put("recent",recent);return result;
+    }
     static String torrentReason(Map<String,Object> row){
         switch(status(row)){
             case "stopped":return "server_stopped";

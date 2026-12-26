@@ -37,6 +37,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   bool get locked=>busy||checking||measuring||openingDetails;
   Map get parser=>readiness['parser'] is Map?readiness['parser'] as Map:const {};
   Map get torrent=>readiness['torrent'] is Map?readiness['torrent'] as Map:const {};
+  Map get online=>readiness['online'] is Map?readiness['online'] as Map:const {};
+  Map get tv=>readiness['tv'] is Map?readiness['tv'] as Map:const {};
   int get sourceCount=>report['sourcesEnabled'] is int?report['sourcesEnabled'] as int:
       readiness['sourcesEnabled'] is int?readiness['sourcesEnabled'] as int:-1;
   bool get parserReady=>parser['status']=='ready'&&sourceCount!=0;
@@ -320,7 +322,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
 
   String statusLabel(Map service)=>switch(service['status']){
-    'ready'=>'Готов',
+    'ready'=>'Служба отвечает',
+    'recent'=>'Недавно на связи',
+    'partial'=>'Частично на связи',
     'no_sources'=>'Нет источников',
     'stopped'=>'Остановлен',
     'starting'=>'Запускается',
@@ -354,7 +358,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     const SizedBox(height:6),
     serviceRow('Сервис поиска',parserDisplay,showReadyDetail:false,extra:sourceCount>=0?
       report['sourcesEnabled'] is int?'Включено источников: $sourceCount':'Источников: $sourceCount (последние данные)':null),
-    serviceRow('Сервис передачи',torrent,showReadyDetail:false),
+    serviceRow('Сервис передачи',torrent,showReadyDetail:false,extra:'Наличие пиров и скорость проверяются отдельно.'),
+    if(online.isNotEmpty)serviceRow('Онлайн',online),
+    if(tv.isNotEmpty)serviceRow('Телевизор',tv),
     if(!parserReady)nodeNote(parser['status']=='ready'?
       'Нет включённых источников. Добавьте источник в настройках кинотеатра.':
       readiness.isEmpty?'Готовность сервера не подтверждена. Обновите экран.':
@@ -444,9 +450,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ожидаем результат запроса.':
       !parserReady?'Сначала запустите сервис поиска и подключите источники.':
       !valid?(v==null?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть изменилась. Проверьте поиск ещё раз.'):
-      success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено.':
+      success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':
       switch(result){
-        'empty'=>'Prowlarr вернул 0. Доступность источника не подтверждена. Попробуйте другой запрос.',
+        'empty'=>'Найдено: 0. Prowlarr вернул пустой ответ. Доступность источника не подтверждена. Попробуйте другой запрос.',
         'backoff'=>cooldownCleared?'Можно повторить обычный поиск. Причина прошлого сбоя не подтверждена.':pauseText(v),
         'timeout'||'transport_error'=>active?'Выбранное подключение не получило ответа. Верните обычное подключение, прежде чем пробовать другой способ.':
           canEmbedded?'Нет ответа источника. Можно проверить другой способ подключения.':

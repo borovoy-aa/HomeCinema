@@ -102,6 +102,10 @@ public class Hub extends Service {
         data.put("parser",RuntimeReadiness.parser(active,initialized,active&&h.parserRequested,waitingNetwork(h),
             parserReady,busy,active&&h.parserPending,active&&h.healthDefers(),r==null?"Выключен":r.diagnostic()));
         data.put("torrent",torrentReadiness(h));
+        data.put("online",RuntimeReadiness.online(active,initialized,prefs(c).getBoolean("wantedOnline",false),
+            waitingNetwork(h),r!=null&&r.onlineReady(),onlineBusy,active&&h.healthDefers(),r==null?"Выключен":r.onlineProbeStatus()));
+        int[] tv=tvCounts(prefs(c));
+        data.put("tv",RuntimeReadiness.tv(tv[0],tv[1]));
         data.put("sourcesEnabled",sources.enabled);data.put("sourcesTotal",sources.total);
         return data;
     }
