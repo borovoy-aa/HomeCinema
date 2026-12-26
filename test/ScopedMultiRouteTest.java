@@ -135,6 +135,15 @@ final class ScopedMultiRouteTest {
         String second=entry(m,2).journal,marker2=entry(m,2).identity.marker;
         assert !marker1.equals(marker2)&&engine.live.size()==2&&m.value.startsWith("NODE01-ROUTES/1\n");
         assert entry(m,1).journal.equals(first)&&multi.assigned().size()==2;
+        int mutationsBeforeInventory=api.mutations,searchesBeforeInventory=api.searches;
+        Map<String,Object> inventory=multi.sourceInventory();
+        assert "ready".equals(inventory.get("status"))&&Boolean.TRUE.equals(inventory.get("capacityAvailable"));
+        assert ((List<?>)inventory.get("routes")).size()==2;
+        assert ((List<?>)inventory.get("sources")).stream().map(r->(Map<?,?>)r)
+            .anyMatch(r->Integer.valueOf(3).equals(r.get("id"))&&Boolean.TRUE.equals(r.get("eligible")));
+        assert "active".equals(multi.sourceStatus(2).get("status"));
+        assert "off".equals(multi.sourceStatus(3).get("status"));
+        assert api.mutations==mutationsBeforeInventory&&api.searches==searchesBeforeInventory;
         try{multi.legacyRoute();throw new AssertionError("Ambiguous legacy view");}catch(IOException expected){}
         assert multi.beforeSearch()==ScopedProxyRoute.SearchGuard.READY;
         for(int source=1;source<=2;source++){

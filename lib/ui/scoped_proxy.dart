@@ -4,14 +4,15 @@ import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 import 'cinema_status.dart';
 import 'byedpi_profiles.dart';
+import 'source_connections.dart';
 
 /// A single, explicit search workflow. The selected option is not the active
 /// route. All native changes retain the exact source token and user consent.
 class ScopedProxyScreen extends StatefulWidget {
   const ScopedProxyScreen({super.key,required this.native,this.initialPort,
-    this.embeddedMode=false,this.networkEntry=false,this.cinemaEntry=false,this.openDetails,this.onOpenSources});
+    this.embeddedMode=false,this.networkEntry=false,this.cinemaEntry=false,this.openDetails,this.onOpenSources,this.exactSourceId});
   final MethodChannel native;
-  final int? initialPort;
+  final int? initialPort,exactSourceId;
   final bool embeddedMode,networkEntry,cinemaEntry;
   final Future<void> Function(BuildContext)? openDetails;
   final VoidCallback? onOpenSources;
@@ -78,7 +79,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       {...parser,'status':'no_sources','detail':'Сервис запущен'}:parser;
   bool get torrentReady=>torrent['status']=='ready';
   List<Map> get sources=>(report['sources'] is List?(report['sources'] as List):const [])
-      .whereType<Map>().where((row)=>row['id'] is int).take(512).toList();
+      .whereType<Map>().where((row)=>row['id'] is int&&(widget.exactSourceId==null||row['id']==widget.exactSourceId)).take(512).toList();
   bool get embeddedAvailable=>report['embeddedAvailable']==true;
   bool sourceEligible(Map row)=>row['eligible']==true&&row['id'] is int&&row['selection'] is String;
   List<Map> get eligible=>sources.where(sourceEligible).toList();
@@ -86,7 +87,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     for(final row in eligible){if(row['id']==chosen)return row;}
     return null;
   }
-  bool get canEmbedded=>embeddedAvailable&&chosenRow?['embeddedEligible']==true&&chosenRow?['embeddedSelection'] is String;
+  bool get canEmbedded=>report['capacityAvailable']!=false&&embeddedAvailable&&chosenRow?['embeddedEligible']==true&&chosenRow?['embeddedSelection'] is String;
   bool get active=>status=='active';
   // Only a fresh, explicit failed transport attempt opens the guided choices.
   // A valid empty response, cooldown or unclassified error is not evidence of
@@ -161,6 +162,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     catch(_){return {};}
   }
 
+  Map<String,dynamic>? sourceArgs([Map<String,dynamic>? args])=>widget.exactSourceId==null?args:
+      {...?args,'sourceSpecific':true,'sourceId':widget.exactSourceId};
   Future<void> request(String command,[Map<String,dynamic>? args]) async{
     if(locked)return;
     final previousSource=chosen??(report['sourceId'] is int?report['sourceId'] as int:null);
@@ -169,7 +172,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       final startStamp=await currentStamp();
       final ready=await readReadiness();
       final current=await currentStamp();
-      final result=await widget.native.invokeMapMethod<String,dynamic>(command,args);
+      final result=await widget.native.invokeMapMethod<String,dynamic>(command,sourceArgs(args));
       final endStamp=await currentStamp();
       if(!mounted)return;
       setState((){
@@ -280,8 +283,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       (initial&&!canInitialGuided))return;
     setState((){checking=true;if(initial)clearChecks();});
     try{
-      final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',{
-        'sourceId':id,'selection':token,'query':query,'confirmed':true,if(initial)'initialCheck':true});
+      final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',sourceArgs({
+        'sourceId':id,'selection':token,'query':query,'confirmed':true,if(initial)'initialCheck':true}));
       final after=await currentStamp();
       if(!mounted)return;
       setState((){
@@ -318,10 +321,19 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   Future<void> revert() async{
     if(locked||report['canRevert']!=true)return;
+    final token=report['revertSelection'];
+    final id=report['sourceId'];
+    if(widget.exactSourceId!=null&&(id!=widget.exactSourceId||token is! String))return;
     if(!await confirm('Вернуть обычное подключение?',
         'NODE01 удалит только собственный профиль и тег. При чужих изменениях откат остановится.', 'Вернуть'))return;
     if(!mounted||locked||report['canRevert']!=true)return;
-    await request('scopedProxyRevert',{'confirmed':true});
+    if(widget.exactSourceId!=null){
+      if(report['revertSelection']!=token||report['sourceId']!=id)return;
+      await request('scopedProxyExactRevert',{'sourceId':id,'selection':token,'confirmed':true});
+      if(mounted)await refresh();
+    }else{
+      await request('scopedProxyRevert',{'confirmed':true});
+    }
   }
 
 
@@ -472,7 +484,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     Map<String,dynamic> result;
     try{
       result=await widget.native.invokeMapMethod<String,dynamic>('scopedProxySearchCheck',
-        {'sourceId':id,'scope':scope,'selection':token,'query':query,'confirmed':true})??
+        sourceArgs({'sourceId':id,'scope':scope,'selection':token,'query':query,'confirmed':true}))??
         {'status':'error','detail':'Результат не получен.'};
     }catch(_){result={'status':'error','detail':'Ответ проверки не подтверждён.'};}
     final after=await currentStamp();
@@ -480,7 +492,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     // explicit query completed now. Refresh local status once, not the query.
     Map<String,dynamic>? updated;
     if(direct&&chosenRow?['retryAfterSeconds'] is num&&result['status']!='backoff'){
-      try{updated=await widget.native.invokeMapMethod<String,dynamic>('scopedProxyStatus');}catch(_){}
+      try{updated=await widget.native.invokeMapMethod<String,dynamic>('scopedProxyStatus',sourceArgs());}catch(_){}
     }
     if(mounted){
       setState((){
@@ -729,7 +741,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       searchOutcome(),
     ],focus:true);
     final direct=status=='off';
-    final usable=direct||active;
+    final usable=(direct||active)&&report['allRoutesReady']!=false;
     final hasSelection=direct?chosenRow!=null:report['searchSelection'] is String;
     return KeyedSubtree(key:searchKey,child:nodeCard([
       if(!widget.cinemaEntry)nodeSection(Icons.search,'Проверка поиска'),
@@ -739,7 +751,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       const Divider(height:24),
       if(active)Text('$sourceName · $activeMethod'),
       if(direct)...[nodeNote('Сейчас: обычное подключение'),const SizedBox(height:8)],
-      if(direct)DropdownButtonFormField<int>(
+      if(direct&&widget.exactSourceId!=null)Text(sourceName),
+      if(direct&&widget.exactSourceId==null)DropdownButtonFormField<int>(
         key:ValueKey('scoped-source-${chosen??0}'),initialValue:chosen,
         isExpanded:true,decoration:const InputDecoration(labelText:'Источник'),
         items:[for(final row in sources)
@@ -748,6 +761,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
               maxLines:2,overflow:TextOverflow.ellipsis))],
         onChanged:locked||eligible.isEmpty?null:(value)=>setState((){chosen=value;method=widget.networkEntry?-1:method;clearChecks();}),
       ),
+      if(direct&&widget.exactSourceId!=null&&report['capacityAvailable']==false)
+        nodeNote('Все отдельные подключения заняты или требуют восстановления. Обычный поиск можно проверить, если источник доступен.'),
       if(direct&&eligible.isEmpty)...[
         nodeNote(report['searchState']=='no_eligible'?'Включённые источники не подходят для этой проверки.':
           'Нет доступного для проверки источника. Проверьте настройки источников.'),
@@ -762,7 +777,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
 
       ],
-      if(!usable)nodeNote(report['hasProfile']==true||status=='conflict'?
+      if(!usable)nodeNote(report['allRoutesReady']==false?'Сначала восстановите незавершённое подключение в списке источников.':report['hasProfile']==true||status=='conflict'?
         'Сначала восстановите доступ к сервису или верните обычное подключение.':
         'Не удалось подтвердить связь с сервисом поиска. Обновите экран.'),
       if(checks.isNotEmpty)ExpansionTile(
@@ -913,19 +928,27 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
 
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:Text(widget.cinemaEntry?'Поиск':widget.networkEntry?'Сеть и поиск':'Подключение источника'),actions:[
+    appBar:AppBar(title:Text(widget.exactSourceId!=null?'Подключение источника':(widget.cinemaEntry?'Поиск':widget.networkEntry?'Сеть и поиск':'Подключение источника')),actions:[
       IconButton(tooltip:'Обновить состояние',onPressed:locked?null:refresh,icon:const Icon(Icons.refresh)),
     ]),
     body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
+      if(widget.networkEntry&&widget.exactSourceId==null)nodeCard([
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.route_outlined),
+          title:const Text('Подключения источников'),subtitle:const Text('Отдельная проверка и настройки каждого источника'),
+          trailing:const Icon(Icons.chevron_right),onTap:locked?null:()async{
+            await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder:(_)=>SourceConnectionsScreen(native:widget.native)));
+            if(mounted)await refresh();
+          }),
+      ]),
       if(!parserReady)readinessCard()else searchCard(),
-      if(widget.networkEntry&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
+      if(widget.networkEntry&&widget.exactSourceId==null&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(parserReady)
         if(widget.cinemaEntry)nodeCard([ExpansionTile(
           title:const Text('Состояние служб'),tilePadding:EdgeInsets.zero,
           children:[readinessCard()])]) else readinessCard(),
-      if(widget.networkEntry)p2pCard(),
-      if(widget.networkEntry)playbackCard(),
+      if(widget.networkEntry&&widget.exactSourceId==null)p2pCard(),
+      if(widget.networkEntry&&widget.exactSourceId==null)playbackCard(),
       if(widget.openDetails!=null)nodeCard([
         ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.tune),title:const Text('Подробная диагностика'),
           subtitle:const Text('DNS, HTTPS, контрольные тесты и root'),trailing:const Icon(Icons.chevron_right),onTap:locked?null:details),

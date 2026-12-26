@@ -91,6 +91,32 @@ final class ScopedMultiRoute {
             return status;
         }
     }
+    /** Local inventory for an explicit source picker. Never sends a search.
+     * Off-view lists only ordinary eligible sources, while assigned slots
+     * retain their independently verified status and rollback token. */
+    Map<String,Object> sourceInventory()throws Exception{
+        synchronized(SourceSetup.MUTATION){
+            List<Map<String,Object>> routes=assigned();
+            Map<String,Object> available=view(null,0).status();
+            Map<String,Object> result=new LinkedHashMap<>();
+            result.put("status","off".equals(available.get("status"))?"ready":"unavailable");
+            result.put("routes",routes);
+            result.put("sources",available.getOrDefault("sources",Collections.emptyList()));
+            result.put("capacityAvailable",routes.size()<ScopedRouteSlots.MAX&&routes.stream().allMatch(r->"active".equals(r.get("status")))&&
+                "off".equals(available.get("status")));
+            return result;
+        }
+    }
+    Map<String,Object> sourceStatus(int source)throws Exception{
+        synchronized(SourceSetup.MUTATION){
+            Map<String,Object> result=source(source).status();
+            List<Map<String,Object>> routes=assigned();
+            boolean allReady=routes.stream().allMatch(r->"active".equals(r.get("status")));
+            result.put("allRoutesReady",allReady);
+            result.put("capacityAvailable",routes.size()<ScopedRouteSlots.MAX&&allReady);
+            return result;
+        }
+    }
     /** User-facing rollback requires the exact current durable selection token,
      * not only a source integer that Prowlarr might reuse. Pending/provisional
      * slots can be recovered through the same exact selection. */

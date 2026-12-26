@@ -743,8 +743,35 @@ public class MainActivity extends FlutterActivity {
                         else result.error("probe",Hub.healthDeferred()?"Health Guard отложил запуск: проверьте ресурсы телефона":"Сначала запустите службу NODE01 или дождитесь завершения текущей операции онлайн",null);
                     });
                 });return;
+            case "scopedProxyInventory":{
+                try{worker.execute(()->{
+                    Map<String,Object> report;
+                    try{report=EmbeddedRouteBridge.sourceInventory(this,p);}
+                    catch(Exception e){report=new LinkedHashMap<>();report.put("status","unavailable");}
+                    final Map<String,Object> value=report;ui.post(()->result.success(value));
+                });}catch(RejectedExecutionException e){result.error("proxy","Список подключений недоступен.",null);}
+                return;
+            }
+            case "scopedProxyExactRevert":{
+                final Object rawSource=call.argument("sourceId"),rawToken=call.argument("selection");
+                final int source=rawSource instanceof Number&&((Number)rawSource).doubleValue()==((Number)rawSource).intValue()?
+                    ((Number)rawSource).intValue():-1;
+                if(source<0||!(rawToken instanceof String)||!((String)rawToken).matches("[0-9a-f]{64}")||
+                    !Boolean.TRUE.equals(call.argument("confirmed"))){
+                    result.error("proxy","Подтвердите конкретное подключение.",null);return;
+                }
+                try{worker.execute(()->{
+                    Map<String,Object> report;
+                    try{report=EmbeddedRouteBridge.revertSelected(this,p,source,(String)rawToken,true);}
+                    catch(Exception e){report=EmbeddedRouteBridge.unavailable(this);}
+                    PhoneTrace.scopedRoute(report);
+                    final Map<String,Object> value=report;ui.post(()->result.success(value));
+                });}catch(RejectedExecutionException e){result.error("proxy","Откат недоступен.",null);}
+                return;
+            }
             case "scopedProxySearchCheck":{
                 final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final boolean exact=Boolean.TRUE.equals(call.argument("sourceSpecific"));
                 final Object rawScope=call.argument("scope"),rawToken=call.argument("selection"),rawQuery=call.argument("query");
                 final String scope=rawScope instanceof String?(String)rawScope:"",selection=rawToken instanceof String?(String)rawToken:"",
                     query=rawQuery instanceof String?(String)rawQuery:"";
@@ -758,14 +785,14 @@ public class MainActivity extends FlutterActivity {
                 try{worker.execute(()->{
                     Map<String,Object> report;
                     try{
-                        if(scopedEpoch==0)report=EmbeddedRouteBridge.route(this,p).checkSearch(source,scope,selection,query,confirmed);
+                        if(scopedEpoch==0)report=EmbeddedRouteBridge.selectedRoute(this,p,source,exact).checkSearch(source,scope,selection,query,confirmed);
                         else synchronized(SourceSetup.MUTATION){
                             // Explicit batch consent pins this source's exact token
                             // and the current network. A changed network cannot
                             // trigger the next query or publish stale evidence.
                             Context app=getApplicationContext();
                             if(NetworkDoctor.stamp(app)==scopedEpoch&&Hub.parserReady()){
-                                report=EmbeddedRouteBridge.route(this,p).checkSearch(source,scope,selection,query,confirmed,
+                                report=EmbeddedRouteBridge.selectedRoute(this,p,source,exact).checkSearch(source,scope,selection,query,confirmed,
                                     ()->NetworkDoctor.stamp(app)==scopedEpoch&&Hub.parserReady());
                             }else report=null;
                             if(report==null||!Hub.parserReady()||NetworkDoctor.stamp(app)!=scopedEpoch){
@@ -785,6 +812,7 @@ public class MainActivity extends FlutterActivity {
             }
             case "autoSelectConnection":{
                 final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final boolean exact=Boolean.TRUE.equals(call.argument("sourceSpecific"));
                 final Object t=call.argument("selection"),q=call.argument("query");
                 if(source==0||!(t instanceof String)||!(q instanceof String)||((String)q).isEmpty()||((String)q).length()>120||
                     !Boolean.TRUE.equals(call.argument("confirmed"))){
@@ -796,11 +824,12 @@ public class MainActivity extends FlutterActivity {
                     Map<String,Object> response;
                     synchronized(SourceSetup.MUTATION){
                         try{
-                            Context app=getApplicationContext();ScopedProxyRoute route=EmbeddedRouteBridge.route(app,p);
+                            Context app=getApplicationContext();ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(app,p,source,exact);
                             String host=route.existingOrigin(source,token);
-                            if(EmbeddedByeDpi.lease()!=null)throw new IOException("Existing session");
+                            if(exact?EmbeddedByeDpi.temporaryActive():EmbeddedByeDpi.lease()!=null)throw new IOException("Existing session");
                             int epoch=NetworkDoctor.stamp(app);
-                            SourceRouteChoice.Result choice=SourceConnectionCheck.run(app,host,Hub::parserReady);
+                            SourceRouteChoice.Result choice=exact?SourceConnectionCheck.runIndependent(app,host,Hub::parserReady):
+                                SourceConnectionCheck.run(app,host,Hub::parserReady);
                             response=route.status();
                             response.put("notice",choice.message());
                             response.put("connectionState",choice.state.name());
@@ -839,6 +868,7 @@ public class MainActivity extends FlutterActivity {
                 final String method=call.method;
                 final int port=ScopedProxyRoute.positive(call.argument("port"),65535);
                 final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final boolean exact=Boolean.TRUE.equals(call.argument("sourceSpecific"));
                 final Object rawProfile=call.argument("profile");
                 final int profile=rawProfile instanceof Number&&((Number)rawProfile).doubleValue()==((Number)rawProfile).intValue()?
                     ((Number)rawProfile).intValue():-1;
@@ -847,16 +877,17 @@ public class MainActivity extends FlutterActivity {
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
                 if(("scopedProxyApply".equals(method)&&(port==0||source==0||!confirmed||!selection.matches("[0-9a-f]{64}")))||
                     ("scopedProxyEmbeddedApply".equals(method)&&(source==0||!EmbeddedByeDpi.validProfile(profile)||!confirmed||!selection.matches("[0-9a-f]{64}")))||
-                    ("scopedProxyRevert".equals(method)&&!confirmed)){
+                    ("scopedProxyRevert".equals(method)&&(!confirmed||exact))||
+                    (exact&&source==0)){
                     result.error("proxy","Подтвердите выбранное действие и параметры.",null);return;
                 }
                 try{worker.execute(()->{
                     Map<String,Object> report;
                     try{
-                        ScopedProxyRoute route=EmbeddedRouteBridge.route(this,p);
+                        ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(this,p,source,exact);
                         report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed):
                             "scopedProxyEmbeddedApply".equals(method)?route.applyEmbedded(source,profile,selection,confirmed):
-                            "scopedProxyRevert".equals(method)?route.revert(confirmed):route.status();
+                            "scopedProxyRevert".equals(method)?route.revert(confirmed):exact?EmbeddedRouteBridge.sourceStatus(this,p,source):route.status();
                      }catch(Exception e){report=EmbeddedRouteBridge.unavailable(this);}
                     PhoneTrace.scopedRoute(report);
                     final Map<String,Object> value=report;ui.post(()->result.success(value));

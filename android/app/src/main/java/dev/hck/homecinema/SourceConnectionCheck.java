@@ -17,13 +17,16 @@ final class SourceConnectionCheck {
     private static final long BUDGET_MS=18_000L;
     private SourceConnectionCheck(){}
     static SourceRouteChoice.Result run(Context context,String host,BooleanSupplier allowed){
-        return run(context,host,allowed,false,BUDGET_MS);
+        return run(context,host,allowed,false,false,BUDGET_MS);
+    }
+    static SourceRouteChoice.Result runIndependent(Context context,String host,BooleanSupplier allowed){
+        return run(context,host,allowed,false,true,BUDGET_MS);
     }
     /** One short, ordinary connection check for a declared alternate origin. */
     static SourceRouteChoice.Result runDirect(Context context,String host,BooleanSupplier allowed){
-        return run(context,host,allowed,true,4000L);
+        return run(context,host,allowed,true,false,4000L);
     }
-    private static SourceRouteChoice.Result run(Context context,String host,BooleanSupplier allowed,boolean direct,long budget){
+    private static SourceRouteChoice.Result run(Context context,String host,BooleanSupplier allowed,boolean direct,boolean independent,long budget){
         long start=android.os.SystemClock.elapsedRealtime();
         Context app=context.getApplicationContext();int epoch=NetworkDoctor.stamp(app);
         if(epoch<=0)return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
@@ -31,10 +34,10 @@ final class SourceConnectionCheck {
         try{
             BooleanSupplier current=()->!Thread.currentThread().isInterrupted()&&allowed.getAsBoolean()&&NetworkDoctor.stamp(app)==epoch;
             future=WORKER.submit(()->{
-                if(!direct)return SourceRouteChoice.select((profile,remaining)->check(app,host,profile,remaining,epoch),current,
+                if(!direct)return SourceRouteChoice.select((profile,remaining)->check(app,host,profile,remaining,epoch,independent),current,
                     android.os.SystemClock::elapsedRealtime,budget);
                 if(!current.getAsBoolean())return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
-                SourceRouteChoice.State state=check(app,host,-1,budget,epoch);
+                SourceRouteChoice.State state=check(app,host,-1,budget,epoch,false);
                 return current.getAsBoolean()?new SourceRouteChoice.Result(state,state==SourceRouteChoice.State.OK?-1:-2):
                     new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
             });
@@ -53,7 +56,7 @@ final class SourceConnectionCheck {
             x==192&&(y==168||y==0||y==88)||x==100&&y>=64&&y<=127||
             x==198&&(y==18||y==19||y==51&&z==100)||x==203&&y==0&&z==113);
     }
-    private static SourceRouteChoice.State check(Context app,String host,int profile,long remaining,int epoch){
+    private static SourceRouteChoice.State check(Context app,String host,int profile,long remaining,int epoch,boolean independent){
         EmbeddedByeDpi.Lease lease=null;Socket raw=null;SSLSocket tls=null;boolean tlsStarted=false;
         long deadline=android.os.SystemClock.elapsedRealtime()+remaining;
         SourceRouteChoice.State result;
@@ -68,7 +71,7 @@ final class SourceConnectionCheck {
                 raw=new Socket();raw.connect(new InetSocketAddress(chosen,443),timeout(deadline,2000));
             }else{
                 if(remaining<1500)return SourceRouteChoice.State.TIMEOUT;
-                lease=EmbeddedByeDpi.startExclusive(app,profile,host);
+                lease=independent?EmbeddedByeDpi.startIndependentCheck(app,profile,host):EmbeddedByeDpi.startExclusive(app,profile,host);
                 if(Thread.currentThread().isInterrupted()||NetworkDoctor.stamp(app)!=epoch)return SourceRouteChoice.State.CHANGED;
                 raw=EmbeddedByeDpi.connectForCheck(lease,host,timeout(deadline,2500));
             }
@@ -89,7 +92,7 @@ final class SourceConnectionCheck {
             if(raw!=null)try{raw.close();}catch(IOException ignored){}
             if(lease!=null)try{EmbeddedByeDpi.stopIfSame(lease);}catch(RuntimeException ignored){}
         }
-        if(lease!=null)try{if(EmbeddedByeDpi.lease()!=null)return SourceRouteChoice.State.UNKNOWN;}catch(RuntimeException e){return SourceRouteChoice.State.UNKNOWN;}
+        if(lease!=null)try{if(independent?EmbeddedByeDpi.temporaryActive():EmbeddedByeDpi.lease()!=null)return SourceRouteChoice.State.UNKNOWN;}catch(RuntimeException e){return SourceRouteChoice.State.UNKNOWN;}
         return result;
     }
     static SourceRouteChoice.State classifyTls(Throwable error){

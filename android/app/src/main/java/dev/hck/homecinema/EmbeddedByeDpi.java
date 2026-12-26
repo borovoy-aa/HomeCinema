@@ -196,6 +196,23 @@ final class EmbeddedByeDpi {
         if(transientLease()!=null||!managed.snapshot().isEmpty())throw new IOException("Existing session");
         return start(context,profile,host);
     }
+    /** A temporary, exact-host preflight may coexist with already managed
+     * routes. It owns no journal and uses the same aggregate relay budget.
+     * It never returns or retires another marker's listener. */
+    static synchronized Lease startIndependentCheck(Context context,int profile,String host)throws IOException{
+        String approved=approvedHost(host);
+        if(approved.isEmpty()||!validScopedProfile(profile)||transientLease()!=null||
+            managed.snapshot().size()>=ScopedEnginePool.MAX_SESSIONS)throw new IOException("Check unavailable");
+        clearUnconfirmed();
+        Context app=context.getApplicationContext();int epoch=NetworkDoctor.stamp(app);
+        if(epoch<=0)throw new IOException("Network not confirmed");
+        if(!dohProfile(profile)&&(!binary(app).isFile()||!binary(app).canExecute()))throw new IOException("Engine not packaged");
+        for(ScopedEnginePool.Entry<ScopedState> entry:managed.snapshot())
+            if(entry.stopping||entry.epoch!=epoch||!entry.session.live())throw new IOException("Managed cleanup pending");
+        ScopedState state=new ScopedState(app,profile,approved,epoch,managed.connectionBudget());
+        scoped=state;return state.front;
+    }
+    static synchronized boolean temporaryActive(){return transientLease()!=null;}
     static synchronized void stopIfSame(Lease expected){
         if(transientLease()==expected)stopTransient();
     }

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/main.dart';
 import 'package:homecinema/ui/network_routes.dart';
 import 'package:homecinema/ui/scoped_proxy.dart';
+import 'package:homecinema/ui/source_connections.dart';
 import 'package:material_ui/material_ui.dart';
 
 Future<void> visible(WidgetTester tester,Finder target) async {
@@ -35,6 +36,68 @@ void setupSize(WidgetTester t,[double height=900]){
   addTearDown(t.view.resetPhysicalSize);addTearDown(t.view.resetDevicePixelRatio);
 }
 void main(){
+
+  testWidgets('Independent source picker uses exact source and undo token, no automatic search', (tester) async {
+    setupSize(tester,1200);
+    final messenger=tester.binding.defaultBinaryMessenger;
+    final calls=<MethodCall>[];
+    bool removed=false;
+    final sourceA={...active(1),'sourceName':'Источник A','revertSelection':'undo-a'};
+    final sourceB={...active(3),'sourceId':2,'sourceName':'Источник B','searchSelection':'search-b','revertSelection':'undo-b'};
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call);
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'networkReadiness':return ready();
+        case 'scopedProxyInventory':return {'status':'ready','routes':[sourceA,if(!removed)sourceB],
+          'sources':[{'id':3,'name':'Источник C','eligible':true,'selection':'direct-c'}]};
+        case 'scopedProxyStatus':
+          expect(call.arguments['sourceSpecific'],true);
+          if(call.arguments['sourceId']==3)return {...off(),'capacityAvailable':true,'sources':[
+            {'id':3,'name':'Источник C','eligible':true,'selection':'direct-c',
+              'embeddedEligible':true,'embeddedSelection':'embedded-c'},
+            {'id':1,'name':'Источник A','eligible':true,'selection':'direct-a'}
+          ]};
+          expect(call.arguments['sourceId'],2);
+          return removed?{...off(),'sources':[{'id':2,'name':'Источник B','eligible':true,'selection':'direct-b'}]}:sourceB;
+        case 'scopedProxyExactRevert':
+          expect(call.arguments['sourceId'],2);expect(call.arguments['selection'],'undo-b');
+          expect(call.arguments['confirmed'],true);
+          removed=true;return off();
+        case 'autoSelectConnection':
+          expect(call.arguments['sourceId'],3);expect(call.arguments['sourceSpecific'],true);
+          expect(call.arguments['selection'],'embedded-c');expect(call.arguments['initialCheck'],true);
+          expect(call.arguments['confirmed'],true);
+          return {...active(2),'sourceId':3,'sourceName':'Источник C','searchSelection':'search-c',
+            'searchCheck':{'status':'ok','mode':'embedded','sourceId':3,'count':3,'inlineCount':2}};
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const MaterialApp(home:SourceConnectionsScreen(native:native)));
+    await tester.pumpAndSettle();
+    expect(find.text('Назначено: 2 из 3'),findsOneWidget);
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
+    await tap(tester,find.text('Источник B'));
+    await tap(tester,find.text('Вернуть обычное подключение'));
+    expect(removed,false);
+    await tester.tap(find.text('Вернуть').last);await tester.pumpAndSettle();
+    expect(removed,true);
+    expect(calls.where((c)=>c.method=='scopedProxyExactRevert').length,1);
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
+    await tester.pageBack();await tester.pumpAndSettle();
+    expect(find.text('Назначено: 1 из 3'),findsOneWidget);
+    expect(find.text('Источник A'),findsOneWidget);
+    expect(find.text('Источник B'),findsNothing);
+    await tap(tester,find.text('Источник C'));
+    expect(calls.where((c)=>c.method=='autoSelectConnection'),isEmpty);
+    await tap(tester,find.text('Проверить поиск'));
+    expect(calls.where((c)=>c.method=='autoSelectConnection'),isEmpty);
+    await tester.tap(find.text('Подобрать и проверить'));await tester.pumpAndSettle();
+    expect(calls.where((c)=>c.method=='autoSelectConnection').length,1);
+    expect(calls.where((c)=>c.method=='scopedProxyExactRevert').length,1);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
 
   testWidgets('Explicit multi-source check is bounded, sequential, read-only and invalidates changed network', (tester)async{
     setupSize(tester,1200);

@@ -41,6 +41,22 @@ final class EmbeddedRouteBridge {
         if(!Hub.parserReady())throw new IOException("Local parser unavailable");
         return localCoordinator(context,config).legacyRoute();
     }
+    static ScopedProxyRoute selectedRoute(Context context,SharedPreferences config,int source,boolean exact)throws Exception{
+        if(!Hub.parserReady())throw new IOException("Local parser unavailable");
+        return exact?localCoordinator(context,config).source(source):route(context,config);
+    }
+    static Map<String,Object> sourceInventory(Context context,SharedPreferences config)throws Exception{
+        if(!Hub.parserReady())throw new IOException("Local parser unavailable");
+        return localCoordinator(context,config).sourceInventory();
+    }
+    static Map<String,Object> sourceStatus(Context context,SharedPreferences config,int source)throws Exception{
+        if(!Hub.parserReady())throw new IOException("Local parser unavailable");
+        return localCoordinator(context,config).sourceStatus(source);
+    }
+    static Map<String,Object> revertSelected(Context context,SharedPreferences config,int source,String token,boolean confirmed)throws Exception{
+        if(!Hub.parserReady())throw new IOException("Local parser unavailable");
+        return localCoordinator(context,config).revert(source,token,confirmed);
+    }
     private static ScopedMultiRoute localCoordinator(Context context,SharedPreferences config)throws Exception{
         final SharedPreferences state=journal(context);
         String apiKey=config.getString("managedParserKey","");

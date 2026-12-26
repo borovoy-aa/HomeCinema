@@ -1,0 +1,154 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'components.dart';
+import 'scoped_proxy.dart';
+
+/// Source-specific inventory. No external request is made on opening.
+class SourceConnectionsScreen extends StatefulWidget {
+  const SourceConnectionsScreen({super.key, required this.native});
+  final MethodChannel native;
+  @override
+  State<SourceConnectionsScreen> createState() => _SourceConnectionsScreenState();
+}
+
+class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
+    with WidgetsBindingObserver {
+  Map<String, dynamic> report = {};
+  bool busy = false;
+  String? notice;
+  List<Map> get routes => (report['routes'] as List? ?? const [])
+      .whereType<Map>().take(3).toList();
+  List<Map> get available => (report['sources'] as List? ?? const [])
+      .whereType<Map>()
+      .where((row) => row['id'] is int && !routes.any((r) => r['sourceId'] == row['id']))
+      .take(512).toList();
+  bool get ready => report['status'] == 'ready';
+  bool get pending => routes.any((r) => r['status'] != 'active');
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    refresh();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !busy) refresh();
+  }
+
+  Future<void> refresh() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final value = await widget.native.invokeMapMethod<String, dynamic>('scopedProxyInventory');
+      if (mounted) setState(() => report = value ?? {});
+    } catch (_) {
+      if (mounted) setState(() => report = {});
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> open(Map row, bool assigned) async {
+    final id = row[assigned ? 'sourceId' : 'id'];
+    if (busy || id is! int || id <= 0) return;
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (_) => ScopedProxyScreen(
+        native: widget.native, networkEntry: true, cinemaEntry: true,
+        exactSourceId: id,
+      ),
+    ));
+    if (mounted) await refresh();
+  }
+
+  Future<void> recover(Map row) async {
+    final id = row['sourceId'], token = row['revertSelection'];
+    if (busy || id is! int || id != 0 || token is! String || row['canRevert'] != true) return;
+    final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('Убрать незавершённое подключение?'),
+      content: const Text('Будут сняты только изменения NODE01 для этой незавершённой настройки.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Убрать')),
+      ],
+    ));
+    if (!mounted || yes != true || busy) return;
+    setState(() => busy = true);
+    try {
+      final result = await widget.native.invokeMapMethod<String, dynamic>('scopedProxyExactRevert', {
+        'sourceId': id, 'selection': token, 'confirmed': true,
+      });
+      if (mounted) setState(() => notice = result?['notice']?.toString() ?? result?['message']?.toString());
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Откат не подтверждён. Повторите проверку.');
+    } finally {
+      if (mounted) { setState(() => busy = false); await refresh(); }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final assigned = routes, others = available;
+    final entries = <Widget>[
+      nodeCard([
+        nodeTitle('Подключения источников'),
+        nodeNote('Каждый источник можно проверить отдельно. Назначенный способ подключения не означает, что поиск или видео уже работают.'),
+        const SizedBox(height: 6),
+        Text('Назначено: ${assigned.length} из 3'),
+        if (busy) const LinearProgressIndicator(),
+        if (!busy && !ready) nodeNote('Нет подтверждённого списка. Проверьте, запущен ли сервис поиска, и обновите экран.'),
+        if (pending) nodeNote('Сначала восстановите незавершённое подключение. Остальные настройки не будут изменены.'),
+        if (notice != null) nodeNote(notice!),
+      ], focus: true),
+      if (assigned.isNotEmpty) nodeLabel('Назначенные подключения'),
+      for (final row in assigned) nodeCard([
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(row['status'] == 'active' ? Icons.link : Icons.info_outline),
+          title: Text(row['sourceName']?.toString().isNotEmpty == true ? row['sourceName'].toString() : 'Незавершённая настройка'),
+          subtitle: Text(row['status'] == 'active' ? 'Подключение назначено · поиск отдельно' : 'Требуется проверка или возврат'),
+          trailing: const Icon(Icons.chevron_right),
+          enabled: !busy && ((row['sourceId'] is int && (row['sourceId'] as int)>0) || row['canRevert']==true),
+          onTap: busy ? null : () => row['sourceId']==0 ? recover(row) : open(row,true),
+        ),
+      ]),
+      if (ready) nodeLabel('Другие источники'),
+      if (ready && others.isEmpty) nodeNote('Других доступных источников нет.'),
+    ];
+    // Lazy source rows: no graphics or state workers per indexer.
+    return Scaffold(
+      appBar: AppBar(title: const Text('Подключения'), actions: [
+        IconButton(tooltip: 'Обновить список', onPressed: busy ? null : refresh, icon: const Icon(Icons.refresh)),
+      ]),
+      body: ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: entries.length + (ready ? others.length : 0),
+        itemBuilder: (_, index) {
+          if (index < entries.length) return entries[index];
+          final row = others[index-entries.length];
+          final selectable = !busy && !pending && row['eligible']==true;
+          return nodeCard([
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.language_outlined),
+              title: Text(row['name']?.toString() ?? 'Источник'),
+              subtitle: Text(row['eligible']!=true ? 'Подключение не подтверждено' :
+                'Обычное подключение · поиск не проверен'),
+              trailing: const Icon(Icons.chevron_right),
+              enabled: selectable,
+              onTap: selectable ? () => open(row,false) : null,
+            ),
+          ]);
+        },
+      ),
+    );
+  }
+}

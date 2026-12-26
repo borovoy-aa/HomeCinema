@@ -70,7 +70,28 @@ public final class MultiProwlarrFixture {
         for(ScopedRouteSlots.Entry entry:slots.read())if(entry.identity.source==source)return entry;
         throw new IOException("Missing slot");
     }
+    private static void independentPreflight()throws Exception{
+        // This fixture uses test-only Android platform adapters. Start two
+        // host-scoped listeners without traffic; check that cleanup cannot
+        // select or stop the managed marker. No DNS or remote request.
+        android.content.Context context=new android.content.Context();
+        String marker="node01-socks5-"+"0".repeat(31)+"1";
+        try{
+            EmbeddedByeDpi.Lease first=EmbeddedByeDpi.startManaged(context,marker,6,"authorized.example.org");
+            EmbeddedByeDpi.Lease transientCheck=EmbeddedByeDpi.startIndependentCheck(context,6,"independent.example.org");
+            assert first.port!=transientCheck.port&&EmbeddedByeDpi.temporaryActive();
+            assert EmbeddedByeDpi.managedLease(marker)==first;
+            try{EmbeddedByeDpi.startIndependentCheck(context,6,"independent.example.org");throw new AssertionError();}
+            catch(IOException expected){}
+            EmbeddedByeDpi.stopIfSame(transientCheck);
+            assert !EmbeddedByeDpi.temporaryActive()&&EmbeddedByeDpi.managedLease(marker)==first;
+            EmbeddedByeDpi.stopManaged(marker);
+            assert EmbeddedByeDpi.managedLease(marker)==null;
+            System.out.println("Independent scoped preflight listener cleanup preserved managed route PASS");
+        }finally{EmbeddedByeDpi.stop();}
+    }
     public static void main(String[] args)throws Exception{
+        independentPreflight();
         if(args.length!=3)throw new IOException("Args");
         int a=Integer.parseInt(args[0]),b=Integer.parseInt(args[1]);
         Path path=Path.of(args[2]);String key=System.getenv("NODE01_TEST_KEY");
