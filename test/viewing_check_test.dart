@@ -1,0 +1,105 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:homecinema/main.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:homecinema/viewing_check.dart';
+import 'package:homecinema/ui/viewing_check.dart';
+
+Map<String,Object?> snapshot({int epoch=2,int revision=5,int gateway=7,int? localId,String localState='presented',
+    int total=3,int enabled=3,int paused=0,bool online=true,bool ready=true,bool linked=true,bool recent=true,String profile='confirmed'})=>{
+  'schemaVersion':1,'status':'ok','networkEpoch':epoch,'profileRevision':revision,'gatewayGeneration':gateway,
+  'checkedAt':1798310400000,'phoneVersion':'0.2.0-alpha.23','phoneCode':30,'tvCode':30,
+  'serverReady':ready,'serverActive':ready,'parserEnabled':true,'parserReady':true,'torrentReady':true,'onlineReady':online,
+  'sourcesTotal':total,'sourcesEnabled':enabled,'sourcesPaused':paused,'linked':linked,'tvRecent':recent,'profileState':profile,
+  if(localId!=null)'localPlayback':{'schemaVersion':1,'attemptId':localId,'status':localState,'height':1080,
+    'token':'must-not-leak','url':'https://secret.invalid/private'},
+  'connection':'192.168.3.4','query':'private title',
+};
+void main(){
+  test('read-only stages distinguish absent TV, stale profile, empty/disabled/unknown/paused sources',(){
+    final m=ViewingCheckModel();
+    void read(Map<String,Object?> s){expect(m.accept(m.beginRead(),s),true);}
+    read(snapshot());expect(m.next(selected:false).action,ViewingAction.chooseTv);
+    read(snapshot(ready:false));expect(m.next(selected:true).action,ViewingAction.server);
+    read(snapshot(recent:false));expect(m.next(selected:true).title,'Нет свежей связи с ТВ');
+    read(snapshot(profile:'stale'));expect(m.next(selected:true).title,'Настройки ещё не применены');
+    read(snapshot(total:0,enabled:0));expect(m.next(selected:true).title,'Нет источников поиска');
+    read(snapshot(total:3,enabled:0));expect(m.next(selected:true).title,'Источники выключены');
+    read(snapshot(total:-1,enabled:-1,paused:-1));expect(m.next(selected:true).title,'Не удалось проверить источники');
+    read(snapshot(paused:-1));expect(m.next(selected:true).action,ViewingAction.refresh);
+    read(snapshot(paused:3));expect(m.next(selected:true).title,'Все источники на паузе');
+    m.select(ViewingMode.sample);expect(m.next(selected:true).action,ViewingAction.localSample); // independent of source failures
+    m.select(ViewingMode.online);expect(m.next(selected:true).title,'Онлайн-служба отвечает');
+    expect(m.report(selected:true),contains('Внешний основной кадр: нет подтверждения'));
+  });
+  test('new local result only; cancellation, duplicate old answer, scope change, report allowlist',(){
+    final m=ViewingCheckModel()..select(ViewingMode.sample);
+    final a=m.beginRead(),b=m.beginRead();
+    expect(m.accept(a,snapshot(localId:1)),false);
+    expect(m.accept(b,snapshot(localId:2)),true);
+    expect(m.accept(b,snapshot(localId:99)),false);
+    expect(m.beginSample(selected:true),true);
+    expect(m.sampleState,'unknown');
+    expect(m.accept(m.beginRead(),snapshot(localId:2)),true);expect(m.sampleState,'unknown');
+    m.accept(m.beginRead(),snapshot(localId:3,localState:'decoded'));expect(m.sampleState,'decoded');
+    expect(m.next(selected:true).title,'Кадры декодированы');
+    m.accept(m.beginRead(),snapshot(localId:3));expect(m.sampleState,'decoded');
+    expect(m.beginSample(selected:true),true);m.accept(m.beginRead(),snapshot(localId:4));expect(m.sampleState,'presented');
+    final report=m.report(selected:true);
+    for(final secret in ['must-not-leak','https://','192.168','private title'])expect(report,isNot(contains(secret)));
+    m.expire();expect(m.sampleState,'unknown');
+    m.accept(m.beginRead(),snapshot(localId:4));expect(m.sampleState,'presented');
+    m.accept(m.beginRead(),snapshot(localId:9));expect(m.sampleState,'stale');
+    m.accept(m.beginRead(),snapshot(epoch:3,localId:4));expect(m.contextChanged,true);expect(m.sampleActive,false);
+    expect(m.sampleState,'unknown');
+    m.beginSample(selected:true);m.accept(m.beginRead(),snapshot(epoch:3,revision:6,localId:5));expect(m.sampleActive,false);
+    m.beginSample(selected:true);m.accept(m.beginRead(),snapshot(epoch:3,revision:6,gateway:8,localId:6));expect(m.sampleActive,false);
+    final late=m.beginRead();m.invalidate();expect(m.accept(late,snapshot()),false);expect(m.fresh,false);
+  });
+  testWidgets('small screen: only local snapshot, choose local test and refresh, no auto search', (tester) async {
+    tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    const channel=MethodChannel('node01/viewing-test');
+    final calls=<MethodCall>[];int local=1;
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      calls.add(call);if(call.method=='viewingCheckSnapshot')return snapshot(localId:local);
+      if(call.method=='shareViewingReport')return true;return null;
+    });
+    final shots=Platform.environment.containsKey('HC_SHOTS'),boundary=GlobalKey();
+    if(shots)await tester.runAsync(()async{
+      await (FontLoader('Onest')..addFont(File('android/app/src/main/assets/panel/onest.ttf').readAsBytes().then(ByteData.sublistView))).load();
+      final fonts="${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts";
+      await (FontLoader('MaterialIcons')..addFont(File('$fonts/MaterialIcons-Regular.otf').readAsBytes().then(ByteData.sublistView))).load();
+    });
+    await tester.pumpWidget(RepaintBoundary(key:boundary,child:Builder(builder:(ctx){
+      final app=const HomeCinema().build(ctx) as MaterialApp;
+      return MaterialApp(theme:app.theme,builder:(context,child)=>MediaQuery(data:MediaQuery.of(context).copyWith(textScaler:TextScaler.linear(1.3)),child:child!),
+        home:const ViewingCheckScreen(native:channel,tvId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',tvName:'Длинное имя телевизора для проверки интерфейса'));
+    })));
+    Future<void> capture(String name)async{
+      if(!shots)return;
+      await tester.runAsync(()async{
+        final image=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final bytes=await image.toByteData(format:ui.ImageByteFormat.png);
+        File('build/$name.png').writeAsBytesSync(bytes!.buffer.asUint8List());image.dispose();
+      });
+    }
+    await tester.pumpAndSettle();expect(calls.map((x)=>x.method),['viewingCheckSnapshot']);await capture('node01-31-viewing-ready');
+    final choice=find.text('Тестовое видео');await tester.scrollUntilVisible(choice,100,scrollable:find.byType(Scrollable).first);await tester.tap(choice);await tester.pumpAndSettle();
+    final start=find.text('Начать локальный тест');await tester.scrollUntilVisible(start,100,scrollable:find.byType(Scrollable).first);await tester.tap(start);await tester.pumpAndSettle();
+    expect(find.text('Ожидаем новый тест на ТВ'),findsOneWidget);expect(calls.length,1);
+    local=2;final update=find.text('Обновить результат');await tester.scrollUntilVisible(update,100,scrollable:find.byType(Scrollable).first);await tester.tap(update);await tester.pumpAndSettle();
+    expect(find.text('Тестовое видео работает'),findsOneWidget);expect(calls.length,2);
+    await tester.ensureVisible(find.text('Тестовое видео работает'));await tester.pumpAndSettle();await capture('node01-31-viewing-local');
+    expect(calls.last.arguments['refreshSources'],false);
+    final report=find.text('Поделиться отчётом');await tester.scrollUntilVisible(report,100,scrollable:find.byType(Scrollable).first);await tester.tap(report);await tester.pumpAndSettle();
+    expect(calls.length,2);expect(find.text('Отчёт о проверке'),findsOneWidget);
+    await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(channel,null);
+  });
+}

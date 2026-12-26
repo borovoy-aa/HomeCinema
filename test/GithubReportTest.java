@@ -51,6 +51,11 @@ public final class GithubReportTest {
             "1700000000300\t4\tphone.search_projection\t17\t9\t1\n"+
             "1700000000400\t5\tphone.search_projection\tsecret\t1\t10\n");
         assert projectionCounts.phoneCount==2&&projectionCounts.omitted==3:projectionCounts.summary();
+        GithubReport sample=projection("[PHONE]\n1700000000000\t1\tphone.diag_attempt\t17\t1\t0\n"+
+            "1700000000100\t2\tphone.diag_attempt\t17\t2\t999\n"+
+            "1700000000200\t3\tphone.diag_attempt\t17\t1\t50\n"+
+            "1700000000300\t4\tphone.diag_attempt\t17\t2\t45001\n");
+        assert sample.phoneCount==2&&sample.omitted==2:sample.summary();
         StringBuilder large=new StringBuilder("[PHONE]\n");
         for(int i=0;i<3000;i++)large.append("1700000000000\t").append(i+1).append("\tphone.search_result\t4\t-1\t4000\n");
         GithubReport big=projection(large.toString());

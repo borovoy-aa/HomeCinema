@@ -49,6 +49,7 @@ jobs:
           HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'Install, server and catalog on a small screen'
           HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'Network search screen review'
           HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'Cinema starts one guided check and distinguishes source count from playback'
+          HC_SHOTS=1 flutter --no-version-check test --no-pub -r expanded --plain-name 'small screen: only local snapshot, choose local test and refresh, no auto search'
       - uses: actions/upload-artifact@v4
         with:
           name: NODE01-UI-previews

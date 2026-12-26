@@ -219,6 +219,12 @@ public class Hub extends Service {
             return h==current&&h.ready&&h.session==session?evidence:Collections.emptyMap();
         }catch(Exception ignored){return Collections.emptyMap();}
     }
+    static Presence.TvEvidence viewingTvEvidence(String id,String key,int revision){
+        Hub h=current;Presence session=h==null?null:h.session;
+        if(h==null||!h.active||h.destroyed||!h.ready||session==null)return null;
+        Presence.TvEvidence evidence=session.panelEvidence(id,key,revision,true,Presence.now());
+        return h==current&&h.ready&&h.session==session?evidence:null;
+    }
     static String seenPeer(String id,String key){Hub h=current;Presence p=h==null?null:h.session;return h!=null&&h.active&&!h.destroyed&&h.ready&&p!=null?p.peer(id,key):"";}
     static Map<String,Object> lanResult(String id,String key){
         Hub h=current;Presence p=h==null?null:h.session;
@@ -930,6 +936,8 @@ public class Hub extends Service {
                     if(req.getUri().equals("/diagnostic-playback/start")){
                         if(!value.matches("360|1080|2160"))return deny();
                         String token=presence.startPlayback(id,key,Integer.parseInt(value),diagnosticRevision(),diagnosticEpoch.getAsInt());
+                        PlaybackEvidence started=presence.playbackAttempt(id);
+                        if(token!=null&&started!=null&&token.equals(started.token))PhoneTrace.log("phone.diag_attempt",started.attemptId,1,0);
                         return token==null?deny():json(new JSONObject().put("attempt",token).toString());
                     }
                     if(req.getUri().equals("/diagnostic-playback/result")){
@@ -940,6 +948,7 @@ public class Hub extends Service {
                         if(attempt==null||!attempt.context(diagnosticRevision(),diagnosticEpoch.getAsInt())||
                             !attempt.finish(key,parts[0],outcome,frames,Presence.now()))return deny();
                         PhoneTrace.log("phone.diag_playback",attempt.height,outcome,frames);
+                        PhoneTrace.log("phone.diag_attempt",attempt.attemptId,outcome+1,Math.min(45000,Math.max(0,Presence.now()-attempt.started)));
                         return json("{}");
                     }
                     return deny();

@@ -45,6 +45,7 @@ final class GithubReport {
             case "tv.buffer":return range(a,1,3)&&range(b,0,100000)&&range(c,1,3);
             case "tv.quality_requested":return range(a,0,4320)&&b==0&&c==0;
             case "tv.player_phase":return range(a,1,5)&&b==0&&c==0;
+            case "phone.diag_attempt":return range(a,1,999999999)&&range(b,1,6)&&(b==1?c==0:range(c,0,45000));
             case "tv.diag_playback":case "phone.diag_playback":
                 return (a==360||a==1080||a==2160)&&range(b,1,5)&&(b<=2?range(c,2,10000):c==0);
             case "tv.diag_media":case "phone.diag_media":

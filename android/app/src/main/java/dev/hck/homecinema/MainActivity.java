@@ -503,6 +503,29 @@ public class MainActivity extends FlutterActivity {
                 Map<String,Object> report=PhoneTrace.pulse(this);ui.post(()->result.success(report));
             });return;
             case "state":result.success(state());return;
+            case "viewingCheckSnapshot":{
+                String target=call.argument("id");
+                if(target!=null&&!target.matches("[a-f0-9]{32}")){result.error("viewing","Некорректный выбор ТВ",null);return;}
+                boolean refreshSources=Boolean.TRUE.equals(call.argument("refreshSources"));
+                final Object visit=searchVisit;
+                try{worker.execute(()->{
+                    Map<String,Object> value=visit==null||searchVisit!=visit?Collections.singletonMap("status","changed"):
+                        ViewingCheckSnapshot.read(getApplicationContext(),target,refreshSources);
+                    ui.post(()->result.success(value));
+                });}catch(RejectedExecutionException unavailable){result.error("viewing","Проверка занята, повторите позже",null);}
+                return;
+            }
+            case "shareViewingReport":{
+                String report=call.argument("text");
+                if(report==null||report.length()>4096||!report.startsWith("NODE01 · проверка просмотра\n")){
+                    result.error("viewing","Нет корректного отчёта",null);return;
+                }
+                try{
+                    Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,report);
+                    startActivity(Intent.createChooser(share,"Поделиться отчётом NODE01"));result.success(true);
+                }catch(Exception e){result.error("share","Не удалось открыть меню отправки",null);}
+                return;
+            }
             case "rootCompatibilityCheck":{
                 // Explicit device-only visibility check. No process, permissions,
                 // root-manager query, file contents, iptables or privileged operation.

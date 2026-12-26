@@ -11,6 +11,8 @@ import 'palette.dart';
 import 'ui/components.dart';
 import 'ui/station.dart';
 import 'ui/cinema_status.dart';
+import 'viewing_check.dart';
+import 'ui/viewing_check.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
@@ -2976,6 +2978,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     StationCard(children:[
       StationHeading(headline, stateFresh && running ? '${state['ip'] ?? 'Телефон'}' : 'Домашняя станция',
         color:stateFresh && running?cyan:dim),
+      if(!(stateFresh&&running))nodeButton('Проверить просмотр',Icons.fact_check_outlined,operation.isEmpty?openViewingCheck:null),
       if(!stateFresh)nodeNote('Последнее состояние может быть устаревшим.')
       else if(!running)nodeNote(state['status'] ?? 'Служба остановлена'),
       if (running && stateFresh) ...[
@@ -3020,6 +3023,31 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]),
   ];
 
+  Future<void> openViewingCheck() async {
+    if(operation.isNotEmpty||!foreground||!mounted)return;
+    final tv=selectedTv;
+    final chosen=tv?['id'] as String?;
+    final action=await Navigator.of(context).push<ViewingAction>(MaterialPageRoute(
+      builder:(_)=>ViewingCheckScreen(native:native,tvId:chosen,tvName:tv?['name']?.toString())));
+    if(!mounted||!foreground||action==null||operation.isNotEmpty)return;
+    if(action==ViewingAction.chooseTv){
+      await chooseTelevision();
+      if(mounted&&foreground&&selectedTv?['id']!=chosen)await openViewingCheck();
+      return;
+    }
+    // Never dispatch an action for a selection that changed while the guide was open.
+    if(selectedTv?['id']!=chosen){message('Телевизор изменился. Откройте проверку заново.');return;}
+    switch(action){
+      case ViewingAction.server:openServerOverview();break;
+      case ViewingAction.profile:openPage(OmniPage.televisions);break;
+      case ViewingAction.sources:openSourceSettings();break;
+      case ViewingAction.search:
+        await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(
+          native:native,onOpenSources:openSourceSettings,cinemaEntry:true)));break;
+      default:break;
+    }
+  }
+
   Widget viewingStatus() {
     final rows=serviceRows(state,config);
     final count=state['indexersEnabled'] as int? ?? -1;
@@ -3055,16 +3083,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings,cinemaEntry:true)));
     return nodeCard([
       CinemaStatusHeader(title:title,detail:detail),
+      nodeButton('Проверить просмотр',Icons.fact_check_outlined,operation.isEmpty?openViewingCheck:null),
       CinemaStatusLine('Телевизор · $tvName',tvStatus,
         tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
       CinemaStatusLine('Источники',parser&&count>=0?paused>0?'Включено: $count · Пауза: $paused':'Включено: $count':'Не проверены',
         tone:parser&&(count==0||paused>0)?CinemaTone.attention:CinemaTone.unknown),
       CinemaStatusLine('Видео на ТВ',videoStatus,
         tone:video['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
-      if(video['status']=='presented'||video['status']=='decoded')
-        nodeNote('Подтверждён локальный тестовый ролик. Онлайн-видео проверяется отдельно.'),
+      if(video['status']=='presented')
+        nodeNote('Подтверждён кадр локального тестового ролика. Онлайн-видео проверяется отдельно.'),
+      if(video['status']=='decoded')
+        nodeNote('Декодирование локального ролика подтверждено; показ кадра пока не доказан.'),
       if(hasSources)
-        nodeButton('Проверить поиск и подключение',Icons.search,operation.isEmpty?checkSearch:null),
+        TextButton.icon(onPressed:operation.isEmpty?checkSearch:null,icon:const Icon(Icons.search),label:const Text('Проверить поиск и подключение')),
       if(!enabled && !parserChanged)
         nodeButton('Включить поиск',Icons.search,operation.isEmpty?()=>run('Запускаем поиск…',()async{
             setState(()=>managedParser=true);
