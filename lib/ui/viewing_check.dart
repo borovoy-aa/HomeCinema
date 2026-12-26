@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../viewing_check.dart';
-import '../palette.dart';
 import 'cinema_status.dart';
 import 'components.dart';
 
