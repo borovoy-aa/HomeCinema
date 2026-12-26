@@ -115,8 +115,8 @@ final class ScopedRelay implements AutoCloseable {
             client.setSoTimeout(STREAM_IDLE_MS);upstream.setSoTimeout(STREAM_IDLE_MS);
             reply(out,0);
             final Socket peer=upstream;
-            Future<?> back=returns.submit(()->pump(peer,client));
-            try{pump(client,peer);}
+            Future<?> back=returns.submit(()->pump(peer,client,true));
+            try{pump(client,peer,false);}
             finally{
                 // The reverse direction may still contain buffered response bytes
                 // after a clean half-close. Never keep a failed session alive.
@@ -126,12 +126,17 @@ final class ScopedRelay implements AutoCloseable {
         }catch(IOException|RejectedExecutionException ignored){}
         finally{try{if(upstream!=null){sockets.remove(upstream);closeSocket(upstream);connector.finished(upstream);}}finally{done(client);}}
     }
-    private static void pump(Socket source,Socket target){
+    private static void pump(Socket source,Socket target,boolean responseSide){
         byte[] buffer=new byte[BUFFER];
         try{
             InputStream in=source.getInputStream();OutputStream out=target.getOutputStream();
             for(int n;(n=in.read(buffer))>=0;)if(n>0)out.write(buffer,0,n);
             target.shutdownOutput();
+            // A clean upstream EOF means no further response bytes can arrive.
+            // Close both ends after forwarding the final bytes to unblock the
+            // other pump and release the child immediately. A client half-close
+            // alone must still permit the response to drain.
+            if(responseSide){closeSocket(source);closeSocket(target);}
         }catch(IOException e){closeSocket(source);closeSocket(target);}
     }
     @Override public synchronized void close(){

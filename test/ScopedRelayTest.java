@@ -97,6 +97,27 @@ final class ScopedRelayTest {
             }catch(SocketException expected){}
             assert attempts.get()==3;
         }
+        // Upstream ends its response independently of a client FIN. The
+        // relay must forward all bytes and release the lease without waiting
+        // for the 25-second idle timer, even if the client remains open.
+        CountDownLatch finished=new CountDownLatch(1);
+        try(ServerSocket server=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));
+            ScopedRelay gate=new ScopedRelay(HOST,USER,PASS,new ScopedRelay.Connector(){
+                public Socket connect(String h,int p)throws IOException{return client(server.getLocalPort());}
+                public void finished(Socket ignored){finished.countDown();}
+            })){
+            Thread endingPeer=new Thread(()->{
+                try(Socket socket=server.accept()){
+                    socket.getOutputStream().write(bytes("end"));socket.getOutputStream().flush();
+                }catch(IOException ignored){}
+            });endingPeer.setDaemon(true);endingPeer.start();
+            try(Socket c=client(gate.port())){
+                auth(c,PASS,true);assert request(c,HOST,443)==0;
+                exact(c.getInputStream(),bytes("end"));
+                assert c.getInputStream().read()==-1;
+                assert finished.await(2,TimeUnit.SECONDS):"upstream EOF did not release the lease";
+            }
+        }
         System.out.println("Stable loopback relay: auth and exact scope, no connector before consent, opaque streams, same endpoint during backend rotation, clean stop PASS");
     }
 }

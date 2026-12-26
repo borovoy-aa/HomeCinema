@@ -101,8 +101,13 @@ public final class NativeProwlarrFixture {
             if(relay!=null)relay.close();if(pool!=null)pool.close();relay=null;pool=null;front=null;
         }
         void advance()throws Exception{
-            for(int i=0;i<100&&!pool.idle();i++)Thread.sleep(20);
-            if(!pool.idle())throw new IOException("Fixture connection did not drain");
+            long begin=System.nanoTime(),deadline=begin+TimeUnit.SECONDS.toNanos(30);
+            // The transport has a 25s idle budget; a pooled HTTP connection
+            // may outlive a completed search. Wait for the actual drain, not
+            // an arbitrary two-second fixture timeout, and record the latency.
+            while(!pool.idle()&&System.nanoTime()<deadline)Thread.sleep(20);
+            if(!pool.idle())throw new IOException("Fixture connection did not drain within idle budget");
+            System.out.println("Managed relay drain after search: "+TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-begin)+" ms");
             clock.set(580_000);
         }
     }
