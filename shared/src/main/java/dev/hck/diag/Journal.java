@@ -18,7 +18,7 @@ public final class Journal {
         "phone.network","phone.net_doctor","phone.doh_test","phone.p2p_test","phone.p2p_reason","phone.scoped_search","phone.scoped_route","phone.p2p_transfer","phone.adb","phone.search","phone.search_result","phone.search_groups","phone.search_http","phone.search_projection","phone.search_health","phone.search_trace","phone.online_request","phone.diag_media","phone.diag_playback","phone.diag_attempt","phone.content_attempt","phone.content_stages","phone.content_size","phone.content_error","phone.tv_file","phone.export","phone.crash","phone.metrics","phone.metrics_io","phone.metrics_backend","phone.health_guard","phone.metrics_memory","phone.torr_load","phone.parser_load","phone.online_load",
         "tv.action_begin","tv.action_end","tv.call_begin","tv.call_end",
         "tv.start","tv.stop","tv.key","tv.click","tv.screen","tv.media","tv.playquality","tv.buffer","tv.quality_requested","tv.player_phase","tv.web_error","tv.hls_error","tv.hls_stage","tv.play_route","tv.media_error","tv.media_http","tv.media_console",
-        "tv.request","tv.search_trace","tv.lan_test","tv.diag_media","tv.diag_playback","tv.file","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
+        "tv.request","tv.search_trace","tv.search_more","tv.lan_test","tv.diag_media","tv.diag_playback","tv.file","tv.profile","tv.link","tv.crash","tv.exit","tv.sync","tv.js_error","journal.drop"
     )));
     private final File dir, current, previous;
     private final ScheduledExecutorService writer=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"node01-journal");t.setDaemon(true);return t;});

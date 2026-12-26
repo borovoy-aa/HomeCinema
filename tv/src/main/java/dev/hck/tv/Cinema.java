@@ -110,6 +110,20 @@ public class Cinema extends Activity {
         long id=pendingClick.id;finishClick(outcome);return id;
     }
     volatile WebView web;
+    private final SearchMoreWindow searchMoreWindow=new SearchMoreWindow();
+    private static String requestHeader(WebResourceRequest request,String name){
+        for(java.util.Map.Entry<String,String> header:request.getRequestHeaders().entrySet())
+            if(name.equalsIgnoreCase(header.getKey()))return header.getValue()==null?"":header.getValue();
+        return "";
+    }
+    private static WebResourceResponse searchUnavailable(){
+        return new WebResourceResponse("text/plain","utf-8",403,"Search context unavailable",null,new ByteArrayInputStream(new byte[0]));
+    }
+    private WebResourceResponse searchPage(Link.SearchReply reply,String handle)throws JSONException{
+        JSONObject page=new JSONObject().put("rows",new JSONArray(reply.body)).put("more",handle)
+            .put("answered",reply.answered).put("total",reply.total);
+        return text("application/json",page.toString());
+    }
     FrameLayout root;
     private boolean stopped=true,trimPending,webPaused,rendererFailed;
     private WebView checkingView;
@@ -183,7 +197,7 @@ public class Cinema extends Activity {
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause(){
-        finishVideoCheck(5,0);contentTrial=null;if(resumed.get()==this)resumed.clear();visible=false;finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
+        finishVideoCheck(5,0);contentTrial=null;if(resumed.get()==this)resumed.clear();visible=false;searchMoreWindow.clear();finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
         ui.removeCallbacks(tick);ui.removeCallbacks(initialOpen);ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;super.onPause();
     }
     @Override protected void onStop(){
@@ -216,6 +230,7 @@ public class Cinema extends Activity {
         disposeDetached(old);
     }
     private void disposeDetached(WebView old){
+        searchMoreWindow.clear();
         if(old!=null&&old==videoOwner)finishVideoCheck(5,0);
         if(old!=null&&lastContentOwner==old){contentTrial=null;lastContentOwner=null;lastContentSequence=0;}
         ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;webPaused=false;
@@ -575,21 +590,60 @@ public class Cinema extends Activity {
                         if(!LocalResourcePolicy.allowed(request.getRequestHeaders()))throw new IOException();
                         return text("application/javascript","window.hcProfile="+config.toString()+";");
                     }
+                    if("/hc-search-more".equals(path)){
+                        if(!visible||w!=web||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!LocalResourcePolicy.allowed(request.getRequestHeaders()))return searchUnavailable();
+                        String group=requestHeader(request,"X-Node01-Search-Group"),handle=requestHeader(request,"X-Node01-Search-Handle");
+                        int revision=config.optInt("rev",-1);String scope=link.searchScope(revision);
+                        SearchMoreWindow.Claim claim=searchMoreWindow.take(group,scope,handle);
+                        if(claim==null){log("tv.search_more",3,0,0);return searchUnavailable();}
+                        long moreStarted=System.nanoTime();log("tv.search_more",1,0,0);
+                        try{
+                            Link.SearchReply result=link.searchMore(revision,claim.remote,scope);
+                            if(!visible||owner!=web||!scope.equals(link.searchScope(revision))||!searchMoreWindow.current(claim.slot,scope)){
+                                searchMoreWindow.discard(claim.slot);log("tv.search_more",4,0,0);return searchUnavailable();
+                            }
+                            String next=searchMoreWindow.offer(claim.slot,scope,result.continuation);
+                            log("tv.search_more",2,result.body.length(),(System.nanoTime()-moreStarted)/1000000);
+                            return searchPage(result,next);
+                        }catch(Exception failure){searchMoreWindow.discard(claim.slot);log("tv.search_more",3,0,(System.nanoTime()-moreStarted)/1000000);return searchUnavailable();}
+                    }
+                    if("/hc-search-clear".equals(path)){
+                        if(!visible||w!=web||!"GET".equals(request.getMethod())||u.getEncodedQuery()!=null||!LocalResourcePolicy.allowed(request.getRequestHeaders()))return searchUnavailable();
+                        searchMoreWindow.cancel(requestHeader(request,"X-Node01-Search-Group"));
+                        return text("application/json","{}");
+                    }
                     if("/api/v1/search".equals(path)){
                         if(!"GET".equals(request.getMethod())||u.getEncodedQuery()==null||u.getEncodedQuery().length()>4096)return text("application/json","[]");
                         String origin=request.getRequestHeaders().get("Origin");
                         if(origin!=null&&!ORIGIN.equals(origin))return text("application/json","[]");
+                        String group=requestHeader(request,"X-Node01-Search-Group");
+                        boolean opted=!group.isEmpty();
+                        int revision=config.optInt("rev",-1);
+                        if(opted&&(!SearchMoreWindow.validToken(group)||!visible||w!=web||!LocalResourcePolicy.allowed(request.getRequestHeaders())))return searchUnavailable();
+                        String scope=opted?link.searchScope(revision):"";
+                        if(opted&&scope.isEmpty())return searchUnavailable();
+                        SearchMoreWindow.Slot slot=opted?searchMoreWindow.begin(group,scope):null;
+                        if(opted&&slot==null)return searchUnavailable();
+                        if(!opted)searchMoreWindow.clear();
                         long started=System.nanoTime();
                         int trace=java.util.concurrent.ThreadLocalRandom.current().nextInt(1,1000000000);
                         log("tv.search_trace",trace,1,0);
                         ActionTrace call=ActionTrace.begin(Cinema.this::log,ActionTrace.Channel.TV_REQUEST,1,observeClick(3,ActionTrace.OBSERVED));
                         try{
-                            Link.SearchReply result=link.search(u.getEncodedQuery(),trace);
+                            Link.SearchReply result=opted?link.searchWithContinuation(u.getEncodedQuery(),trace,revision,group,scope):link.search(u.getEncodedQuery(),trace);
+                            if(opted&&(!visible||owner!=web||!scope.equals(link.searchScope(revision))||!searchMoreWindow.current(slot,scope))){
+                                searchMoreWindow.discard(slot);return searchUnavailable();
+                            }
                             log("tv.request",1,(System.nanoTime()-started)/1000000,result.partial()?206:200);call.end(result.partial()?206:200);
                             if(result.partial())searchNotice("Поиск частичный: ответ API от "+result.answered+" из "+result.total+" групп. Остальные не ответили или вернули ошибку.");
+                            if(opted){
+                                String handle=searchMoreWindow.offer(slot,scope,result.continuation);
+                                return searchPage(result,handle);
+                            }
                             return text("application/json",result.body);
                         }
                         catch(Exception ex){
+                            if(opted)searchMoreWindow.discard(slot);
                             int code=ex instanceof Link.SourceBackoff?424:ex instanceof Link.Busy?429:ex instanceof Link.SearchUpstreamTimeout?504:ex instanceof Link.SearchApiAuthorization?401:ex instanceof Link.SearchApiMalformed?422:ex instanceof Link.SearchApiTimeout||ex instanceof Link.SearchApiError||ex instanceof Link.SearchError?502:ex instanceof java.net.SocketTimeoutException?408:503;
                             log("tv.request",1,(System.nanoTime()-started)/1000000,code);call.end(code);
                             final String reason=ex instanceof Link.NoSources
@@ -609,6 +663,7 @@ public class Cinema extends Activity {
                             searchNotice(reason);
                             return new WebResourceResponse("text/plain","utf-8",503,"Search unavailable",null,new ByteArrayInputStream(new byte[0]));
                         }finally{
+                            if(opted&&(!visible||owner!=web))searchMoreWindow.discard(slot);
                             call.end(ActionTrace.UNOBSERVED);log("tv.search_trace",trace,2,Math.min(100000,(System.nanoTime()-started)/1000000));
                         }
                     }
@@ -656,7 +711,7 @@ public class Cinema extends Activity {
                     String mime=path.endsWith(".js")?"application/javascript":path.endsWith(".css")?"text/css":
                         path.endsWith(".html")?"text/html":path.endsWith(".svg")?"image/svg+xml":path.endsWith(".json")?"application/json":
                         android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(MimeTypeMap.getFileExtensionFromUrl(path));
-                    return new WebResourceResponse(mime==null?"application/octet-stream":mime,null,getAssets().open(path.equals("/bridge.js")?"bridge.js":"lampa"+path));
+                    return new WebResourceResponse(mime==null?"application/octet-stream":mime,null,getAssets().open(path.equals("/bridge.js")?"bridge.js":path.equals("/search_more.js")?"search_more.js":"lampa"+path));
                 }catch(Exception e){if(path.startsWith("/hc-online/"))log("tv.request",dev.hck.diag.Journal.onlineRoute(path.substring(10)),0,1);return new WebResourceResponse("text/plain","utf-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));}
             }
             public void onPageFinished(WebView w,String url){if(w==web&&url.equals(ORIGIN+"/index.html"))check(w,config.optInt("rev",-1));}

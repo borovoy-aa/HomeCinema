@@ -68,6 +68,18 @@ public class Protocol {
                 c.getHeaderField("X-Node01-Search-More"),status);
         }finally{c.disconnect();}
     }
+    static SearchPage linkSearchPage(JSONObject cfg,int rev,String group,String token)throws Exception{
+        Class<?> link=Class.forName("dev.hck.tv.Link");
+        Method method=token==null?link.getDeclaredMethod("searchWithContinuation",JSONObject.class,String.class,int.class,int.class,String.class):
+            link.getDeclaredMethod("searchMore",JSONObject.class,int.class,String.class);
+        method.setAccessible(true);
+        Object result;
+        try{result=token==null?method.invoke(null,cfg,"query=fixture",0,rev,group):method.invoke(null,cfg,rev,token);}
+        catch(InvocationTargetException e){throw (Exception)e.getCause();}
+        Field body=result.getClass().getDeclaredField("body"),more=result.getClass().getDeclaredField("continuation");
+        body.setAccessible(true);more.setAccessible(true);String handle=(String)more.get(result);
+        return new SearchPage(new JSONArray((String)body.get(result)),handle.isEmpty()?null:handle,200);
+    }
     static byte[] diagnostic(JSONObject cfg,String name,String token)throws Exception{
         Method method=Class.forName("dev.hck.tv.Link").getDeclaredMethod("diagnostic",JSONObject.class,String.class,String.class);
         method.setAccessible(true);
@@ -418,7 +430,7 @@ public class Protocol {
             final String group=Identity.token().substring(0,32),otherGroup=Identity.token().substring(0,32);
             SearchPage legacy=searchPage(cfg,path,12,null,null);
             assert legacy.status==200&&legacy.rows.length()==4&&legacy.token==null;
-            SearchPage first=searchPage(cfg,path,12,group,null),alt=searchPage(cfg,path,12,group,null);
+            SearchPage first=linkSearchPage(cfg,12,group,null),alt=searchPage(cfg,path,12,group,null);
             assert first.status==200&&first.rows.length()==4&&first.token!=null&&first.token.matches("[0-9a-f]{32}");
             assert alt.token!=null&&!alt.token.equals(first.token);
             int beforeQueries=queries.get(),beforeDownloads=continuationDownloads.get();
@@ -426,7 +438,7 @@ public class Protocol {
             assert searchPage(cfg,more,11,null,first.token).status==403;
             assert searchPage(cfg,more+"?query=fixture",12,null,first.token).status==403;
             assert searchPage(cfg,more,12,null,"bad").status==403;
-            SearchPage continued=searchPage(cfg,more,12,null,first.token);
+            SearchPage continued=linkSearchPage(cfg,12,null,first.token);
             assert continued.status==200&&continued.rows.length()==6&&continued.token==null;
             assert queries.get()==beforeQueries&&continuationDownloads.get()==beforeDownloads+2;
             assert searchPage(cfg,more,12,null,first.token).status==403;

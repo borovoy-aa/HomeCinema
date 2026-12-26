@@ -17,8 +17,8 @@ profile=dict(rev=99, parser="", torr="", plugins=[], online=False, diagnosticMed
 
 def asset(path):
     if source_mode:
-        return (Path("tv/src/main/assets/bridge.js") if path=="bridge.js" else Path("tv/generated/assets/lampa")/path).read_bytes()
-    return apk.read(("assets/" if path=="bridge.js" else "assets/lampa/")+path)
+        return (Path("tv/src/main/assets")/path if path in ("bridge.js","search_more.js") else Path("tv/generated/assets/lampa")/path).read_bytes()
+    return apk.read(("assets/" if path in ("bridge.js","search_more.js") else "assets/lampa/")+path)
 
 with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
     fixture=Path(tmp)

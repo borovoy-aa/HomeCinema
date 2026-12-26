@@ -24,8 +24,9 @@ final class Link {
     static final class SearchApiMalformed extends IOException {}
     static final class SearchError extends IOException {}
     static final class SearchReply {
-        final String body;final int answered,total;
-        SearchReply(String body,int[] counts){this.body=body;answered=counts[0];total=counts[1];}
+        final String body,continuation;final int answered,total;
+        SearchReply(String body,int[] counts){this(body,counts,"");}
+        SearchReply(String body,int[] counts,String continuation){this.body=body;answered=counts[0];total=counts[1];this.continuation=continuation;}
         boolean partial(){return answered>0&&answered<total;}
     }
     static final class Forbidden extends IOException {}
@@ -71,10 +72,15 @@ final class Link {
         return requestBytes(cfg,path,rev,status,body,limit,null,0);
     }
     private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit,int[] counts,int trace)throws Exception{
+        return requestBytes(cfg,path,rev,status,body,limit,counts,trace,null,null);
+    }
+    private static byte[] requestBytes(JSONObject cfg,String path,int rev,String status,String body,int limit,int[] counts,int trace,String group,String[] more)throws Exception{
         int timeout=(path.startsWith("/search")||path.startsWith("/online/"))?28000:6500;
         long deadline=ReadBudget.deadline(timeout);
         HttpsURLConnection con=connect(cfg,path,rev,status,timeout);
         if(trace>0&&path.startsWith("/search?"))con.setRequestProperty("X-Node01-Search-Trace",Integer.toString(trace));
+        if(group!=null&&path.startsWith("/search?"))con.setRequestProperty("X-Node01-Search-Continuation",group);
+        if(more!=null&&"/search-more".equals(path))con.setRequestProperty("X-Node01-Search-More",more[0]);
         try{
             if(body!=null){
                 byte[] bytes=body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
@@ -112,7 +118,12 @@ final class Link {
                     if(answered<total){counts[0]=answered;counts[1]=total;}
                 }
             }
-            return ReadBudget.read(con.getInputStream(),limit,deadline);
+            byte[] data=ReadBudget.read(con.getInputStream(),limit,deadline);
+            if(more!=null){
+                String token=con.getHeaderField("X-Node01-Search-More");
+                more[0]=token!=null&&token.matches("[a-f0-9]{32}")?token:"";
+            }
+            return data;
         }finally{con.disconnect();}
     }
     static int enrollmentProbe(JSONObject cfg){
@@ -274,6 +285,41 @@ final class Link {
         int[] counts=new int[2];
         String body=new String(requestBytes(cfg,"/search?"+query,-1,"",null,6291456,counts,trace),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts);
+    }
+    String searchScope(int revision)throws Exception{
+        if(revision<=0||current().optInt("rev",-1)!=revision)return "";
+        String raw=p.getString("home","");
+        return scopeFingerprint(raw,revision);
+    }
+    private static String scopeFingerprint(String raw,int revision)throws Exception{
+        if(raw.isEmpty()||!new JSONObject(raw).has("key"))return "";
+        return java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+            .digest((revision+"\n"+raw).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+    private JSONObject searchHome(int revision,String scope)throws Exception{
+        String raw=p.getString("home","");
+        if(revision<=0||scope.isEmpty()||current().optInt("rev",-1)!=revision||!scope.equals(scopeFingerprint(raw,revision)))
+            throw new IOException("Search context changed");
+        // Use the exact same captured home/scope, not another preferences read.
+        return new JSONObject(raw);
+    }
+    SearchReply searchWithContinuation(String query,int trace,int revision,String group,String scope)throws Exception{
+        return searchWithContinuation(searchHome(revision,scope),query,trace,revision,group);
+    }
+    private static SearchReply searchWithContinuation(JSONObject cfg,String query,int trace,int revision,String group)throws Exception{
+        if(revision<=0||group==null||!group.matches("[a-f0-9]{32}")||!cfg.has("key")||cfg.has("ticket"))throw new IOException("Search context unavailable");
+        int[] counts=new int[2];String[] responseToken={""};
+        String body=new String(requestBytes(cfg,"/search?"+query,revision,"",null,6291456,counts,trace,group,responseToken),java.nio.charset.StandardCharsets.UTF_8);
+        return new SearchReply(body,counts,responseToken[0]);
+    }
+    SearchReply searchMore(int revision,String token,String scope)throws Exception{
+        return searchMore(searchHome(revision,scope),revision,token);
+    }
+    private static SearchReply searchMore(JSONObject cfg,int revision,String token)throws Exception{
+        if(revision<=0||token==null||!token.matches("[a-f0-9]{32}")||!cfg.has("key")||cfg.has("ticket"))throw new IOException("Search context unavailable");
+        int[] counts=new int[2];String[] responseToken={token};
+        String body=new String(requestBytes(cfg,"/search-more",revision,"",null,6291456,counts,0,null,responseToken),java.nio.charset.StandardCharsets.UTF_8);
+        return new SearchReply(body,counts,responseToken[0]);
     }
     JSONObject online(String path,String query)throws Exception{return new JSONObject(get(home(),"/online"+path+(query==null?"":"?"+query),-1,""));}
     private volatile long traceRequest;

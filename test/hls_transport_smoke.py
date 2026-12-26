@@ -17,9 +17,9 @@ source_mode = os.environ.get("HC_LAMPA_SOURCE") == "1"
 apk = None if source_mode else zipfile.ZipFile("tv/build/outputs/apk/release/tv-release.apk")
 def asset(path):
     if source_mode:
-        p = Path("tv/src/main/assets/bridge.js") if path == "bridge.js" else Path("tv/generated/assets/lampa")/path
+        p = Path("tv/src/main/assets")/path if path in ("bridge.js","search_more.js") else Path("tv/generated/assets/lampa")/path
         return p.read_bytes()
-    return apk.read(("assets/" if path=="bridge.js" else "assets/lampa/")+path)
+    return apk.read(("assets/" if path in ("bridge.js","search_more.js") else "assets/lampa/")+path)
 
 with tempfile.TemporaryDirectory(prefix="node01-hls-transport-") as tmp:
     fixture=Path(tmp)

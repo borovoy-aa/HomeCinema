@@ -2,6 +2,7 @@
 import os, shutil, subprocess, hashlib, zipfile, sys
 from pathlib import Path
 from patch_hls import patch_hls
+from patch_search_more import patch_search_more
 from fetch_pinned import download_pinned as get
 b = Path('android/binaries')
 n = b/'native/arm64-v8a'
@@ -19,7 +20,7 @@ with zipfile.ZipFile(b/'lampa.zip') as archive:
 f=dest/'index.html'
 html=f.read_text()
 assert html.count('<head>')==1
-f.write_text(html.replace('<head>', '<head><meta charset="UTF-8"><script src="/profile.js"></script><script src="/bridge.js"></script>'))
+f.write_text(html.replace('<head>', '<head><meta charset="UTF-8"><script src="/profile.js"></script><script src="/bridge.js"></script><script src="/search_more.js"></script>'))
 # Adapt only the confirmed exit action for the native TV shell.
 f=dest/'app.min.js'
 js=f.read_text()
@@ -46,7 +47,7 @@ marker="        this._generateNoise();"
 assert js.count(marker)==1
 js=js.replace(marker, """        if (!this.canvas.width || !this.canvas.height || !this.noiseCanvas || !this.noiseCanvas.width || !this.noiseCanvas.height) return;
 """+marker)
-f.write_text(patch_hls(js))
+f.write_text(patch_search_more(patch_hls(js)))
 if '--lampa-only' in sys.argv:
     raise SystemExit(0)
 get('https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-android-arm64','168045641261c30cef6ce035ad0d14cda74b143f242f844a0733b04680401522',n/'libtorrserver.so')
