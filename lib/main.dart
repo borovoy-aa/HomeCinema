@@ -2926,7 +2926,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> serverOverview() => [
-    if(stateFresh && running) viewingStatus(),
+    if(stateFresh && running)...[
+      Row(children:[
+        const Expanded(child:Text('Сервер работает',style:TextStyle(color:cyan,fontWeight:FontWeight.w600))),
+        if(serverActive)TextButton.icon(onPressed:operation.isEmpty?()=>run('Останавливаем сервисы…',stopServer):null,
+          icon:const Icon(Icons.stop_circle_outlined),label:const Text('Остановить сервер')),
+      ]),
+      viewingStatus(),
+    ],
     StationCard(children:[
       StationHeading(headline, stateFresh && running ? '${state['ip'] ?? 'Телефон'}' : 'Домашняя станция',
         color:stateFresh && running?cyan:dim),
@@ -2947,7 +2954,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         button('Обновить состояние', Icons.refresh, refresh)
       else
         button(cinemaAction().label,cinemaAction().icon,cinemaAction().press),
-      if (stateFresh && serverActive)
+      if (stateFresh && serverActive && !running)
         TextButton.icon(onPressed: operation.isEmpty ? () => run('Останавливаем сервисы…', stopServer) : null,
           icon: const Icon(Icons.stop_circle_outlined), label: const Text('Остановить сервер')),
       if (running && stateFresh && recentTvs < tvs.length)

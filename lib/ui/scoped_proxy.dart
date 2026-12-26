@@ -315,6 +315,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     setState(()=>readiness=ready);
     if(!parserReady){
       setState(()=>checking=false);
+      goToSearch();
       return;
     }
     final before=await currentStamp();
@@ -519,6 +520,28 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         'stale'=>'Обновите состояние и повторите поиск.',
         _=>'Проверьте подробности или откройте диагностику.',
       };
+    // Settings retains the detailed audit layout and its compact controls.
+    // Cinema uses the dedicated PDF card; evidence is shared, not duplicated.
+    if(!widget.cinemaEntry){
+      final scheme=Theme.of(context).colorScheme;
+      final color=success?const Color(0xff42c995):
+        result=='backoff'||result=='timeout'||result=='transport_error'||result=='error'?Colors.amber:scheme.onSurfaceVariant;
+      final summary=success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':detail;
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Icon(success?Icons.check_circle_rounded:checking?Icons.hourglass_top_rounded:
+          valid?Icons.info_outline:Icons.search,color:color,size:24),
+        const SizedBox(width:10),
+        Expanded(child:Text(title,style:TextStyle(fontSize:20,fontWeight:FontWeight.w700,color:color))),
+      ]),
+      const SizedBox(height:6),
+      Text(summary,style:const TextStyle(fontSize:14)),
+      if(success)nodeNote('Проверен поиск, не воспроизведение.'),
+      if(valid&&result=='backoff'&&!cooldownCleared)nodeNote('Источник временно на паузе после ошибки. Причина пока неизвестна.'),
+      if(checking)const Padding(padding:EdgeInsets.only(top:10),child:LinearProgressIndicator()),
+    ]);
+
+    }
     final inline=success&&v['inlineCount'] is int?v['inlineCount'] as int:null;
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       CinemaStatusHeader(title:title,detail:detail,caption:'КИНО · ПОИСК',pending:checking),
@@ -557,6 +580,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final usable=direct||active;
     final hasSelection=direct?chosenRow!=null:report['searchSelection'] is String;
     return KeyedSubtree(key:searchKey,child:nodeCard([
+      if(!widget.cinemaEntry)nodeSection(Icons.search,'Проверка поиска'),
       searchOutcome(),
       if(report['notice'] is String)nodeNote(report['notice'] as String),
       if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...guidedActions(),
