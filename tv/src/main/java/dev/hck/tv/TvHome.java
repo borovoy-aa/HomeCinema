@@ -223,7 +223,20 @@ public final class TvHome extends Activity {
         try {
             boolean handled;
             if(key==KeyEvent.KEYCODE_BACK){if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0)androidHome();handled=true;}
-            else handled=super.dispatchKeyEvent(event);
+            else if(key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER){
+                // A fast reopen after Back can deliver a handled key-down
+                // without the Button receiving a matching pressed/key-up
+                // sequence during the window transition. The three known Hub
+                // routes are explicit one-shot actions on an initial key-down.
+                // Repeats and the matching key-up never activate another route.
+                View focused=getCurrentFocus();
+                if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0&&
+                    !launching&&!isFinishing()&&!isDestroyed()&&hasWindowFocus()&&
+                    routeButtons.contains(focused)&&focused.isEnabled()&&focused.isShown()&&focused.hasFocus()){
+                    focused.performClick();
+                }
+                handled=true;
+            }else handled=super.dispatchKeyEvent(event);
             if(span!=null)span.end(handled?ActionTrace.HANDLED:ActionTrace.IGNORED);
             return handled;
         }catch(RuntimeException error){if(span!=null)span.end(ActionTrace.ERROR);throw error;}

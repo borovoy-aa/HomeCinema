@@ -653,7 +653,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final r=p2p;
     final value=r?['bytes'],elapsed=r?['elapsedMs'];
     final current=r!=null&&stamp>0&&r['_stamp']==stamp;
-    final complete=current&&(r?['reason']=='complete'||r?['status']==3);
+    final complete=current&&(r['reason']=='complete'||r['status']==3);
     final rate=complete&&value is num&&elapsed is num&&elapsed>0?
       '${(value*8/(elapsed*1000)).toStringAsFixed(2)} Мбит/с':null;
     return nodeCard([
