@@ -108,6 +108,33 @@ public final class MultiProwlarrFixture {
         ScopedRouteSlots slots=new ScopedRouteSlots(store,ScopedProxyRoute::slotIdentity,ScopedProxyRoute.parserBinding(key));
         try{
             require(store.read().isEmpty(),"Unexpected journal");
+            if(args.length==4&&"alternate".equals(args[3])){
+                ScopedProxyRoute other=multi.source(b);
+                state(other.applyEmbedded(b,1,selection(other,b,"embeddedSelection"),true),"active");
+                ScopedRouteSlots.Entry kept=entry(slots,b);
+                Session session=engine.pool.current(kept.identity.marker);
+                SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
+                org.json.JSONArray catalog=setup.catalog();String token=null;
+                for(int n=0;n<catalog.length();n++){
+                    JSONObject row=catalog.getJSONObject(n);
+                    if(row.optInt("reserveSourceId")==a)token=row.getString("reserveSelection");
+                }
+                require(token!=null,"Saved alternate token not offered");
+                ScopedProxyRoute direct=multi.source(a);int before=session.sourceHits.get();
+                Map<String,Object> result=setup.diagnoseSavedAlternate(a,token,true,()->true,
+                    host->new SourceRouteChoice.Result(host.equals("authorized.example.org")?SourceRouteChoice.State.TCP:
+                        host.equals("independent.example.org")?SourceRouteChoice.State.OK:SourceRouteChoice.State.UNKNOWN,-1),
+                    ()->direct.verifySavedAlternate(a));
+                require(Boolean.TRUE.equals(result.get("tested"))&&Boolean.FALSE.equals(result.get("saved"))&&
+                    "https://independent.example.org/".equals(result.get("address")),"Saved alternate not verified: "+result.get("message"));
+                require(store.read().equals(kept.journal)&&session.live()&&session.sourceHits.get()==before,"Alternate inherited existing proxy");
+                search(multi.source(b),b,"embedded",active(multi.source(b)));
+                require(session.sourceHits.get()>before,"Other route lost");
+                state(multi.revert(b,String.valueOf(multi.source(b).status().get("revertSelection")),true),"off");
+                require(store.read().isEmpty()&&engine.pool.snapshot().isEmpty(),"Alternate cleanup");
+                System.out.println("Real saved alternate: direct unsaved Test with disjoint managed route preserved PASS");
+                return;
+            }
             if(args.length==4){
                 // First keep another source's persistent route live. Add a
                 // fresh catalog definition through an exact provisional slot.

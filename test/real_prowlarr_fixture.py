@@ -345,6 +345,15 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         assert before_saved==after_saved
         assert len(api('GET','indexer'))==1 and count(OTHER,443)>o and count(SOURCE,443)==d
         assert api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
+        # Despite both using the same alternate hostname, the unsaved
+        # default Test must not inherit another source's tagged relay.
+        scoped_other=add('NODE01 Other',OTHER)
+        direct_before=count(OTHER,443);source_before=count(SOURCE,443)
+        java_multi(saved_id,scoped_other['id'],journal,'alternate')
+        after_scoped=api('GET','indexer/'+str(saved_id));after_scoped.pop('status',None)
+        assert before_saved==after_scoped and count(OTHER,443)>direct_before and count(SOURCE,443)==source_before
+        assert api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies and not journal.read_text()
+        api('DELETE','indexer/'+str(scoped_other['id']))
         api('DELETE','indexer/'+str(saved_id))
         print('Saved alternate: real unsaved Test against exact declared address, original source unchanged',flush=True)
 

@@ -445,10 +445,24 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if (!mounted) return;
         if (result['tested'] == true && result['address'] is String) {
           final address=result['address'] as String;
-          final proceed=await confirm('Резервный адрес проверен',
-            '${result['message']}\n\n$address\n\nЕсли хотите изменить адрес, откройте этот источник в Prowlarr, выберите адрес и нажмите Test, затем Save.',
-            'Открыть Prowlarr');
-          if(proceed && mounted)await openSources();
+          final proceed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+            title:const Text('Резервный адрес проверен'),
+            content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(result['message']?.toString()??'Проверка выполнена.'),
+              const SizedBox(height:12),SelectableText(address),
+              TextButton.icon(onPressed:()async{
+                await Clipboard.setData(ClipboardData(text:address));
+                if(ctx.mounted)ScaffoldMessenger.maybeOf(ctx)?.showSnackBar(const SnackBar(content:Text('Адрес скопирован')));
+              },icon:const Icon(Icons.copy_outlined),label:const Text('Скопировать адрес')),
+              const SizedBox(height:8),
+              Text('В Prowlarr откройте «${selectedRow['name']}», выберите этот адрес и нажмите Test, затем Save. Остальные настройки останутся под вашим контролем.'),
+            ])),
+            actions:[
+              TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
+              FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Открыть Prowlarr')),
+            ],
+          ));
+          if(proceed==true && mounted)await openSources();
         } else {
           message(result['message']?.toString()??'Проверка не подтверждена.');
         }

@@ -727,6 +727,23 @@ final class ScopedProxyRoute {
             return selection(row);
         }
     }
+    /** Unsaved standard Test must be direct, even when other sources own
+     * independent routes. Only exact verified managed proxy/tag pairs may
+     * coexist; a global or unknown proxy is not proven independent. */
+    void verifySavedAlternate(int source)throws Exception{
+        synchronized(SourceSetup.MUTATION){
+            if(journal()!=null)throw new Conflict();
+            Snapshot snapshot=new Snapshot();requireAllReady(snapshot);
+            JSONObject row=snapshot.indexers.get(source);
+            if(!eligible(row)||!tags(row).isEmpty()||snapshot.hasMarker()||snapshot.conflictingProxy(row,0))throw new Conflict();
+            Set<Integer> managedProxies=new HashSet<>();
+            for(Journal j:snapshot.knownJournals){
+                Owned owned=new Owned(snapshot,j);
+                if(owned.proxyId==0||!managedProxies.add(owned.proxyId))throw new Conflict();
+            }
+            if(!managedProxies.equals(snapshot.proxies.keySet()))throw new Conflict();
+        }
+    }
     /** Read-only gate for a fresh catalog entry. All existing managed slots
      * must be live and exclusively owned, and an untagged candidate must not
      * inherit an unscoped proxy. No search, recovery or mutation. */

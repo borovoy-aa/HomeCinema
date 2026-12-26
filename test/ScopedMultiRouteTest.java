@@ -201,12 +201,27 @@ final class ScopedMultiRouteTest {
         assert multi.beforeSearch()==ScopedProxyRoute.SearchGuard.READY;
         for(int source=1;source<=2;source++){
             ScopedProxyRoute route=multi.source(source);String token=(String)route.status().get("searchSelection");
-            assert route.checkSearch(source,"embedded",token,"NODE01 synthetic",true).get("status").equals("ok");
+            int before=api.searches;
+            assert route.checkSearch(source,"embedded",token,"NODE01 synthetic",true,()->false).get("status").equals("network_changed");
+            assert api.searches==before;
+            assert route.checkSearch(source,"embedded",token,"NODE01 synthetic",true,()->true).get("status").equals("ok");
         }
         ScopedProxyRoute direct=multi.source(3);
         String token=select(direct,3,"selection");
         assert direct.checkSearch(3,"direct",token,"NODE01 synthetic",true).get("status").equals("ok");
         assert api.searches==3;
+        // A saved untagged source may test a declared alternate without
+        // inheriting either verified managed proxy. Tagged/managed targets
+        // and any unrecognized provider remain refused.
+        api.indexers.get(3).put("tags",new JSONArray());
+        int beforeAlternate=api.mutations;
+        direct.verifySavedAlternate(3);
+        assert api.mutations==beforeAlternate&&engine.live.size()==2;
+        try{multi.source(1).verifySavedAlternate(1);throw new AssertionError("Owned target");}catch(IOException expected){}
+        api.proxies.put(777,new JSONObject().put("id",777).put("name","Unrelated").put("tags",new JSONArray()));
+        try{direct.verifySavedAlternate(3);throw new AssertionError("Unknown global provider");}catch(IOException expected){}
+        api.proxies.remove(777);api.indexers.get(3).put("tags",new JSONArray().put(3));
+        assert api.mutations==beforeAlternate;
         // Unknown marker poisons the global gate; no adoption or external query.
         api.tags.put(999,new JSONObject().put("id",999).put("label","node01-socks5-"+"f".repeat(32)));
         assert multi.beforeSearch()==ScopedProxyRoute.SearchGuard.PENDING;

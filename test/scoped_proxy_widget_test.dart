@@ -7,6 +7,7 @@ import 'package:homecinema/main.dart';
 import 'package:homecinema/ui/network_routes.dart';
 import 'package:homecinema/ui/scoped_proxy.dart';
 import 'package:homecinema/ui/source_connections.dart';
+import 'package:homecinema/ui/source_batch.dart';
 import 'package:material_ui/material_ui.dart';
 
 Future<void> visible(WidgetTester tester,Finder target) async {
@@ -56,6 +57,48 @@ void main(){
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for(final change in [false,true]){
+    testWidgets('Bounded exact mixed connection batch, network change=$change',(tester)async{
+      setupSize(tester,1000);
+      final messenger=tester.binding.defaultBinaryMessenger;
+      final calls=<MethodCall>[];
+      var epoch=1, searches=0;
+      messenger.setMockMethodCallHandler(native,(call)async{
+        calls.add(call);
+        if(call.method=='networkRouteStamp')return epoch;
+        if(call.method=='scopedProxySearchCheck'){
+          searches++;
+          final a=call.arguments as Map;
+          expect(a['sourceSpecific'],true);expect(a['networkEpoch'],1);
+          expect(a['confirmed'],true);expect(a['query'],'Authorized example');
+          expect(a['sourceId'],searches);
+          expect(a['scope'],searches==1?'embedded':'direct');
+          expect(a['selection'],searches==1?'assigned-token':'direct-token');
+          if(change)epoch=2;
+          return {'sourceId':a['sourceId'],'mode':a['scope'],'status':'ok','count':2,'inlineCount':1};
+        }
+        return null;
+      });
+      addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+      await tester.pumpWidget(const MaterialApp(home:SourceBatchScreen(native:native,targets:[
+        {'id':1,'name':'Первый','scope':'embedded','selection':'assigned-token'},
+        {'id':2,'name':'Второй','scope':'direct','selection':'direct-token'},
+      ])));
+      await tester.pumpAndSettle();
+      expect(searches,0);
+      await tester.enterText(find.byType(TextField),'Authorized example');
+      await tester.pumpAndSettle();
+      await tap(tester,find.text('Проверить выбранные'));
+      expect(searches,0);
+      await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+      expect(searches,change?1:2);
+      expect(find.text('Найдено: 2 · готовых ссылок: 1'),change?findsNothing:findsNWidgets(2));
+      if(change)expect(find.text('Сеть изменилась. Нужна новая проверка.'),findsOneWidget);
+      expect(calls.where((c)=>c.method=='autoSelectConnection'||c.method=='scopedProxyEmbeddedApply'),isEmpty);
+      expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('Independent source picker uses exact source and undo token, no automatic search', (tester) async {
     setupSize(tester,1200);

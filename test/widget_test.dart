@@ -554,7 +554,9 @@ void main() {
     expect(probes,0);expect(find.text('Проверить резервный адрес?'),findsOneWidget);
     await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     expect(probes,1);expect(find.text('Резервный адрес проверен'),findsOneWidget);
-    expect(find.textContaining('https://alternative.example.org/'),findsOneWidget);
+    expect(find.byWidgetPredicate((w)=>w is SelectableText && w.data=='https://alternative.example.org/'),findsOneWidget);
+    expect(find.text('Скопировать адрес'),findsOneWidget);
+    expect(find.textContaining('«Authorized saved fixture»'),findsOneWidget);
     expect(mutations,isEmpty);
     await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
     expect(mutations,isEmpty);

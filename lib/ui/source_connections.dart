@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'components.dart';
 import 'scoped_proxy.dart';
+import 'source_batch.dart';
 
 /// Source-specific inventory. No external request is made on opening.
 class SourceConnectionsScreen extends StatefulWidget {
@@ -19,10 +20,13 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
   String? notice;
   List<Map> get routes => (report['routes'] as List? ?? const [])
       .whereType<Map>().take(3).toList();
-  List<Map> get available => (report['sources'] as List? ?? const [])
-      .whereType<Map>()
-      .where((row) => row['id'] is int && !routes.any((r) => r['sourceId'] == row['id']))
-      .take(512).toList();
+  List<Map> get available {
+    final assignedIds=routes.map((r)=>r['sourceId']).toSet();
+    return (report['sources'] as List? ?? const [])
+        .whereType<Map>()
+        .where((row) => row['id'] is int && !assignedIds.contains(row['id']))
+        .take(512).toList();
+  }
   bool get ready => report['status'] == 'ready';
   bool get pending => routes.any((r) => r['status'] != 'active');
 
@@ -94,6 +98,23 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
     }
   }
 
+  List<Map<String,dynamic>> get batchTargets=>[
+    for(final r in routes)
+      if(r['status']=='active'&&r['sourceId'] is int&&r['searchSelection'] is String&&
+          (r['mode']=='embedded'||r['mode']=='external'))
+        {'id':r['sourceId'],'name':r['sourceName']?.toString()??'Источник','scope':r['mode'],'selection':r['searchSelection']},
+    for(final r in available.take(24))
+      if(r['eligible']==true&&r['selection'] is String)
+        {'id':r['id'],'name':r['name']?.toString()??'Источник','scope':'direct','selection':r['selection']},
+  ];
+  Future<void> openBatch()async {
+    final targets=batchTargets.take(24).toList(growable:false);
+    if(busy||pending||!ready||targets.length<2)return;
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder:(_)=>SourceBatchScreen(native:widget.native,targets:targets)));
+    if(mounted)await refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
     final assigned = routes, others = available;
@@ -107,6 +128,8 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
         if (!busy && !ready) nodeNote('Нет подтверждённого списка. Проверьте, запущен ли сервис поиска, и обновите экран.'),
         if (pending) nodeNote('Сначала восстановите незавершённое подключение. Остальные настройки не будут изменены.'),
         if (notice != null) nodeNote(notice!),
+        if(ready&&!pending&&batchTargets.length>=2)
+          nodeButton('Проверить несколько источников',Icons.fact_check_outlined,busy?null:openBatch),
       ], focus: true),
       if (assigned.isNotEmpty) nodeLabel('Назначенные подключения'),
       for (final row in assigned) nodeCard([

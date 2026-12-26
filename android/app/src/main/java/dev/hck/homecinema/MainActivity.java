@@ -779,7 +779,7 @@ public class MainActivity extends FlutterActivity {
                 final Object rawEpoch=call.argument("networkEpoch");
                 final int scopedEpoch=ScopedProxyRoute.positive(rawEpoch,Integer.MAX_VALUE);
                 if(source==0||!confirmed||query.isEmpty()||query.length()>120||!selection.matches("[0-9a-f]{64}")||
-                    rawEpoch!=null&&(scopedEpoch==0||!"direct".equals(scope))){
+                    rawEpoch!=null&&(scopedEpoch==0||!("direct".equals(scope)||exact&&("embedded".equals(scope)||"external".equals(scope))))){
                     result.error("proxy","Подтвердите источник и запрос.",null);return;
                 }
                 try{worker.execute(()->{
@@ -1024,12 +1024,12 @@ public class MainActivity extends FlutterActivity {
                             Context app=getApplicationContext();
                             int epoch=NetworkDoctor.stamp(app);
                             java.util.function.BooleanSupplier current=()->epoch>0&&NetworkDoctor.stamp(app)==epoch&&Hub.parserReady()&&
-                                EmbeddedByeDpi.lease()==null&&!Thread.currentThread().isInterrupted();
-                            if(!current.getAsBoolean()||!"off".equals(EmbeddedRouteBridge.route(app,p).status().get("status")))
-                                throw new IOException("Route not free");
+                                !EmbeddedByeDpi.temporaryActive()&&!Thread.currentThread().isInterrupted();
+                            ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(app,p,source,true);
+                            if(!current.getAsBoolean())throw new IOException("Check not ready");
                             response=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""))
                                 .diagnoseSavedAlternate(source,(String)token,confirmed,current,
-                                    host->SourceConnectionCheck.runDirect(app,host,current));
+                                    host->SourceConnectionCheck.runDirect(app,host,current),()->route.verifySavedAlternate(source));
                         }catch(Exception e){
                             response=new LinkedHashMap<>();response.put("tested",false);response.put("saved",false);
                             response.put("message","Источник или сеть не подтверждены. Активные профили не менялись; откройте настройки.");

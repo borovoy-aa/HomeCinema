@@ -203,7 +203,7 @@ final class SourceSetup {
             saveSelected(new JSONObject(selected.toString()),gate);
         }
     }
-    private SavedSourceAlternate savedAlternate(int source,String selection)throws Exception{
+    private SavedSourceAlternate savedAlternate(int source,String selection,SaveGate routeGate)throws Exception{
         JSONObject about=new JSONObject(call("/api/v1/system/status","GET",null));
         if(!"Prowlarr".equalsIgnoreCase(about.optString("appName"))||!ScopedProxyRoute.VERSION.equals(about.optString("version")))return null;
         JSONArray rows=new JSONArray(call("/api/v1/indexer","GET",null));JSONObject selected=null;
@@ -219,9 +219,11 @@ final class SourceSetup {
             JSONObject row=rows.getJSONObject(i);
             if(row!=selected&&id(row).equals(id(selected)))return null;
         }
-        // No existing configured proxy can be unexpectedly inherited by an
-        // unsaved test. Refuse while any indexed route or cooldown is present.
-        if(new JSONArray(call("/api/v1/indexerproxy","GET",null)).length()!=0)return null;
+        // The default path permits no proxy. Production may explicitly prove
+        // other owned, tagged routes are isolated from this default Test.
+        if(routeGate==null){
+            if(new JSONArray(call("/api/v1/indexerproxy","GET",null)).length()!=0)return null;
+        }else routeGate.verify();
         JSONArray status=new JSONArray(call("/api/v1/indexerstatus","GET",null));
         if(status.length()>1024)return null;
         for(int i=0;i<status.length();i++){
@@ -241,25 +243,29 @@ final class SourceSetup {
     interface AlternateConnection {SourceRouteChoice.Result check(String host);}
     Map<String,Object> diagnoseSavedAlternate(int source,String token,boolean confirmed,
             java.util.function.BooleanSupplier current,AlternateConnection connection)throws Exception{
+        return diagnoseSavedAlternate(source,token,confirmed,current,connection,null);
+    }
+    Map<String,Object> diagnoseSavedAlternate(int source,String token,boolean confirmed,
+            java.util.function.BooleanSupplier current,AlternateConnection connection,SaveGate routeGate)throws Exception{
         synchronized(MUTATION){
             Map<String,Object> result=new LinkedHashMap<>();
             result.put("tested",false);result.put("saved",false);
             result.put("message","Источник, его настройки или сеть не подтверждены. Обновите каталог.");
             if(!confirmed||source<=0||token==null||!token.matches("[0-9a-f]{64}")||!current.getAsBoolean())return result;
-            SavedSourceAlternate candidate=savedAlternate(source,token);
+            SavedSourceAlternate candidate=savedAlternate(source,token,routeGate);
             if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
             SourceRouteChoice.Result primary=connection.check(candidate.primaryHost);
             if(!current.getAsBoolean())return result;
             result.put("message",primary.ready()?"Основной адрес отвечает по TLS. Резерв не нужен для этой проверки; поиск не подтверждён.":primary.message());
             if(!primary.canCheckDeclaredAlternate())return result;
-            candidate=savedAlternate(source,token);
+            candidate=savedAlternate(source,token,routeGate);
             if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
             String primaryReason=primary.message();
             SourceRouteChoice.Result alternate=connection.check(candidate.alternateHost);
             result.put("message",alternate.message());
             if(!current.getAsBoolean()){result.put("message","Сеть изменилась. Результат не подтверждён.");return result;}
             if(!alternate.ready())return result;
-            candidate=savedAlternate(source,token);
+            candidate=savedAlternate(source,token,routeGate);
             if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
             // Default unsaved definition: choose a local app profile, never
             // reuse the saved resource or its settings.
@@ -267,11 +273,13 @@ final class SourceSetup {
             int profile=profiles.length()>0?ScopedProxyRoute.positive(profiles.getJSONObject(0).opt("id"),Integer.MAX_VALUE):0;
             if(profile==0||!current.getAsBoolean()){result.put("message","Локальный профиль или сеть не подтверждены. Тест не запущен.");return result;}
             JSONObject payload=candidate.testPayload(profile);
+            if(routeGate!=null)routeGate.verify();
+            if(!current.getAsBoolean())return result;
             try{call("/api/v1/indexer/test","POST",payload);}
             catch(Exception failed){
                 result.put("message","Prowlarr не подтвердил резервный адрес. Повторных запросов или изменений нет.");return result;
             }
-            if(!current.getAsBoolean()||savedAlternate(source,token)==null||!current.getAsBoolean()){
+            if(!current.getAsBoolean()||savedAlternate(source,token,routeGate)==null||!current.getAsBoolean()){
                 result.put("message","Сеть или источник изменились во время проверки. Результат не подтверждён.");return result;
             }
             result.put("tested",true);result.put("address",candidate.alternate);
