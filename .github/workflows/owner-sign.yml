@@ -1,0 +1,141 @@
+name: NODE01 owner-signed release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Android CI run ID
+        required: true
+        type: string
+      source_sha:
+        description: Exact tested commit (40 lowercase hex)
+        required: true
+        type: string
+      apk_sha256:
+        description: SHA-256 of app-release.apk in successful CI log
+        required: true
+        type: string
+      previous_tag:
+        description: Previous published owner-signed release tag
+        required: true
+        type: string
+      release_tag:
+        description: New tag matching APK versionName, e.g. v0.2.0-alpha.18
+        required: true
+        type: string
+      version_code:
+        description: New APK versionCode
+        required: true
+        type: string
+      publish:
+        description: Publish the verified owner-signed APK (off = sign-only proof)
+        required: true
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: node01-owner-signed-release
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'borovoy-aa/HomeCinema' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: node01-owner-signing
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      digest: ${{ steps.sign.outputs.digest }}
+    env:
+      REPO: borovoy-aa/HomeCinema
+      RUN_ID: ${{ inputs.run_id }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      INPUT_SHA: ${{ inputs.apk_sha256 }}
+      PREVIOUS_TAG: ${{ inputs.previous_tag }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      VERSION_CODE: ${{ inputs.version_code }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check exact CI and artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash tools/owner-release-preflight.sh
+      - name: Verify Android signing tools
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$tools/apksigner" ] || [ ! -x "$tools/zipalign" ] || [ ! -x "$tools/aapt" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+          test -x "$tools/apksigner" && test -x "$tools/zipalign" && test -x "$tools/aapt"
+      - name: Sign both APKs with prior owner certificate
+        id: sign
+        env:
+          KEY_B64: ${{ secrets.NODE01_OWNER_KEY_B64 }}
+          KEY_PASSWORD: ${{ secrets.NODE01_OWNER_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          : "${KEY_B64:?Missing owner signing key in protected environment}"
+          : "${KEY_PASSWORD:?Missing owner signing password in protected environment}"
+          private="$(mktemp -d)"
+          trap 'rm -rf "$private"' EXIT
+          printf '%s' "$KEY_B64" | base64 --decode > "$private/key.p12"
+          printf '%s\n' "$KEY_PASSWORD" > "$private/password"
+          unset KEY_B64 KEY_PASSWORD
+          export BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          export HC_KEYSTORE="$private/key.p12" HC_PASSWORD_FILE="$private/password"
+          export HC_CI_APK_SHA256="$INPUT_SHA"
+          dir="$RUNNER_TEMP/node01-release"
+          bash tools/sign-verified-ci.sh "$dir/previous.apk" "$dir/app-release.apk" "$dir/signed"
+          apk="$dir/signed/NODE01-$VERSION_CODE-arm64.apk"
+          test -f "$apk"
+          badging="$("$BUILD_TOOLS/aapt" dump badging "$apk" | sed -n '1p')"
+          [[ "$badging" == *"versionCode='$VERSION_CODE'"* && "$badging" == *"versionName='${RELEASE_TAG#v}'"* ]]
+          digest="$(sha256sum "$apk" | cut -d' ' -f1)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Upload verified signed artifact only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: NODE01-owner-signed
+          path: ${{ runner.temp }}/node01-release/signed/NODE01-${{ inputs.version_code }}-arm64.apk
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    if: github.repository == 'borovoy-aa/HomeCinema' && github.ref == 'refs/heads/main' && inputs.publish
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      REPO: borovoy-aa/HomeCinema
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      VERSION_CODE: ${{ inputs.version_code }}
+      SIGNED_SHA: ${{ needs.sign.outputs.digest }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish checked artifact at exact source SHA
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$SIGNED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ && "$VERSION_CODE" =~ ^[1-9][0-9]{0,8}$ ]]
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          gh run download "$GITHUB_RUN_ID" -R "$REPO" -n NODE01-owner-signed -D "$dir"
+          apk="$dir/NODE01-$VERSION_CODE-arm64.apk"
+          test -f "$apk"
+          printf '%s  %s\n' "$SIGNED_SHA" "$apk" | sha256sum -c
+          # Never replace a previous tag or publish a downgrade.
+          gh api "repos/$REPO/git/matching-refs/tags/$RELEASE_TAG" | jq -e --arg tag "refs/tags/$RELEASE_TAG" 'all(.[]; .ref!=$tag)' >/dev/null
+          gh api --paginate "repos/$REPO/releases?per_page=100" | jq -es --argjson next "$VERSION_CODE" '[.[][] | select(.draft==false) | .assets[]?.name | select(test("^NODE01-[0-9]+-arm64[.]apk$")) | capture("^NODE01-(?<n>[0-9]+)-arm64").n | tonumber] | all(. < $next)' >/dev/null
+          gh release create "$RELEASE_TAG" "$apk" -R "$REPO" --target "$SOURCE_SHA" --title "NODE01 $RELEASE_TAG" --notes "Owner-signed phone and TV APKs. Verified CI commit: $SOURCE_SHA. SHA-256: $SIGNED_SHA."
+          gh release view "$RELEASE_TAG" -R "$REPO" --json tagName,assets,url
