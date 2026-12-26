@@ -47,7 +47,7 @@ final class SavedSourceAlternate {
                 }else if(v!=null&&v!=JSONObject.NULL&&!(v instanceof Number)&&!(v instanceof Boolean))return null;
             }
             JSONArray links=schema.optJSONArray("indexerUrls"),savedLinks=saved.optJSONArray("indexerUrls");
-            if(links==null||links.length()==0||links.length()>64||savedLinks==null||!links.similar(savedLinks))return null;
+            if(links==null||links.length()==0||links.length()>64||savedLinks==null||savedLinks.length()!=links.length()||!canonical(links).equals(canonical(savedLinks)))return null;
             Object value=current.get("baseUrl").opt("value");
             if(value==null||JSONObject.NULL.equals(value))value=links.opt(0);
             if(!(value instanceof String)||!declared(links,(String)value))return null;
@@ -102,7 +102,8 @@ final class SavedSourceAlternate {
     private static String canonical(Object v)throws Exception{
         if(v==null||v==JSONObject.NULL)return "null";
         if(v instanceof JSONObject){
-            JSONObject o=(JSONObject)v;List<String> keys=new ArrayList<>(o.keySet());Collections.sort(keys);
+            JSONObject o=(JSONObject)v;List<String> keys=new ArrayList<>();
+            for(Iterator<String> it=o.keys();it.hasNext();)keys.add(it.next());Collections.sort(keys);
             StringBuilder b=new StringBuilder("{");for(String key:keys)b.append(JSONObject.quote(key)).append(':').append(canonical(o.get(key))).append(',');
             return b.append('}').toString();
         }
@@ -111,7 +112,11 @@ final class SavedSourceAlternate {
             for(int i=0;i<a.length();i++)b.append(canonical(a.get(i))).append(',');
             return b.append(']').toString();
         }
-        return JSONObject.valueToString(v);
+        // Use the public Android org.json API, not desktop-only org.json helpers.
+        if(v instanceof String)return JSONObject.quote((String)v);
+        if(v instanceof Boolean)return v.toString();
+        if(v instanceof Number)return JSONObject.numberToString((Number)v);
+        throw new IllegalArgumentException("Unsupported JSON value");
     }
     private static String digest(String s)throws Exception{
         byte[] bytes=MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));

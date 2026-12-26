@@ -42,6 +42,16 @@ public final class SavedSourceAlternateTest{
         copy.getJSONArray("fields").getJSONObject(1).put("value","https://primary.example.org/undeclared/");
         assert SavedSourceAlternate.prepare(copy,schema)==null;
 
+        // Exact source catalog order is part of the identity; reject tampering.
+        copy=new JSONObject(saved.toString()).put("indexerUrls",new JSONArray()
+            .put("https://alternative.example.org/path/").put("https://primary.example.org/root/")
+            .put("https://primary.example.org/path/").put("https://host.example.org/?token=secret"));
+        assert SavedSourceAlternate.prepare(copy,schema)==null;
+        copy=new JSONObject(saved.toString());
+        copy.getJSONArray("indexerUrls").put("https://unrelated.example.org/");
+        assert SavedSourceAlternate.prepare(copy,schema)==null;
+        assert c.token.equals(SavedSourceAlternate.prepare(new JSONObject(saved.toString()),new JSONObject(schema.toString())).token);
+
         AtomicReference<JSONObject> resource=new AtomicReference<>(saved);
         AtomicReference<String> proxies=new AtomicReference<>("[]"),pauses=new AtomicReference<>("[]");
         AtomicInteger tests=new AtomicInteger(),mutations=new AtomicInteger(),calls=new AtomicInteger(),testStatus=new AtomicInteger(200);
