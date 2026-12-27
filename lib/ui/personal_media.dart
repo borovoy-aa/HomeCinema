@@ -16,7 +16,8 @@ class PersonalMediaScreen extends StatefulWidget {
 }
 
 class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsBindingObserver {
-  bool busy = false, selected = false, permission = false, loaded = false;
+  bool busy = false, selected = false, permission = false, loaded = false, historyEnabled=false;
+  int historyCount=0;
   String revision = '', note = 'Проверяем разрешение…';
   List<Map<String, dynamic>> files = [];
   Map<String,dynamic> playback = {};
@@ -100,6 +101,8 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
       loaded = true;
       selected = state['selected'] == true;
       permission = state['permission'] == true;
+      historyEnabled=state['historyEnabled']==true;
+      historyCount=(state['historyCount'] as num?)?.toInt()??0;
       files = [];
       revision = '';
       note = permission
@@ -168,6 +171,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     'replacement_required' => 'Просмотр уже запущен. Подтвердите замену ещё раз.',
     'tv_unready' => 'ТВ не готов. Обновите приложение ТВ и откройте NODE01.',
     'stale_result' => 'Выбор файла устарел. Подготовьте видео ещё раз.',
+    'stale_resume' => 'Сохранённая позиция изменилась. Выберите видео ещё раз.',
     'pending' => 'Предыдущая команда ещё выполняется.',
     'media_unavailable' => 'Файл или разрешение папки недоступны.',
     'busy' || 'capacity' => 'Станция занята. Повторите позже.',
@@ -229,10 +233,11 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     final replacement=active['sessionId'] is String && ['loading','playing','paused'].contains(active['status'])
       ? active['sessionId'] as String : '';
     final selectedTitle=offer['title'] as String? ?? row['name'] as String? ?? 'Видео';
+    final resume=(offer['resumePositionMs'] as num?)?.toInt()??0;
     // The confirmation is not a running network operation. Do not animate
     // an indeterminate progress bar under the modal.
     setState((){playBusy=false;awaitingConfirmation=true;});
-    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+    final confirmed=await showDialog<int>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(replacement.isEmpty?'Смотреть на $tvName?':'Заменить просмотр на $tvName?'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text(selectedTitle,style:const TextStyle(fontWeight:FontWeight.w600)),
@@ -242,18 +247,20 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         if(replacement.isNotEmpty)const Padding(padding:EdgeInsets.only(top:8),child:Text('Текущий просмотр будет остановлен после подтверждения новой команды.')),
       ])),
       actions:[
-        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
-        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(replacement.isEmpty?'Смотреть':'Заменить просмотр')),
+        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Отмена')),
+        if(resume>0)TextButton(onPressed:()=>Navigator.pop(ctx,0),child:const Text('С начала')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,resume>0?resume:0),child:Text(resume>0?'Продолжить с ${playbackDuration(resume)}':replacement.isEmpty?'Смотреть':'Заменить просмотр')),
       ],
     ));
     if(!mounted)return;
-    if(confirmed!=true||!screenVisible){setState(()=>awaitingConfirmation=false);return;}
+    if(confirmed==null||!screenVisible){setState(()=>awaitingConfirmation=false);return;}
     setState((){awaitingConfirmation=false;playBusy=true;controlNote='';});
     final id=offer['commandId'] as String;
     commandId=id;polls=0;playTimer?.cancel();playTimer=null;
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackOffer',{
         'id':tv,'commandId':id,'resultId':offer['resultId'],'replace':replacement,'confirmed':true,
+        if(confirmed>0)'positionMs':confirmed,
       });
       if(mounted&&id==commandId)applyPlayback(result??{'status':'unknown'});
     }catch(_){
@@ -261,6 +268,40 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     }finally{
       if(mounted)setState(()=>playBusy=false);
     }
+  }
+  Future<void> changeHistory(bool enabled) async {
+    final answer=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(enabled?'Включить историю просмотров?':'Выключить историю?'),
+      content:Text(enabled?'NODE01 будет хранить только локальные позиции личных видео на телефоне. Можно продолжить на другом привязанном ТВ.':'Сохранённые позиции будут удалены. Видео останутся без изменений.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(enabled?'Включить':'Выключить и очистить'))],
+    ));
+    if(!mounted||answer!=true)return;
+    await run(()async{
+      final state=await widget.native.invokeMapMethod<String,dynamic>('personalHistoryEnable',{'enabled':enabled,'confirmed':true});
+      if(mounted&&state!=null){setState((){
+        historyEnabled=state['historyEnabled']==true;historyCount=(state['historyCount'] as num?)?.toInt()??0;
+        for(final row in files){row.remove('resumePositionMs');row.remove('resumeDurationMs');}
+      });}
+    });
+  }
+  Future<void> clearHistory([Map<String,dynamic>? row]) async{
+    final answer=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(row==null?'Очистить историю просмотров?':'Удалить сохранённую позицию?'),
+      content:const Text('Файлы не будут удалены. Если история включена, текущий просмотр может сохранить новую позицию.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Очистить'))],
+    ));
+    if(!mounted||answer!=true)return;
+    await run(()async{
+      final state=await widget.native.invokeMapMethod<String,dynamic>('personalHistoryClear',{
+        'confirmed':true,if(row!=null)'revision':revision,if(row!=null)'id':row['id'],
+      });
+      if(mounted&&state!=null)setState((){
+        historyCount=(state['historyCount'] as num?)?.toInt()??0;
+        for(final entry in files){if(row==null||entry==row){entry.remove('resumePositionMs');entry.remove('resumeDurationMs');}}
+      });
+    });
   }
   String newControlId() {
     final random=Random.secure();
@@ -392,6 +433,13 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
           const SizedBox(height: 10),
           if (widget.tvId != null) Text('Экран для просмотра: $tvName',key:const ValueKey('personalPlaybackTarget'))
           else const Text('Чтобы смотреть на ТВ, сначала выберите телевизор в разделе «ТВ».'),
+          if (widget.tvId!=null) SwitchListTile(
+            contentPadding:EdgeInsets.zero,title:const Text('Продолжать просмотр'),
+            subtitle:Text(historyEnabled?'Сохранено позиций: $historyCount':'Локальная история выключена'),
+            value:historyEnabled,onChanged:busy||playBusy?null:changeHistory,
+          ),
+          if(historyEnabled&&historyCount>0)TextButton.icon(onPressed:busy||playBusy?null:()=>clearHistory(),
+            icon:const Icon(Icons.delete_outline),label:const Text('Очистить историю')),
           if (busy || playBusy) const LinearProgressIndicator(),
           if (playback.isNotEmpty) playbackCard(),
           Text(note, key: const ValueKey('personalMediaStatus')),
@@ -405,7 +453,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         return ListTile(
           leading: Icon(mime.startsWith('video/') ? Icons.movie_outlined : mime.startsWith('audio/') ? Icons.audiotrack : Icons.image_outlined),
           title: Text(row['name'] as String? ?? 'Без имени', maxLines: 2, overflow: TextOverflow.ellipsis),
-          subtitle: Text(size(row['bytes'])),
+          subtitle: Text(row['resumePositionMs'] is num?'${size(row['bytes'])} · продолжить с ${playbackDuration(row['resumePositionMs'])}':size(row['bytes'])),
           trailing: mime.startsWith('video/')
               ? Row(mainAxisSize: MainAxisSize.min, children: [
                   IconButton(
@@ -416,7 +464,8 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
                     tooltip:'Смотреть на ТВ',
                     onPressed:canPlay?()=>playOnTv(row):null,
                     icon:const Icon(Icons.tv_outlined)),
-                  const Icon(Icons.open_in_new),
+                  if(row['resumePositionMs'] is num)IconButton(tooltip:'Удалить сохранённую позицию',onPressed:busy||playBusy?null:()=>clearHistory(row),icon:const Icon(Icons.delete_outline))
+                  else const Icon(Icons.open_in_new),
                 ])
               : const Icon(Icons.open_in_new),
           enabled: !busy && !playBusy && permission && revision.isNotEmpty,

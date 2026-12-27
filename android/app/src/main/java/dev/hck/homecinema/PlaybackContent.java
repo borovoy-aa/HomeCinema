@@ -9,5 +9,6 @@ interface PlaybackContent {
     long size();
     String mime();
     boolean permitted();
+    default String historyKey(){return "";}
     InputStream open(MediaRange range, BooleanSupplier sessionAllowed)throws IOException;
 }

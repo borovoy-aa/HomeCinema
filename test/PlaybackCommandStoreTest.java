@@ -65,6 +65,12 @@ public final class PlaybackCommandStoreTest {
         store.cancelUnconfirmed(b.tv,120121);
         expect(store.begin(b,id(22),pending,120121),"cancelled");
         assert store.source(b,pending,120121)==null;
+        var resumeMedia=new PlaybackCommandStore.Media(PlaybackCommandStore.Kind.PERSONAL,"private","Resume",Set.of(),null,15000);
+        String resumeResult=store.register(b,resumeMedia,120121);
+        expect(store.offer(b,id(23),resumeResult,0,"",15001,true,120121),"stale_resume");
+        expect(store.offer(b,id(23),resumeResult,0,"",15000,true,120121),"offered");
+        expect(store.offer(b,id(23),resumeResult,0,"",0,true,120121),"conflict");
+        assert store.claim(b,id(23),120121).get("startPositionMs").equals(15000L);
         store.invalidate(a.tv,120122);assert store.source(a,next,120122)==null&&store.source(changed,next,120122)==null;
         expect(store.status(a,id(13),120123),"cancelled");
         assert store.register(a,media,5)==null; // monotonic reset fails closed

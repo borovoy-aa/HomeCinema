@@ -488,10 +488,10 @@ public class Hub extends Service {
         if(scope==null)return Collections.singletonMap("status","tv_unready");
         synchronized(gateway.playback){return command==null?gateway.playback.active(scope,Presence.now()):gateway.playback.status(scope,command,Presence.now());}
     }
-    static Map<String,Object> offerPersonalPlayback(Context c,String id,String command,String result,String replacement,boolean confirmed){
+    static Map<String,Object> offerPersonalPlayback(Context c,String id,String command,String result,String replacement,long position,boolean confirmed){
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
-        return gateway.offerPersonal(id,target.key,command,result,replacement,confirmed);
+        return gateway.offerPersonal(id,target.key,command,result,replacement,position,confirmed);
     }
     static Map<String,Object> ownerControlStatus(Context c,String id,String control){
         API gateway=fileGateway();ToolboxTarget target=toolboxTarget(c,id);
@@ -840,6 +840,7 @@ public class Hub extends Service {
         candidate.continuationDirect=()->EmbeddedRouteBridge.continuationDirect(getApplicationContext());
         candidate.continuationManaged=()->EmbeddedRouteBridge.continuationManaged(getApplicationContext(),prefs(this));
         candidate.diagnosticEpoch=()->NetworkDoctor.stamp(getApplicationContext());
+        candidate.playbackHistory=PlaybackHistoryStore.get(getApplicationContext());
         candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
             candidate.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});
@@ -1001,6 +1002,7 @@ public class Hub extends Service {
         final TvFileShare tvFiles=new TvFileShare();
         final PlaybackCommandStore playback=new PlaybackCommandStore();
         final PlaybackStreams playbackStreams=new PlaybackStreams();
+        volatile PlaybackHistoryStore playbackHistory;
         private final SearchContinuationRegistry searchContinuations=new SearchContinuationRegistry();
         // Only exact direct or read-only verified app-owned managed inventory.
         volatile java.util.function.BooleanSupplier continuationDirect=()->false;
@@ -1075,18 +1077,37 @@ public class Hub extends Service {
             if(file==null||!file.permitted())return Collections.singletonMap("status","media_unavailable");
             synchronized(playback){
                 long now=Presence.now();
+                PlaybackHistoryStore history=playbackHistory;
+                PlaybackHistory.Position resume=history!=null&&history.enabled()?history.find(file.historyKey()):null;
                 String result=playback.register(scope,new PlaybackCommandStore.Media(PlaybackCommandStore.Kind.PERSONAL,
-                    "personal",file.name,Collections.emptySet(),file),now);
+                    "personal",file.name,Collections.emptySet(),file,resume==null?0:resume.position),now);
                 if(result==null)return Collections.singletonMap("status","busy");
                 Map<String,Object> row=new HashMap<>();row.put("status","ready");row.put("resultId",result);
                 row.put("title",file.name);row.put("mime",file.mime);row.put("bytes",file.size);
-                row.put("active",playback.active(scope,now));return row;
+                row.put("active",playback.active(scope,now));
+                if(resume!=null){row.put("resumePositionMs",resume.position);row.put("resumeDurationMs",resume.duration);}
+                return row;
             }
         }
         Map<String,Object> offerPersonal(String id,String key,String command,String result,String replacement,boolean confirmed){
+            return offerPersonal(id,key,command,result,replacement,0,confirmed);
+        }
+        Map<String,Object> offerPersonal(String id,String key,String command,String result,String replacement,long position,boolean confirmed){
             PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
             if(scope==null)return Collections.singletonMap("status","tv_unready");
-            synchronized(playback){return playback.offer(scope,command,result,0,replacement,confirmed,Presence.now());}
+            synchronized(playback){
+                long now=Presence.now();
+                Map<String,Object> existing=playback.status(scope,command,now);
+                if(!"unknown".equals(existing.get("status")))
+                    return playback.offer(scope,command,result,0,replacement,position,confirmed,now);
+                if(position>0){
+                    PlaybackCommandStore.Media media=playback.resultMedia(scope,result,now);
+                    PlaybackHistoryStore history=playbackHistory;
+                    PlaybackHistory.Position resume=media!=null&&media.content!=null&&history!=null?history.find(media.content.historyKey()):null;
+                    if(resume==null||resume.position!=position)return Collections.singletonMap("status","stale_resume");
+                }
+                return playback.offer(scope,command,result,0,replacement,position,confirmed,now);
+            }
         }
         private Response playbackRequest(IHTTPSession req,String id,String key)throws Exception{
             if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||
@@ -1121,6 +1142,7 @@ public class Hub extends Service {
             }
             if(req.getHeaders().containsKey("range"))return deny();
             Map<String,Object> result;
+            PlaybackContent historyContent=null;
             synchronized(playback){
                 long now=Presence.now();
                 switch(path){
@@ -1139,9 +1161,13 @@ public class Hub extends Service {
                             !f[1].matches("[0-9]{1,9}")||!f[2].matches("[0-9]{1,9}")||
                             !f[3].matches("[0-9]{1,4}")||!f[4].matches("[0-9]{1,8}")||
                             !f[5].matches("|network|decode|access|unsupported|player|timeout"))return deny();
+                        PlaybackCommandStore.Media selected=playback.source(scope,sid,now);
                         result=playback.report(scope,sid,PlaybackCommandStore.State.valueOf(f[0].toUpperCase(Locale.ROOT)),
                             Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now);
-                        if(f[0].equals(result.get("status")))presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);break;
+                        if(f[0].equals(result.get("status"))){
+                            presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);
+                            if(selected!=null)historyContent=selected.content;
+                        }break;
                     }
                     case "/playback/control":result=playback.claimControl(scope,command,now);break;
                     case "/playback/control-result":{
@@ -1152,6 +1178,8 @@ public class Hub extends Service {
                     default:return deny();
                 }
             }
+            PlaybackHistoryStore history=playbackHistory;
+            if(history!=null&&historyContent!=null)try{history.record(historyContent,result);}catch(RuntimeException ignored){}
             return json(new JSONObject(result).toString());
         }
         public Response serve(IHTTPSession req){

@@ -28,15 +28,18 @@ final class PlaybackCommandStore {
         boolean same(Scope s){return s!=null&&tv.equals(s.tv)&&binding.equals(s.binding)&&gateway==s.gateway&&network==s.network&&revision==s.revision;}
     }
     static final class Media {
-        final Kind kind;final String privateReference,title;final Set<Integer> qualities;final PlaybackContent content;
+        final Kind kind;final String privateReference,title;final Set<Integer> qualities;final PlaybackContent content;final long resumePosition;
         Media(Kind kind,String privateReference,String title,Set<Integer> qualities){
-            this(kind,privateReference,title,qualities,null);
+            this(kind,privateReference,title,qualities,null,0);
         }
         Media(Kind kind,String privateReference,String title,Set<Integer> qualities,PlaybackContent content){
+            this(kind,privateReference,title,qualities,content,0);
+        }
+        Media(Kind kind,String privateReference,String title,Set<Integer> qualities,PlaybackContent content,long resumePosition){
             if(kind==null||privateReference==null||privateReference.isEmpty()||privateReference.length()>8192||
                 title==null||title.isEmpty()||title.length()>256||title.codePoints().anyMatch(cp->Character.isISOControl(cp)||Character.getType(cp)==Character.FORMAT)||
-                qualities==null||qualities.size()>8||qualities.stream().anyMatch(q->q==null||!quality(q)))throw new IllegalArgumentException("Invalid result");
-            this.kind=kind;this.privateReference=privateReference;this.title=title;this.content=content;
+                resumePosition<0||resumePosition>86400000L||qualities==null||qualities.size()>8||qualities.stream().anyMatch(q->q==null||!quality(q)))throw new IllegalArgumentException("Invalid result");
+            this.kind=kind;this.privateReference=privateReference;this.title=title;this.content=content;this.resumePosition=resumePosition;
             this.qualities=Collections.unmodifiableSet(new HashSet<>(qualities));
         }
     }
@@ -47,13 +50,13 @@ final class PlaybackCommandStore {
     }
     private static final class Command {
         final Scope scope;final String command,result,replace;final Media media;final int quality;
-        final long created;long updated,access,position,duration;int height;String session="",failure="";
+        final long created,startPosition;long updated,access,position,duration;int height;String session="",failure="";
         State state=State.OFFERED;
-        Command(Scope scope,String commandId,Result r,int quality,String replace,long now){
-            this.scope=scope;command=commandId;result=r.id;media=r.media;this.quality=quality;this.replace=replace;created=updated=access=now;
+        Command(Scope scope,String commandId,Result r,int quality,String replace,long startPosition,long now){
+            this.scope=scope;command=commandId;result=r.id;media=r.media;this.quality=quality;this.replace=replace;this.startPosition=startPosition;created=updated=access=now;
         }
-        boolean request(Scope s,String resultId,int q,String replacement){
-            return scope.same(s)&&result.equals(resultId)&&quality==q&&replace.equals(replacement);
+        boolean request(Scope s,String resultId,int q,String replacement,long start){
+            return scope.same(s)&&result.equals(resultId)&&quality==q&&replace.equals(replacement)&&startPosition==start;
         }
         void set(State state,long now){this.state=state;updated=now;}
     }
@@ -115,6 +118,7 @@ final class PlaybackCommandStore {
         m.put("commandId",c.command);m.put("resultId",c.result);m.put("tvId",c.scope.tv);
         m.put("title",c.media.title);m.put("kind",c.media.kind.name().toLowerCase(Locale.ROOT));m.put("quality",c.quality);
         if(c.media.content!=null){m.put("bytes",c.media.content.size());m.put("mime",c.media.content.mime());}
+        if(c.startPosition>0)m.put("startPositionMs",c.startPosition);
         m.put("positionMs",c.position);if(c.duration>0)m.put("durationMs",c.duration);
         if(c.height>0)m.put("actualHeight",c.height);
         if(!c.session.isEmpty())m.put("sessionId",c.session);
@@ -130,12 +134,20 @@ final class PlaybackCommandStore {
     /** Explicit owner choice, with an exact replacement session ID if playing.
      * Same commandId returns its existing outcome; it may never launch twice. */
     synchronized Map<String,Object> offer(Scope scope,String commandId,String resultId,int q,String replace,boolean confirmed,long now){
-        if(scope==null||!id(commandId)||!id(resultId)||replace==null||!replace.isEmpty()&&!id(replace)||!confirmed||!tick(now))return answer("refused");
+        return offer(scope,commandId,resultId,q,replace,0,confirmed,now);
+    }
+    synchronized Media resultMedia(Scope scope,String id,long now){
+        if(scope==null||!id(id)||!tick(now))return null;Result r=results.get(id);
+        return r!=null&&r.scope.same(scope)?r.media:null;
+    }
+    synchronized Map<String,Object> offer(Scope scope,String commandId,String resultId,int q,String replace,long startPosition,boolean confirmed,long now){
+        if(scope==null||!id(commandId)||!id(resultId)||replace==null||!replace.isEmpty()&&!id(replace)||startPosition<0||startPosition>86400000L||!confirmed||!tick(now))return answer("refused");
         Command previous=commands.get(commandId);
-        if(previous!=null)return previous.request(scope,resultId,q,replace)?view(previous,false):answer("conflict");
+        if(previous!=null)return previous.request(scope,resultId,q,replace,startPosition)?view(previous,false):answer("conflict");
         Result r=results.get(resultId);
         if(r==null||!r.scope.same(scope))return answer("stale_result");
         if(q!=0&&!r.media.qualities.contains(q))return answer("unsupported_quality");
+        if(startPosition!=0&&startPosition!=r.media.resumePosition)return answer("stale_resume");
         if(commands.size()>=MAX_COMMANDS)return answer("capacity");
         for(Command c:commands.values())if(c.scope.tv.equals(scope.tv)&&(c.state==State.OFFERED||c.state==State.ACCEPTED))
             return answer("pending");
@@ -143,7 +155,7 @@ final class PlaybackCommandStore {
         if(current!=null&&!current.scope.same(scope))return answer("stale_binding");
         if(current==null&&!replace.isEmpty()||current!=null&&!replace.equals(current.session))return answer("replacement_required");
         if(current==null&&active.size()>=MAX_TVS)return answer("capacity");
-        Command c=new Command(scope,commandId,r,q,replace,now);commands.put(commandId,c);Map<String,Object> first=view(c,false);first.put("firstOffer",true);return first;
+        Command c=new Command(scope,commandId,r,q,replace,startPosition,now);commands.put(commandId,c);Map<String,Object> first=view(c,false);first.put("firstOffer",true);return first;
     }
     /** Called only by the paired TV using its exact current proof. One first
      * claim marker; repeated ACK returns prior state and no new start. */

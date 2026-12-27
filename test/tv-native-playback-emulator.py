@@ -46,7 +46,7 @@ class State:
         with self.lock:return self.finished.get(token)
     def summary(self,status,first=False):
         row={"status":status,"commandId":COMMAND,"tvId":TV,"sessionId":SESSION,
-             "title":"Synthetic local video","kind":"personal","mime":"video/mp4","bytes":len(self.data)}
+             "title":"Synthetic local video","kind":"personal","mime":"video/mp4","bytes":len(self.data),"startPositionMs":3000}
         if first:row["firstClaim"]=True
         return row
 
@@ -149,11 +149,11 @@ def main():
             assert "Error" not in opened and "Exception" not in opened,opened
             wait_for(lambda:state.reported("playing"),"No native rendered frame",40)
             with state.lock:
-                assert state.ranges and any(r[0]=="playing" and r[3]==360 and r[4]>0 for r in state.reports),state.reports
+                assert state.ranges and any(r[0]=="playing" and r[3]==360 and r[4]>0 and abs(r[1]-3000)<=2000 for r in state.reports),state.reports
             signal(state,"e"*32,"pause")
             assert state.reported("paused")
-            signal(state,"f"*32,"seek",3000)
-            with state.lock:assert any(r[0]=="paused" and abs(r[1]-3000)<=2000 for r in state.reports),state.reports
+            signal(state,"f"*32,"seek",7000)
+            with state.lock:assert any(r[0]=="paused" and abs(r[1]-7000)<=2000 for r in state.reports),state.reports
             signal(state,"1"*32,"play")
             adb("shell","input","keyevent","4")
             wait_for(lambda:state.reported("ended"),"No native terminal report",15)

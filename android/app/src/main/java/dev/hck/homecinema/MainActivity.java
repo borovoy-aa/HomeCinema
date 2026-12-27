@@ -374,6 +374,18 @@ public class MainActivity extends FlutterActivity {
             case "personalMediaChoose":chooseMedia(result);return;
             case "personalMediaScan":mediaTask(result,this::scanMedia);return;
             case "personalMediaForget":mediaTask(result,library->{library.forget();Hub.forgetPersonalPlayback();return library.status();});return;
+            case "personalHistoryEnable":{
+                boolean enabled=Boolean.TRUE.equals(call.argument("enabled")),confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                mediaTask(result,library->{if(!library.enableHistory(enabled,confirmed))throw new IOException();return library.status();});return;
+            }
+            case "personalHistoryClear":{
+                String revision=call.argument("revision");Number index=call.argument("id");
+                if(!Boolean.TRUE.equals(call.argument("confirmed"))||index!=null&&(revision==null||index.longValue()<0||
+                    index.longValue()>=PersonalMediaIndex.MAX_SCAN||index.doubleValue()!=index.longValue())){
+                    result.error("media","Подтвердите очистку истории",null);return;
+                }
+                mediaTask(result,library->{if(!library.clearHistory(revision,index==null?null:index.intValue()))throw new IOException();return library.status();});return;
+            }
             case "personalPlaybackPrepare":{
                 String revision=call.argument("revision"),tvId=call.argument("tvId");Number index=call.argument("id");
                 if(revision==null||tvId==null||!tvId.matches("[0-9a-f]{32}")||index==null||
@@ -1312,6 +1324,11 @@ public class MainActivity extends FlutterActivity {
         final String playbackCommand=playbackLaunch?call.argument("commandId"):null;
         final String playbackResult=playbackLaunch?call.argument("resultId"):null;
         final String playbackReplace=playbackLaunch?call.argument("replace"):null;
+        final Number resumePosition=playbackLaunch?call.argument("positionMs"):null;
+        if(resumePosition!=null&&(resumePosition.longValue()<0||resumePosition.longValue()>86400000L||
+            resumePosition.doubleValue()!=resumePosition.longValue())){
+            result.error("playback","Позиция просмотра недействительна",null);return;
+        }
         if(playbackLaunch&&(playbackCommand==null||!playbackCommand.matches("[0-9a-f]{32}")||
             playbackResult==null||!playbackResult.matches("[0-9a-f]{32}")||playbackReplace==null||
             !playbackReplace.matches("|[0-9a-f]{32}")||!Boolean.TRUE.equals(call.argument("confirmed")))){
@@ -1381,7 +1398,7 @@ public class MainActivity extends FlutterActivity {
                         if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId)))throw new IOException("Выбранный ТВ изменился");
                         installer.connectPlayback(target,stage);
                         if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId))||j.stop.get()!=null)throw new IOException("Связь с выбранным ТВ изменилась");
-                        Map<String,Object> offer=Hub.offerPersonalPlayback(getApplicationContext(),toolboxId,playbackCommand,playbackResult,playbackReplace,true);
+                        Map<String,Object> offer=Hub.offerPersonalPlayback(getApplicationContext(),toolboxId,playbackCommand,playbackResult,playbackReplace,resumePosition==null?0:resumePosition.longValue(),true);
                         if(Boolean.TRUE.equals(offer.get("firstOffer"))){
                             stage.accept("Открываем подтверждённое видео");
                             if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId))||

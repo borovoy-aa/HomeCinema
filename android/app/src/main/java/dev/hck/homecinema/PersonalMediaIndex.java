@@ -32,20 +32,22 @@ final class PersonalMediaIndex {
     }
     static final class Entry {
         final String document,name,mime;
-        final long bytes;
-        Entry(String document,String name,String mime,long bytes){this.document=document;this.name=name(name);this.mime=mime;this.bytes=bytes<0?-1:bytes;}
+        final long bytes,modified;
+        Entry(String document,String name,String mime,long bytes,long modified){this.document=document;this.name=name(name);this.mime=mime;this.bytes=bytes<0?-1:bytes;this.modified=modified;}
+        Entry(String document,String name,String mime,long bytes){this(document,name,mime,bytes,-1);}
     }
     private final List<Entry> entries=new ArrayList<>();
     private final Set<String> seen=new HashSet<>();
     int scanned,folders;
     boolean truncated;
     boolean hasCapacity(){return scanned<MAX_SCAN;}
-    void accept(String root,String document,String display,String mime,long size){
+    void accept(String root,String document,String display,String mime,long size){accept(root,document,display,mime,size,-1);}
+    void accept(String root,String document,String display,String mime,long size,long modified){
         if(!hasCapacity()){truncated=true;return;}
         scanned++;
         if(!directChild(root,document)||!seen.add(document))return;
         if("vnd.android.document/directory".equals(mime)){folders++;return;}
-        if(allowed(mime))entries.add(new Entry(document,display,mime,size));
+        if(allowed(mime))entries.add(new Entry(document,display,mime,size,modified));
     }
     List<Entry> sorted(){
         ArrayList<Entry> result=new ArrayList<>(entries);

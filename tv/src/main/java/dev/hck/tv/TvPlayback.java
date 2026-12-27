@@ -43,7 +43,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         final Link.PlaybackStart start;
         MediaPlayer media;
         TvPlaybackDataSource data;
-        boolean prepared,frame,playing,retired;
+        boolean prepared,frame,playing,retired,initialSeek;
         Runnable firstFrameDeadline,seekDeadline;
         Link.PlaybackControl pendingSeek;
         Session(Link.PlaybackStart start){this.start=start;}
@@ -148,7 +148,13 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             m.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build());
             m.setOnPreparedListener(p->{if(active!=s||s.retired)return;s.prepared=true;
-                try{p.start();s.playing=true;render(s,"Ожидаем первый кадр…");}catch(RuntimeException e){fail(s,"player");}});
+                try{
+                    if(s.start.startPosition>0){
+                        if(p.getDuration()<=0||s.start.startPosition>=p.getDuration()){fail(s,"unsupported");return;}
+                        s.initialSeek=true;render(s,"Переходим к сохранённой позиции…");
+                        p.seekTo(s.start.startPosition,MediaPlayer.SEEK_CLOSEST);
+                    }else startRendering(s);
+                }catch(RuntimeException e){fail(s,"player");}});
             m.setOnInfoListener((p,what,extra)->{
                 if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
                     if(!s.frame){
@@ -162,7 +168,14 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
                 return false;
             });
             m.setOnSeekCompleteListener(p->{
-                if(active!=s||s.retired||s.pendingSeek==null)return;
+                if(active!=s||s.retired)return;
+                if(s.initialSeek){
+                    s.initialSeek=false;
+                    try{if(Math.abs((long)p.getCurrentPosition()-s.start.startPosition)>5000){fail(s,"unsupported");return;}}
+                    catch(RuntimeException failed){fail(s,"player");return;}
+                    startRendering(s);return;
+                }
+                if(s.pendingSeek==null)return;
                 Link.PlaybackControl command=s.pendingSeek;s.pendingSeek=null;
                 if(s.seekDeadline!=null)player.removeCallbacks(s.seekDeadline);
                 Report evidence=sample(s,s.playing?"playing":"paused","",false);
@@ -177,6 +190,10 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             player.postDelayed(s.firstFrameDeadline,35000);
             m.setDataSource(s.data);m.prepareAsync();
         }catch(Exception failure){fail(s,"player");}
+    }
+    private void startRendering(Session s){
+        try{s.media.start();s.playing=true;render(s,"Ожидаем первый кадр…");}
+        catch(RuntimeException failed){fail(s,"player");}
     }
     private final Runnable beat=new Runnable(){public void run(){
         Session s=active;if(s==null||s.retired||!s.frame)return;
