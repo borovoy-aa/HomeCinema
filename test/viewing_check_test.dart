@@ -216,6 +216,67 @@ void main(){
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+  test('transfer evidence separates metadata, peers, bytes and ambiguity; scoped result only',(){
+    final m=ViewingCheckModel(),now=DateTime.now();
+    Map<String,dynamic> transfer({int status=3,int metadata=2,int peers=2,int bytes=100,int stage=2})=>{
+      'label':0,'status':status,'metadataState':metadata,'peers':peers,'bytes':bytes,'elapsedMs':3000,
+      'preloadedBytes':40,'preloadTarget':200,'transferState':stage,'hash':'SECRET_HASH','url':'SECRET_URL',
+    };
+    ViewingTransferEvidence? evidence(Map raw)=>ViewingTransferEvidence.from(raw,now);
+    expect(evidence(transfer(status:2))?.title,'Несколько активных раздач');
+    expect(evidence(transfer(status:1))?.title,'Нет активной раздачи');
+    expect(evidence(transfer(metadata:1,peers:0,bytes:0))?.title,'Ожидаем метаданные');
+    expect(evidence(transfer(peers:0,bytes:0))?.title,'Нет активных пиров');
+    expect(evidence(transfer(bytes:0))?.title,'Пиры есть, новых данных нет');
+    expect(evidence(transfer())?.title,'Есть новые P2P-данные');
+    expect(evidence({...transfer(),'bytes':-1}),isNull);
+    m.accept(m.beginRead(),snapshot());
+    final t=m.beginTransfer(selected:true)!;
+    m.accept(m.beginRead(),snapshot());
+    expect(m.acceptTransfer(t,evidence(transfer())),true);
+    expect(m.report(selected:true),contains('Полезные байты: 100 за 3000 мс'));
+    expect(m.report(selected:true),isNot(contains('SECRET')));
+    expect(m.report(selected:true),contains('Принадлежность раздачи выбранному ТВ и кадр не подтверждены'));
+    expect(m.acceptTransfer(t,evidence(transfer())),false);
+    final bad=m.beginTransfer(selected:true)!;
+    m.accept(m.beginRead(),snapshot(epoch:3));
+    expect(m.acceptTransfer(bad,evidence(transfer())),false);
+    expect(m.transferEvidence,isNull);
+    final next=m.beginTransfer(selected:true)!;
+    m.invalidate();m.accept(m.beginRead(),snapshot(epoch:3));
+    expect(m.acceptTransfer(next,evidence(transfer())),false);
+  });
+  testWidgets('manual transfer measurement never launches search or playback',(tester)async{
+    tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    const channel=MethodChannel('node01/viewing-transfer'); final calls=<MethodCall>[];
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      calls.add(call);
+      if(call.method=='viewingCheckSnapshot')return snapshot();
+      if(call.method=='p2pMeasure')return {'label':0,'status':3,'metadataState':2,'peers':3,'bytes':0,'elapsedMs':3000,'preloadedBytes':100,'preloadTarget':200,'transferState':2};
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+    await tester.pumpWidget(MaterialApp(builder:(c,child)=>MediaQuery(data:MediaQuery.of(c).copyWith(textScaler:TextScaler.linear(1.3)),child:child!),
+      home:const ViewingCheckScreen(native:channel,tvId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',tvName:'TCL')));
+    await tester.pumpAndSettle();
+    Future<void> tapVisible(Finder f)async{
+      if(f.evaluate().isEmpty)await tester.scrollUntilVisible(f,100,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(f);await tester.pumpAndSettle();
+      expect(f.hitTestable(),findsOneWidget);await tester.tap(f);await tester.pumpAndSettle();
+    }
+    await tapVisible(find.text('Проверить передачу'));
+    expect(calls.map((c)=>c.method),['viewingCheckSnapshot']);
+    await tester.tap(find.text('Измерить'));await tester.pumpAndSettle();
+    expect(calls.map((c)=>c.method),['viewingCheckSnapshot','p2pMeasure','viewingCheckSnapshot']);
+    expect(calls[1].arguments['label'],0);
+    expect(find.text('Пиры есть, новых данных нет'),findsOneWidget);
+    expect(find.text('Метаданные'),findsOneWidget);
+    expect(find.text('Воспроизведение'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('small screen: only local snapshot, choose local test and refresh, no auto search', (tester) async {
     tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);

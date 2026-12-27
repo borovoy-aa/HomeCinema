@@ -21,6 +21,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
   final model=ViewingCheckModel();
   bool busy=false, foreground=true, searchOpen=false;
   Timer? freshness;
+  int transferVisit=0;
   bool get selected=>widget.tvId!=null;
   @override
   void initState(){
@@ -32,10 +33,10 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
   @override
   void didChangeAppLifecycleState(AppLifecycleState state){
     if(state==AppLifecycleState.resumed){foreground=true;return;}
-    foreground=false;freshness?.cancel();model.invalidate();
+    foreground=false;transferVisit++;freshness?.cancel();model.invalidate();
     if(mounted)setState(()=>busy=false);
   }
-  Future<void> refresh({int? searchTicket,ViewingSearchEvidence? evidence})async{
+  Future<void> refresh({int? searchTicket,ViewingSearchEvidence? evidence,int? transferTicket,ViewingTransferEvidence? transfer})async{
     if(busy||!foreground||!mounted)return;
     freshness?.cancel();final serial=model.beginRead();setState(()=>busy=true);
     Object? result;
@@ -44,15 +45,21 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
       'refreshSources':model.mode==ViewingMode.torrents,
     });}catch(_){result=null;}
     if(!mounted||!foreground||!model.accept(serial,result))return;
-    bool accepted=false;
+    bool accepted=false,transferAccepted=false;
     setState((){
       if(searchTicket!=null)accepted=model.acceptSearch(searchTicket,evidence);
+      if(transferTicket!=null)transferAccepted=model.acceptTransfer(transferTicket,transfer);
       busy=false;
     });
     if(evidence!=null&&!accepted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Условия проверки изменились. Результат не засчитан.')));
+    if(transferTicket!=null&&!transferAccepted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Передача не подтверждена: условия изменились или ответ недоступен.')));
     if(model.fresh){
-      final search=model.searchEvidence;
-      final remaining=search==null?const Duration(seconds:60):ViewingSearchEvidence.lifetime-DateTime.now().difference(search.checkedAt);
+      final now=DateTime.now(),search=model.searchEvidence,p2p=model.transferEvidence;
+      var remaining=const Duration(seconds:60);
+      for(final at in [search?.checkedAt,p2p?.at].whereType<DateTime>()){
+        final candidate=ViewingSearchEvidence.lifetime-now.difference(at);
+        if(candidate<remaining)remaining=candidate;
+      }
       freshness=Timer(remaining>Duration.zero?remaining:Duration.zero,(){if(mounted&&foreground)setState(model.expire);});
     }
   }
@@ -69,6 +76,25 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
     // Keep this screen and obtain a fresh local snapshot (never repeat search).
     // If the app backgrounded or TV/network scope changed, the ticket is invalid.
     if(foreground)await refresh(searchTicket:ticket,evidence:evidence);
+  }
+  Future<void> measureTransfer()async{
+    if(busy||!foreground||!model.canTransfer(selected:selected))return;
+    final visit=++transferVisit;
+    final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      scrollable:true,title:const Text('Проверить передачу'),
+      content:const Text('На выбранном ТВ откройте один разрешённый материал. Оставьте только одну активную раздачу. NODE01 измерит текущие данные примерно за 3 секунды; ничего не запустит и не загрузит самостоятельно.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Измерить'))]));
+    if(agreed!=true||!mounted||!foreground||busy||visit!=transferVisit)return;
+    final ticket=model.beginTransfer(selected:selected);
+    if(ticket==null)return;
+    freshness?.cancel();
+    setState(()=>busy=true);
+    Object? result;
+    try{result=await widget.native.invokeMethod('p2pMeasure',{'label':0});}catch(_){}
+    if(!mounted||!foreground||visit!=transferVisit)return;
+    setState(()=>busy=false);
+    await refresh(transferTicket:ticket,transfer:ViewingTransferEvidence.from(result,DateTime.now()));
   }
   void select(ViewingMode mode){setState(()=>model.select(mode));}
   void follow(ViewingAction action){
@@ -111,7 +137,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
   Widget build(BuildContext context){
     final s=model.fresh?model.snapshot:null;
     final result=model.next(selected:selected);
-    final search=model.searchEvidence;
+    final search=model.searchEvidence,transfer=model.transferEvidence;
     return Scaffold(appBar:AppBar(title:const Text('Проверить просмотр')),
       body:SafeArea(child:ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:[
         nodeCard([
@@ -159,7 +185,19 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
                 nodeNote('Проверен один выбранный источник. Дополнительные ссылки, передача и кадр отдельно не проверены.'),
               ],
               ],
-              CinemaStatusLine('Передача (TorrServer)',s.flag('torrentReady')?'Служба отвечает':'Не готова'),
+              CinemaStatusLine('Передача (TorrServer)',transfer==null?(s.flag('torrentReady')?'Служба отвечает':'Не готова'):transfer.title),
+              if(transfer!=null&&transfer.status==3)...[
+                CinemaStatusLine('Метаданные',transfer.metadata==2?'Получены':transfer.metadata==1?'Ожидаются':'Не подтверждены'),
+                CinemaStatusLine('Активные пиры',n(transfer.peers)),
+                CinemaStatusLine('Новые полезные данные','${(transfer.bytes/1048576).toStringAsFixed(2)} МиБ за ${(transfer.elapsed/1000).toStringAsFixed(1)} с'),
+                if(transfer.target>0)CinemaStatusLine('Предзагрузка','${(transfer.preloaded/1048576).toStringAsFixed(1)} из ${(transfer.target/1048576).toStringAsFixed(1)} МиБ'),
+                if(transfer.target==0&&transfer.stage==2)const CinemaStatusLine('Предзагрузка','Выполняется'),
+              ],
+              if(transfer?.status==2)nodeNote('Оставьте одну активную раздачу и повторите тест. NODE01 ничего не останавливает сам.'),
+              if(transfer?.status==1)nodeNote('Откройте разрешённый материал на ТВ и начните проверку вручную.'),
+              if(transfer!=null)nodeNote('Проверяется активная раздача на телефоне. Кадр и принадлежность выбранному ТВ не подтверждены.'),
+              if(model.canTransfer(selected:selected))TextButton.icon(
+                onPressed:busy?null:measureTransfer,icon:const Icon(Icons.speed),label:Text(transfer==null?'Проверить передачу':'Повторить проверку передачи')),
               const CinemaStatusLine('Воспроизведение','Не проверено'),
             ],
             if(model.mode==ViewingMode.online)...[

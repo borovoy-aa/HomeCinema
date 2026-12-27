@@ -9,8 +9,9 @@ import org.json.*;
 import dev.hck.diag.ReadBudget;
 
 /** Manual two-snapshot observation of the owned TorrServer, not a download or
- * search. Torrent names, hashes, links, file_stats and credentials never enter
- * the projection, result map or journal. The API body is bounded and discarded. */
+ * search. Torrent names, links, file paths and credentials never enter the result or journal.
+ * A private hash fingerprint binds the two in-memory snapshots; it is never exported.
+ * The API body is bounded and discarded. */
 final class P2pMeasure {
     static final int NO_ACTIVE=1,MULTIPLE=2,COMPLETE=3,CHANGED=4,UNAVAILABLE=5,ERROR=6,INTERRUPTED=7;
     static final int WAIT_MS=3000, MAX_ROWS=128, MAX_PEERS=100000, MAX_HTTP_BYTES=512*1024;
@@ -34,10 +35,16 @@ final class P2pMeasure {
         return n.doubleValue()==n.longValue()&&n.longValue()>=0&&n.longValue()<=2?n.intValue():-1;
     }
     static final class Sample{
-        final int active,peers,seeders;
-        final long useful,stamp,size;
-        Sample(int active,int peers,int seeders,long useful,long stamp,long size){
+        final int active,peers,seeders,metadata,stat;
+        final long useful,stamp,size,preloaded,target;
+        private final byte[] identity;
+        Sample(int active,int peers,int seeders,long useful,long stamp,long size,int metadata,int stat,long preloaded,long target,byte[] identity){
             this.active=active;this.peers=peers;this.seeders=seeders;this.useful=useful;this.stamp=stamp;this.size=size;
+            this.metadata=metadata;this.stat=stat;this.preloaded=preloaded;this.target=target;this.identity=identity;
+        }
+        // Unknown/invalid identifiers must not certify a transfer.
+        boolean same(Sample other){
+            return identity!=null&&other.identity!=null&&java.security.MessageDigest.isEqual(identity,other.identity);
         }
     }
     private static long number(JSONObject row,String key,long max,boolean required)throws IOException{
@@ -54,7 +61,7 @@ final class P2pMeasure {
         if(!(parsed instanceof JSONArray)||input.nextClean()!=0)throw new IOException("Invalid torrent list");
         JSONArray rows=(JSONArray)parsed;
         if(rows.length()>MAX_ROWS)throw new IOException("Too many torrent rows");
-        int active=0,peers=0,seeders=0;long useful=0,stamp=0,size=0;
+        int active=0,peers=0,seeders=0,metadata=0,state=-1;long useful=0,stamp=0,size=0,preloaded=0,target=0;byte[] identity=null;
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
             int stat=(int)number(row,"stat",5,true);
@@ -67,9 +74,20 @@ final class P2pMeasure {
             if(active==1){
                 stamp=number(row,"timestamp",4000000000L,true);
                 size=number(row,"torrent_size",MAX_COUNTER,false);
+                state=stat;
+                String hash=row.optString("hash","");
+                if(hash.matches("[a-fA-F0-9]{40}"))try{
+                    identity=java.security.MessageDigest.getInstance("SHA-256").digest(hash.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII));
+                }catch(java.security.NoSuchAlgorithmException impossible){throw new IOException("Identity unavailable");}
+                // MatriX.152 only emits FileStats from Torrent.Info()!=nil.
+                // A known size alone may be persisted metadata from an old session.
+                JSONArray files=row.optJSONArray("file_stats");
+                metadata=files!=null&&files.length()>0?2:stat==0||stat==1?1:0;
+                preloaded=number(row,"preloaded_bytes",MAX_COUNTER,false);
+                target=number(row,"preload_size",MAX_COUNTER,false);
             }
         }
-        return new Sample(active,peers,seeders,useful,stamp,size);
+        return new Sample(active,peers,seeders,useful,stamp,size,metadata,state,preloaded,target,active==1?identity:null);
     }
     static Sample fetch(URL endpoint,String pass)throws Exception{
         // Caller is the current owned Hub/port. No user input can select a URL.
@@ -108,12 +126,20 @@ final class P2pMeasure {
         Sample observed=after!=null?after:before;
         String summary;
         switch(status){
-            case NO_ACTIVE:summary="TorrServer отвечает. Сейчас нет активной передачи данных.";break;
+            case NO_ACTIVE:summary="TorrServer отвечает. Сейчас нет активной раздачи.";break;
             case MULTIPLE:summary="Активно несколько раздач. Для сопоставимого теста оставьте одну.";break;
             case COMPLETE:
                 long delta=after.useful-before.useful;
                 r.put("bytes",delta);r.put("elapsedMs",elapsed);r.put("peers",after.peers);
-                summary=delta>0?"За время замера получены новые полезные P2P-данные.":"Новые полезные данные за время замера не наблюдались.";
+                r.put("metadataState",after.metadata);r.put("transferState",after.stat);
+                r.put("preloadedBytes",after.preloaded);r.put("preloadTarget",after.target);
+                if(after.metadata==1)summary="Ожидаем метаданные раздачи.";
+                else if(delta>0)summary="За время замера получены новые полезные P2P-данные.";
+                else if(after.peers==0)summary="Активных пиров нет; новых полезных данных не наблюдалось.";
+                else summary="Пиры есть, но новых полезных данных за время замера не наблюдалось.";
+                row(rows,"Метаданные",after.metadata==2?"Получены":after.metadata==1?"Ожидаются":"Не подтверждены",after.metadata==2?"ok":"warn");
+                if(after.target>0)row(rows,"Предзагрузка",String.format(Locale.ROOT,"%.2f из %.2f МиБ",after.preloaded/1048576.0,after.target/1048576.0),after.preloaded>=after.target?"ok":"warn");
+                else if(after.stat==2)row(rows,"Предзагрузка","Выполняется; размер не подтверждён","warn");
                 row(rows,"Активные пиры",before.peers+" → "+after.peers,"ok");
                 row(rows,"Подключённые сиды",before.seeders+" → "+after.seeders,"ok");
                 row(rows,"Новые полезные данные",String.format(Locale.ROOT,"%.2f МиБ · %.2f Мбит/с за %.1f с",delta/1048576.0,delta*8.0/(elapsed*1000.0),elapsed/1000.0),delta>0?"ok":"warn");
@@ -139,7 +165,7 @@ final class P2pMeasure {
         if(status!=COMPLETE&&observed!=null)row(rows,"Активные раздачи",Integer.toString(observed.active),"warn");
         String context=label==1?"Вариант A (метка пользователя)":label==2?"Вариант B (метка пользователя)":"Текущая сеть";
         r.put("summary",label==0?summary:context+" · "+summary);
-        r.put("note","Проверка показывает только уже активную передачу через TorrServer. Она не запускает загрузку и не меняет сеть. Нулевой прирост может быть связан с кэшем или отсутствием пиров; это не проверка поиска.");
+        r.put("note","Проверяется одна уже активная раздача; принадлежность выбранному ТВ и показ кадра не подтверждаются. Новая загрузка не запускается. Нулевой прирост может быть связан с кэшем.");
         return r;
     }
     private static void row(List<Map<String,Object>> rows,String name,String detail,String level){
@@ -157,11 +183,12 @@ final class P2pMeasure {
             if(!unchanged.getAsBoolean())return report(label,CHANGED,first,null,0);
             if(first.active==0)return report(label,NO_ACTIVE,first,null,0);
             if(first.active!=1)return report(label,MULTIPLE,first,null,0);
+            if(first.identity==null)return report(label,CHANGED,first,null,0);
             sleep.sleep();
             if(!unchanged.getAsBoolean())return report(label,CHANGED,first,null,0);
             second=reader.read();long elapsed=(nanos.getAsLong()-started)/1000000L;
             if(!unchanged.getAsBoolean()||second.active!=1||first.stamp<=0||second.stamp!=first.stamp||
-                first.size!=second.size||second.useful<first.useful||elapsed<2500||elapsed>10000)
+                !first.same(second)||(first.size!=second.size&&!(first.metadata!=2&&second.metadata==2))||second.useful<first.useful||elapsed<2500||elapsed>10000)
                 return report(label,CHANGED,first,second,0);
             return report(label,COMPLETE,first,second,elapsed);
         }catch(InterruptedException e){Thread.currentThread().interrupt();return report(label,INTERRUPTED,first,second,0);}

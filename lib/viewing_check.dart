@@ -86,6 +86,35 @@ class ViewingSearchEvidence {
   }
 }
 
+/// Result of an explicitly requested two-snapshot local transfer observation.
+class ViewingTransferEvidence {
+  const ViewingTransferEvidence._(this.status,this.metadata,this.peers,this.bytes,this.elapsed,this.preloaded,this.target,this.stage,this.at);
+  final int status,metadata,peers,bytes,elapsed,preloaded,target,stage;
+  final DateTime at;
+  bool freshAt(DateTime now)=>!now.isBefore(at)&&now.difference(at)<ViewingSearchEvidence.lifetime;
+  static ViewingTransferEvidence? from(Object? raw,DateTime at){
+    if(raw is! Map||raw['label']!=0)return null;
+    int bounded(String key,int max)=>raw[key] is int&&raw[key]>=0&&raw[key]<=max?raw[key] as int:-1;
+    final status=bounded('status',7);
+    if(status<1)return null;
+    if(status!=3)return ViewingTransferEvidence._(status,-1,-1,-1,-1,-1,-1,-1,at);
+    final metadata=bounded('metadataState',2),peers=bounded('peers',100000),bytes=bounded('bytes',1<<50),
+      elapsed=bounded('elapsedMs',10000),preloaded=bounded('preloadedBytes',1<<50),target=bounded('preloadTarget',1<<50),
+      stage=bounded('transferState',3);
+    if(metadata<0||peers<0||bytes<0||elapsed<2500||preloaded<0||target<0||stage<0)return null;
+    return ViewingTransferEvidence._(status,metadata,peers,bytes,elapsed,preloaded,target,stage,at);
+  }
+  String get title=>switch(status){
+    1=>'Нет активной раздачи',2=>'Несколько активных раздач',4=>'Раздача или сеть изменились',
+    5=>'TorrServer не готов',6=>'Ответ TorrServer не подтверждён',7=>'Проверка прервана',
+    3 when metadata==1=>'Ожидаем метаданные',
+    3 when bytes>0=>'Есть новые P2P-данные',
+    3 when peers==0=>'Нет активных пиров',
+    3=>'Пиры есть, новых данных нет',
+    _=>'Передача не подтверждена',
+  };
+}
+
 class ViewingNext {
   const ViewingNext(this.title, this.detail, this.action);
   final String title, detail;
@@ -104,6 +133,35 @@ class ViewingCheckModel {
   int? _searchTicket;
   String? _searchScope;
   ViewingSearchEvidence? _search;
+  int _transferSerial=0;
+  int? _transferTicket;
+  String? _transferScope;
+  ViewingTransferEvidence? _transfer;
+  ViewingTransferEvidence? get transferEvidence{
+    final s=snapshot,e=_transfer;
+    return mode==ViewingMode.torrents&&fresh&&s!=null&&e!=null&&s.scope==_transferScope&&
+      s.flag('serverReady')&&s.flag('torrentReady')&&s.flag('linked')&&s.flag('tvRecent')&&s.profile=='confirmed'&&e.freshAt(DateTime.now())?e:null;
+  }
+  bool canTransfer({required bool selected}){
+    final s=snapshot;
+    return selected&&fresh&&mode==ViewingMode.torrents&&s!=null&&s.localScopeKnown&&
+      s.flag('serverReady')&&s.flag('torrentReady')&&s.flag('linked')&&s.flag('tvRecent')&&s.profile=='confirmed';
+  }
+  int? beginTransfer({required bool selected}){
+    if(!canTransfer(selected:selected))return null;
+    final s=snapshot!;
+    _transfer=null;_transferScope=s.scope;return _transferTicket=++_transferSerial;
+  }
+  bool acceptTransfer(int ticket,ViewingTransferEvidence? evidence){
+    if(ticket!=_transferTicket)return false;
+    _transferTicket=null;
+    final s=snapshot;
+    if(evidence==null||!fresh||mode!=ViewingMode.torrents||s==null||s.scope!=_transferScope||
+      !s.flag('serverReady')||!s.flag('torrentReady')||!s.flag('linked')||!s.flag('tvRecent')||s.profile!='confirmed'||!evidence.freshAt(DateTime.now()))return false;
+    _transfer=evidence;return true;
+  }
+  void _clearTransfer(){_transferTicket=null;_transferScope=null;_transfer=null;}
+
   bool contextChanged = false;
   ViewingSearchEvidence? get searchEvidence {
     final s=snapshot,e=_search;
@@ -140,16 +198,16 @@ class ViewingCheckModel {
     final next = ViewingSnapshot.from(result);
     contextChanged = next == null && result is Map && result['status'] == 'changed' ||
         snapshot != null && next != null && snapshot!.scope != next.scope;
-    if (contextChanged || next == null) {_clearAttempt();_clearSearch();}
+    if (contextChanged || next == null) {_clearAttempt();_clearSearch();_clearTransfer();}
     snapshot = next; _fresh = next != null;
     if(next!=null)_observe(next);
     return true;
   }
-  void expire() { _fresh = false; _search=null; }
+  void expire() { _fresh = false; _search=null; _clearTransfer(); }
   void cancelSample() { _clearAttempt(); }
-  void invalidate() { ++_serial; _fresh = false; _clearAttempt(); _clearSearch(); }
+  void invalidate() { ++_serial; _fresh = false; _clearAttempt(); _clearSearch(); _clearTransfer(); }
   void select(ViewingMode next) {
-    if (next != mode) { mode = next; _clearAttempt(); _clearSearch(); }
+    if (next != mode) { mode = next; _clearAttempt(); _clearSearch(); _clearTransfer(); }
   }
   void _clearAttempt() {
     _sampleIdBefore=null; _attemptId=null; _attemptScope=null;
@@ -270,7 +328,7 @@ class ViewingCheckModel {
     final s = fresh ? snapshot : null;
     final result=next(selected:selected);
     String shown(int value)=>value>=0?'$value':'нет данных';
-    final search=searchEvidence;
+    final search=searchEvidence,transfer=transferEvidence;
     return [ 'NODE01 · проверка просмотра', 'Схема: 1',
       'Режим: ${mode.name}', 'ТВ выбран: ${selected ? 'да' : 'нет'}',
       if(s!=null) ...[
@@ -293,6 +351,15 @@ class ViewingCheckModel {
         if(search.count>=0)'Строк поиска: ${search.count}, готовых уникальных ссылок: ${search.inlineCount}',
         if(search.pauseAt(DateTime.now())>=0)'Остаток паузы: ${search.pauseAt(DateTime.now())} с',
         'Разрешение дополнительных ссылок, передача и кадр не проверены',
+      ],
+      if(transfer!=null)...[
+        'Передача: ${transfer.title}',
+        if(transfer.status==3)...[
+          'Метаданные: ${transfer.metadata}, пиры: ${transfer.peers}',
+          'Полезные байты: ${transfer.bytes} за ${transfer.elapsed} мс',
+          if(transfer.target>0)'Предзагрузка: ${transfer.preloaded} из ${transfer.target} байт',
+        ],
+        'Принадлежность раздачи выбранному ТВ и кадр не подтверждены',
       ],
       if(sampleActive) 'Локальная попытка: $_attemptId, результат: $sampleState',
       if(sampleState!='unknown'&&sampleState!='stale'&&_observedSampleId!=null) 'Метка тестового видео ТВ: $_observedSampleId',

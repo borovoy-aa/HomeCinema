@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class P2pMeasureTest {
     private static String fixture(long stamp,long bytes,int peers){
         return "[{\"stat\":3,\"timestamp\":"+stamp+",\"torrent_size\":1000,\"bytes_read_useful_data\":"+bytes+
-            ",\"active_peers\":"+peers+",\"connected_seeders\":1,\"title\":\"SECRET_TITLE\",\"hash\":\"SECRET_HASH\",\"torrs_hash\":\"SECRET_LINK\"}]";
+            ",\"active_peers\":"+peers+",\"connected_seeders\":1,\"title\":\"SECRET_TITLE\",\"hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"torrs_hash\":\"SECRET_LINK\"}]";
     }
     private static Map<String,Object> run(P2pMeasure.Sample a,P2pMeasure.Sample b)throws Exception{
         AtomicInteger samples=new AtomicInteger(), clock=new AtomicInteger();
@@ -22,10 +22,23 @@ public final class P2pMeasureTest {
         Map<String,Object> data=run(a,b);
         assert data.get("status").equals(P2pMeasure.COMPLETE)&&data.get("bytes").equals(800000L);
         assert data.get("elapsedMs").equals(3000L)&&data.get("peers").equals(3);
-        assert !data.toString().contains("SECRET")&&!data.toString().contains("timestamp")&&!data.toString().contains("hash");
+        assert !data.toString().contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")&&!data.toString().contains("SECRET")&&!data.toString().contains("timestamp")&&!data.toString().contains("hash");
         assert run(a,P2pMeasure.project(fixture(101,800010,3))).get("status").equals(P2pMeasure.CHANGED);
         assert run(a,P2pMeasure.project(fixture(100,1,3))).get("status").equals(P2pMeasure.CHANGED);
         assert run(a,a).get("bytes").equals(0L);
+        // A different torrent with the same timestamp and size is not a match.
+        assert run(a,P2pMeasure.project(fixture(100,800010,3).replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))).get("status").equals(P2pMeasure.CHANGED);
+        assert run(P2pMeasure.project(fixture(100,10,2).replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bad")),b).get("status").equals(P2pMeasure.CHANGED);
+        String waiting=fixture(100,0,0).replace("\"stat\":3","\"stat\":1").replace("\"torrent_size\":1000","\"torrent_size\":0");
+        Map<String,Object> metadata=run(P2pMeasure.project(waiting),P2pMeasure.project(waiting));
+        assert metadata.get("metadataState").equals(1)&&metadata.get("peers").equals(0)&&metadata.get("bytes").equals(0L);
+        String buffering=fixture(100,800010,3).replace("\"stat\":3","\"stat\":2")
+            .replace("\"title\":","\"file_stats\":[{\"path\":\"SECRET_FILE\"}],\"preloaded_bytes\":100,\"preload_size\":200,\"title\":");
+        Map<String,Object> progress=run(P2pMeasure.project(waiting),P2pMeasure.project(buffering));
+        assert progress.get("status").equals(P2pMeasure.COMPLETE)&&progress.get("metadataState").equals(2)&&progress.get("transferState").equals(2);
+        assert progress.get("preloadedBytes").equals(100L)&&progress.get("preloadTarget").equals(200L)&&!progress.toString().contains("SECRET");
+        assert run(P2pMeasure.project(fixture(100,10,0)),P2pMeasure.project(fixture(100,10,0))).get("peers").equals(0);
+        assert run(a,a).get("metadataState").equals(0); // size is not metadata proof
         Map<String,Object> idle=run(P2pMeasure.project("[]"),a);
         assert idle.get("status").equals(P2pMeasure.NO_ACTIVE)&&idle.get("reason").equals("no_active");
         for(String cause:Arrays.asList("server_stopped","server_starting","wait_network","server_unhealthy","server_deferred")){
