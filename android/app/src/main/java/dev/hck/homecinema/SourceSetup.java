@@ -161,6 +161,54 @@ final class SourceSetup {
             throw new IOException("Unknown source");
         }
     }
+    // A draft is selected from the fresh catalog; never accept URLs, fields,
+    // credentials or a saved ID from Flutter. Refuse duplicate definitions.
+    private JSONObject draftCandidate(String requested,String token)throws Exception{
+        if(requested==null||requested.length()>256||existing().containsKey(requested))throw new IOException("Source not available");
+        JSONObject selected=null;JSONArray rows=schemas();
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||!id(row).equals(requested))continue;
+            if(selected!=null||!supported(row)||ScopedProxyRoute.candidateOrigin(row,token)==null)
+                throw new IOException("Source changed");
+            selected=new JSONObject(row.toString());
+        }
+        if(selected==null)throw new IOException("Unknown source");
+        prepare(selected);selected.put("tags",new JSONArray());
+        return selected;
+    }
+    interface DraftGate {void verify(JSONObject candidate,String token)throws Exception;}
+    /** Prowlarr's ordinary direct Test, not an automatic continuation of the
+     * Android route probe. The only possible POST is /indexer/test. No Save,
+     * routes, search, or changes to TLS validation. */
+    Map<String,Object> testDraft(String requested,String token,boolean confirmed,
+            java.util.function.BooleanSupplier current,DraftGate gate){
+        synchronized(MUTATION){
+            Map<String,Object> report=new LinkedHashMap<>();
+            report.put("tested",false);report.put("saved",false);report.put("testDispatched",false);
+            report.put("message","Источник, обычный маршрут или сеть не подтверждены. Обновите каталог; проверка не отправлена.");
+            try{
+                if(!confirmed||token==null||!token.matches("[0-9a-f]{64}")||!current.getAsBoolean())return report;
+                JSONObject candidate=draftCandidate(requested,token);
+                gate.verify(candidate,token);
+                if(!current.getAsBoolean())return report;
+                report.put("testDispatched",true);
+                report.put("message","Prowlarr не подтвердил источник. Источник не сохранён; повторных запросов нет. Поиск не проверен.");
+                call("/api/v1/indexer/test","POST",candidate);
+                // A changed definition, source added externally, network or
+                // proxy configuration must not yield a stale success.
+                report.put("message","Источник, маршрут или сеть изменились во время проверки. Результат не подтверждён.");
+                if(!current.getAsBoolean())return report;
+                JSONObject fresh=draftCandidate(requested,token);
+                if(!fresh.toString().equals(candidate.toString()))return report;
+                gate.verify(fresh,token);
+                if(!current.getAsBoolean())return report;
+                report.put("tested",true);
+                report.put("message","Prowlarr подтвердил тест обычного подключения. Источник не сохранён, поиск не проверен.");
+            }catch(Exception ignored){}
+            return report;
+        }
+    }
     /** A fallback can only be the next HTTPS origin actually declared by the
      * fresh public Cardigann definition. Never use an arbitrary URL, legacy
      * URL, redirect, same host alias or a user-provided mirror. Work on a copy

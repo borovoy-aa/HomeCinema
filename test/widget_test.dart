@@ -528,6 +528,54 @@ void main() {
     await tester.tap(find.text('Закрыть').last);await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('Unsaved catalog source offers explicit Test without a Save', (tester) async {
+    tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    final storage={'config':jsonEncode({...defaults(),'managedParser':true})};
+    final sourceCalls=<String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async{
+      switch(call.method){
+        case 'load':return storage[call.arguments['key']]??'';
+        case 'state':return {'ready':true,'active':true,'torrReady':true,'parserReady':true,'indexersEnabled':0,'onlineReady':false};
+        case 'metrics':return {'ramFreeMb':1200,'ramTotalMb':4096};
+        case 'sourceCatalog':return jsonEncode([{'id':'fixture','name':'Authorized draft fixture','installed':false,'connectionSelection':'fixture-token'}]);
+        case 'testSourceDraft':
+          sourceCalls.add(call.method);
+          expect(call.arguments,{'id':'fixture','selection':'fixture-token','confirmed':true});
+          return {'tested':true,'saved':false,'testDispatched':true,'message':'Источник не сохранён, поиск не проверен.'};
+        case 'autoAddSource':
+          sourceCalls.add(call.method);
+          expect(call.arguments,{'id':'fixture','selection':'fixture-token','confirmed':true});
+          return {'added':true,'message':'Added'};
+        case 'addSource':case 'openParser':sourceCalls.add(call.method);return true;
+        default:return null;
+      }
+    });
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await goServerSection(tester,'Источники');
+    Future<void> chooseDraft() async{
+      final catalog=find.text('Каталог источников');
+      await tester.scrollUntilVisible(catalog,150,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(catalog);await tester.pumpAndSettle();
+      await tester.tap(catalog);await tester.pumpAndSettle();
+      await tester.tap(find.text('Authorized draft fixture'));await tester.pumpAndSettle();
+      expect(find.text('Проверить или добавить источник?'),findsOneWidget);
+    }
+    await chooseDraft();
+    expect(sourceCalls,isEmpty);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(sourceCalls,isEmpty);
+    await chooseDraft();
+    await tester.tap(find.text('Только проверить'));await tester.pumpAndSettle();
+    expect(sourceCalls,['testSourceDraft']);
+    expect(find.text('Источник прошёл проверку'),findsOneWidget);
+    expect(find.text('Источник не сохранён, поиск не проверен.'),findsOneWidget);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(sourceCalls,['testSourceDraft']);
+    await chooseDraft();
+    await tester.tap(find.text('Проверить и добавить'));await tester.pumpAndSettle();
+    expect(sourceCalls,['testSourceDraft','autoAddSource']);
+    expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
+  });
   testWidgets('Saved source reserve is read-only and requires explicit confirmation', (tester) async {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
     final storage={'config':jsonEncode({...defaults(),'managedParser':true})};

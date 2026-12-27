@@ -14,7 +14,12 @@ final class SourceRouteChoice {
         final Phase phase;
         final State state;
         final long elapsedMs;
+        final List<String> tcpFailures;
         Attempt(int profile,Phase phase,State state,long elapsedMs){
+            this(profile,phase,state,elapsedMs,Collections.emptyList());
+        }
+        Attempt(int profile,Phase phase,State state,long elapsedMs,List<String> tcpFailures){
+            this.tcpFailures=Collections.unmodifiableList(new ArrayList<>(tcpFailures));
             this.profile=profile;this.phase=phase;this.state=state;this.elapsedMs=Math.max(0,Math.min(18000,elapsedMs));
         }
         int code(){return (phase.ordinal()+1)*10+state.ordinal()+1;}
@@ -41,7 +46,14 @@ final class SourceRouteChoice {
             if(observed!=null&&observed.state==state){
                 response.put("connectionPhase",observed.phase.name());
                 if(state==State.DNS&&observed.phase==Phase.DNS)category="dns";
-                if(state==State.TCP&&observed.phase==Phase.TCP)category="connect";
+                if(state==State.TCP&&observed.phase==Phase.TCP){
+                    category="connect";
+                    // An alternative DNS/relay attempt cannot stand in for Android's direct probe.
+                    if(attempts.size()==1&&observed.profile==-1&&!observed.tcpFailures.isEmpty()){
+                        response.put("directTcpFailed",true);
+                        response.put("tcpFailures",observed.tcpFailures);
+                    }
+                }
                 if((state==State.TLS_TRANSPORT||state==State.CERTIFICATE)&&observed.phase==Phase.TLS)category="tls";
                 if(state==State.TIMEOUT&&observed.phase!=Phase.UNKNOWN)category="timeout";
             }

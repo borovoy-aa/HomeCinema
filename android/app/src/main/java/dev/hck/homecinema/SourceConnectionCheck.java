@@ -35,10 +35,10 @@ final class SourceConnectionCheck {
         try{
             BooleanSupplier current=()->!Thread.currentThread().isInterrupted()&&allowed.getAsBoolean()&&NetworkDoctor.stamp(app)==epoch;
             future=WORKER.submit(()->{
-                if(!direct)return SourceRouteChoice.select((profile,remaining)->recordCheck(app,host,profile,remaining,epoch,independent,attempts),current,
+                if(!direct)return SourceRouteChoice.select((profile,remaining)->recordCheck(app,host,profile,remaining,epoch,independent,attempts,current),current,
                     android.os.SystemClock::elapsedRealtime,budget);
                 if(!current.getAsBoolean())return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
-                SourceRouteChoice.State state=recordCheck(app,host,-1,budget,epoch,false,attempts);
+                SourceRouteChoice.State state=recordCheck(app,host,-1,budget,epoch,false,attempts,current);
                 return current.getAsBoolean()?new SourceRouteChoice.Result(state,state==SourceRouteChoice.State.OK?-1:-2):
                     new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
             });
@@ -67,11 +67,20 @@ final class SourceConnectionCheck {
     }
     interface CandidateConnector { Socket connect(InetAddress address)throws IOException; }
     static Socket connectCandidates(List<InetAddress> candidates,BooleanSupplier current,CandidateConnector connect)throws IOException{
+        return connectCandidates(candidates,current,connect,new ArrayList<>());
+    }
+    static Socket connectCandidates(List<InetAddress> candidates,BooleanSupplier current,CandidateConnector connect,
+                                    List<String> failures)throws IOException{
         IOException last=null;
         for(InetAddress address:candidates){
             if(!current.getAsBoolean())throw new InterruptedIOException("Connection check changed");
             try{return connect.connect(address);}
-            catch(SocketTimeoutException|SocketException e){last=e;}
+            catch(SocketTimeoutException|SocketException e){
+                // Only bounded categories, never addresses or exception text.
+                failures.add(e instanceof SocketTimeoutException?"timeout":e instanceof NoRouteToHostException?"no_route":
+                    e instanceof ConnectException?"connect":"socket");
+                last=e;
+            }
         }
         if(last!=null)throw last;
         throw new UnknownHostException("No public addresses");
@@ -80,15 +89,16 @@ final class SourceConnectionCheck {
         synchronized(attempts){return new ArrayList<>(attempts);}
     }
     private static SourceRouteChoice.State recordCheck(Context app,String host,int profile,long remaining,int epoch,
-            boolean independent,List<SourceRouteChoice.Attempt> attempts){
+            boolean independent,List<SourceRouteChoice.Attempt> attempts,BooleanSupplier current){
         long start=android.os.SystemClock.elapsedRealtime();
         SourceRouteChoice.Phase[] phase={SourceRouteChoice.Phase.UNKNOWN};
-        SourceRouteChoice.State state=check(app,host,profile,remaining,epoch,independent,phase);
-        attempts.add(new SourceRouteChoice.Attempt(profile,phase[0],state,android.os.SystemClock.elapsedRealtime()-start));
+        List<String> failures=new ArrayList<>(3);
+        SourceRouteChoice.State state=check(app,host,profile,remaining,epoch,independent,phase,current,failures);
+        attempts.add(new SourceRouteChoice.Attempt(profile,phase[0],state,android.os.SystemClock.elapsedRealtime()-start,failures));
         return state;
     }
     private static SourceRouteChoice.State check(Context app,String host,int profile,long remaining,int epoch,boolean independent,
-            SourceRouteChoice.Phase[] phase){
+            SourceRouteChoice.Phase[] phase,BooleanSupplier current,List<String> failures){
         EmbeddedByeDpi.Lease lease=null;Socket raw=null;SSLSocket tls=null;
         long deadline=android.os.SystemClock.elapsedRealtime()+remaining;
         SourceRouteChoice.State result;
@@ -105,10 +115,10 @@ final class SourceConnectionCheck {
                 // The system resolver may return several A records for one
                 // legitimate origin. Do not equate its first address with the
                 // whole origin. No alternate DNS, host or route is synthesized.
-                raw=connectCandidates(candidates,()->!Thread.currentThread().isInterrupted()&&NetworkDoctor.stamp(app)==epoch,
+                raw=connectCandidates(candidates,current,
                     address->{Socket candidate=new Socket();boolean connected=false;
                         try{candidate.connect(new InetSocketAddress(address,443),timeout(deadline,2000));connected=true;return candidate;}
-                        finally{if(!connected)try{candidate.close();}catch(IOException ignored){}}});
+                        finally{if(!connected)try{candidate.close();}catch(IOException ignored){}}},failures);
             }else{
                 phase[0]=SourceRouteChoice.Phase.RELAY;
                 if(remaining<1500)return SourceRouteChoice.State.TIMEOUT;

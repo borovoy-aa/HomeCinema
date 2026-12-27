@@ -242,8 +242,9 @@
     var v=owner.trial&&owner.trial.video;
     if(owner.proven&&ownerMatch(owner,v))ownerReport(owner,v.paused?'paused':'playing',v,true,'');
   }
-  function ownerRate(owner,data){
-    if(!owner||owner!==ownerOnline||!data||data.part||!data.frag)return;
+  // Evidence of a complete main media fragment is independent of rate timing.
+  function completeMainFragment(data){
+    if(!data||data.part||!data.frag)return;
     // In the pinned hls.js FRAG_LOADED callback, loader stats are on
     // the fragment itself, not on the event. Hls.js may transfer its
     // completed ArrayBuffer to a demux worker before this listener runs.
@@ -257,13 +258,17 @@
         if(Object.prototype.toString.call(payload)!=='[object ArrayBuffer]')return;
       }
     }
-    var loading=stats.loading||{};
-    // Only completed main program fragments; exclude init, audio, LL-HLS
-    // partials, bitrate tests, retries already counted and incomplete reads.
-    if(f.type!=='main'||!Number.isInteger(f.sn)||f.level!==owner.rateLevel||f.bitrateTest||stats.aborted||
-       !Number.isInteger(stats.loaded)||stats.loaded<=0||stats.loaded>134217728||
-       !Number.isInteger(stats.total)||stats.total<0||(stats.total!==0&&stats.total!==stats.loaded)||
-       !Number.isFinite(loading.start)||!Number.isFinite(loading.end))return;
+    if(f.type!=='main'||!Number.isInteger(f.sn)||f.sn<0||!Number.isInteger(f.level)||f.level<0||
+       f.bitrateTest||stats.aborted||!Number.isInteger(stats.loaded)||stats.loaded<=0||stats.loaded>134217728||
+       !Number.isInteger(stats.total)||stats.total<0||(stats.total!==0&&stats.total!==stats.loaded))return;
+    return stats;
+  }
+  function ownerRate(owner,data){
+    if(!owner||owner!==ownerOnline)return;
+    var stats=completeMainFragment(data);
+    if(!stats)return;
+    var f=data.frag,loading=stats.loading||{};
+    if(f.level!==owner.rateLevel||!Number.isFinite(loading.start)||!Number.isFinite(loading.end))return;
     var start=Math.round(loading.start),end=Math.round(loading.end);
     if(start<owner.rateFrom||end<=start||end-start>10000||end>nowMs()+10)return;
     var id=f.level+':'+f.sn;
@@ -437,7 +442,11 @@
     try{if(new URL(src,location.href).href!==trial.source)return;}catch(e){return;}
     trial.hls=hls;
     [[events.MANIFEST_LOADED,1],[events.LEVEL_LOADED,2],[events.FRAG_LOADED,4]].forEach(function(item){
-      if(item[0])hls.on(item[0],function(){if(trial===actualTrial)trial.mask|=item[1];});
+      if(item[0])hls.on(item[0],function(_,data){
+        if(trial!==actualTrial||trial.hls!==hls)return;
+        if(item[1]===4&&!completeMainFragment(data))return;
+        trial.mask|=item[1];
+      });
     });
     if(events.LEVEL_SWITCHED&&trial.owner)hls.on(events.LEVEL_SWITCHED,function(_,data){
       if(ownerOnline===trial.owner&&trial.owner.trial===trial&&trial.hls===hls&&data)ownerRendition(trial.owner,hls,data.level);

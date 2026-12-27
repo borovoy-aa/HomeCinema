@@ -29,7 +29,15 @@ make('blob:http://localhost/one');route(2,hls,'hls');const seq=starts.at(-1)[0];
 const engine={media:video,on(name,fn){(events[name]??=[]).push(fn);}};context.hcHlsObserve(engine,hls,false);send('loadstart');
 for(const fn of events.manifest)fn(0,{});for(const fn of events.level)fn(0,{});send('playing');const before=results.length;
 for(const fn of events.error)fn(0,{fatal:false,details:'fragLoadError',response:{code:503}});assert.equal(results.length,before);
-for(const fn of events.frag)fn(0,{});send('timeupdate');firstFrames();assert.deepEqual(results.at(-1).slice(0,8),[seq,1,15,3,1920,1080,0,0]);
+function segment(frag={},data={}){
+  return {frag:{type:'main',sn:0,level:0,stats:{loaded:8,total:8},...frag},payload:new ArrayBuffer(8),...data};
+}
+const invalid=[{},segment({type:'audio'}),segment({type:'subtitle'}),segment({sn:'initSegment'}),
+  segment({bitrateTest:true}),segment({},{part:{}}),segment({stats:{loaded:8,total:8,aborted:true}}),
+  segment({stats:{loaded:8,total:12}}),segment({},{payload:new ArrayBuffer(0)})];
+for(const event of invalid)for(const fn of events.frag)fn(0,event);
+send('timeupdate');firstFrames();assert.equal(results.length,before,'non-program or incomplete data must not certify HLS playback');
+for(const fn of events.frag)fn(0,segment());send('timeupdate');firstFrames();assert.deepEqual(results.at(-1).slice(0,8),[seq,1,15,3,1920,1080,0,0]);
 // Decoded fallback remains separate.
 make(direct);delete video.requestVideoFrameCallback;let decoded=9;video.getVideoPlaybackQuality=()=>({totalVideoFrames:decoded,droppedVideoFrames:1});
 route(1,direct,'direct');send('loadstart');send('playing');video.currentTime=.3;send('timeupdate');decoded+=2;send('timeupdate');assert.equal(results.at(-1)[1],2);
@@ -37,8 +45,10 @@ route(1,direct,'direct');send('loadstart');send('playing');video.currentTime=.3;
 make(direct);route(1,direct,'direct');send('loadstart');send('playing');const old=frame;
 make('blob:http://localhost/two');route(2,hls,'hls');const failing={};context.hcHlsObserve({media:video,on(name,fn){(failing[name]??=[]).push(fn);}},hls,false);
 const prior=results.length;old(0,{mediaTime:2,presentedFrames:40});assert.equal(results.length,prior);
+for(const fn of events.frag)fn(0,segment()); // previous HLS instance
+for(const event of invalid)for(const fn of failing.frag)fn(0,event);
 for(const fn of failing.error)fn(0,{fatal:true,details:'fragLoadError',response:{code:503}});
-assert.equal(results.at(-1)[1],3);assert.equal(results.at(-1)[6],6);assert.equal(results.at(-1)[7],503);
+assert.equal(results.at(-1)[2]&4,0);assert.equal(results.at(-1)[1],3);assert.equal(results.at(-1)[6],6);assert.equal(results.at(-1)[7],503);
 assert(!JSON.stringify({results,starts}).includes('secret'));console.log('Content bridge: explicit post-preroll MP4/HLS, route/element, two frames, recovered 503, fatal segment, decoded fallback, no secrets OK');
 // Remote owner command: a preroll or wrong token cannot certify the program.
 const ownerReports=[];let ownerData;

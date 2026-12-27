@@ -511,6 +511,28 @@ public final class ScopedProxyRouteTest {
             }
         }
     }
+    static void directComparison()throws Exception{
+        try(FakeEngine e=new FakeEngine()){
+            Fake f=new Fake(new Memory());f.embedded=e;
+            ScopedProxyRoute route=embeddedRoute(f);
+            String consent=embeddedSelection(route,1),token=selection(route,1);
+            assert route.existingOrigin(1,consent).equals("authorized.example.org");
+            SourceRouteChoice.Result probe=SourceRouteChoice.select((profile,remaining)->{
+                assert profile==-1;return SourceRouteChoice.State.TCP;
+            },()->true,()->0L,18000);
+            assert !probe.ready()&&f.searchCalls==0;
+            // A new, separate consent must still use normal identity and pause checks.
+            f.searchBlocked=true;
+            Map<String,Object> paused=route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->true,null,false);
+            assert Boolean.FALSE.equals(paused.get("searchDispatched"))&&paused.get("status").equals("backoff")&&f.searchCalls==0;
+            f.searchBlocked=false;
+            Map<String,Object> found=route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->true,null,false);
+            assert Boolean.TRUE.equals(found.get("searchDispatched"))&&found.get("count").equals(1)&&f.searchCalls==1;
+            f.indexers.get(1).put("name","changed fixture");
+            assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->true,null,false).get("status").equals("stale");
+            assert f.searchCalls==1&&e.starts==0&&f.mutations.isEmpty()&&f.journal.value.isEmpty();
+        }
+    }
     static void countOnlyChecks()throws Exception{
         Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
         String token=selection(route,1);
@@ -708,7 +730,7 @@ public final class ScopedProxyRouteTest {
         }
     }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();failureDiagnosis();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();memoryObservationExactIdentity();
+        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();directComparison();countOnlyChecks();failureDiagnosis();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();memoryObservationExactIdentity();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

@@ -8,6 +8,28 @@ public final class RealProwlarrFixture {
     public static void main(String[] a)throws Exception{
         if(a.length!=4)throw new IOException("Args");
         String action=a[0],key=System.getenv("NODE01_TEST_KEY");
+        if(action.equals("draft-test-ok")||action.equals("draft-test-fail")){
+            SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
+            String requested=action.equals("draft-test-ok")?"Cardigann|node01draftok":"Cardigann|node01draftfail",token=null;
+            org.json.JSONArray catalog=setup.catalog();
+            for(int i=0;i<catalog.length();i++){
+                org.json.JSONObject row=catalog.getJSONObject(i);
+                if(requested.equals(row.getString("id"))&&!row.getBoolean("installed"))token=row.optString("connectionSelection");
+            }
+            if(token==null||token.isEmpty())throw new IOException("Draft fixture not in catalog");
+            Path journal=Path.of(a[3]);
+            ScopedProxyRoute route=new ScopedProxyRoute(new ScopedProxyRoute.HttpApi("http://127.0.0.1:9696",key),
+                new ScopedProxyRoute.Store(){
+                    public String read()throws Exception{return Files.exists(journal)?Files.readString(journal):"";}
+                    public void write(String text)throws Exception{throw new IOException("Draft Test must not write routes");}
+                },key,null);
+            Map<String,Object> result=setup.testDraft(requested,token,true,()->true,
+                (candidate,selection)->route.verifyDirectCandidate(candidate,selection,()->true));
+            if(!Boolean.TRUE.equals(result.get("testDispatched"))||!Boolean.FALSE.equals(result.get("saved"))||
+                !Boolean.valueOf(action.equals("draft-test-ok")).equals(result.get("tested")))
+                throw new IOException("Unexpected draft Test: "+result.get("message"));
+            System.out.println("Production SourceSetup ordinary unsaved Prowlarr Test: "+action+"; no Save");return;
+        }
         if(action.equals("alternate-saved-check")){
             SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
             org.json.JSONArray rows=setup.catalog();String token=null;int source=Integer.parseInt(a[1]);
@@ -43,7 +65,7 @@ public final class RealProwlarrFixture {
         Path journal=Path.of(a[3]);
         ScopedProxyRoute.Lease lease=new ScopedProxyRoute.Lease(port,1,System.getenv("NODE01_TEST_USER"),System.getenv("NODE01_TEST_PASS"),"authorized.example.org");
         ScopedProxyRoute.EmbeddedEngine engine=new ScopedProxyRoute.EmbeddedEngine(){
-            ScopedProxyRoute.Lease live=action.equals("apply")||action.equals("check-direct")||action.equals("check-backoff")||action.equals("check-no-sources")?null:lease;
+            ScopedProxyRoute.Lease live=action.equals("apply")||action.equals("check-direct")||action.equals("check-direct-comparison")||action.equals("check-backoff")||action.equals("check-no-sources")?null:lease;
             public ScopedProxyRoute.Lease start(int profile,String host)throws Exception{
                 if(profile!=1||!host.equals(lease.host))throw new IOException("Unexpected scope");
                 live=lease;return live;
@@ -72,7 +94,17 @@ public final class RealProwlarrFixture {
                     if(Objects.equals(row.get("id"),source)&&Boolean.TRUE.equals(row.get("eligible")))token=String.valueOf(row.get("selection"));
                 }
             }
-            result=route.checkSearch(source,scoped?"embedded":"direct",token,"NODE01 synthetic",true);
+            if(action.equals("check-direct-comparison")){
+                // Synthetic Android probe failure; the Prowlarr call is real.
+                SourceRouteChoice.Result probe=SourceRouteChoice.select((profile,remaining)->{
+                    if(profile!=-1)throw new AssertionError("Unexpected comparison route");
+                    return SourceRouteChoice.State.TCP;
+                },()->true,()->0L,18000);
+                if(probe.ready()||probe.state!=SourceRouteChoice.State.TCP)throw new IOException("Expected Android TCP failure fixture");
+                result=route.checkSearch(source,"direct",token,"NODE01 comparison fixture",true,()->true,null,false);
+                if(!Boolean.TRUE.equals(result.get("searchDispatched"))||!"direct".equals(result.get("mode"))||!Objects.equals(source,result.get("sourceId")))
+                    throw new IOException("Comparison must dispatch only the explicitly selected direct source");
+            }else result=route.checkSearch(source,scoped?"embedded":"direct",token,"NODE01 synthetic",true);
             String expected=action.endsWith("backoff")?"backoff":"ok";
             if("backoff".equals(expected)){
                 if(!(result.get("retryAfterSeconds") instanceof Number)||!Boolean.FALSE.equals(result.get("searchDispatched")))

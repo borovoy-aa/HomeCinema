@@ -242,7 +242,8 @@ def wait_ready():
     raise RuntimeError('Pinned Prowlarr not ready')
 with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
     root=pathlib.Path(temp);route_evidence=root/'route-evidence.tsv';route_evidence.touch();data=root/'data';custom=data/'Definitions'/'Custom';custom.mkdir(parents=True)
-    for id,name,host in [('node01fixture','NODE01 Fixture',SOURCE),('node01other','NODE01 Other',OTHER)]:
+    for id,name,host in [('node01fixture','NODE01 Fixture',SOURCE),('node01other','NODE01 Other',OTHER),
+                         ('node01draftok','NODE01 Draft OK',OTHER),('node01draftfail','NODE01 Draft Fail',SOURCE)]:
         (custom/(id+'.yml')).write_text(DEFINITION.format(id=id,name=name,host=host))
     (custom/'node01alternate.yml').write_text(DEFINITION.format(id='node01alternate',name='NODE01 Alternate',host=SOURCE).replace('  - https://'+SOURCE+'/','  - https://'+SOURCE+'/\n  - https://'+OTHER+'/'))
     # Private isolated namespace; bind only to loopback. Do not globally trust fixture CA.
@@ -289,6 +290,22 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         # a temporary tag and proxy cannot affect a stored indexer.
         assert api('GET','indexer')==[]
         before_tags=api('GET','tag');before_proxies=api('GET','indexerproxy')
+        # Production unsaved draft Test has no Android connect precondition.
+        # Prove both ordinary success and failure, preserving indexers, tags,
+        # proxies and route state. The actual external endpoint is synthetic.
+        d=count(OTHER,443);p=count(OTHER,4443)
+        java('draft-test-ok',0,0,journal)
+        assert count(OTHER,443)>d and count(OTHER,4443)==p
+        assert api('GET','indexer')==[] and api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
+        blocked=True
+        try:
+            d=count(SOURCE,443);p=count(SOURCE,4443)
+            java('draft-test-fail',0,0,journal)
+            assert count(SOURCE,443)>d and count(SOURCE,4443)==p
+            assert api('GET','indexer')==[] and api('GET','tag')==before_tags and api('GET','indexerproxy')==before_proxies
+        finally:
+            blocked=False
+        print('Unsaved draft: real ordinary Test success/failure, no Save or route changes',flush=True)
         probe=candidate('NODE01 Fixture',SOURCE);blocked=True
         d=count(SOURCE,443);p=count(SOURCE,4443)
         try:
@@ -428,6 +445,15 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         assert count(SOURCE,443)>0 and count(OTHER,443)>0
         print('Pinned real Prowlarr direct synthetic search: selected and independent indexes return one legal fixture item',flush=True)
         java('check-direct',i,proxy.server_address[1],journal)
+        # A simulated Android TCP refusal is not evidence against the real
+        # Prowlarr path. Require a fresh actual direct request at the synthetic
+        # server, not merely a returned or cached row; no route mutation.
+        direct_before, relay_before, other_before=count(SOURCE,443),count(SOURCE,4443),count(OTHER,443)
+        comparison_tags, comparison_proxies=api('GET','tag'),api('GET','indexerproxy')
+        java('check-direct-comparison',i,proxy.server_address[1],journal)
+        assert count(SOURCE,443)>direct_before and count(SOURCE,4443)==relay_before and count(OTHER,443)==other_before
+        assert not journal.read_text() and api('GET','tag')==comparison_tags and api('GET','indexerproxy')==comparison_proxies
+        print('Real Prowlarr comparison: synthetic Android TCP failure, explicit direct query reached local fixture, no route mutation',flush=True)
         java('apply',i,proxy.server_address[1],journal)
         # Confirm Prowlarr's actual SOCKS connection validation uses domain form and standard path.
         assert (VALID,443) in proxy_hits,proxy_hits

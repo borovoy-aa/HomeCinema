@@ -1178,8 +1178,9 @@ public class MainActivity extends FlutterActivity {
                     query=rawQuery instanceof String?(String)rawQuery:"";
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
                 final boolean diagnosticOnly=Boolean.TRUE.equals(call.argument("diagnosticOnly"));
+                final boolean comparisonOnly=Boolean.TRUE.equals(call.argument("comparisonOnly"));
                 final int scopedEpoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
-                if(source==0||!confirmed||(!diagnosticOnly&&query.isEmpty())||query.length()>120||!selection.matches("[0-9a-f]{64}")||
+                if((comparisonOnly&&(diagnosticOnly||!"direct".equals(scope)))||source==0||!confirmed||(!diagnosticOnly&&query.isEmpty())||query.length()>120||!selection.matches("[0-9a-f]{64}")||
                     scopedEpoch==0||!("direct".equals(scope)||"embedded".equals(scope)||"external".equals(scope))){
                     result.error("proxy","Подтвердите источник и запрос.",null);return;
                 }
@@ -1192,7 +1193,8 @@ public class MainActivity extends FlutterActivity {
                             // their own token. Gate the actual dispatch after local reads.
                             report=allowed.getAsBoolean()?EmbeddedRouteBridge.selectedRoute(this,p,source,exact)
                                 .checkSearch(source,scope,selection,query,confirmed,allowed,
-                                    diagnosticOnly?null:RouteMemoryBridge.observe(this,allowed),diagnosticOnly):null;
+                                    // A comparison must not train route preferences.
+                                    (diagnosticOnly||comparisonOnly)?null:RouteMemoryBridge.observe(this,allowed),diagnosticOnly):null;
                             if(report==null||!allowed.getAsBoolean()){
                                 report=new LinkedHashMap<>();report.put("status","network_changed");
                                 report.put("detail","Сеть или сервис поиска изменились. Нужна новая проверка.");
@@ -1333,6 +1335,34 @@ public class MainActivity extends FlutterActivity {
                     }catch(Exception e){p.edit().putString("managedStarterStatus","Настройка основных источников не завершена").apply();
                         ui.post(()->result.error("source","Не удалось проверить набор. Повторите позже или откройте каталог.",null));}
                 });return;
+            case "testSourceDraft":{
+                final Object idValue=call.argument("id"),selectionValue=call.argument("selection");
+                final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                if(!Hub.parserReady()||!confirmed||!(idValue instanceof String)||!(selectionValue instanceof String)||
+                    !((String)selectionValue).matches("[0-9a-f]{64}")){
+                    result.error("source","Подтвердите проверку выбранного черновика.",null);return;
+                }
+                final String selected=(String)idValue,token=(String)selectionValue;
+                Context app=getApplicationContext();
+                final java.util.function.BooleanSupplier allowed=searchAllowed(NetworkDoctor.stamp(app));
+                try{worker.execute(()->{
+                    Map<String,Object> report;
+                    synchronized(SourceSetup.MUTATION){
+                        try{
+                            ScopedProxyRoute route=EmbeddedRouteBridge.candidateRoute(app,p);
+                            java.util.function.BooleanSupplier current=()->allowed.getAsBoolean()&&!EmbeddedByeDpi.temporaryActive();
+                            report=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""))
+                                .testDraft(selected,token,confirmed,current,
+                                    (candidate,selection)->route.verifyDirectCandidate(candidate,selection,current));
+                        }catch(Exception e){
+                            report=new LinkedHashMap<>();report.put("tested",false);report.put("saved",false);report.put("testDispatched",false);
+                            report.put("message","Обычный маршрут или сервис не подтверждены. Проверка не отправлена.");
+                        }
+                    }
+                    Map<String,Object> done=report;ui.post(()->result.success(done));
+                });}catch(RejectedExecutionException e){result.error("source","Экран закрыт. Повторите позже.",null);}
+                return;
+            }
             case "autoAddSource":{
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 final Object idValue=call.argument("id"),selectionValue=call.argument("selection");

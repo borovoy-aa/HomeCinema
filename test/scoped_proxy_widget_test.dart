@@ -731,6 +731,74 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for(final scenario in ['rows','empty','changed','pause','unknown','alternate','otherSource','certificate','timeout','wrongReply','lateChange']){
+    testWidgets('Android TCP comparison requires explicit consent and a valid route — $scenario', (tester)async{
+      setupSize(tester,1000);
+      final calls=<MethodCall>[];
+      int epoch=1;
+      final messenger=tester.binding.defaultBinaryMessenger;
+      final route={...off(),'sources':[{'id':1,'name':'Тестовый источник','eligible':true,
+        'selection':'fixture-token','embeddedEligible':true,'embeddedSelection':'embedded-token',
+        'pauseChecked':true}]};
+      messenger.setMockMethodCallHandler(native,(call)async{
+        calls.add(call);
+        switch(call.method){
+          case 'networkRouteStamp':return epoch;
+          case 'networkReadiness':return ready();
+          case 'scopedProxyStatus':return route;
+          case 'autoSelectConnection':return {...route,'preflightSourceId':scenario=='otherSource'?2:1,
+            if(scenario=='unknown')'sources':[{...((route['sources'] as List).first as Map),'pauseChecked':false}],
+            'connectionState':scenario=='certificate'?'CERTIFICATE':'TCP','connectionPhase':scenario=='certificate'?'TLS':'TCP',
+            'tcpFailures':['timeout','no_route','connect'],'directTcpFailed':scenario!='alternate'&&scenario!='certificate','connectionAttempts':1,
+            'searchDispatched':false,'failureCategory':'connect','failureEvidence':'connection_probe'};
+          case 'scopedProxySearchCheck':
+            if(scenario=='lateChange')epoch++;
+            return {
+            'sourceId':scenario=='wrongReply'?2:1,'mode':'direct','elapsedMs':120,'searchDispatched':scenario!='pause',
+            if(scenario=='pause')...{'status':'backoff','retryAfterSeconds':60}
+            else if(scenario=='timeout')'status':'timeout'
+            else ...{'status':scenario=='empty'?'empty':'ok','count':scenario=='empty'?0:2,'inlineCount':0}};
+        }
+        return null;
+      });
+      addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+      await tester.pumpWidget(MaterialApp(home:scenario=='rows'?
+        const ScopedProxyScreen(native:native,networkEntry:true,cinemaEntry:true,exactSourceId:1):
+        const NetworkRoutesScreen(native:native,cinemaEntry:true)));
+      await tester.pumpAndSettle();
+      await tap(tester,find.text('Проверить поиск'));
+      await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
+      final compare=find.text('Проверить через Prowlarr');
+      final searches=calls.where((c)=>c.method=='scopedProxySearchCheck');
+      expect(searches,isEmpty);
+      if(['unknown','alternate','otherSource','certificate'].contains(scenario)){
+        expect(compare,findsNothing);
+      }else{
+        expect(find.textContaining('тайм-аут, нет маршрута, сбой соединения'),findsOneWidget);
+        await tap(tester,compare);
+        await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+        expect(searches,isEmpty);
+        await tap(tester,compare);
+        if(scenario=='changed')epoch++;
+        await tester.tap(find.text('Отправить один запрос').last);await tester.pumpAndSettle();
+        if(scenario=='changed'){
+          expect(searches,isEmpty);
+        }else{
+          expect(searches.single.arguments,{'sourceId':1,'scope':'direct','selection':'fixture-token',
+            if(scenario=='rows')'sourceSpecific':true,'query':'Big Buck Bunny','confirmed':true,'networkEpoch':1,'comparisonOnly':true});
+          expect(find.textContaining('После сбоя TCP на Android'),scenario=='rows'?findsOneWidget:findsNothing);
+          if(scenario=='wrongReply'||scenario=='lateChange')expect(find.text('Результаты поиска получены'),findsNothing);
+          if(scenario=='timeout')expect(find.textContaining('Истекло время ожидания Prowlarr'),findsOneWidget);
+          if(scenario=='empty')expect(find.textContaining('Доступность источника не подтверждена'),findsOneWidget);
+          if(scenario=='pause')expect(find.text('Поиск временно приостановлен'),findsOneWidget);
+        }
+      }
+      expect(calls.where((c)=>c.method=='autoSelectConnection').length,1);
+      expect(calls.where((c)=>c.method=='scopedProxyEmbeddedApply'||c.method=='scopedProxyApply'),isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('Local video proof is separate from search and disappears on a new gateway', (tester) async{
     setupSize(tester,1000);int epoch=1;
     final messenger=tester.binding.defaultBinaryMessenger;

@@ -37,8 +37,67 @@ public final class SourceSetupTest {
         assert SourceSetup.alternateCandidate(without,primary)==null;
         System.out.println("Declared alternate: exact fresh catalog URL, bounded choice, no mutation, invalid/legacy/private/saved source refused");
     }
+    private static void draftOnly()throws Exception{
+        HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        JSONObject good=source("draft-fixture","Draft Fixture","public")
+            .put("fields",new JSONArray().put(new JSONObject().put("name","baseUrl").put("value","https://fixture.example.org/")))
+            .put("indexerUrls",new JSONArray().put("https://fixture.example.org/"));
+        AtomicReference<JSONArray> schema=new AtomicReference<>(new JSONArray().put(good));
+        AtomicReference<JSONArray> installed=new AtomicReference<>(new JSONArray());
+        AtomicReference<JSONObject> sent=new AtomicReference<>();
+        AtomicReference<Runnable> onTest=new AtomicReference<>(()->{});
+        AtomicInteger tests=new AtomicInteger(),saves=new AtomicInteger(),gates=new AtomicInteger(),status=new AtomicInteger(200);
+        server.createContext("/api/v1/indexer/schema",x->send(x,200,schema.get().toString()));
+        server.createContext("/api/v1/appprofile",x->send(x,200,"[{\"id\":1}]"));
+        server.createContext("/api/v1/indexer/test",x->{
+            tests.incrementAndGet();
+            try{
+                sent.set(new JSONObject(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8)));
+                onTest.get().run();send(x,status.get(),"{}");
+            }catch(Exception e){send(x,500,"{}");}
+        });
+        server.createContext("/api/v1/indexer",x->{
+            if("POST".equals(x.getRequestMethod())){saves.incrementAndGet();send(x,500,"{}");}
+            else send(x,200,installed.get().toString());
+        });
+        server.start();
+        try{
+            SourceSetup setup=new SourceSetup("http://127.0.0.1:"+server.getAddress().getPort(),"fixture-local-key");
+            String id=SourceSetup.id(good),token=ScopedProxyRoute.candidateToken(good);
+            SourceSetup.DraftGate gate=(candidate,selection)->{
+                assert token.equals(selection)&&ScopedProxyRoute.candidateOrigin(candidate,selection)!=null;
+                assert !candidate.has("id")&&candidate.getJSONArray("tags").length()==0;
+                gates.incrementAndGet();
+            };
+            AtomicBoolean current=new AtomicBoolean(true);
+            Map<String,Object> result=setup.testDraft(id,token,true,current::get,gate);
+            assert Boolean.TRUE.equals(result.get("tested"))&&Boolean.TRUE.equals(result.get("testDispatched"))&&Boolean.FALSE.equals(result.get("saved"));
+            assert tests.get()==1&&saves.get()==0&&gates.get()==2&&sent.get().getInt("appProfileId")==1
+                &&sent.get().getBoolean("enable")&&!sent.get().has("id")&&sent.get().getJSONArray("tags").length()==0;
+            assert Boolean.FALSE.equals(setup.testDraft(id,token,false,current::get,gate).get("testDispatched"));
+            assert Boolean.FALSE.equals(setup.testDraft(id,"0".repeat(64),true,current::get,gate).get("testDispatched"));
+            assert Boolean.FALSE.equals(setup.testDraft(id,token,true,()->false,gate).get("testDispatched"));
+            assert Boolean.FALSE.equals(setup.testDraft(id,token,true,current::get,(c,t)->{throw new IOException("Route conflict");}).get("testDispatched"));
+            schema.set(new JSONArray().put(good).put(good));
+            assert Boolean.FALSE.equals(setup.testDraft(id,token,true,current::get,gate).get("testDispatched"));
+            schema.set(new JSONArray().put(good));
+            installed.set(new JSONArray().put(new JSONObject(good.toString()).put("id",7).put("enable",false)));
+            assert Boolean.FALSE.equals(setup.testDraft(id,token,true,current::get,gate).get("testDispatched"));
+            installed.set(new JSONArray());
+            assert tests.get()==1&&saves.get()==0;
+            status.set(400);result=setup.testDraft(id,token,true,current::get,gate);
+            assert Boolean.FALSE.equals(result.get("tested"))&&Boolean.TRUE.equals(result.get("testDispatched"))&&tests.get()==2&&saves.get()==0;
+            status.set(200);onTest.set(()->current.set(false));
+            result=setup.testDraft(id,token,true,current::get,gate);
+            assert Boolean.FALSE.equals(result.get("tested"))&&Boolean.TRUE.equals(result.get("testDispatched"))&&tests.get()==3&&saves.get()==0;
+            current.set(true);onTest.set(()->schema.set(new JSONArray().put(new JSONObject(good.toString()).put("priority",11))));
+            result=setup.testDraft(id,token,true,current::get,gate);
+            assert Boolean.FALSE.equals(result.get("tested"))&&Boolean.TRUE.equals(result.get("testDispatched"))&&tests.get()==4&&saves.get()==0;
+            System.out.println("Unsaved draft: ordinary Test once, no Save; cancel/stale/saved/duplicate/conflict blocked; failed Test and changed network/schema not accepted");
+        }finally{server.stop(0);}
+    }
     public static void main(String[] args)throws Exception{
-        declaredAlternative();
+        declaredAlternative();draftOnly();
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         Map<String,JSONObject> installed=new java.util.concurrent.ConcurrentHashMap<>();
         AtomicBoolean testPass=new AtomicBoolean(false);

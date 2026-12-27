@@ -555,12 +555,37 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
     final selection = selectedRow['connectionSelection'];
     if (selection is String) {
-      final approved = await confirm(
-        'Проверить и добавить источник?',
-        'Сначала проверим обычное подключение. При ошибке DNS проверим адрес только выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS сравним встроенные варианты. Если связь не восстановится, проверим один резервный HTTPS-адрес из официального каталога, если он есть. Затем Prowlarr проверит источник перед добавлением. Только для источников, к которым у вас разрешён доступ. Ничего скачивать не будем.',
-        'Проверить и добавить',
+      final action=await showDialog<String>(
+        context:context,builder:(ctx)=>AlertDialog(
+          title:const Text('Проверить или добавить источник?'),
+          content:SingleChildScrollView(child:Text(
+            '«${selectedRow['name']}». Только для источника, к которому у вас разрешён доступ. Ничего скачивать не будем.\n\n'
+            'Только проверить: одна обычная проверка через Prowlarr. Источник не сохраняется, сеть не меняется.\n\n'
+            'Проверить и добавить: начнём с обычного подключения, при DNS-сбое проверим адрес через Cloudflare и при необходимости Google, при обрыве TLS сравним встроенные варианты. При необходимости проверим один резервный HTTPS-адрес из каталога. Сохраним только после успешной проверки Prowlarr.',
+          )),
+          actions:[
+            TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Отмена')),
+            OutlinedButton(onPressed:()=>Navigator.pop(ctx,'test'),child:const Text('Только проверить')),
+            FilledButton(onPressed:()=>Navigator.pop(ctx,'add'),child:const Text('Проверить и добавить')),
+          ],
+        ),
       );
-      if (!mounted || !approved) return;
+      if (!mounted || !foreground || action==null) return;
+      if(action=='test'){
+        final visit=visibilityEpoch;
+        try{
+          final result=await native.invokeMapMethod<String,dynamic>('testSourceDraft',{'id':selected,'selection':selection,'confirmed':true});
+          if(!mounted||!foreground||visit!=visibilityEpoch)return;
+          final tested=result?['tested']==true;
+          final detail=result?['message']?.toString()??'Результат не подтверждён. Источник не сохранён.';
+          final advanced=await confirm(tested?'Источник прошёл проверку':'Источник не прошёл проверку',detail,'Открыть Prowlarr');
+          if(advanced&&mounted&&foreground)await openSources();
+        }on PlatformException catch(e){
+          if(mounted)message(e.message??'Не удалось проверить черновик. Источник не сохранён.');
+        }
+        return;
+      }
+      if(action!='add')return;
       try {
         final result = await native.invokeMapMethod<String,dynamic>('autoAddSource', {'id':selected,'selection':selection,'confirmed':true});
         await refresh();

@@ -83,11 +83,28 @@ final class SourceRouteChoiceTest {
         assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.RELAY,new java.net.UnknownHostException())==SourceRouteChoice.State.UNKNOWN;
         assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.DNS,new java.net.SocketTimeoutException())==SourceRouteChoice.State.TIMEOUT;
         assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.TLS,cert)==SourceRouteChoice.State.CERTIFICATE;
+        // Only synthetic connector exceptions. No DNS, sockets or addresses in the result.
+        List<String> failures=new ArrayList<>();
+        try{
+            SourceConnectionCheck.connectCandidates(candidates,()->true,address->{
+                if(failures.isEmpty())throw new java.net.SocketTimeoutException("private fixture");
+                if(failures.size()==1)throw new java.net.NoRouteToHostException("private fixture");
+                throw new java.net.ConnectException("private fixture");
+            },failures);
+            throw new AssertionError();
+        }catch(java.net.ConnectException expected){assert failures.equals(Arrays.asList("timeout","no_route","connect"));}
         Map<String,Object> response=new HashMap<>();
         new SourceRouteChoice.Result(SourceRouteChoice.State.TCP,-2).withAttempts(Arrays.asList(
-            new SourceRouteChoice.Attempt(-1,SourceRouteChoice.Phase.TCP,SourceRouteChoice.State.TCP,30))).putPreflight(response);
+            new SourceRouteChoice.Attempt(-1,SourceRouteChoice.Phase.TCP,SourceRouteChoice.State.TCP,30,failures))).putPreflight(response);
+        assert failures.equals(response.get("tcpFailures"))&&!response.toString().contains("private fixture");
         assert response.get("failureCategory").equals("connect")&&response.get("failureEvidence").equals("connection_probe");
         assert response.get("connectionState").equals("TCP")&&response.get("connectionPhase").equals("TCP")&&response.get("connectionAttempts").equals(1);
+        assert Boolean.TRUE.equals(response.get("directTcpFailed"));
+        response.clear();
+        new SourceRouteChoice.Result(SourceRouteChoice.State.TCP,-2).withAttempts(Arrays.asList(
+            new SourceRouteChoice.Attempt(-1,SourceRouteChoice.Phase.DNS,SourceRouteChoice.State.DNS,10),
+            new SourceRouteChoice.Attempt(6,SourceRouteChoice.Phase.TCP,SourceRouteChoice.State.TCP,30,failures))).putPreflight(response);
+        assert !response.containsKey("directTcpFailed");
         response.clear();
         new SourceRouteChoice.Result(SourceRouteChoice.State.TIMEOUT,-2).withAttempts(Arrays.asList(
             new SourceRouteChoice.Attempt(-1,SourceRouteChoice.Phase.TLS,SourceRouteChoice.State.TLS_TRANSPORT,100))).putPreflight(response);

@@ -59,8 +59,8 @@ class _SourcePickerState extends State<SourcePicker> {
                                       ? (reserve ? 'Включён · проверить резерв' : 'Включён')
                                       : 'Добавлен, выключен')
                                 : row['id'] == 'Cardigann|internetarchive'
-                                    ? 'Открытый архив · проверить и добавить'
-                                    : 'Проверить и добавить',
+                                    ? (row['connectionSelection'] is String ? 'Открытый архив · проверить или добавить' : 'Открытый архив · проверить и добавить')
+                                    : row['connectionSelection'] is String ? 'Проверить или добавить' : 'Проверить и добавить',
                           ),
                           trailing: Icon(
                             reserve ? Icons.search : added ? Icons.check : Icons.add_circle_outline,
