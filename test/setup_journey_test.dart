@@ -129,7 +129,13 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('omni:television')));await tester.pumpAndSettle();
     final source=find.text('Настроить источники');
     if(source.hitTestable().evaluate().isEmpty) await tester.scrollUntilVisible(source,150,scrollable:find.byType(Scrollable).first);
-    await tester.ensureVisible(source);await tester.tap(source);await tester.pumpAndSettle();
+    await tester.ensureVisible(source);await tester.pumpAndSettle();
+    if(source.hitTestable().evaluate().isEmpty){
+      await tester.drag(find.byType(Scrollable).first,const Offset(0,-180));
+      await tester.pumpAndSettle();
+    }
+    expect(source.hitTestable(),findsOneWidget);
+    await tester.tap(source);await tester.pumpAndSettle();
     expect(find.text('Назад к телевизорам'),findsOneWidget);
     expect(find.text('Источники'),findsOneWidget);
     expect(calls.where((s)=>['start','stop','discover','deploy','checkTv','startOnlineProbe','sourceCatalog'].contains(s)),isEmpty);

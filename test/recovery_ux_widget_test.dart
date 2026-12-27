@@ -148,7 +148,7 @@ void main() {
     await t.pumpAndSettle();
     await tapVisible(t, find.text('Уточнить причину паузы'));
     expect(find.text('Пауза закончилась. Поиск не запускался.'), findsOneWidget);
-    expect(find.text('Проверить поиск'), findsOneWidget);
+    expect(find.text('Пауза закончилась'), findsOneWidget);
     expect(calls.where((c) => c.method == 'scopedProxySearchCheck'), hasLength(1));
     expect(calls.where((c) => c.method == 'autoSelectConnection'), isEmpty);
     await tapVisible(t, find.text('Подобрать подключение'));

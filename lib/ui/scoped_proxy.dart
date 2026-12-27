@@ -728,8 +728,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(result?['sourceId']!=id||result?['mode']!=scope||result?['searchDispatched']!=false){
         result=null;
       }
-      if(result?['status']=='backoff'){
-        final value=result!;
+      if(result?['status']=='backoff'||(direct&&result?['status']=='pause_cleared')){
+        // Keep the prior pause observation until the subsequent inventory read
+        // confirms that this exact source is no longer paused.
+        final value=result!['status']=='pause_cleared'?{...observed,'searchDispatched':false}:result;
         final key=direct?'direct':scope=='embedded'?'embedded:${report['profile']}':'external:${report['port']}';
         setState((){
           checkedSource=id;
@@ -744,7 +746,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(!valid())return;
     if(result?['status']=='pause_cleared'){
       await refresh();
-      if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Пауза закончилась. Поиск не запускался.')));
+      if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(
+        cooldownCleared?'Пауза закончилась. Поиск не запускался.':
+        'Поиск не запускался. Проверьте актуальное состояние источника.')));
     }else if(result?['status']!='backoff'){
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Причина паузы не подтверждена. Обновите состояние источника.')));
     }
@@ -1062,7 +1066,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           onChanged:(_)=>setState(clearChecks)),
 
         if(!paused)...[
-          nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
+          if(!(widget.networkEntry&&cooldownCleared&&canEmbedded))
+            nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
           memoryCard(),
         ],
       ],
