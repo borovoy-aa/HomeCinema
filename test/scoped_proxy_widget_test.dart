@@ -694,6 +694,43 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
+  testWidgets('A TCP preflight failure explains why ByeDPI was not tried and offers source choice without repeating search', (tester)async{
+    setupSize(tester,1200);
+    final calls=<MethodCall>[];
+    final messenger=tester.binding.defaultBinaryMessenger;
+    final route={...off(),'sources':[{'id':1,'name':'Тестовый источник','eligible':true,
+      'selection':'fixture-token','embeddedEligible':true,'embeddedSelection':'embedded-token',
+      'pauseChecked':true}]};
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call);
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'networkReadiness':return ready();
+        case 'scopedProxyStatus':return route;
+        case 'autoSelectConnection':return {...route,'preflightSourceId':1,
+          'connectionState':'TCP','connectionPhase':'TCP','connectionAttempts':1,
+          'searchDispatched':false,'failureCategory':'connect','failureEvidence':'connection_probe'};
+      }
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
+    await tester.pumpAndSettle();
+    await tap(tester,find.text('Проверить поиск'));
+    await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
+    expect(find.text('Подключение не подтверждено'),findsOneWidget);
+    expect(find.text('Поиск не отправлен.'),findsOneWidget);
+    expect(find.textContaining('Профили ByeDPI не проверялись'),findsOneWidget);
+    expect(find.text('Повторить проверку подключения'),findsNothing);
+    expect(find.text('Повторить после изменения подключения'),findsOneWidget);
+    await tap(tester,find.text('Посмотреть другие источники'));
+    expect(find.widgetWithText(AppBar,'Подключения'),findsOneWidget);
+    expect(calls.where((c)=>c.method=='autoSelectConnection').length,1);
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck'||c.method=='scopedProxyEmbeddedApply'),isEmpty);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Local video proof is separate from search and disappears on a new gateway', (tester) async{
     setupSize(tester,1000);int epoch=1;
     final messenger=tester.binding.defaultBinaryMessenger;

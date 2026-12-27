@@ -122,6 +122,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   bool get guidedFailed=>lastGuided!=null&&lastGuided!['connectionState']!='OK';
   bool get guidedNoResult=>lastGuided!=null&&lastGuided!['searchDispatched']==true;
+  bool get guidedTcpUnavailable=>lastGuided?['connectionState']=='TCP'&&
+    lastGuided?['connectionPhase']=='TCP'&&lastGuided?['searchDispatched']==false;
   bool get guidedRetryAllowed=>guidedFailed&&!guidedNoResult&&canEmbedded&&report['allRoutesReady']!=false&&
     pauseRow?['pauseChecked']==true;
   // Only a fresh, explicit failed transport attempt opens the guided choices.
@@ -1132,6 +1134,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   Widget guidedExplanation(Map guide)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
     Text(connectionProbeReason(guide)),
+    if(guidedTcpUnavailable)
+      nodeNote('Соединение не дошло до TLS. Профили ByeDPI не проверялись для этого источника и не исправляют отсутствие TCP-соединения.'),
     if(guide['searchDispatched']==false)const Text('Поиск не отправлен.')
     else const Text('Результат поиска не подтверждён.'),
     if(guide['failureAction'] is String&&guide['failureAction'].toString().isNotEmpty)
@@ -1174,7 +1178,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
             label:const Text('Обновить состояние источника')),
         ]else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
       ],
-      if(guidedFailed||guidedNoResult)
+      if(guidedTcpUnavailable)...[
+        nodeNote('Выберите другой источник или проверьте, доступен ли этот адрес в вашей сети. Изменения настроек телефона не нужны для диагностики.'),
+        if(widget.exactSourceId==null)
+          nodeButton('Посмотреть другие источники',Icons.list_alt,locked?null:openSourceConnections),
+        if(guidedRetryAllowed)
+          TextButton.icon(onPressed:locked?null:()=>autoSelect(),icon:const Icon(Icons.refresh),
+            label:const Text('Повторить после изменения подключения')),
+      ]else if(guidedFailed||guidedNoResult)
         if(guidedRetryAllowed)
           nodeButton('Повторить проверку подключения',Icons.refresh,locked?null:()=>autoSelect())
         else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
