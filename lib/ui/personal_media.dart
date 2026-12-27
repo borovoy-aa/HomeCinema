@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'media_doctor.dart';
 import 'stream_quality.dart';
 import 'playback_status_poll.dart';
+import 'playback_issue.dart';
 
 /// Personal folder and explicit playback on one selected TV. Polls the local command only while this screen is visible.
 class PersonalMediaScreen extends StatefulWidget {
@@ -24,6 +25,11 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   String revision = '', note = 'Проверяем разрешение…';
   List<Map<String, dynamic>> files = [];
   final searchController=TextEditingController();
+  final choicesAnchor=GlobalKey();
+  void existingChoices(){
+    final context=choicesAnchor.currentContext;
+    if(context!=null)unawaited(Scrollable.ensureVisible(context,duration:const Duration(milliseconds:250)));
+  }
   String searchQuery="";
   List<Map<String,dynamic>> get visibleFiles=>searchQuery.isEmpty?files:files.where((r)=>(r["name"] as String? ?? "").toLowerCase().contains(searchQuery)).toList(growable:false);
   Map<String,dynamic> playback = {};
@@ -340,6 +346,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   }
   Widget playbackCard() {
     final state=playback['status']?.toString();
+    final issue=PlaybackIssue.from(playback);
     final canControl=['playing','paused'].contains(state)&&playback['playerFresh']!=false&&playback['sessionId'] is String;
     final duration=(playback['durationMs'] as num?)?.toDouble()??0;
     final position=(seekPreview??(playback['positionMs'] as num?)?.toDouble()??0).clamp(0.0,duration>0?duration:0).toDouble();
@@ -349,7 +356,9 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         Text(tvName,style:const TextStyle(fontWeight:FontWeight.w600)),
         if(playback['title'] is String)Text(playback['title'] as String,maxLines:2,overflow:TextOverflow.ellipsis),
         const SizedBox(height:4),
-        Text(playbackStatusText(playback,playbackLabel(state)),key:const ValueKey('personalPlaybackState')),
+        if(issue!=null)PlaybackIssueCard(issue:issue,onRefresh:playBusy?null:refreshPlayback,
+          onChoose:!widget.playbackOnly&&canPlay&&visibleFiles.any((r)=>r['mime'] is String&&(r['mime'] as String).startsWith('video/'))?existingChoices:null)
+        else Text(playbackStatusText(playback,playbackLabel(state)),key:const ValueKey('personalPlaybackState')),
         if(playback['launchUncertain']==true)const Text('Ответ ADB не подтверждён. Проверяем тот же запуск, не повторяем его.'),
         if(playback['durationMs'] is num)Text('${playbackDuration(playback['positionMs'])} / ${playbackDuration(playback['durationMs'])}'),
         if(playback['kind']=='online'&&playback['quality'] is num)Text('Выбрано: ${playback["quality"]==0?"авто":"${playback["quality"]}p"}'),
@@ -371,7 +380,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
         if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map,online:playback['kind']=='online',automatic:playback['quality']==0),
 
-        if(commandId!=null)Wrap(spacing:8,children:[
+        if(commandId!=null&&issue==null)Wrap(spacing:8,children:[
           TextButton.icon(onPressed:playBusy?null:refreshPlayback,icon:const Icon(Icons.refresh),label:const Text('Проверить просмотр')),
           if(['offered','accepted'].contains(state))
             TextButton(onPressed:playBusy?null:() async {
@@ -450,6 +459,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
             icon:const Icon(Icons.delete_outline),label:const Text('Очистить историю')),
           if (busy || playBusy) const LinearProgressIndicator(),
           if (playback.isNotEmpty) playbackCard(),
+          SizedBox(key:choicesAnchor),
           Text(note, key: const ValueKey('personalMediaStatus')),
           if(files.isNotEmpty)...[
             const SizedBox(height:12),

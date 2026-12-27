@@ -11,13 +11,14 @@ class PlaybackStatusPoll {
   bool _visible=true, _disposed=false, _inFlight=false, _queued=false, _expired=false, _observed=false;
   Timer? _timer, _deadline;
   Map<String,dynamic>? _pendingRow;
+  String? _lastStage;
 
   static bool pending(Object? state)=>const ['offered','accepted','loading'].contains(state);
   static bool active(Object? state)=>const ['playing','paused'].contains(state);
   void select(String command) {
     if(_disposed||_command==command)return;
     _command=command;_generation++;_checks=0;_expired=false;_queued=false;_observed=false;
-    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;
+    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;_lastStage=null;
   }
   void setVisible(bool visible){
     if(_disposed||_visible==visible)return;
@@ -35,6 +36,13 @@ class PlaybackStatusPoll {
   void _apply(Map<String,dynamic> row){
     if(_disposed||!_visible)return;
     final state=row['status'];
+    final stage=row['lastStage'];
+    // Last confirmed stage is scoped to the selected command and survives
+    // a missing status response, but never fabricates another milestone.
+    const stages=['offered','accepted','loading','playing'];
+    final candidate=stage is String&&stages.contains(stage)?stage:state=='paused'?'playing':state;
+    if(candidate is String&&stages.indexOf(candidate)>stages.indexOf(_lastStage??''))_lastStage=candidate;
+    if(_lastStage!=null)row={...row,'lastStage':_lastStage};
     _timer?.cancel();
     if(pending(state)){
       _pendingRow=row;

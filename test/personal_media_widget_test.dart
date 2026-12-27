@@ -283,4 +283,28 @@ void main() {
     expect(tester.takeException(),isNull);
   });
 
+  testWidgets('Current viewing failure shows confirmed stage and reads same session only',(tester)async{
+    const tv='11111111111111111111111111111111', command='22222222222222222222222222222222';
+    final calls=<MethodCall>[];final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      calls.add(call);
+      expect(call.method,'personalPlaybackStatus');expect(call.arguments['id'],tv);
+      if(calls.length==1)return {'status':'loading','commandId':command,'kind':'personal','lastStage':'loading','title':'Synthetic file'};
+      expect(call.arguments['commandId'],command);
+      return {'status':'failed','commandId':command,'kind':'personal','lastStage':'loading','reason':'https://private.invalid/token'};
+    });
+    await tester.pumpWidget(const MaterialApp(home:PersonalMediaScreen(native:channel,tvId:tv,tvName:'TCL',playbackOnly:true)));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds:2));await tester.pumpAndSettle();
+    expect(find.text('Почему не запустилось?'),findsOneWidget);
+    expect(find.textContaining('ТВ подтвердил начало загрузки'),findsOneWidget);
+    expect(find.textContaining('Точная причина не подтверждена'),findsOneWidget);
+    expect(find.textContaining('private.invalid'),findsNothing);
+    final action=find.byKey(const ValueKey('playbackIssueAction'));
+    await tester.ensureVisible(action);final count=calls.length;
+    await tester.tap(action);await tester.pumpAndSettle();
+    expect(calls.length,count+1);expect(find.text('Почему не запустилось?'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(channel,null);
+  });
+
 }

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'stream_quality.dart';
 import 'playback_status_poll.dart';
+import 'playback_issue.dart';
 
 /// Ordinary, owner-only search. Diagnostics remain independent. No source
 /// request on open/typing, no URL or key in UI, no autoplay on search result.
@@ -24,6 +25,13 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   int generation=0;
   String? commandId;
   late final PlaybackStatusPoll watch;
+  final scroll=ScrollController();
+  final choicesAnchor=GlobalKey();
+  void existingChoices(){
+    final context=choicesAnchor.currentContext;
+    if(context!=null)unawaited(Scrollable.ensureVisible(context,duration:const Duration(milliseconds:250)));
+    else if(scroll.hasClients)unawaited(scroll.animateTo(0,duration:const Duration(milliseconds:250),curve:Curves.easeOut));
+  }
   String token(){final random=Random.secure();return List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();}
   @override
   void initState(){
@@ -44,7 +52,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(client.isNotEmpty)unawaited(widget.native.invokeMethod<void>('torrentOwnerCancel',{'tvId':widget.tvId,'clientId':client}).catchError((_){}));
   }
   @override
-  void dispose(){generation++;if(!launching)cancelSearch();watch.dispose();query.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  void dispose(){generation++;if(!launching)cancelSearch();watch.dispose();scroll.dispose();query.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   String size(Object? value){
     final n=value is num?value:0;
     return n>=1073741824?'${(n/1073741824).toStringAsFixed(2)} ГиБ':n>=1048576?'${(n/1048576).toStringAsFixed(1)} МиБ':'${(n/1024).toStringAsFixed(1)} КиБ';
@@ -180,7 +188,9 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     finally{if(mounted&&commandId==id)setState((){busy=false;launching=false;});}
   }
   @override
-  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Торренты')),body:ListView(padding:const EdgeInsets.all(16),children:[
+  Widget build(BuildContext context){
+    final issue=PlaybackIssue.from(playback);
+    return Scaffold(appBar:AppBar(title:const Text('Торренты')),body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
     TextField(controller:query,maxLength:120,enabled:!busy&&!confirming,textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
     FilledButton.icon(onPressed:busy||confirming?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
@@ -188,13 +198,13 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     const SizedBox(height:8),Text(note),
     if(resultId.isEmpty&&moreToken.isNotEmpty)OutlinedButton.icon(onPressed:busy||confirming?null:checkMore,icon:const Icon(Icons.refresh),label:const Text('Проверить ещё')),
     if(resultId.isEmpty&&results.isNotEmpty)...[
-      const Divider(),Text('Результаты',style:Theme.of(context).textTheme.titleMedium),
+      Divider(key:choicesAnchor),Text('Результаты',style:Theme.of(context).textTheme.titleMedium),
       for(final row in results)ListTile(contentPadding:EdgeInsets.zero,title:Text('${row["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
         subtitle:Text('${row["source"]}${row["bytes"] is num?" · "+size(row["bytes"]):""}${row["seeders"] is num?" · Сиды: ${row["seeders"]}":""}'),
         trailing:const Icon(Icons.chevron_right),selected:row['id']==resultId,onTap:busy||confirming?null:()=>metadata(row)),
     ],
     if(resultId.isNotEmpty)...[
-      const Divider(),Text('Файлы выбранной раздачи',style:Theme.of(context).textTheme.titleMedium),
+      Divider(key:choicesAnchor),Text('Файлы выбранной раздачи',style:Theme.of(context).textTheme.titleMedium),
       Text(selectedTitle,maxLines:2,overflow:TextOverflow.ellipsis),
       TextButton.icon(onPressed:busy||confirming?null:()=>setState((){resultId='';selectedTitle='';files=[];note=searchNote.isEmpty?'Результатов: ${results.length}':searchNote;}),icon:const Icon(Icons.arrow_back),label:const Text('К результатам')),
       OutlinedButton.icon(onPressed:busy||confirming?null:()=>loadMetadata(false),icon:const Icon(Icons.refresh),label:const Text('Обновить список файлов')),
@@ -203,11 +213,12 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     ],
     if(commandId!=null)...[
       const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
-      Text(playbackStatusText(playback,status(playback['status']))),if(playback['actualHeight'] is num)Text('Подтверждено: ${playback["actualHeight"]}p'),
+      if(issue!=null)PlaybackIssueCard(issue:issue,onRefresh:watch.refresh,onChoose:!busy&&!confirming&&searchId.isNotEmpty&&(files.isNotEmpty||resultId.isEmpty&&results.isNotEmpty)?existingChoices:null)
+      else Text(playbackStatusText(playback,status(playback['status']))),if(playback['actualHeight'] is num)Text('Подтверждено: ${playback["actualHeight"]}p'),
       if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map),
-      OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние просмотра')),
+      if(issue==null)OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние просмотра')),
       const Text('Пауза и перемотка доступны в управлении текущим просмотром на главном экране.'),
     ],
-  ]));
+  ]));}
 }

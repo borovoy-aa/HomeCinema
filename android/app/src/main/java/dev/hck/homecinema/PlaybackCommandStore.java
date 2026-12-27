@@ -59,7 +59,7 @@ final class PlaybackCommandStore {
     private static final class Command {
         final Scope scope;final String command,result,replace;final Media media;final int quality;
         final long created,startPosition;long updated,access,position,duration,reportSequence,playerUpdated=-1;int height;String session="",failure="";
-        State state=State.OFFERED;
+        State state=State.OFFERED,lastStage=State.OFFERED;
         List<QualityAdvisor.Sample> usefulRates=Collections.emptyList();
         QualityAdvisor.Rendition rendition;
         long renditionEpoch;
@@ -70,7 +70,11 @@ final class PlaybackCommandStore {
         boolean request(Scope s,String resultId,int q,String replacement,long start){
             return scope.same(s)&&result.equals(resultId)&&quality==q&&replace.equals(replacement)&&startPosition==start;
         }
-        void set(State state,long now){this.state=state;updated=now;}
+        void set(State state,long now){
+            this.state=state;updated=now;
+            // Keep last independently reached milestone even after a terminal outcome.
+            if(state==State.OFFERED||state==State.ACCEPTED||state==State.LOADING||state==State.PLAYING)lastStage=state;
+        }
     }
     enum Operation { PLAY, PAUSE, SEEK }
     private static final long CONTROL_MS=10000;
@@ -127,6 +131,7 @@ final class PlaybackCommandStore {
     /** Authorized summary contains no privateReference or binding secret. */
     private Map<String,Object> view(Command c,boolean claimed){
         Map<String,Object> m=answer(c.state.name().toLowerCase(Locale.ROOT));
+        m.put("lastStage",c.lastStage.name().toLowerCase(Locale.ROOT));
         m.put("commandId",c.command);m.put("resultId",c.result);m.put("tvId",c.scope.tv);
         m.put("title",c.media.title);m.put("kind",c.media.kind.name().toLowerCase(Locale.ROOT));m.put("quality",c.quality);
         if(c.media.content!=null){m.put("bytes",c.media.content.size());m.put("mime",c.media.content.mime());}

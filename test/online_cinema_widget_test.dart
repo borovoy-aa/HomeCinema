@@ -13,7 +13,7 @@ void main(){
         case 'onlineOwnerSearch':return {'status':'partial','searchId':'search','sources':[{'source':'V','status':'results','count':1},{'source':'R','status':'timeout'}],
           'items':[{'id':'result','title':'Synthetic result','source':'V','qualities':['1080p'],'subtitles':true}]};
         case 'onlineOwnerPrepare':return {'status':'ready','commandId':'command','resultId':'opaque','title':'Synthetic result','source':'V','qualities':[1080],'active':{}};
-        case 'onlinePlaybackOffer':return {'status':'ended'};
+        case 'onlinePlaybackOffer':return {'status':'failed','lastStage':'loading','reason':'decode'};
         case 'personalPlaybackStatus':return {'status':'ended'};
         default:return true;
       }
@@ -35,6 +35,14 @@ void main(){
     await tester.tap(find.text('Смотреть'));await tester.pumpAndSettle();
     expect(calls.last.method,'onlinePlaybackOffer');expect(calls.last.arguments['quality'],1080);
     expect(calls.last.arguments['id'],'tv');expect(calls.last.arguments['confirmed'],true);
+    final action=find.byKey(const ValueKey('playbackIssueAction'));
+    await tester.scrollUntilVisible(action,200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('Почему не запустилось?'),findsOneWidget);
+    expect(find.textContaining('ТВ подтвердил начало загрузки'),findsOneWidget);
+    expect(find.textContaining('ошибке декодирования'),findsOneWidget);
+    expect(find.text('К имеющимся вариантам'),findsOneWidget);
+    final count=calls.length;await tester.tap(action);await tester.pumpAndSettle();
+    expect(calls.length,count); // Existing choices only: no search, prepare or offer.
     await tester.pumpWidget(const SizedBox());await tester.pumpAndSettle();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null);
   });

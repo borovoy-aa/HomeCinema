@@ -37,6 +37,14 @@ void main(){
     expect(shown.last['status'],'launch_unconfirmed');
     poll.dispose();
   });
+  testWidgets('Last confirmed stage survives unavailable reply but cannot leak to next command',(tester)async{
+    final shown=<Map<String,dynamic>>[];
+    final poll=PlaybackStatusPoll(fetch:(_)async=>{'status':'unknown'},onStatus:shown.add);
+    poll.select('one');poll.offer('one',{'status':'playing'});
+    await poll.refresh();expect(shown.last['lastStage'],'playing');
+    poll.select('two');await poll.refresh();expect(shown.last.containsKey('lastStage'),false);
+    poll.dispose();
+  });
   test('Status messages are safe and stale player state not asserted',(){
     expect(playbackStatusText({'status':'playing','playerFresh':false,'playerAgeMs':91000},'Идёт просмотр'),contains('устарел'));
     expect(playbackStatusText({'status':'failed','reason':'decode'},'Ошибка'),contains('декодировать'));

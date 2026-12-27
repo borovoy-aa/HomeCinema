@@ -143,6 +143,15 @@ public final class PlaybackCommandStoreTest {
         q=(Map<?,?>)qs.active(tv,72000).get("streamQuality");assert !q.containsKey("observedForwardBufferMs");
         qs.report(tv,qsession,PAUSED,5000,30000,720,1,"",73000,null,8,"v2:4:2000000:3000000:-1;");
         q=(Map<?,?>)qs.active(tv,73000).get("streamQuality");assert !q.containsKey("observedForwardBufferMs");
+        var why=new PlaybackCommandStore();String issueResult=why.register(tv,online,10),issueCmd=id(998);
+        assert why.offer(tv,issueCmd,issueResult,0,"",true,20).get("lastStage").equals("offered");
+        var claimed=why.claim(tv,issueCmd,30);assert claimed.get("lastStage").equals("accepted");
+        String issueSid=(String)claimed.get("sessionId");
+        assert why.begin(tv,issueCmd,issueSid,40).get("lastStage").equals("loading");
+        var failed=why.report(tv,issueSid,FAILED,0,0,0,0,"decode",50,null,1);
+        assert failed.get("lastStage").equals("loading")&&failed.get("reason").equals("decode");
+        assert why.status(tv,issueCmd,60).get("lastStage").equals("loading");
+        System.out.println("Failure card: terminal status preserves last reached milestone and allowlisted reason PASS");
         System.out.println("Read-only forward buffer: zero vs unknown, exact session, stale and beyond duration rejected PASS");
         System.out.println("Review 31 HLS: declared average 4, peak 10 vs measured 8 / limit 5.6; switch and seek reset; buffer calculated not allocated PASS");
         System.out.println("Review 31: 9/11/20min pause heartbeat, delayed report, backwards seek, stale control, expiry PASS");

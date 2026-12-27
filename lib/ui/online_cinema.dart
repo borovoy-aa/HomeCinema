@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'stream_quality.dart';
 import 'playback_status_poll.dart';
+import 'playback_issue.dart';
 
 class OnlineCinemaScreen extends StatefulWidget {
   const OnlineCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName});
@@ -13,6 +14,13 @@ class OnlineCinemaScreen extends StatefulWidget {
 }
 class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBindingObserver {
   final title=TextEditingController(),year=TextEditingController();
+  final scroll=ScrollController();
+  final choicesAnchor=GlobalKey();
+  void existingChoices(){
+    final context=choicesAnchor.currentContext;
+    if(context!=null)unawaited(Scrollable.ensureVisible(context,duration:const Duration(milliseconds:250)));
+    else if(scroll.hasClients)unawaited(scroll.animateTo(0,duration:const Duration(milliseconds:250),curve:Curves.easeOut));
+  }
   String client='',searchId='',note='Введите название и год фильма.';
   List<Map<String,dynamic>> results=[],sources=[];
   bool busy=false,visible=true,confirming=false;
@@ -58,7 +66,7 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       if(mounted)setState((){searchBusy=false;busy=false;results=[];sources=[];searchId='';note='Поиск остановлен. Повторите при необходимости.';});
     }
   }
-  @override void dispose(){generation++;if(!launching)cancel();watch.dispose();title.dispose();year.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override void dispose(){generation++;if(!launching)cancel();watch.dispose();scroll.dispose();title.dispose();year.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<void> search()async{
     final y=int.tryParse(year.text.trim());
     if(!visible||busy||confirming)return;
@@ -116,7 +124,9 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
     }catch(_){if(mounted&&command==id){watch.offer(id,{'status':'unknown'});unawaited(watch.refresh());}}
     finally{if(mounted&&command==id)setState((){busy=false;launching=false;});}
   }
-  @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Онлайн')),body:ListView(padding:const EdgeInsets.all(16),children:[
+  @override Widget build(BuildContext context){
+    final issue=PlaybackIssue.from(playback);
+    return Scaffold(appBar:AppBar(title:const Text('Онлайн')),body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
     TextField(controller:title,maxLength:120,enabled:!busy&&!confirming,decoration:const InputDecoration(labelText:'Название')),
     TextField(controller:year,maxLength:4,keyboardType:TextInputType.number,enabled:!busy&&!confirming,decoration:const InputDecoration(labelText:'Год выпуска',helperText:'Помогает отличить разные фильмы')),
@@ -124,13 +134,14 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
     if(busy)const LinearProgressIndicator(),
     const SizedBox(height:8),Text(note),
     for(final source in sources)ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text('${source["source"]}'),subtitle:Text('${status(source["status"])}${source["count"] is num?" · ${source["count"]}":""}')),
-    if(results.isNotEmpty)const Divider(),
+    if(results.isNotEmpty)Divider(key:choicesAnchor),
     for(final row in results)ListTile(contentPadding:EdgeInsets.zero,title:Text('${row["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
       subtitle:Text('${row["source"]} · ${row["qualities"] is List?(row["qualities"] as List).join(", "):"Авто"}${row["subtitles"]==true?" · Субтитры":""}'),trailing:const Icon(Icons.chevron_right),onTap:busy||confirming?null:()=>prepare(row)),
-    if(command!=null)...[const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),Text(playbackStatusText(playback,status(playback['status']))),
+    if(command!=null)...[const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),if(issue!=null)PlaybackIssueCard(issue:issue,onRefresh:watch.refresh,onChoose:!busy&&!confirming&&results.isNotEmpty&&searchId.isNotEmpty?existingChoices:null)
+      else Text(playbackStatusText(playback,status(playback['status']))),
       if(playback['quality'] is num)Text('Выбрано: ${playback["quality"]==0?"авто":"${playback["quality"]}p"} · ${playback["actualHeight"] is num?"фактически ${playback["actualHeight"]}p":"фактическое качество неизвестно"}'),
       if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map,online:true,automatic:playback['quality']==0),
-      OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))]
-  ]));
+      if(issue==null)OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))]
+  ]));}
 }

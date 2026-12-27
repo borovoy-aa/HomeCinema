@@ -15,7 +15,7 @@ void main(){
         ]};
         case 'torrentOwnerMetadata':return {'status':'files_ready','files':[{'index':3,'title':'sample.mp4','bytes':128}]};
         case 'torrentOwnerPrepare':return {'status':'ready','title':'sample.mp4','bytes':128,'commandId':'command','resultId':'playback-result','active':{}};
-        case 'personalPlaybackOffer':return {'status':'ended'};
+        case 'personalPlaybackOffer':return {'status':'failed','lastStage':'loading','reason':'network'};
         case 'personalPlaybackStatus':return {'status':'ended'};
         default:return true;
       }
@@ -45,6 +45,14 @@ void main(){
     expect(calls.last.method,'personalPlaybackOffer');
     expect(calls.last.arguments['confirmed'],true);
     expect(calls.last.arguments['id'],'tv');
+    final action=find.byKey(const ValueKey('playbackIssueAction'));
+    await tester.scrollUntilVisible(action,200,scrollable:find.byType(Scrollable).first);
+    expect(find.text('Почему не запустилось?'),findsOneWidget);
+    expect(find.textContaining('не получил данные'),findsOneWidget);
+    expect(find.text('Проверить состояние'),findsOneWidget);
+    final count=calls.length;await tester.tap(action);await tester.pumpAndSettle();
+    expect(calls.length,count+1);expect(calls.last.method,'personalPlaybackStatus');
+    expect(calls.last.arguments,{'id':'tv','commandId':'command'});
     await tester.pumpWidget(const SizedBox());await tester.pumpAndSettle();
     expect(calls.last.method,'torrentOwnerCancel');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null);
