@@ -1,6 +1,6 @@
 # NODE01 Beta 1 acceptance (working evidence, not a release)
 
-Build 31 independent review baseline: `266fdfdba6b30d7f732fbf2d2b4d6b76c674d1dc`; Android 52065482687, TV 52065482679, TorrServer 52065482713, Prowlarr 52065482726 (passed on retry after anomalous CONNECT counter). The candidate is not a release. Review fixes are tracked separately; no unverified physical acceptance promoted.
+Last verified integration: `ce3ed6337b3a34df8d91bc28df99ba0b257bbe38` (independent build 31 review; exact four workflows passed: Android 52083074145, TV 52083074116, real Prowlarr 52083074065, real TorrServer 52083074051). Candidate only; not released.
 
 | ID | Evidence available | Still required |
 |---|---|---|
@@ -9,7 +9,7 @@ Build 31 independent review baseline: `266fdfdba6b30d7f732fbf2d2b4d6b76c674d1dc`
 | 33 | Home/navigation, source-private journal and selected TV contract; emulator layout and D-pad | TCL remote/real latency, accessibility inspection |
 | 34 personal | Native exact HTTPS range, local synthetic video frame and control tests | Physical player/TV, transfer/continue between two real TVs |
 | 34 torrents | Ordinary phone search/selection, exact file index through pinned MatriX.152; isolated real seed sent 524,288 bytes; 32,812 exact range bytes verified, metadata, revocation; TV emulator and Android CI pass | Actual provider, authorized field torrent, decoded playback at intended quality, sustained 15-min sessions |
-| 34 online | Candidate 71c5ff7d: 147 Flutter tests, exact HTTPS protocol, TV emulator and real bundled Lampa silent 360p owner token/decoded frame/pause/resume passed (Android 52058753417, TV 52058753422); source-leg candidate f913ad0d passed Android 52059775593 and TV 52059775560 | Build31 combined source-rate CI passed; actual VK/Rutube/provider and device playback |
+| 34 online | Candidate 71c5ff7d: 147 Flutter tests, exact HTTPS protocol, TV emulator and real bundled Lampa silent 360p owner token/decoded frame/pause/resume passed (Android 52058753417, TV 52058753422); source-leg candidate f913ad0d passed Android 52059775593 and TV 52059775560 | Combined review CI passed; actual VK/Rutube/provider and device playback |
 | 35 | Native useful LAN rate and actual controlled trend (10.82 → 3.25 → 11.29 Mbps), timing and monitor bench | Separate source-to-TV HLS payload meter in candidate; controlled actual HLS rate and online timing are under CI. Run 52060587796 failed the actual three-window assertion: pinned hls.js emits completed data as fragment.stats and payload, not event.stats. Corrected to require independently matching payload length and fragment loader stats; incomplete/aborted/audio/duplicate samples still excluded. Local JS regression passes; real browser rerun 52062598407 decoded actual video and confirmed controls but still had no complete rate windows. The pinned demux worker can detach the ArrayBuffer before later listeners; accept a demonstrably detached ArrayBuffer only with exact positive completed loader counts, never an empty or mismatched intact payload. Unit regression passes; real browser with raw numeric event diagnostics is required. Torrent source-to-phone unknown. Physical CPU/RAM/power/disk/quality tests pending. |
 | 36 Drop/queue | HTTPS browser-to-phone queue, explicit manifest, bounded hash, exact bytes, integration green | Large-file/disk reserve on Mi8, physical iPhone/TV transfer; direct browser-to-TV without storage is not implemented (use file queue then play from phone) |
 | 36 AirPlay | Separate GPLv3 source candidate, API30 IPC tests, dependency checks; no shipped companion | Separate corresponding-source/license audit, hardware decode/mDNS/PIN/revoke and iPhone/TCL physical compatibility |
@@ -42,4 +42,4 @@ Tracking links: [integration CI](https://github.com/borovoy-aa/HomeCinema/commit
 
 ## Independent build 31 review
 
-Regression candidate branch `fix/node01-review31-integrated`. See [review evidence](REVIEW31-FOLLOWUP.md). New features do not belong to this regression stage. Physical F01–F08 remain NOT RUN.
+Regression candidate branch `fix/node01-review31-integrated`, exact code SHA above. See [review evidence](REVIEW31-FOLLOWUP.md): 158 Flutter, 19 Rust (1 microbenchmark intentionally ignored), strict clean lockfile and zero Android lint errors (29 phone/19 TV warnings remain), measured HLS forward time, buffer sizing not applied. Physical F01–F08 remain NOT RUN. New functionality is a separate stage.
