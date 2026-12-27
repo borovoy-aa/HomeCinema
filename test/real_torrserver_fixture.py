@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 PEER_IP = "11.255.255.254"
+DAEMON_IP = "11.255.255.253"
 PIECE = 16384
 PAYLOAD = b"".join(hashlib.sha256(str(i).encode()).digest() for i in range(16384))
 def benc(v):
@@ -32,7 +33,7 @@ INFO = benc({b"length":len(PAYLOAD), b"name":b"fixture.mp4", b"piece length":PIE
                                for i in range(0, len(PAYLOAD), PIECE)), b"private":1})
 HASH = hashlib.sha1(INFO).digest()
 COUNT = len(PAYLOAD)//PIECE
-events = {"metadata":0, "pieces":0, "tracker":0}
+events = {"metadata":0, "pieces":0, "tracker":0, "announce":0, "handshake":0, "extension":0}
 lock = threading.Lock()
 def count(key):
     with lock:
@@ -56,6 +57,7 @@ class Peer(socketserver.BaseRequestHandler):
             s.sendall(struct.pack("!I", len(body)) + body)
         try:
             h = exact(s,68)
+            count("handshake")
             if h[:20] != b"\x13BitTorrent protocol" or h[28:48] != HASH:
                 return
             s.sendall(b"\x13BitTorrent protocol" + b"\0"*5 + b"\x10\0\0" + HASH + b"-N01FIX-123456789012")
@@ -82,6 +84,7 @@ class Peer(socketserver.BaseRequestHandler):
                     m = re.search(rb"11:ut_metadatai([0-9]+)e",body[2:])
                     if m:
                         peer_metadata_id = int(m.group(1))
+                        count("extension")
                 elif body[:2] == b"\x14\x01" and peer_metadata_id is not None:
                     m = re.search(rb"5:piecei([0-9]+)e",body[2:])
                     if m and b"8:msg_typei0e" in body and int(m.group(1)) == 0:
@@ -92,6 +95,7 @@ class Peer(socketserver.BaseRequestHandler):
 
 class Tracker(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        count("announce")
         q=urllib.parse.urlsplit(self.path).query
         # Only exact fixture hash; no redirect or unknown torrent.
         info = next((urllib.parse.unquote_to_bytes(x[10:]) for x in q.split("&") if x.startswith("info_hash=")), None)
@@ -99,7 +103,7 @@ class Tracker(http.server.BaseHTTPRequestHandler):
             self.send_error(400);return
         count("tracker")
         body=benc({b"interval":60,b"complete":1,b"incomplete":0,b"peers":socket.inet_aton(PEER_IP)+struct.pack("!H",peer.server_address[1])})
-        self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        self.send_response(200);self.send_header("Content-Type","text/plain");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def log_message(self,*_):
         pass
 
@@ -128,10 +132,10 @@ def main():
             "PreloadCache":0,"ConnectionsLimit":10,"TorrentDisconnectTimeout":60,
             "RetrackersMode":0,"DisableDHT":True,"DisablePEX":True,"DisableUPNP":True,
             "DisableUTP":True,"EnableIPv6":False,"EnableDLNA":False,"EnableBonjour":False,
-            "EnableLPD":False,"EnableRutorSearch":False,"EnableTorznabSearch":False}}))
+            "EnableLPD":False,"EnableRutorSearch":False,"EnableTorznabSearch":False,"EnableDebug":True,"TrackersListURL":url}}))
         with open(d/"daemon.log","wb") as log:
             proc=subprocess.Popen([sys.argv[1],"--ip","127.0.0.1","--port",str(port),
-                "--httpauth","--path",tmp,"--torrentaddr",PEER_IP+":0"],stdout=log,stderr=log)
+                "--httpauth","--path",tmp,"--torrentaddr",DAEMON_IP+":18091","--pubipv4",DAEMON_IP],stdout=log,stderr=log)
             try:
                 for _ in range(60):
                     try:
@@ -141,10 +145,11 @@ def main():
                     except OSError:time.sleep(.25)
                 else:raise RuntimeError("daemon did not start")
                 subprocess.run(["java","-ea","-cp",sys.argv[2],"dev.hck.homecinema.RealTorrServerFixture",magnet,str(port),str(d/"payload.bin")],check=True,timeout=60)
-                assert all(events.values()),events
+                assert all(events[key] for key in ("tracker","metadata","pieces","handshake","extension")),events
                 print("Isolated tracker, metadata and actual data requests:",events)
             except BaseException:
                 log.flush()
+                print("Fixture event counts at failure:",events,flush=True)
                 print((d/"daemon.log").read_text(errors="replace")[-5000:])
                 raise
             finally:

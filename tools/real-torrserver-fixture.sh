@@ -13,6 +13,7 @@ printf '%s\n' '127.0.0.1 localhost' '11.255.255.254 fixture.invalid' '::1 localh
 sudo unshare --net --mount --propagation private bash -euc '
   ip link set lo up
   ip address add 11.255.255.254/32 dev lo
+  ip address add 11.255.255.253/32 dev lo
   test -z "$(ip route show default)"
   test -z "$(ip -6 route show default)"
   test "$(ip -brief link | wc -l)" -eq 1
