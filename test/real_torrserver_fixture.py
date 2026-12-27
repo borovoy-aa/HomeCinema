@@ -73,10 +73,13 @@ def main():
         # encrypted BitTorrent handshakes. Do not alter production policy.
         session=lt.session({"listen_interfaces":PEER_IP+":18092","outgoing_interfaces":PEER_IP,
             "enable_dht":False,"enable_lsd":False,"enable_upnp":False,"enable_natpmp":False,
-            "enable_incoming_utp":False,"enable_outgoing_utp":False})
+            "enable_incoming_utp":False,"enable_outgoing_utp":False,
+            "alert_mask":int(lt.alert.category_t.all_categories)})
         meta=d/"fixture.torrent"
         meta.write_bytes(b"d4:info"+INFO+b"e")
         info=lt.torrent_info(str(meta))
+        assert str(info.info_hash())==HASH.hex()
+        assert session.listen_port()==18092, session.listen_port()
         handle=session.add_torrent({"ti":info,"save_path":tmp,"flags":lt.torrent_flags.seed_mode})
         for _ in range(40):
             if handle.status().is_seeding:break
@@ -100,6 +103,17 @@ def main():
                             if response.status==200:break
                     except OSError:time.sleep(.25)
                 else:raise RuntimeError("daemon did not start")
+                # In addition to tracker announce, let the synthetic seeder initiate
+                # a single direct connection to the known test daemon after its
+                # exact tracker request; this is only a local test peer.
+                def connect_test_peer():
+                    for _ in range(50):
+                        if events["tracker"]>0:
+                            time.sleep(1)
+                            handle.connect_peer((DAEMON_IP,18091))
+                            return
+                        time.sleep(.2)
+                threading.Thread(target=connect_test_peer,daemon=True).start()
                 subprocess.run(["java","-ea","-cp",sys.argv[2],"dev.hck.homecinema.RealTorrServerFixture",magnet,str(port),str(d/"payload.bin")],check=True,timeout=60)
                 assert events["tracker"]>0,events
                 uploaded=handle.status().total_payload_upload
@@ -108,6 +122,9 @@ def main():
             except BaseException:
                 log.flush()
                 print("Fixture event counts at failure:",events,"payload",handle.status().total_payload_upload,flush=True)
+                print("Seeder:",handle.status().state,"peers",handle.status().num_peers,"listen",session.listen_port(),flush=True)
+                for alert in session.pop_alerts()[-100:]:
+                    print(type(alert).__name__,str(alert)[:300],flush=True)
                 print((d/"daemon.log").read_text(errors="replace")[-5000:])
                 raise
             finally:
