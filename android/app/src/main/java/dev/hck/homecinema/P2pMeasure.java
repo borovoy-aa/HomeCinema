@@ -133,9 +133,13 @@ final class P2pMeasure {
                 r.put("bytes",delta);r.put("elapsedMs",elapsed);r.put("peers",after.peers);
                 r.put("metadataState",after.metadata);r.put("transferState",after.stat);
                 r.put("preloadedBytes",after.preloaded);r.put("preloadTarget",after.target);
-                if(after.metadata==1)summary="Ожидаем метаданные раздачи.";
-                else if(delta>0)summary="За время замера получены новые полезные P2P-данные.";
-                else if(after.peers==0)summary="Активных пиров нет; новых полезных данных не наблюдалось.";
+                // Counters describe this finite observation, not the cause of
+                // a stalled download. A reached preload target isn't full-file
+                // cache proof, and a positive counter isn't a TV frame proof.
+                if(delta>0)summary="За время замера получены новые полезные P2P-данные.";
+                else if(after.metadata==1)summary="Ожидаем метаданные раздачи; новых полезных данных за замер не наблюдалось.";
+                else if(after.target>0&&after.preloaded>=after.target)summary="Целевой объём предзагрузки набран; новых полезных данных за замер не наблюдалось.";
+                else if(after.peers==0)summary="В конце замера активных пиров не наблюдалось; прироста полезных данных нет.";
                 else summary="Пиры есть, но новых полезных данных за время замера не наблюдалось.";
                 row(rows,"Метаданные",after.metadata==2?"Получены":after.metadata==1?"Ожидаются":"Не подтверждены",after.metadata==2?"ok":"warn");
                 if(after.target>0)row(rows,"Предзагрузка",String.format(Locale.ROOT,"%.2f из %.2f МиБ",after.preloaded/1048576.0,after.target/1048576.0),after.preloaded>=after.target?"ok":"warn");
@@ -166,7 +170,7 @@ final class P2pMeasure {
         if(status!=COMPLETE&&observed!=null)row(rows,"Активные раздачи",Integer.toString(observed.active),"warn");
         String context=label==1?"Вариант A (метка пользователя)":label==2?"Вариант B (метка пользователя)":"Текущая сеть";
         r.put("summary",label==0?summary:context+" · "+summary);
-        r.put("note","Проверяется одна уже активная раздача; принадлежность выбранному ТВ и показ кадра не подтверждаются. Новая загрузка не запускается. Нулевой прирост может быть связан с кэшем.");
+        r.put("note","Проверяется одна уже активная раздача; принадлежность выбранному ТВ и показ кадра не подтверждаются. Новая загрузка не запускается. Нулевой прирост за короткий замер может быть связан с кэшем, ожиданием данных или отсутствием активного чтения; это не доказывает блокировку. Набранная предзагрузка не подтверждает кэш всего файла.");
         return r;
     }
     private static void row(List<Map<String,Object>> rows,String name,String detail,String level){
@@ -188,7 +192,11 @@ final class P2pMeasure {
             sleep.sleep();
             if(!unchanged.getAsBoolean())return report(label,CHANGED,first,null,0);
             second=reader.read();long elapsed=(nanos.getAsLong()-started)/1000000L;
-            if(!unchanged.getAsBoolean()||second.active!=1||first.stamp<=0||second.stamp!=first.stamp||
+            if(!unchanged.getAsBoolean())return report(label,CHANGED,first,second,0);
+            // A second snapshot with multiple active tasks is unambiguously
+            // non-attributable. Never expose aggregate bytes as one transfer.
+            if(second.active>1)return report(label,MULTIPLE,first,second,0);
+            if(second.active!=1||first.stamp<=0||second.stamp!=first.stamp||
                 !first.same(second)||(first.size!=second.size&&!(first.metadata!=2&&second.metadata==2))||second.useful<first.useful||elapsed<2500||elapsed>10000)
                 return report(label,CHANGED,first,second,0);
             return report(label,COMPLETE,first,second,elapsed);

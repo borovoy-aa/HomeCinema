@@ -128,7 +128,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
   }
   String label(ViewingAction action)=>switch(action){
     ViewingAction.chooseTv=>'Выбрать ТВ',ViewingAction.server=>'Открыть сервер',ViewingAction.profile=>'Проверить телевизор',
-    ViewingAction.sources=>'Открыть источники',ViewingAction.search=>model.next(selected:selected).title=='Все источники на паузе'?'Состояние источников':model.searchEvidence==null?'Проверить поиск':'Новый поиск',ViewingAction.refresh=>'Обновить результат',
+    ViewingAction.sources=>'Открыть источники',ViewingAction.search=>(model.next(selected:selected).title=='Все источники на паузе'||model.searchEvidence?.status=='pause_unknown'||model.searchEvidence?.status=='backoff')?'Состояние источников':model.searchEvidence==null?'Проверить поиск':'Новый поиск',ViewingAction.refresh=>'Обновить результат',
     ViewingAction.localSample=>model.sampleActive?'Повторить локальный тест':'Начать локальный тест',
     ViewingAction.onlineInstructions=>model.onlineActive?'Новая онлайн-попытка':'Начать проверку онлайн',
   };
@@ -175,15 +175,15 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
                     CinemaStatusLine('Остаток паузы','${search.batch[i].pauseAt(DateTime.now())} с'),
                 ],
                 if(search.batch.length<search.expected)nodeNote('Остальные источники: нет подтверждённого ответа.'),
-                nodeNote('Готовые ссылки разных источников могут совпадать. Передача и кадр не проверены.'),
+                nodeNote('Готовые ссылки разных источников могут совпадать. Поиск не подтверждает передачу и кадр.'),
               ]else...[
               CinemaStatusLine('Строк поиска',search==null?'Не проверено':n(search.count)),
               if(search!=null)...[
                 if(search.inlineCount>=0)CinemaStatusLine('Готовых уникальных ссылок',n(search.inlineCount)),
                 CinemaStatusLine('Время проверки','${search.elapsedMs} мс'),
                 if(search.pauseAt(DateTime.now())>=0)CinemaStatusLine('Остаток паузы','${search.pauseAt(DateTime.now())} с'),
-                if(search.status=='backoff')nodeNote(search.sourceSummary),
-                nodeNote('Проверен один выбранный источник. Дополнительные ссылки, передача и кадр отдельно не проверены.'),
+                if(search.count<0)nodeNote(search.sourceSummary),
+                nodeNote('Проверен один выбранный источник. Поиск не подтверждает дополнительные ссылки, передачу и кадр.'),
               ],
               ],
               CinemaStatusLine('Передача (TorrServer)',transfer==null?(s.flag('torrentReady')?'Служба отвечает':'Не готова'):transfer.title),
@@ -193,6 +193,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
                 CinemaStatusLine('Новые полезные данные','${(transfer.bytes/1048576).toStringAsFixed(2)} МиБ за ${(transfer.elapsed/1000).toStringAsFixed(1)} с'),
                 if(transfer.target>0)CinemaStatusLine('Предзагрузка','${(transfer.preloaded/1048576).toStringAsFixed(1)} из ${(transfer.target/1048576).toStringAsFixed(1)} МиБ'),
                 if(transfer.target==0&&transfer.stage==2)const CinemaStatusLine('Предзагрузка','Выполняется'),
+                nodeNote(transfer.observationNote),
               ],
               if(transfer?.status==2)nodeNote('Оставьте одну активную раздачу и повторите тест. NODE01 ничего не останавливает сам.'),
               if(transfer?.status==1)nodeNote('Откройте разрешённый материал на ТВ и начните проверку вручную.'),

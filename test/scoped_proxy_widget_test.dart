@@ -128,12 +128,11 @@ void main(){
           expect(call.arguments['sourceId'],2);expect(call.arguments['selection'],'undo-b');
           expect(call.arguments['confirmed'],true);
           removed=true;return off();
-        case 'autoSelectConnection':
+        case 'scopedProxySearchCheck':
           expect(call.arguments['sourceId'],3);expect(call.arguments['sourceSpecific'],true);
-          expect(call.arguments['selection'],'embedded-c');expect(call.arguments['initialCheck'],true);
+          expect(call.arguments['selection'],'direct-c');expect(call.arguments['scope'],'direct');
           expect(call.arguments['confirmed'],true);
-          return {...active(2),'sourceId':3,'sourceName':'Источник C','searchSelection':'search-c',
-            'searchCheck':{'status':'ok','mode':'embedded','sourceId':3,'count':3,'inlineCount':2}};
+          return {'status':'ok','mode':'direct','sourceId':3,'count':3,'inlineCount':2,'searchDispatched':true};
         default:return null;
       }
     });
@@ -157,8 +156,9 @@ void main(){
     expect(calls.where((c)=>c.method=='autoSelectConnection'),isEmpty);
     await tap(tester,find.text('Проверить поиск'));
     expect(calls.where((c)=>c.method=='autoSelectConnection'),isEmpty);
-    await tester.tap(find.text('Подобрать и проверить'));await tester.pumpAndSettle();
-    expect(calls.where((c)=>c.method=='autoSelectConnection').length,1);
+    await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(calls.where((c)=>c.method=='autoSelectConnection'),isEmpty);
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck').length,1);
     expect(calls.where((c)=>c.method=='scopedProxyExactRevert').length,1);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
@@ -356,7 +356,7 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
-  testWidgets('One consented automatic connection choice reports actual search result', (tester)async{
+  testWidgets('Separate connection diagnosis recommends but never assigns until separately consented', (tester)async{
     setupSize(tester,1200);
     final calls=<String>[];final messenger=tester.binding.defaultBinaryMessenger;
     Map<String,dynamic> route=off();
@@ -366,11 +366,15 @@ void main(){
         case 'networkRouteStamp':return 1;
         case 'networkReadiness':return ready();
         case 'scopedProxyStatus':return route;
-        case 'scopedProxySearchCheck':return {'status':'timeout','detail':'Нет ответа'};
+        case 'scopedProxySearchCheck':return call.arguments['scope']=='direct'?
+          {'status':'transport_error','detail':'Нет ответа','searchDispatched':true,'failureEvidence':'local_log','failureCategory':'connect'}:
+          {'status':'ok','count':2,'inlineCount':1,'detail':'Проверка поиска'};
         case 'autoSelectConnection':
-          expect(call.arguments,{'sourceId':1,'selection':'embedded-token','query':'synthetic fixture','confirmed':true,'networkEpoch':1});
-          route=active(3);
-          return {...route,'searchCheck':{'status':'ok','count':2,'inlineCount':1,'detail':'Проверка поиска'}};
+          expect(call.arguments,{'sourceId':1,'selection':'embedded-token','query':'synthetic fixture','confirmed':true,'networkEpoch':1,'connectionOnly':true});
+          return {...route,'connectionOnly':true,'preflightSourceId':1,'connectionState':'OK',
+            'searchDispatched':false,'suggestedProfile':3};
+        case 'scopedProxyEmbeddedApply':
+          expect(call.arguments['profile'],3);route=active(3);return route;
       }
       return null;
     });
@@ -380,9 +384,21 @@ void main(){
     await tap(tester,find.text('Проверить поиск'));await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     await tap(tester,find.text('Подобрать подключение'));
     expect(calls.where((c)=>c=='autoSelectConnection'),isEmpty);
-    await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
+    await tester.tap(find.text('Проверить подключение').last);await tester.pumpAndSettle();
     expect(calls.where((c)=>c=='autoSelectConnection').length,1);
     expect(calls.where((c)=>c=='scopedProxySearchCheck').length,1);
+    expect(calls.where((c)=>c=='scopedProxyEmbeddedApply'),isEmpty);
+    expect(find.text('Подключение проверено'),findsOneWidget);
+    expect(find.textContaining('Назначение и поиск ещё не выполнены'),findsOneWidget);
+    expect(find.text('Результаты поиска получены'),findsNothing);
+    await tap(tester,find.text('Проверить через ByeDPI'));
+    expect(calls.where((c)=>c=='scopedProxyEmbeddedApply'),isEmpty);
+    await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
+    expect(calls.where((c)=>c=='scopedProxyEmbeddedApply'),isEmpty);
+    await tap(tester,find.text('Проверить через ByeDPI'));
+    await tester.tap(find.text('Применить и проверить').last);await tester.pumpAndSettle();
+    expect(calls.where((c)=>c=='scopedProxyEmbeddedApply').length,1);
+    expect(calls.where((c)=>c=='scopedProxySearchCheck').length,2);
     expect(find.text('Результаты поиска получены'),findsOneWidget);
     expect(find.textContaining('Из них с готовой ссылкой: 1'),findsOneWidget);
     expect(tester.takeException(),isNull);
@@ -397,6 +413,10 @@ void main(){
         case 'networkReadiness':return ready();
         case 'networkRouteStamp':return epoch;
         case 'scopedProxyStatus':return route;
+        case 'autoSelectConnection':
+          expect(call.arguments['connectionOnly'],true);
+          return {...route,'connectionOnly':true,'preflightSourceId':1,'connectionState':'OK',
+            'searchDispatched':false,'suggestedProfile':1};
         case 'scopedProxyEmbeddedApply':
           expect(call.arguments,{'sourceId':1,'profile':1,'selection':'embedded-token','confirmed':true,'networkEpoch':1});
           mutations.add('apply');route=active(1);return route;
@@ -404,7 +424,7 @@ void main(){
           final args=call.arguments as Map;final scope=args['scope'];
           expect(args,{'sourceId':1,'scope':scope,'selection':scope=='direct'?'fixture-token':'active-token','query':'synthetic fixture','confirmed':true,'networkEpoch':1});
           scopes.add(scope as String);
-          return scope=='direct'?{'status':'timeout','elapsedMs':10,'detail':'Нет ответа'}:
+          return scope=='direct'?{'status':'timeout','elapsedMs':10,'detail':'Нет ответа','searchDispatched':true,'failureEvidence':'local_log','failureCategory':'timeout'}:
             {'status':'ok','count':2,'inlineCount':1,'elapsedMs':20,'profile':1,'detail':'Ответ'};
         case 'scopedProxyRevert':expect(call.arguments,{'confirmed':true});mutations.add('revert');route=off();return route;
       }
@@ -418,6 +438,10 @@ void main(){
     expect(scopes,isEmpty);await tap(tester,check);await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
     expect(scopes,['direct']);expect(find.textContaining('Нет ответа источника'),findsOneWidget);
     expect(find.text('Другой способ подключения'),findsOneWidget);
+    expect(find.text('Проверить через ByeDPI'),findsNothing);
+    await tap(tester,find.text('Подобрать подключение'));
+    await tester.tap(find.text('Проверить подключение').last);await tester.pumpAndSettle();
+    expect(mutations,isEmpty);expect(scopes,['direct']);
     final apply=find.text('Проверить через ByeDPI');await tap(tester,apply);
     expect(find.text('Проверить поиск через ByeDPI?'),findsOneWidget);expect(mutations,isEmpty);
     await tester.tap(find.text('Применить и проверить').last);await tester.pumpAndSettle();
@@ -508,6 +532,46 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
 
+  testWidgets('Unknown pause and local API failures expose only refresh, no transport choice or retry', (tester)async{
+    setupSize(tester,640);tester.view.physicalSize=const Size(320,640);
+    final calls=<MethodCall>[];final messenger=tester.binding.defaultBinaryMessenger;
+    bool unknown=true;String outcome='pause_unknown';
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call);
+      switch(call.method){
+        case 'networkRouteStamp':return 1;
+        case 'networkReadiness':return ready();
+        case 'scopedProxyStatus':return {...off(),'sources':[
+          {'id':1,'name':'Тестовый источник','eligible':true,'selection':'fixture-token',
+            'embeddedEligible':true,'embeddedSelection':'embedded-token','pauseChecked':!unknown}
+        ]};
+        case 'scopedProxySearchCheck':return {'status':outcome,'sourceId':1,'mode':'direct',
+          'failureEvidence':'local_api','detail':'Локальный API не подтвердил проверку'};
+      }
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));await tester.pumpAndSettle();
+    expect(find.text('Статус паузы неизвестен'),findsOneWidget);
+    expect(find.text('Проверить поиск'),findsNothing);
+    await tap(tester,find.text('Обновить состояние источника'));
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
+    unknown=false;await tap(tester,find.text('Обновить состояние источника'));
+    for(final failure in ['pause_unknown','local_auth','local_access_denied','local_rate_limit','local_service_unavailable','local_http_rejected','timeout','transport_error']){
+      outcome=failure;
+      await tap(tester,find.text('Проверить поиск'));
+      await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+      expect(find.text('Проверить поиск'),findsNothing);
+      expect(find.text('Подобрать подключение'),findsNothing);
+      expect(find.text('Сравнить DNS Android и Linux'),findsNothing);
+      expect(find.text('Проверить через ByeDPI'),findsNothing);
+      await tap(tester,find.text('Обновить состояние источника'));
+    }
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck').length,8);
+    expect(calls.where((c)=>c.method=='autoSelectConnection'||c.method=='scopedProxyEmbeddedApply'||c.method=='compareSourceDns'),isEmpty);
+    expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('One search action rechecks readiness before sending a query', (tester)async{
     setupSize(tester);
     final messenger=tester.binding.defaultBinaryMessenger;
@@ -580,7 +644,9 @@ void main(){
     expect(searches,1);expect(mutations,0);expect(find.text('Проверить через ByeDPI'),findsNothing);
     paused=false;await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     expect(find.text('Пауза закончилась'),findsOneWidget);
-    expect(find.text('Проверить через ByeDPI'),findsOneWidget);
+    expect(find.text('Проверить через ByeDPI'),findsNothing);
+    expect(find.text('Подобрать подключение'),findsNothing);
+    expect(find.text('Проверить поиск'),findsOneWidget);
     expect(searches,1);expect(mutations,0);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
@@ -638,14 +704,12 @@ void main(){
         case 'networkRouteStamp':return epoch;
         case 'networkReadiness':return ready();
         case 'scopedProxyStatus':return off();
-        case 'autoSelectConnection':
-          calls++;
-          expect(call.arguments,{'sourceId':1,'selection':'embedded-token',
-            'query':'Big Buck Bunny','confirmed':true,'networkEpoch':1,'initialCheck':true});
-          return {...off(),'connectionState':'OK','searchSourceId':1,
-            'searchSelection':'fixture-token','searchCheck':{
-              'status':'ok','count':12,'inlineCount':8}};
-        case 'scopedProxySearchCheck':ordinary++;return null;
+        case 'autoSelectConnection':calls++;return null;
+        case 'scopedProxySearchCheck':
+          ordinary++;
+          expect(call.arguments,{'sourceId':1,'scope':'direct','selection':'fixture-token',
+            'query':'Big Buck Bunny','confirmed':true,'networkEpoch':1});
+          return {'status':'ok','sourceId':1,'mode':'direct','searchDispatched':true,'count':12,'inlineCount':8};
       }
       return null;
     });
@@ -675,8 +739,8 @@ void main(){
     await capture('cinema-pdf-ready');
     await tap(tester,find.text('Проверить поиск'));
     expect(calls,0);
-    await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
-    expect(calls,1);expect(ordinary,0);
+    await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    expect(calls,0);expect(ordinary,1);
     expect(find.text('Результаты поиска получены'),findsOneWidget);
     expect(find.text('Найдено: 12'),findsOneWidget);
     expect(find.text('Готовые ссылки'),findsOneWidget);
@@ -690,7 +754,7 @@ void main(){
     epoch=2;
     await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     expect(find.text('Найдено: 12'),findsNothing);
-    expect(calls,1);expect(ordinary,0);
+    expect(calls,0);expect(ordinary,1);
     await capture('cinema-pdf-stale');
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
   });
@@ -708,7 +772,8 @@ void main(){
         case 'networkRouteStamp':return 1;
         case 'networkReadiness':return ready();
         case 'scopedProxyStatus':return route;
-        case 'autoSelectConnection':return {...route,'preflightSourceId':1,
+        case 'scopedProxySearchCheck':return {'status':'transport_error','sourceId':1,'mode':'direct','searchDispatched':true,'failureEvidence':'local_log','failureCategory':'connect'};
+        case 'autoSelectConnection':return {...route,'connectionOnly':true,'preflightSourceId':1,
           'connectionState':'TCP','connectionPhase':'TCP','connectionAttempts':1,
           'searchDispatched':false,'failureCategory':'connect','failureEvidence':'connection_probe'};
         case 'compareSourceDns':
@@ -722,23 +787,21 @@ void main(){
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
     await tester.pumpAndSettle();
     await tap(tester,find.text('Проверить поиск'));
-    await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
+    await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+    await tap(tester,find.text('Подобрать подключение'));
+    await tester.tap(find.text('Проверить подключение').last);await tester.pumpAndSettle();
     expect(find.text('Подключение не подтверждено'),findsOneWidget);
-    expect(find.text('Поиск не отправлен.'),findsOneWidget);
+    expect(find.text('Новый поиск не отправлен.'),findsOneWidget);
     expect(find.textContaining('Профили ByeDPI не проверялись'),findsOneWidget);
     expect(find.text('Повторить проверку подключения'),findsNothing);
     expect(find.text('Повторить после изменения подключения'),findsOneWidget);
-    await tap(tester,find.text('Сравнить DNS Android и Linux'));
+    expect(find.text('Сравнить DNS Android и Linux'),findsNothing);
     expect(calls.where((c)=>c.method=='compareSourceDns'),isEmpty);
-    await tester.tap(find.text('Сравнить').last);await tester.pumpAndSettle();
-    expect(find.text('Android и Linux: разные наблюдения'),findsOneWidget);
-    expect(find.text('Не проверка поиска.'),findsOneWidget);
-    await tester.tap(find.text('Закрыть').last);await tester.pumpAndSettle();
-    expect(calls.where((c)=>c.method=='compareSourceDns').length,1);
     await tap(tester,find.text('Посмотреть другие источники'));
     expect(find.widgetWithText(AppBar,'Подключения'),findsOneWidget);
     expect(calls.where((c)=>c.method=='autoSelectConnection').length,1);
-    expect(calls.where((c)=>c.method=='scopedProxySearchCheck'||c.method=='scopedProxyEmbeddedApply'),isEmpty);
+    expect(calls.where((c)=>c.method=='scopedProxySearchCheck').length,1);
+    expect(calls.where((c)=>c.method=='scopedProxyEmbeddedApply'),isEmpty);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -758,12 +821,13 @@ void main(){
           case 'networkRouteStamp':return epoch;
           case 'networkReadiness':return ready();
           case 'scopedProxyStatus':return route;
-          case 'autoSelectConnection':return {...route,'preflightSourceId':scenario=='otherSource'?2:1,
+          case 'autoSelectConnection':return {...route,'connectionOnly':true,'preflightSourceId':scenario=='otherSource'?2:1,
             if(scenario=='unknown')'sources':[{...((route['sources'] as List).first as Map),'pauseChecked':false}],
             'connectionState':scenario=='certificate'?'CERTIFICATE':'TCP','connectionPhase':scenario=='certificate'?'TLS':'TCP',
             'tcpFailures':['timeout','no_route','connect'],'directTcpFailed':scenario!='alternate'&&scenario!='certificate','connectionAttempts':1,
             'searchDispatched':false,'failureCategory':'connect','failureEvidence':'connection_probe'};
           case 'scopedProxySearchCheck':
+            if(call.arguments['comparisonOnly']!=true)return {'status':'transport_error','sourceId':1,'mode':'direct','searchDispatched':true,'failureEvidence':'local_log','failureCategory':'connect'};
             if(scenario=='lateChange')epoch++;
             return {
             'sourceId':scenario=='wrongReply'?2:1,'mode':'direct','elapsedMs':120,'searchDispatched':scenario!='pause',
@@ -779,9 +843,12 @@ void main(){
         const NetworkRoutesScreen(native:native,cinemaEntry:true)));
       await tester.pumpAndSettle();
       await tap(tester,find.text('Проверить поиск'));
-      await tester.tap(find.text('Подобрать и проверить').last);await tester.pumpAndSettle();
+      await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
+      await tap(tester,find.text('Подобрать подключение'));
+      await tester.tap(find.text('Проверить подключение').last);await tester.pumpAndSettle();
       final compare=find.text('Проверить через Prowlarr');
-      final searches=calls.where((c)=>c.method=='scopedProxySearchCheck');
+      expect(calls.where((c)=>c.method=='scopedProxySearchCheck'&&c.arguments['comparisonOnly']!=true).length,1);
+      final searches=calls.where((c)=>c.method=='scopedProxySearchCheck'&&c.arguments['comparisonOnly']==true);
       expect(searches,isEmpty);
       if(['unknown','alternate','otherSource','certificate'].contains(scenario)){
         expect(compare,findsNothing);
@@ -895,7 +962,7 @@ void main(){
           if(fixture=='disabled'||fixture=='unavailable')return {'status':'unavailable'};
           return off();
         case 'scopedProxySearchCheck':return fixture=='timeout'?
-          {'status':'timeout','elapsedMs':180,'detail':'Нет ответа'}:
+          {'status':'timeout','elapsedMs':180,'detail':'Нет ответа','searchDispatched':true,'failureEvidence':'local_log','failureCategory':'timeout'}:
           fixture=='success'?{'status':'ok','count':12,'inlineCount':8,'elapsedMs':180}:
           {'status':'empty','count':0,'elapsedMs':180,'detail':'Ответ получен'};
       }

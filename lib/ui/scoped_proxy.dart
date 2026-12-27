@@ -36,7 +36,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Map? get recommendation=>memory['recommendation'] is Map?memory['recommendation'] as Map:null;
   int? get recommendedProfile=>recommendation?['profile'] is int?recommendation!['profile'] as int:null;
   bool get recommendedMethodAllowed=>memory['current']==true&&
-      recommendedProfile==method&&[1,2,3,4,6,7].contains(method)&&chosenRow?['retryAfterSeconds']==null;
+      recommendedProfile==method&&[1,2,3,4,6,7].contains(method)&&!pauseBlocked&&!statusRefreshRequired;
   bool busy=false,checking=false,measuring=false,openingDetails=false,batchChecking=false;
   // Read-only checks on up to three sources. No route mutation or retry.
   static const batchLimit=3;
@@ -120,45 +120,67 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   Map? get pauseRow=>status=='off'?chosenRow:active?report:null;
   String get currentKey=>status=='off'?'direct':report['mode']=='embedded'?'embedded:${report['profile']}':'external:${report['port']}';
+  bool get pauseUnknown=>pauseRow?['retryAfterSeconds'] is! num&&
+    (pauseRow?['pauseChecked']==false||
+      (checks[currentKey]?['status']=='pause_unknown'&&fresh(checks[currentKey]!)));
+  bool localFailure(Map? row)=>row!=null&&(
+    const ['local_auth','local_access_denied','local_rate_limit','local_service_unavailable','local_http_rejected','unavailable'].contains(row['status'])||
+    row['failureEvidence']=='local_api'&&!const ['ok','empty','backoff'].contains(row['status']));
+  bool get statusRefreshRequired=>localFailure(currentCheck)&&fresh(currentCheck!);
+  bool get pauseBlocked=>pauseUnknown||pauseRow?['retryAfterSeconds'] is num||
+    (currentCheck?['status']=='backoff'&&!pauseCleared);
   Map<String,dynamic>? get lastGuided {
     final g=_guided;
     return g!=null&&status=='off'&&parserReady&&stamp>0&&g['_stamp']==stamp&&
       g['_source']==chosen&&g['_selection']==currentSelection&&
       g['_embeddedSelection']==chosenRow?['embeddedSelection']&&
-      pauseRow?['retryAfterSeconds'] is! num ? g:null;
+      g['connectionOnly']==true&&g['searchDispatched']==false&&g['preflightSourceId']==chosen&&
+      pauseRow?['retryAfterSeconds'] is! num&&pauseRow?['pauseChecked']!=false ? g:null;
   }
+  int? get suggestedProfile {
+    final value=lastGuided?['suggestedProfile'];
+    return lastGuided?['connectionState']=='OK'&&value is int&&
+      const [1,2,3,4,6,7].contains(value)?value:null;
+  }
+  bool get suggestedMethodAllowed=>suggestedProfile!=null&&suggestedProfile==method;
   bool get guidedFailed=>lastGuided!=null&&lastGuided!['connectionState']!='OK';
   bool get guidedNoResult=>lastGuided!=null&&lastGuided!['searchDispatched']==true;
   bool get guidedTcpUnavailable=>lastGuided?['connectionState']=='TCP'&&
     lastGuided?['connectionPhase']=='TCP'&&lastGuided?['searchDispatched']==false;
-  bool get guidedRetryAllowed=>guidedFailed&&!guidedNoResult&&canEmbedded&&report['allRoutesReady']!=false&&
-    pauseRow?['pauseChecked']==true;
+  bool get guidedRetryAllowed=>guidedFailed&&!guidedNoResult&&!pauseBlocked&&canEmbedded&&
+    report['allRoutesReady']!=false&&pauseRow?['pauseChecked']==true&&
+    const ['TCP','DNS','TLS_TRANSPORT','TIMEOUT'].contains(lastGuided?['connectionState']);
   bool get canCompareDirect=>guidedTcpUnavailable&&guidedRetryAllowed&&
     lastGuided?['directTcpFailed']==true&&lastGuided?['preflightSourceId']==chosen&&
     lastGuided?['failureEvidence']=='connection_probe'&&lastGuided?['failureCategory']=='connect';
-  // Only a fresh, explicit failed transport attempt opens the guided choices.
-  // A valid empty response, cooldown or unclassified error is not evidence of
-  // an access problem. Manual local proxy remains an advanced-only route.
+  bool get dnsEvidence {
+    final previous=checks['direct'];
+    return lastGuided?['connectionState']=='DNS'&&lastGuided?['failureEvidence']=='connection_probe'&&
+      lastGuided?['failureCategory']=='dns'||
+      previous!=null&&fresh(previous)&&previous['failureCategory']=='dns'&&
+      previous['failureEvidence']=='local_log';
+  }
+  // An explicit diagnostic can follow a genuine failed ordinary search.
+  // Local API rejection, empty data, unknown pause or an active cooldown
+  // are not evidence of a source transport problem. The diagnostic itself
+  // can only recommend a profile; it cannot assign one or repeat the search.
   bool get alternativesSuggested{
-    if(lastGuided!=null||chosenRow?['retryAfterSeconds'] is num)return false;
+    if(lastGuided!=null||pauseBlocked||statusRefreshRequired||dnsEvidence)return false;
     final baseline=checks['direct'];
-    if(baseline==null||!fresh(baseline))return false;
+    if(baseline==null||!fresh(baseline)||baseline['_androidTcpFailed']==true)return false;
     if(baseline['status']=='backoff')
-      return cooldownCleared;
-    if(baseline['_androidTcpFailed']==true)return false;
+      return cooldownCleared&&baseline['failureEvidence']=='local_log'&&
+        const ['connect','tls','timeout'].contains(baseline['failureCategory']);
     return (baseline['status']=='timeout'||baseline['status']=='transport_error')&&
-      !checks.values.any((row)=>fresh(row)&&row['status']=='backoff');
+      baseline['searchDispatched']==true&&baseline['failureEvidence']=='local_log'&&
+      const ['connect','tls','timeout'].contains(baseline['failureCategory']);
   }
   bool get pauseCleared=>(status=='off'||active)&&pauseRow?['pauseChecked']==true&&
     pauseRow?['retryAfterSeconds']==null&&checks[currentKey]?['status']=='backoff'&&
     fresh(checks[currentKey]!)&&checks[currentKey]?['_inventoryRevision']!=inventoryRevision;
   bool get cooldownCleared=>status=='off'&&pauseCleared;
-  List<int> get remainingMethods=>[1,2,3,4].where((m){
-    final tested=checks['embedded:$m'];
-    return tested==null||!fresh(tested);
-  }).toList();
-  bool get canApply=>parserReady&&status=='off'&&chosenRow!=null&&method>=0&&
-      (!widget.networkEntry||(alternativesSuggested||recommendedMethodAllowed)&&method!=5)&&
+  bool get canApply=>parserReady&&status=='off'&&chosenRow!=null&&method>=0&&!pauseBlocked&&!statusRefreshRequired&&
+      (!widget.networkEntry||(suggestedMethodAllowed||recommendedMethodAllowed)&&method!=5)&&
       (method==5?port!=null:canEmbedded);
 
   @override void initState(){
@@ -225,6 +247,13 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       activeIdentity=null;
     }
     final last=checks[currentKey],row=pauseRow;
+    if(row?['pauseChecked']==false&&row?['retryAfterSeconds'] is! num){
+      checks.remove(currentKey);_guided=null;return;
+    }
+    if(last!=null&&last['_inventoryRevision']!=inventoryRevision&&
+        (last['status']=='pause_unknown'||localFailure(last))&&row?['pauseChecked']!=false){
+      checks.remove(currentKey);return;
+    }
     if(last!=null&&last['status']=='backoff'&&last['_inventoryRevision']!=inventoryRevision&&row?['pauseChecked']!=true){
       checks.remove(currentKey);
       return;
@@ -304,7 +333,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
             checks[currentKey]={...previousCheck,'_localPauseOnly':true,
               '_route':status=='off'?methodName(-1):activeMethod};
           }
-          if(previousGuide!=null&&pauseRow?['retryAfterSeconds'] is! num){
+          if(previousGuide!=null&&pauseRow?['retryAfterSeconds'] is! num&&pauseRow?['pauseChecked']!=false){
             _guided=previousGuide;
             if(lastGuided==null)_guided=null;
           }
@@ -342,7 +371,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       // default is still selected. Explicit confirmation remains required.
       final profile=recommendedProfile;
       if(status=='off'&&method==-1&&memory['current']==true&&recommendation?['remembered']==true&&
-        profile!=null&&[1,2,3,4,6,7].contains(profile)&&canEmbedded&&chosenRow?['retryAfterSeconds']==null)method=profile;
+        profile!=null&&[1,2,3,4,6,7].contains(profile)&&canEmbedded&&!pauseBlocked&&!statusRefreshRequired)method=profile;
     });
   }
   Future<void> chooseHomeMemory()async{
@@ -383,7 +412,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(current&&profile!=null)...[
         const SizedBox(height:10),
         nodeNote('Ранее работало в этой сети: ${methodName(profile)}. Это рекомендация, а не новый результат поиска.'),
-        if(status=='off'&&canEmbedded&&[1,2,3,4,6,7].contains(profile)&&chosenRow?['retryAfterSeconds']==null)
+        if(status=='off'&&canEmbedded&&[1,2,3,4,6,7].contains(profile)&&!pauseBlocked&&!statusRefreshRequired)
           nodeButton('Проверить сохранённый способ',Icons.history,locked?null:()async{
             setState(()=>method=profile);await apply();
           }),
@@ -448,7 +477,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final selection=selected[useEmbedded?'embeddedSelection':'selection'] as String;
     final guided=widget.networkEntry&&useEmbedded;
     final query=queryText.text.trim();
-    final agreed=await confirm(guided?'Проверить поиск через ByeDPI?':'Применить выбранное подключение?',
+    final agreed=await confirm(guided?([6,7].contains(selectedMethod)?'Проверить поиск через защищённый DNS?':'Проверить поиск через ByeDPI?'):'Применить выбранное подключение?',
       useEmbedded?'Источник: ${selected['name']}. ${methodName(selectedMethod)}. Подтвердите, что вам разрешён доступ к этому источнику. NODE01 назначит локальное подключение только выбранному источнику.  ${guided?'После назначения выполним один разрешённый запрос «$query», без скачивания.':'Поиск проверьте после назначения.'} Сеть телефона, другие источники и передача файлов не изменятся.':
       'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Прочие настройки не изменятся.',
       guided?'Применить и проверить':'Применить');
@@ -468,11 +497,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         await checkSearch(false,alreadyConfirmed:true);
     }
   }
-  bool get canInitialGuided=>widget.cinemaEntry&&!widget.returnToViewing&&parserReady&&status=='off'&&canEmbedded&&
-      chosenRow?['retryAfterSeconds']==null&&currentCheck==null&&lastGuided==null&&stamp>0;
   bool get canCompareDns=>parserReady&&status=='off'&&stamp>0&&chosen!=null&&
       chosenRow?['embeddedSelection'] is String&&pauseRow?['pauseChecked']==true&&
-      pauseRow?['retryAfterSeconds']==null;
+      !pauseBlocked&&!statusRefreshRequired&&dnsEvidence;
   Future<void> compareDns()async{
     if(locked||!canCompareDns)return;
     final id=chosen,token=chosenRow?['embeddedSelection'],before=stamp,visit=window.visit;
@@ -494,25 +521,23 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }
     await showSourceDnsReport(context,result);
   }
-  Future<void> autoSelect({bool initial=false}) async {
-    if(locked||!(initial?canInitialGuided:(alternativesSuggested||guidedRetryAllowed))||!canEmbedded||status!='off')return;
+  Future<void> autoSelect() async {
+    if(locked||!(alternativesSuggested||guidedRetryAllowed)||!canEmbedded||status!='off'||pauseBlocked)return;
     final id=chosen;
     final token=chosenRow?['embeddedSelection'],directToken=currentSelection;
     final query=queryText.text.trim();
     final before=stamp,visit=window.visit;
-    // After a confirmed cooldown expiry, a fresh guided action may include the
-    // same single search as the initial action, even when the direct TLS path works.
-    final completeCheck=initial||cooldownCleared||guidedRetryAllowed;
-    if(id==null||token is! String||query.isEmpty||before<=0)return;
+    if(id==null||token is! String||directToken==null||query.isEmpty||before<=0)return;
     final approved=await confirm('Подобрать подключение?',
-      'Сначала обычное подключение. При ошибке DNS проверим адрес выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS проверим локальные варианты. Затем, если подходящий вариант найден, выполним один разрешённый поисковый запрос. Без скачивания и изменения сети телефона.',
-      'Подобрать и проверить');
-    if(!mounted||!window.accepts(visit)||!approved||locked||stamp!=before||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query||
-      (initial?!canInitialGuided:!(alternativesSuggested||guidedRetryAllowed)))return;
-    setState((){checking=true;memory={};memoryRequest++;_guided=null;_needsFreshSearch=false;if(completeCheck)clearChecks();});
+      'Проверим соединение только выбранного разрешённого источника. При необходимости проверим поддерживаемые локальные профили. Поиска, назначения профиля и загрузки не будет. Если подходящий способ подтвердится, вы сможете назначить его отдельным действием.',
+      'Проверить подключение');
+    if(!mounted||!window.accepts(visit)||!approved||locked||stamp!=before||chosen!=id||chosenRow?['embeddedSelection']!=token||
+      currentSelection!=directToken||queryText.text.trim()!=query||pauseBlocked||
+      !(alternativesSuggested||guidedRetryAllowed))return;
+    setState((){checking=true;memory={};memoryRequest++;_guided=null;_needsFreshSearch=false;});
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',sourceArgs({
-        'sourceId':id,'selection':token,'query':query,'confirmed':true,'networkEpoch':before,if(completeCheck)'initialCheck':true}));
+        'sourceId':id,'selection':token,'query':query,'confirmed':true,'networkEpoch':before,'connectionOnly':true}));
       final after=await currentStamp();
       if(!mounted)return;
       setState((){
@@ -523,35 +548,20 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           return;
         }
         report=result??{'status':'unavailable','message':'Нет подтверждения подключения.'};
-        if(completeCheck&&status=='off'&&report['searchSourceId']==id&&
-            chosenRow?['selection']==report['searchSelection']&&report['searchCheck'] is Map&&
-            queryText.text.trim()==query){
-          checkedSource=id;
-          directIdentity=report['searchSelection'] as String?;
-          checks['direct']={...Map<String,dynamic>.from(report['searchCheck'] as Map),
-            '_route':methodName(-1),'_stamp':before==after?after:0,'_checkedAt':DateTime.now(),'_inventoryRevision':inventoryRevision};
-        }else if(active){
-          final outcome=report['searchCheck'];
-          activeIdentity=report['searchSelection'] as String?;
-          if(outcome is Map&&report['sourceId']==id&&queryText.text.trim()==query){
-            checkedSource=id;
-            checks['embedded:${report['profile']}']={...Map<String,dynamic>.from(outcome),'_route':activeMethod,
-              '_stamp':before==after?after:0,'_checkedAt':DateTime.now(),'_inventoryRevision':inventoryRevision};
-          }
-        }
         Map<String,dynamic>? guide;
-        if(status=='off'&&report['searchCheck'] is! Map&&directToken!=null&&
+        if(status=='off'&&report['connectionOnly']==true&&report['searchDispatched']==false&&report['searchCheck'] is! Map&&
            chosenRow?['selection']==directToken&&chosenRow?['embeddedSelection']==token&&
-           (report['preflightSourceId']==null||report['preflightSourceId']==id)&&
-           (report['connectionState'] is String||report['searchDispatched']==false)){
+           report['preflightSourceId']==id&&pauseRow?['pauseChecked']!=false&&
+           pauseRow?['retryAfterSeconds']==null&&queryText.text.trim()==query&&report['connectionState'] is String){
           checkedSource=id;directIdentity=directToken;
           guide={'_stamp':stamp,'_source':id,'_selection':directToken,'_embeddedSelection':token,
             '_checkedAt':DateTime.now(),
-            for(final key in ['connectionState','searchDispatched','failureCategory','failureEvidence','failureAction','notice','connectionAttempts','connectionPhase','directTcpFailed','preflightSourceId','tcpFailures'])
+            for(final key in ['connectionOnly','suggestedProfile','connectionState','searchDispatched','failureCategory','failureEvidence','failureAction','notice','connectionAttempts','connectionPhase','directTcpFailed','preflightSourceId','tcpFailures'])
               if(report.containsKey(key))key:report[key]};
         }
         reconcileChecks();
         _guided=guide;
+        if(suggestedProfile!=null)method=suggestedProfile!;
       });
       loadMemory();goToSearch();
     }catch(_){
@@ -583,7 +593,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   List<Map> get batchTargets=>batchOffered.where((row)=>batchSelected.contains(row['id'])).toList();
   bool get canBatch=>widget.networkEntry&&status=='off'&&parserReady&&stamp>0&&
       queryText.text.trim().isNotEmpty&&queryText.text.trim().length<=120&&
-      batchSelected.length>=2&&batchSelected.length<=batchLimit&&batchTargets.length==batchSelected.length;
+      batchSelected.length>=2&&batchSelected.length<=batchLimit&&batchTargets.length==batchSelected.length&&
+      batchTargets.every((r)=>r['retryAfterSeconds'] is! num&&r['pauseChecked']!=false);
 
   Future<void> checkBatch()async{
     if(locked||!canBatch)return;
@@ -638,7 +649,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
             batchResults.clear();batchScope=[];batchNotice=ComparisonWindow.expired;batchStamp=0;
           });
         },lifetime:widget.returnToViewing?ViewingSearchEvidence.lifetime:const Duration(minutes:2));
-        if(!ComparisonWindow.canContinue(row['status'])){
+        if(row['failureEvidence']=='local_api'||!ComparisonWindow.canContinue(row['status'])){
           if(batchResults.length<targets.length)
             setState(()=>batchNotice='Проверьте состояние поиска. Остальные источники не проверялись.');
           return;
@@ -713,9 +724,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           CheckboxListTile(
             dense:true,contentPadding:EdgeInsets.zero,
             title:Text(row['name']?.toString()??'Источник',maxLines:2,overflow:TextOverflow.ellipsis),
-            subtitle:row['retryAfterSeconds'] is num?Text('При последней проверке: пауза · ${pauseWait(row['retryAfterSeconds'])}'):null,
+            subtitle:row['retryAfterSeconds'] is num?Text('При последней проверке: пауза · ${pauseWait(row['retryAfterSeconds'])}'):
+              row['pauseChecked']==false?const Text('Статус паузы неизвестен'):null,
             value:batchSelected.contains(row['id']),
-            onChanged:locked||(!batchSelected.contains(row['id'])&&batchSelected.length>=batchLimit)?null:(value)=>setState((){
+            onChanged:locked||(!batchSelected.contains(row['id'])&&(batchSelected.length>=batchLimit||row['retryAfterSeconds'] is num||row['pauseChecked']==false))?null:(value)=>setState((){
               final id=row['id'] as int;
               if(value==true){batchSelected.add(id);}else{batchSelected.remove(id);}
               window.clear();batchResults.clear();batchScope=[];batchNotice=null;batchStamp=0;
@@ -744,7 +756,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(compareDirect&&(!direct||alreadyConfirmed||!canCompareDirect))return;
     final visit=window.visit,approvedStamp=stamp;
     final query=queryText.text.trim();
-    if(locked||!parserReady||query.isEmpty||query.length>120||(!alreadyConfirmed&&!compareDirect&&(guidedFailed||guidedNoResult)))return;
+    if(locked||!parserReady||pauseBlocked||statusRefreshRequired||query.isEmpty||query.length>120||(!alreadyConfirmed&&!compareDirect&&(guidedFailed||guidedNoResult)))return;
     final known=currentCheck;
     if(known!=null&&fresh(known)&&known['status']=='backoff'&&!pauseCleared)return;
     final int? id=direct?chosen:report['sourceId'] as int?;
@@ -760,7 +772,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       'Подтвердите, что вам разрешён доступ к источнику и материалу.', 'Отправить один запрос'):
       alreadyConfirmed||await confirm('Проверить поиск?',
       'Выполним один запрос к источнику «$sourceName» и посчитаем результаты. Без скачивания и открытия ссылок. Подтвердите, что вам разрешён доступ к источнику и тестовому материалу.', 'Проверить');
-    if(!mounted||!window.accepts(visit)||!agreed||locked||queryText.text.trim()!=query||
+    if(!mounted||!window.accepts(visit)||!agreed||locked||pauseBlocked||statusRefreshRequired||queryText.text.trim()!=query||
       (compareDirect&&(!canCompareDirect||!identical(guide,lastGuided)||approvedStamp!=stamp))||
       (direct?(status!='off'||chosen!=id||chosenRow?['selection']!=token):
         (status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
@@ -798,8 +810,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           if(compareDirect)'comparisonOnly':true}))??
         {'status':'error','detail':'Результат не получен.'};
     }catch(_){result={'status':'error','detail':'Ответ проверки не подтверждён.'};}
-    if(compareDirect&&(result['status']=='ok'||result['status']=='empty')&&
-        (result['sourceId']!=id||result['mode']!='direct'||result['searchDispatched']!=true)){
+    if((compareDirect||(result.containsKey('sourceId')||result.containsKey('mode')))&&(result['status']=='ok'||result['status']=='empty')&&
+        (result['sourceId']!=id||result['mode']!=scope||(compareDirect&&result['searchDispatched']!=true))){
       result={'status':'stale'};
     }
     final after=await currentStamp();
@@ -990,8 +1002,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     'ok'=>'Найдено: ${value['count']}',
     'empty'=>'Найдено: 0 (ответ Prowlarr)',
     'backoff'=>pausedSourceLabel(value),
-    'timeout'=>'Нет ответа источника',
-    'transport_error'=>'Ошибка подключения к источнику',
+    'pause_unknown'=>'Статус паузы неизвестен',
+    'local_auth'=>'Ошибка авторизации локального API',
+    'local_access_denied'=>'Локальный API отклонил доступ',
+    'local_rate_limit'=>'Локальный API ограничил запросы',
+    'local_service_unavailable'=>'Ошибка локального API Prowlarr',
+    'local_http_rejected'=>'Локальный API отклонил запрос',
+    'timeout'=>value['failureEvidence']=='local_api'?'Истекло ожидание локального API Prowlarr':'Нет ответа источника',
+    'transport_error'=>value['failureEvidence']=='local_api'?'Ошибка подключения к локальному API Prowlarr':'Ошибка подключения к источнику',
     'stale'=>'Подключение изменилось',
     'unavailable'=>'Сервис поиска недоступен',
     'no_sources'=>'Нет включённых источников',
@@ -1005,6 +1023,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(status!='off'&&!active)return null;
     final row=pauseRow,pause=row?['retryAfterSeconds'];
     final last=checks[currentKey];
+    if(pause is! num&&row?['pauseChecked']==false)return {'status':'pause_unknown','_stamp':stamp,'_localPauseOnly':true};
     if(pause is! num)return last;
     final identity=verifiedPauseIdentity(row?['pauseIdentity']);
     final diagnosed=verifiedPauseIdentity(last?['pauseIdentity']);
@@ -1032,7 +1051,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     return raw?['_localPauseOnly']==true?null:raw;
   }
   ViewingSearchEvidence? viewingEvidence() {
-    if(pauseCleared)return null;
+    if(pauseCleared||pauseUnknown)return null;
     final value=actualViewingCheck;
     final id=chosen;
     if(!widget.returnToViewing||!parserReady||report['allRoutesReady']==false||id==null||checkedSource!=id||value==null)return null;
@@ -1089,20 +1108,24 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final unavailable=status=='unavailable';
     final preflight=guide!=null&&!checking;
     final pauseActive=valid&&result=='backoff'&&!pauseCleared;
-    final compact=preflight||pauseActive;
+    final compact=preflight||pauseActive||pauseUnknown||statusRefreshRequired;
     final title=unavailable?'Состояние поиска неизвестно':checking?'Выполняем проверку…':!parserReady?'Поиск недоступен':
+      pauseUnknown?'Статус паузы неизвестен':
       preflight?(guide['connectionState']=='OK'?'Подключение проверено':'Подключение не подтверждено'):
       !valid?(v==null&&!_needsFreshSearch?'Поиск ещё не проверен':'Нужна новая проверка'):
       success?'Результаты поиска получены':
       switch(result){
         'empty'=>'В выдаче нет результатов',
         'backoff'=>pauseCleared?'Пауза закончилась':'Поиск временно приостановлен',
-        'timeout'||'transport_error'=>'Поиск не работает',
+        'timeout'||'transport_error'=>localFailure(v)?'Локальный поиск не завершён':'Поиск не работает',
+        'local_auth'||'local_access_denied'||'local_rate_limit'||'local_service_unavailable'||'local_http_rejected'=>checkLabel(v!),
         _=>'Результат поиска не подтверждён',
       };
     final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ждём результат.':
       !parserReady?'Сначала запустите сервис поиска и подключите источники.':
+      pauseUnknown?'Проверьте состояние источника. Новый поиск и подбор подключения не запускаются.':
       preflight?sourceName:
+      statusRefreshRequired?(v?['detail'] is String?v!['detail'] as String:'Локальный API Prowlarr не ответил. Обновите состояние.'):
       !valid?(v==null&&!_needsFreshSearch?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть или подключение изменились. Проверьте поиск ещё раз.'):
       v['_androidTcpFailed']==true&&result=='timeout'?'Истекло время ожидания Prowlarr. Причина сбоя во внешней сети неизвестна.':
       v['_androidTcpFailed']==true&&result=='unavailable'?'Локальный API Prowlarr не ответил. Проверьте сервис на телефоне.':
@@ -1110,9 +1133,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       success?'Проверен выбранный источник. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':
       switch(result){
         'empty'=>'Найдено: 0. Prowlarr вернул пустой ответ. Доступность источника не подтверждена. Попробуйте другой запрос.',
-        'backoff'=>pauseCleared?'$sourceName · Можно проверить подключение один раз.':pauseText(v),
+        'backoff'=>pauseCleared?'$sourceName · Пауза завершилась. Запустите отдельную проверку.':pauseText(v),
         'timeout'||'transport_error'=>active?'Выбранное подключение не получило ответа. Верните обычное подключение, прежде чем пробовать другой способ.':
-          canEmbedded?'Нет ответа источника. Можно проверить другой способ подключения.':
+          canEmbedded?(alternativesSuggested?'Нет ответа источника. Причину поможет уточнить отдельная проверка подключения.':
+            'Результат не подтверждён. Причина отказа и доступность источника неизвестны.'): 
             'Нет ответа источника. $embeddedUnavailableReason Выберите другой источник или откройте диагностику.',
         'source_missing'||'source_disabled'||'no_sources'=>'Проверьте список источников.',
         'stale'=>'Обновите состояние и повторите поиск.',
@@ -1190,7 +1214,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       nodeNote('Android · IPv4 · порт 443. Ошибки по адресам в порядке проверки — ${(guide['tcpFailures'] as List).take(3).map((kind)=>switch(kind){
         'timeout'=>'тайм-аут','no_route'=>'нет маршрута','connect'=>'сбой соединения',_=>'ошибка сокета',
       }).join(', ')}.'),
-    if(guide['searchDispatched']==false)const Text('Поиск не отправлен.')
+    if(guide['searchDispatched']==false)const Text('Новый поиск не отправлен.')
     else const Text('Результат поиска не подтверждён.'),
     if(guide['failureAction'] is String&&guide['failureAction'].toString().isNotEmpty)
       nodeNote(guide['failureAction'] as String),
@@ -1225,31 +1249,40 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(!widget.cinemaEntry)nodeSection(Icons.search,'Проверка поиска'),
       searchOutcome(),
       if(guide==null&&!paused&&report['notice'] is String)nodeNote(report['notice'] as String),
-      if(paused)...[
+      if(pauseUnknown||statusRefreshRequired)
+        nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh)
+      else if(paused)...[
         if(pauseFailureReason(observed)==null)...[
           nodeButton('Уточнить причину паузы',Icons.info_outline,locked?null:diagnosePause),
           TextButton.icon(onPressed:locked?null:refresh,icon:const Icon(Icons.refresh),
             label:const Text('Обновить состояние источника')),
         ]else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
-      ],
-      if(guidedTcpUnavailable)...[
+      ]else if(suggestedProfile!=null)...[
+        nodeNote('Проверено подключение: ${methodName(suggestedProfile!)}. Назначение и поиск ещё не выполнены.'),
+        nodeButton(suggestedProfile==6||suggestedProfile==7?'Проверить через защищённый DNS':'Проверить через ByeDPI',
+          Icons.search,locked?null:()async{setState(()=>method=suggestedProfile!);await apply();}),
+      ]else if(canCompareDns)
+        nodeButton('Сравнить DNS Android и Linux',Icons.network_check,locked?null:compareDns)
+      else if(guidedTcpUnavailable)...[
         if(canCompareDirect)...[
           nodeNote('Проверка Android не показывает, сможет ли Prowlarr выполнить поиск.'),
           nodeButton('Проверить через Prowlarr',Icons.search,locked||queryText.text.trim().isEmpty?null:()=>checkSearch(true,compareDirect:true)),
-        ]else if(!guidedRetryAllowed)
+        ]else
           nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
         if(widget.exactSourceId==null)
-          nodeButton('Посмотреть другие источники',Icons.list_alt,locked?null:openSourceConnections),
+          TextButton.icon(onPressed:locked?null:openSourceConnections,icon:const Icon(Icons.list_alt),label:const Text('Посмотреть другие источники')),
         if(guidedRetryAllowed)
           TextButton.icon(onPressed:locked?null:()=>autoSelect(),icon:const Icon(Icons.refresh),
             label:const Text('Повторить после изменения подключения')),
       ]else if(guidedFailed||guidedNoResult)
         if(guidedRetryAllowed)
           nodeButton('Повторить проверку подключения',Icons.refresh,locked?null:()=>autoSelect())
-        else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
-      if(widget.networkEntry&&canCompareDns&&(guidedFailed||guidedNoResult||cooldownCleared||observed!=null&&observed['status']!='ok'))
-        nodeButton('Сравнить DNS Android и Linux',Icons.network_check,locked?null:compareDns),
-      if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...guidedActions(),
+        else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh)
+      else if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...[
+        const Text('Другой способ подключения',style:TextStyle(fontWeight:FontWeight.w600)),
+        nodeNote('Сначала проверим соединение, без назначения профиля и нового поиска.'),
+        nodeButton('Подобрать подключение',Icons.auto_fix_high,locked?null:autoSelect),
+      ],
       const Divider(height:24),
       if(active)Text('$sourceName · $activeMethod'),
       if(direct)...[nodeNote('Без профиля NODE01'),const SizedBox(height:8)],
@@ -1271,17 +1304,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           'Нет доступного для проверки источника. Проверьте настройки источников.'),
         if(parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
       ],
-      if(usable&&hasSelection&&!paused&&!guidedFailed&&!guidedNoResult)...[
+      if(usable&&hasSelection&&!paused&&!pauseUnknown&&!statusRefreshRequired&&!guidedFailed&&!guidedNoResult)...[
         const SizedBox(height:12),
         TextField(key:const ValueKey('scoped-query'),controller:queryText,maxLength:120,
           enabled:!locked&&!paused&&!guidedFailed&&!guidedNoResult,decoration:const InputDecoration(labelText:'Тестовый запрос',hintText:'Название разрешённого материала',counterText:''),
           onChanged:(_)=>setState(editQuery)),
 
-        if(!paused&&!guidedFailed&&!guidedNoResult)...[
-          if(!(widget.networkEntry&&cooldownCleared&&canEmbedded))
-            nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
-          memoryCard(),
-        ],
+        nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&!pauseBlocked&&queryText.text.trim().isNotEmpty?()=>checkSearch(direct):null),
+        memoryCard(),
       ],
       if(direct)nodeNote(globalProxyLabel(report['globalProxyState'])),
       if(usable&&hasSelection&&widget.returnToViewing&&viewingEvidence()!=null)
@@ -1313,31 +1343,6 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     'conflict'=>'Изменения заблокированы',
     _=>'Подключение не подтверждено',
   };
-  List<Widget> guidedActions()=>[
-    const SizedBox(height:14),
-    const Text('Другой способ подключения',style:TextStyle(fontWeight:FontWeight.w600)),
-    if(remainingMethods.isNotEmpty)...[
-      nodeNote(cooldownCleared?'Сначала подключение, затем один разрешённый поиск.':'Проверим подключение только для выбранного источника.'),
-      nodeButton('Подобрать подключение',Icons.auto_fix_high,locked?null:()=>autoSelect()),
-      if(pauseFailureReason(currentCheck)!=null&&currentCheck?['failureCategory']=='dns')
-        nodeNote('При подтверждённой ошибке DNS ручные тесты TLS не устраняют её. Сначала проверьте подключение.')
-      else if(widget.cinemaEntry)
-        ExpansionTile(title:const Text('Ручной выбор'),tilePadding:EdgeInsets.zero,children:[
-          manualGuidedAction(),
-        ])
-      else manualGuidedAction(),
-    ]else...[
-      const Text('Доступные варианты проверены. Рабочее подключение не подтверждено.'),
-      nodeNote('Выберите другой источник или откройте подробную диагностику.'),
-    ],
-  ];
-  Widget manualGuidedAction()=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    nodeButton('Проверить через ByeDPI',Icons.search,locked?null:()async{
-      setState(()=>method=remainingMethods.first);
-      await apply();
-    }),
-    nodeNote('Вариант ${remainingMethods.first} из 4 · без ручного прокси'),
-  ]);
   Widget connectionCard()=>nodeCard([
     nodeSection(Icons.route_outlined,status=='off'&&widget.networkEntry?'Другой способ подключения':'Подключение'),
     Text(headline(),style:const TextStyle(fontWeight:FontWeight.w600)),

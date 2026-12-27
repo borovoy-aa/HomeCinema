@@ -35,6 +35,13 @@ public final class DotFailureCardTest {
         assert latest("PHONE\n"+row(NOW+1,"phone.search_result",4,-1,100),0)==null;
         assert latest("PHONE\n"+row(NOW-1,"phone.search_result",0,0,100),0)==null;
         assert latest("PHONE\n"+row(NOW-1,"phone.scoped_search",2,0,100),0)==null;
+        assert latest("PHONE\n"+row(NOW-1,"phone.scoped_search",13,-1,10),0)==null;
+        String[] localCodes={"SOURCE_PAUSE_UNKNOWN","SOURCE_LOCAL_AUTH","SOURCE_LOCAL_DENIED","SOURCE_LOCAL_RATE_LIMIT","SOURCE_LOCAL_SERVICE","SOURCE_LOCAL_REJECTED"};
+        for(int i=0;i<localCodes.length;i++){
+            String card=latest("PHONE\n"+row(NOW-1,"phone.scoped_search",14+i,-1,10),0).text(NOW,37);
+            assert card.contains(localCodes[i]);noLeak(card);
+        }
+        assert latest("PHONE\n"+row(NOW-1,"phone.scoped_search",20,-1,10),0)==null;
         int[] owner=DotFailureCard.ownerFailure("torrentOwnerSearch","parser_auth");
         assert owner!=null&&owner[0]==1&&owner[1]==9;
         assert DotFailureCard.ownerFailure("onlineOwnerSearch","ready")==null;

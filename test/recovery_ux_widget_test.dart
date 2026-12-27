@@ -144,15 +144,13 @@ void main() {
         case 'networkReadiness': return readiness(paused: paused);
         case 'scopedProxyStatus': return inventory(paused: paused);
         case 'scopedProxySearchCheck':
-          expect(call.arguments['diagnosticOnly'], true);
-          expect(call.arguments['query'], '');
-          paused = false;
-          return {'status':'pause_cleared','sourceId':1,'mode':'direct','searchDispatched':false};
-        case 'autoSelectConnection':
-          expect(call.arguments['initialCheck'], true);
-          expect(call.arguments['confirmed'], true);
-          return {...inventory(paused:false),'connectionState':'OK','searchSourceId':1,
-            'searchSelection':'source-1','searchCheck':{'status':'ok','count':2,'inlineCount':2}};
+          if(call.arguments['diagnosticOnly']==true){
+            expect(call.arguments['query'], '');
+            paused = false;
+            return {'status':'pause_cleared','sourceId':1,'mode':'direct','searchDispatched':false};
+          }
+          expect(call.arguments['scope'],'direct');expect(call.arguments['selection'],'source-1');
+          return {'status':'ok','mode':'direct','sourceId':1,'count':2,'inlineCount':2,'searchDispatched':true};
         default: return null;
       }
     });
@@ -164,18 +162,19 @@ void main() {
     expect(find.text('Пауза закончилась'), findsOneWidget);
     expect(calls.where((c) => c.method == 'scopedProxySearchCheck'), hasLength(1));
     expect(calls.where((c) => c.method == 'autoSelectConnection'), isEmpty);
-    await tapVisible(t, find.text('Подобрать подключение'));
-    expect(calls.where((c) => c.method == 'autoSelectConnection'), isEmpty);
-    await t.tap(find.text('Подобрать и проверить').last);
-    await t.pumpAndSettle();
-    expect(calls.where((c) => c.method == 'autoSelectConnection'), hasLength(1));
-    expect(find.text('Результаты поиска получены'), findsOneWidget);
+    expect(find.text('Подобрать подключение'),findsNothing);
+    await tapVisible(t, find.text('Проверить поиск'));
     expect(calls.where((c) => c.method == 'scopedProxySearchCheck'), hasLength(1));
+    await t.tap(find.text('Проверить').last);
+    await t.pumpAndSettle();
+    expect(calls.where((c) => c.method == 'autoSelectConnection'), isEmpty);
+    expect(find.text('Результаты поиска получены'), findsOneWidget);
+    expect(calls.where((c) => c.method == 'scopedProxySearchCheck'), hasLength(2));
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('Settings entry: exact pause, then failed guided preflight is a no-search outcome', (t) async {
+  testWidgets('Settings entry: exact DNS pause offers a separate DNS comparison after cooldown', (t) async {
     configure(t,width:320,height:640);
     var paused=true,selection='source';
     const epoch=9;
@@ -196,15 +195,12 @@ void main() {
           return {'status':'backoff','sourceId':1,'mode':'direct',
             'pauseIdentity':pauseOne,'retryAfterSeconds':170,
             'searchDispatched':false,'failureCategory':'dns','failureEvidence':'local_log'};
-        case 'autoSelectConnection':
-          expect(call.arguments['initialCheck'],true);
+        case 'compareSourceDns':
           expect(call.arguments['confirmed'],true);
           expect(call.arguments['networkEpoch'],9);
           expect(call.arguments['selection'],'route-1');
-          return {...inventory(paused:false,selection:selection),'connectionState':'TCP',
-            'searchDispatched':false,'preflightSourceId':1,
-            'notice':'Не удалось соединиться с адресом источника. Проверьте подключение.',
-            'connectionAttempts':2,'failureCategory':'connect','failureEvidence':'connection_probe'};
+          return {'valid':true,'summary':'Android и Linux: разные наблюдения','note':'Не проверка поиска.',
+            'rows':[{'name':'Android · DNS источника','detail':'IPv4: 1'},{'name':'Linux · BusyBox DNS источника','detail':'Нет ответа'}]};
         default:return null;
       }
     });
@@ -222,26 +218,24 @@ void main() {
     // Changing a title does not turn the confirmed cooldown expiry into a blind query.
     final q=find.byKey(const ValueKey('scoped-query'));
     await t.ensureVisible(q);await t.enterText(q,'Authorized example');await t.pumpAndSettle();
-    await tapVisible(t,find.text('Подобрать подключение'));
+    expect(find.text('Подобрать подключение'),findsNothing);
+    await tapVisible(t,find.text('Сравнить DNS Android и Linux'));
+    expect(calls.where((c)=>c.method=='compareSourceDns'),isEmpty);
+    await t.tap(find.text('Сравнить').last);await t.pumpAndSettle();
+    expect(find.text('Android и Linux: разные наблюдения'),findsOneWidget);
+    expect(find.text('Не проверка поиска.'),findsOneWidget);
+    await t.tap(find.text('Закрыть').last);await t.pumpAndSettle();
+    expect(calls.where((c)=>c.method=='compareSourceDns'),hasLength(1));
     expect(calls.where((c)=>c.method=='autoSelectConnection'),isEmpty);
-    await t.tap(find.text('Подобрать и проверить').last);await t.pumpAndSettle();
-    expect(find.text('Подключение не подтверждено'),findsOneWidget);
-    expect(find.text('Не удалось соединиться с адресом источника.'),findsOneWidget);
-    expect(find.text('Поиск не отправлен.'),findsOneWidget);
-    expect(find.text('Поиск ещё не проверен'),findsNothing);
-    expect(find.text('Проверить поиск'),findsNothing);
-    expect(find.text('Повторить проверку подключения'),findsOneWidget);
-    expect(calls.where((c)=>c.method=='autoSelectConnection'),hasLength(1));
     expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),hasLength(1));
-    // Local refresh preserves the exact, explicitly observed failure.
+    // Local refresh retains the correlated DNS reason.
     await t.tap(find.byTooltip('Обновить состояние'));await t.pumpAndSettle();
-    expect(find.text('Поиск не отправлен.'),findsOneWidget);
-    expect(calls.where((c)=>c.method=='autoSelectConnection'),hasLength(1));
-    // Same numeric source, replaced selection: no stale failure diagnosis.
+    expect(find.text('Сравнить DNS Android и Linux'),findsOneWidget);
+    // Same numeric source, replaced selection: no stale diagnosis.
     selection='new';
     await t.tap(find.byTooltip('Обновить состояние'));await t.pumpAndSettle();
-    expect(find.text('Поиск не отправлен.'),findsNothing);
-    expect(find.text('Поиск ещё не проверен'),findsOneWidget);
+    expect(find.text('Сравнить DNS Android и Linux'),findsNothing);
+    expect(find.text('Проверить поиск'),findsOneWidget);
     expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),hasLength(1));
     expect(t.takeException(),isNull);
     await t.pumpWidget(const SizedBox.shrink());
@@ -285,10 +279,11 @@ void main() {
         case 'networkRouteStamp':return epoch;
         case 'networkReadiness':return readiness(paused:false);
         case 'scopedProxyStatus':return inventory(paused:false);
-        case 'scopedProxySearchCheck':searches++;return null;
+        case 'scopedProxySearchCheck':searches++;return {'status':'transport_error','sourceId':1,'mode':'direct','searchDispatched':true,'failureEvidence':'local_log','failureCategory':'connect'};
         case 'autoSelectConnection':
           guided++;
-          return {...inventory(paused:false),'connectionState':'TCP','preflightSourceId':1,'searchDispatched':false};
+          expect(call.arguments['connectionOnly'],true);
+          return {...inventory(paused:false),'connectionOnly':true,'connectionState':'TCP','preflightSourceId':1,'searchDispatched':false};
         default:return null;
       }
     });
@@ -296,15 +291,18 @@ void main() {
     await t.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native,cinemaEntry:true)));
     await t.pumpAndSettle();
     await tapVisible(t,find.text('Проверить поиск'));
-    await t.tap(find.text('Подобрать и проверить').last);await t.pumpAndSettle();
-    expect(find.text('Поиск не отправлен.'),findsOneWidget);
+    await t.tap(find.text('Проверить').last);await t.pumpAndSettle();
+    expect(guided,0);expect(searches,1);
+    await tapVisible(t,find.text('Подобрать подключение'));
+    await t.tap(find.text('Проверить подключение').last);await t.pumpAndSettle();
+    expect(find.text('Новый поиск не отправлен.'),findsOneWidget);
     expect(find.text('Повторить проверку подключения'),findsOneWidget);
     expect(find.text('Проверить поиск'),findsNothing);
     epoch++;
     await t.tap(find.byTooltip('Обновить состояние'));await t.pumpAndSettle();
-    expect(find.text('Поиск не отправлен.'),findsNothing);
+    expect(find.text('Новый поиск не отправлен.'),findsNothing);
     expect(find.text('Проверить поиск'),findsOneWidget);
-    expect(guided,1);expect(searches,0);
+    expect(guided,1);expect(searches,1);
     expect(t.takeException(),isNull);
     await t.pumpWidget(const SizedBox.shrink());
   });

@@ -26,6 +26,21 @@ public final class P2pMeasureTest {
         assert run(a,P2pMeasure.project(fixture(101,800010,3))).get("status").equals(P2pMeasure.CHANGED);
         assert run(a,P2pMeasure.project(fixture(100,1,3))).get("status").equals(P2pMeasure.CHANGED);
         assert run(a,a).get("bytes").equals(0L);
+        Map<String,Object> noGrowth=run(a,a);
+        assert noGrowth.get("status").equals(P2pMeasure.COMPLETE)&&noGrowth.get("summary").toString().contains("за время замера");
+        assert noGrowth.get("note").toString().contains("это не доказывает блокировку");
+        Map<String,Object> noPeers=run(a,P2pMeasure.project(fixture(100,10,0)));
+        assert noPeers.get("summary").toString().contains("В конце замера");
+        assert noPeers.get("status").equals(P2pMeasure.COMPLETE)&&noPeers.get("bytes").equals(0L);
+        // If a second task appears only after the first snapshot, no counter
+        // delta can be assigned to the original task. No aggregate exported.
+        String two=fixture(100,900010,2).replace("]",",{\"stat\":3,\"timestamp\":101,\"bytes_read_useful_data\":99999}]");
+        Map<String,Object> ambiguous=run(a,P2pMeasure.project(two));
+        assert ambiguous.get("status").equals(P2pMeasure.MULTIPLE)&&!ambiguous.containsKey("bytes")&&!ambiguous.containsKey("elapsedMs");
+        AtomicInteger shortReads=new AtomicInteger(),shortClock=new AtomicInteger();
+        Map<String,Object> shortWindow=P2pMeasure.run(0,()->shortReads.getAndIncrement()==0?a:b,()->true,()->{},
+            ()->shortClock.getAndIncrement()==0?1000000000L:3000000000L);
+        assert shortWindow.get("status").equals(P2pMeasure.CHANGED)&&!shortWindow.containsKey("bytes");
         // A different torrent with the same timestamp and size is not a match.
         assert run(a,P2pMeasure.project(fixture(100,800010,3).replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))).get("status").equals(P2pMeasure.CHANGED);
         assert run(P2pMeasure.project(fixture(100,10,2).replace("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bad")),b).get("status").equals(P2pMeasure.CHANGED);
@@ -37,6 +52,16 @@ public final class P2pMeasureTest {
         Map<String,Object> progress=run(P2pMeasure.project(waiting),P2pMeasure.project(buffering));
         assert progress.get("status").equals(P2pMeasure.COMPLETE)&&progress.get("metadataState").equals(2)&&progress.get("transferState").equals(2);
         assert progress.get("preloadedBytes").equals(100L)&&progress.get("preloadTarget").equals(200L)&&!progress.toString().contains("SECRET");
+        String reached=buffering.replace("\"preloaded_bytes\":100","\"preloaded_bytes\":200");
+        P2pMeasure.Sample buffered=P2pMeasure.project(reached);
+        Map<String,Object> zeroBuffered=run(buffered,buffered);
+        assert zeroBuffered.get("summary").toString().contains("Целевой объём предзагрузки набран")&&zeroBuffered.get("bytes").equals(0L);
+        assert zeroBuffered.get("note").toString().contains("не подтверждает кэш всего файла");
+        // Positive useful bytes are a factual observation even if metadata
+        // projection remains pending; metadata is separately reported.
+        String waitingGrowth=waiting.replace("\"bytes_read_useful_data\":0","\"bytes_read_useful_data\":50");
+        Map<String,Object> growing=run(P2pMeasure.project(waiting),P2pMeasure.project(waitingGrowth));
+        assert growing.get("metadataState").equals(1)&&growing.get("bytes").equals(50L)&&growing.get("summary").toString().contains("получены новые полезные P2P-данные");
         assert run(P2pMeasure.project(fixture(100,10,0)),P2pMeasure.project(fixture(100,10,0))).get("peers").equals(0);
         assert run(a,a).get("metadataState").equals(0); // size is not metadata proof
         Map<String,Object> idle=run(P2pMeasure.project("[]"),a);
@@ -58,6 +83,7 @@ public final class P2pMeasureTest {
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         final AtomicInteger call=new AtomicInteger(),responseCode=new AtomicInteger(200);
         final java.util.concurrent.atomic.AtomicBoolean malformed=new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicReference<String> responseBody=new java.util.concurrent.atomic.AtomicReference<>(fixture(100,800010,3));
         server.createContext("/torrents",exchange->{
             assert exchange.getRequestMethod().equals("POST");
             assert exchange.getRequestURI().getQuery()==null;
@@ -65,7 +91,7 @@ public final class P2pMeasureTest {
             String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);
             assert body.equals("{\"action\":\"list\"}");
             call.incrementAndGet();
-            byte[] response=(malformed.get()?"SECRET-not-json":fixture(100,800010,3)).getBytes(StandardCharsets.UTF_8);
+            byte[] response=(malformed.get()?"SECRET-not-json":responseBody.get()).getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(responseCode.get(),response.length);
             try(java.io.OutputStream out=exchange.getResponseBody()){out.write(response);}
         });
@@ -77,6 +103,17 @@ public final class P2pMeasureTest {
             try{P2pMeasure.fetch(new URL(endpoint+"?secret=1"),"fixture-password");throw new AssertionError();}
             catch(java.io.IOException expected){}
             assert call.get()==1;
+            // Exercise the new ambiguous-second-snapshot behavior through the
+            // loopback POST/list entry point as well as an in-memory projection.
+            responseBody.set(fixture(100,10,2));AtomicInteger localClock=new AtomicInteger();
+            Map<String,Object> localAmbiguous=P2pMeasure.run(0,()->P2pMeasure.fetch(endpoint,"fixture-password"),()->true,
+                ()->responseBody.set(two),()->localClock.getAndIncrement()==0?1000000000L:4000000000L);
+            assert call.get()==3&&localAmbiguous.get("status").equals(P2pMeasure.MULTIPLE)&&!localAmbiguous.containsKey("bytes");
+            responseBody.set(reached);localClock.set(0);
+            Map<String,Object> localCached=P2pMeasure.run(0,()->P2pMeasure.fetch(endpoint,"fixture-password"),()->true,
+                ()->{},()->localClock.getAndIncrement()==0?1000000000L:4000000000L);
+            assert call.get()==5&&localCached.get("status").equals(P2pMeasure.COMPLETE)&&localCached.get("bytes").equals(0L);
+            assert localCached.get("summary").toString().contains("Целевой объём предзагрузки набран")&&!localCached.toString().contains("SECRET");
             responseCode.set(401);
             Map<String,Object> auth=P2pMeasure.run(0,()->P2pMeasure.fetch(endpoint,"fixture-password"),()->true);
             assert auth.get("status").equals(P2pMeasure.ERROR)&&auth.get("reason").equals("endpoint_auth");

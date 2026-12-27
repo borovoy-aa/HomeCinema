@@ -200,9 +200,12 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
             });
           }
         });
-        if (!ComparisonWindow.canContinue(checked['status'])) {
+        if (checked['failureEvidence'] == 'local_api' ||
+            !ComparisonWindow.canContinue(checked['status'])) {
           setState(
-            () => notice = checked['status'] == 'unavailable'
+            () => notice = checked['failureEvidence'] == 'local_api'
+                ? 'Проверка остановлена: ${label(checked)}. Остальные источники не проверялись.'
+                : checked['status'] == 'unavailable'
                 ? 'Сервис поиска недоступен. Проверьте Prowlarr.'
                 : 'Проверка остановлена. Вернитесь к списку подключений и обновите его.',
           );
@@ -227,7 +230,12 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
     return switch (result['status']) {
       'empty' => 'Совпадений нет. Уточните название или год.',
       'backoff' => pausedSourceLabel(result),
-      'timeout' ||
+      'pause_unknown' => 'Статус паузы неизвестен · обновите состояние',
+      'local_auth' || 'local_access_denied' => 'Локальный сервис отклонил доступ',
+      'local_rate_limit' => 'Локальный сервис ограничил запросы · повторите позже',
+      'local_service_unavailable' || 'local_http_rejected' => 'Локальный сервис не подтвердил запрос',
+
+      'timeout' => 'Истекло ожидание локального сервиса · причина неизвестна',
       'transport_error' => 'Нет ответа · проверьте подключение отдельно',
       'source_disabled' => 'Источник выключен',
       'source_missing' => 'Источник удалён',

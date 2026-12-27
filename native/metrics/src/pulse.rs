@@ -36,8 +36,8 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
             (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3||a==6||a==10{1}else{2}),
         // Scoped diagnostics are distinct from a gateway search. In
         // particular a preflight result does not confirm a remote query.
-        "phone.scoped_search" if phone&&(1..=13).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
-            (27,2,if a==1&&b>0{0}else if matches!(a,1|2|3|4|8|9|10|11|12|13){1}else{2}),
+        "phone.scoped_search" if phone&&(1..=19).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
+            (27,2,if a==1&&b>0{0}else if matches!(a,1|2|3|4|8|9|10|11|12|13|14|17){1}else{2}),
         "phone.scoped_failure" if phone&&(0..=8).contains(&a)&&(0..=2).contains(&b)&&c==0=>
             (28,2,if matches!(a,0|3|6){1}else{2}),
         "phone.source_probe_result" if phone&&(1..=8).contains(&a)&&(0..=8).contains(&b)&&(0..=2).contains(&c)=>
@@ -174,7 +174,10 @@ mod tests{
         assert!(o.contains("10004\t0\t29\t2\t0\t1\t1\t2"));
         assert!(!o.contains("10006")&&!o.contains("10007"));
         assert_eq!(classify("phone.source_probe_result",0,3,9,1),None);
-        assert_eq!(classify("phone.scoped_search",0,14,0,1),None);
+        assert_eq!(classify("phone.scoped_search",0,14,-1,1),Some((27,2,1)));
+        assert_eq!(classify("phone.scoped_search",0,17,-1,1),Some((27,2,1)));
+        assert_eq!(classify("phone.scoped_search",0,18,-1,1),Some((27,2,2)));
+        assert_eq!(classify("phone.scoped_search",0,20,0,1),None);
     }
     #[test] fn bounded_latest(){
         let mut s="PHONE\n".to_owned();for i in 1..=150{s.push_str(&format!("{i}\t{i}\tphone.search_result\t0\t1\t25\n"));}

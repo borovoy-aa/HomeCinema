@@ -30,7 +30,7 @@ public final class ScopedProxyRouteTest {
         int foreignNotification=0;
         FakeEngine embedded;
         boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch,preAdd,foreignOnSave;
-        int searchCalls,logReads; String expiryOverride; boolean omittedPause,blockWithEmptyResponse;
+        int searchCalls,logReads,searchHttpStatus; boolean pauseUnavailable,pauseLostDuringSearch; String expiryOverride; boolean omittedPause,blockWithEmptyResponse;
         String failureAt,logPage="{\"records\":[]}";
         Runnable logHook=()->{};
         boolean duplicateStatus;
@@ -76,6 +76,8 @@ public final class ScopedProxyRouteTest {
                 assert body==null;
                 if(path.equals(V+"search?query=NODE01+synthetic&type=search&indexerIds=1")){
                     searchCalls++;
+                    if(pauseLostDuringSearch)pauseUnavailable=true;
+                    if(searchHttpStatus>0)throw new ScopedProxyRoute.LocalHttpStatus(searchHttpStatus);
                     if(blockDuringSearch){searchBlocked=true;if(blockWithEmptyResponse)return "[]";throw new IOException("HTTP 400");}
                     return searchEmpty?"[]":new JSONArray().put(new JSONObject().put("indexerId",searchWrongSource?2:1)
                         .put("protocol","torrent").put("title","private-results-fixture").put("downloadUrl","https://never-fetch.example.org/")).toString();
@@ -85,6 +87,7 @@ public final class ScopedProxyRouteTest {
                     case V+"indexer":return new JSONArray(indexers.values()).toString();
                     case ProwlarrFailureEvidence.PATH:logReads++;logHook.run();return logPage;
                     case V+"indexerstatus":{
+                        if(pauseUnavailable)throw new IOException("Status unavailable");
                         if(omittedPause)return "[{\"indexerId\":1}]";
                         if(!searchBlocked&&expiryOverride==null)return "[]";
                         JSONArray statuses=new JSONArray().put(new JSONObject().put("indexerId",1)
@@ -730,7 +733,30 @@ public final class ScopedProxyRouteTest {
             assert before.same(embedded.memoryIdentity(1,"direct",selection(embedded,1)));
         }
     }
+    static void localSearchFailureProof()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);String token=selection(route,1);
+        f.pauseUnavailable=true;
+        Map<String,Object> r=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+        assert "pause_unknown".equals(r.get("status"))&&Boolean.FALSE.equals(r.get("searchDispatched"))&&f.searchCalls==0;
+        f.pauseUnavailable=false;f.pauseLostDuringSearch=true;
+        r=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+        assert "pause_unknown".equals(r.get("status"))&&Boolean.TRUE.equals(r.get("searchDispatched"))&&!r.containsKey("count")&&f.searchCalls==1;
+        f.pauseLostDuringSearch=false;f.pauseUnavailable=false;
+        int n=f.searchCalls;
+        for(int code:new int[]{401,403,429,503,400}){
+            f.searchHttpStatus=code;
+            r=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+            String expected=code==401?"local_auth":code==403?"local_access_denied":code==429?"local_rate_limit":code==503?"local_service_unavailable":"local_http_rejected";
+            assert expected.equals(r.get("status"))&&Integer.valueOf(code).equals(r.get("localHttpStatus"))&&"local_api".equals(r.get("failureEvidence"));
+            assert Boolean.TRUE.equals(r.get("searchDispatched"))&&"unknown".equals(r.get("externalRequestEvidence"))&&f.searchCalls==++n;
+        }
+        f.searchHttpStatus=0;
+        assert "ok".equals(route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status"));
+        assert f.searchCalls==n+1&&f.mutations.isEmpty()&&f.journal.value.isEmpty();
+        System.out.println("P1 local API classification: unknown pause before/after dispatch, 401/403/429/503/400, no retries or mutation PASS");
+    }
     public static void main(String[] args)throws Exception{
+        localSearchFailureProof();
         roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();directComparison();countOnlyChecks();failureDiagnosis();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();memoryObservationExactIdentity();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }

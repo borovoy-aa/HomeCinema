@@ -98,6 +98,14 @@ final class ScopedProxyRoute {
     }
     static final class Conflict extends IOException {Conflict(){super("Ownership conflict");}}
     static final class Refused extends IOException {Refused(){super("Scope refused");}}
+    /** Status belongs to the loopback API, never to the remote source. */
+    static final class LocalHttpStatus extends IOException {
+        final int code;
+        LocalHttpStatus(int code){super("Local API refused");this.code=code;}
+    }
+    static final class PauseStatusUnavailable extends IOException {
+        PauseStatusUnavailable(){super("Pause state unavailable");}
+    }
     static final class SearchNotReady extends IOException {
         final String status;SearchNotReady(String status){super("Source not ready");this.status=status;}
     }
@@ -157,7 +165,7 @@ final class ScopedProxyRoute {
                     try(OutputStream out=c.getOutputStream()){out.write(bytes);}
                 }
                 int code=c.getResponseCode();
-                if(code<200||code>=300)throw new IOException("Local API refused");
+                if(code<200||code>=300)throw new LocalHttpStatus(code);
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only
                 return ReadBudget.text(c.getInputStream(),observationDeadline!=0?1024*1024:search?4*1024*1024:failureLog?ProwlarrFailureEvidence.MAX_BYTES:8*1024*1024,
                     observationDeadline!=0?observationDeadline:ReadBudget.deadline(timeout));
@@ -818,6 +826,15 @@ final class ScopedProxyRoute {
         Pause pause=pauseEvidence().get(source);
         return pause==null?-1L:pause.retrySeconds;
     }
+    private Pause verifiedPause(int source)throws PauseStatusUnavailable{
+        try{return pauseEvidence().get(source);}catch(Exception failed){throw new PauseStatusUnavailable();}
+    }
+    private static Map<String,Object> localFailure(String state,String detail,String scope,int source,int profile,long started,boolean dispatched,int http){
+        Map<String,Object> report=withDispatch(searchResult(state,detail,scope,source,profile,-1,started),dispatched);
+        report.put("failureEvidence","local_api");
+        if(http>=100&&http<=599)report.put("localHttpStatus",http);
+        return report;
+    }
     private static Map<String,Object> withDispatch(Map<String,Object> result,boolean dispatched){
         result.put("searchDispatched",dispatched);
         return result;
@@ -887,7 +904,7 @@ final class ScopedProxyRoute {
                 ProwlarrFailureEvidence.Subject[] diagnostic=new ProwlarrFailureEvidence.Subject[1];
                 profile=checkRoute(source,scope,token,identity,diagnostic);
                 MemoryIdentity before=identity==null?null:identity[0];
-                Pause pause=pauseEvidence().get(source);
+                Pause pause=verifiedPause(source);
                 if(pause!=null)return backoffResult("Prowlarr временно приостановил источник после ошибки. Новый запрос поиска не отправлен.",scope,source,profile,pause,started,false,diagnostic[0],currentNetwork,token);
                 if(diagnosticOnly){
                     if(!currentNetwork.getAsBoolean())return withDispatch(searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started),dispatched);
@@ -907,9 +924,9 @@ final class ScopedProxyRoute {
                     // Prowlarr returns HTTP 400 when all selected sources are
                     // unavailable. Recheck health; do not read/log response body.
                     try{if(checkRoute(source,scope,token,null,diagnostic)==profile){
-                        pause=pauseEvidence().get(source);
+                        pause=verifiedPause(source);
                         if(pause!=null)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,pause,started,true,diagnostic[0],currentNetwork,token);
-                    }}catch(Exception ignored){}
+                    }}catch(PauseStatusUnavailable pauseUnknown){throw pauseUnknown;}catch(Exception ignored){}
                     throw failure;
                 }
                 if(rows.length()>10000)throw new IOException("Search row limit");
@@ -923,7 +940,7 @@ final class ScopedProxyRoute {
                 if(!currentNetwork.getAsBoolean())return withDispatch(searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started),dispatched);
                 int after=checkRoute(source,scope,token,identity,diagnostic);
                 if(after!=profile)throw new Conflict();
-                pause=pauseEvidence().get(source);
+                pause=verifiedPause(source);
                 if(pause!=null)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,pause,started,true,diagnostic[0],currentNetwork,token);
                 if(!currentNetwork.getAsBoolean())return withDispatch(searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started),dispatched);
                 Map<String,Object> result=searchResult(count==0?"empty":"ok",count==0?
@@ -940,12 +957,27 @@ final class ScopedProxyRoute {
                 String detail="no_sources".equals(notReady.status)?"В Prowlarr нет настроенных торрент-источников.":
                     "source_disabled".equals(notReady.status)?"Выбранный источник выключен. Проверьте список источников.":"Выбранный источник удалён. Обновите список.";
                 return withDispatch(searchResult(notReady.status,detail,scope,source,profile,-1,started),dispatched);
+            }catch(PauseStatusUnavailable e){
+                if(!currentNetwork.getAsBoolean())return withDispatch(searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started),dispatched);
+                return localFailure("pause_unknown",dispatched?
+                    "После запроса статус паузы неизвестен. Результат не подтверждён; обновите состояние, не повторяйте поиск.":
+                    "Статус паузы неизвестен. Запрос поиска не отправлен; обновите состояние источника.",scope,source,profile,started,dispatched,0);
+            }catch(LocalHttpStatus e){
+                String state,detail;
+                switch(e.code){
+                    case 401:state="local_auth";detail="Локальный API Prowlarr отклонил авторизацию (401). Проверьте настройки сервиса.";break;
+                    case 403:state="local_access_denied";detail="Локальный API Prowlarr отклонил доступ (403). Проверьте настройки сервиса.";break;
+                    case 429:state="local_rate_limit";detail="Локальный API Prowlarr ограничил частоту запросов (429). Повторите позже.";break;
+                    default:state=e.code>=500&&e.code<=599?"local_service_unavailable":"local_http_rejected";
+                        detail="Локальный API Prowlarr не подтвердил запрос. Причина ответа внешнего источника неизвестна.";
+                }
+                return localFailure(state,detail,scope,source,profile,started,dispatched,e.code);
             }catch(java.net.ConnectException|java.net.NoRouteToHostException e){
-                return withDispatch(searchResult("unavailable","Локальный API Prowlarr не ответил.",scope,source,profile,-1,started),dispatched);
+                return localFailure("unavailable","Локальный API Prowlarr не ответил.",scope,source,profile,started,dispatched,0);
             }catch(Conflict|Refused e){
                 return withDispatch(searchResult("stale","Источник или маршрут не подтверждён. Обновите состояние и повторите вручную.",scope,source,profile,-1,started),dispatched);
             }catch(SocketTimeoutException e){
-                return withDispatch(searchResult("timeout","Prowlarr не завершил проверку за отведённое время.",scope,source,profile,-1,started),dispatched);
+                return localFailure("timeout","Истекло ожидание локального API Prowlarr. Причина отказа внешнего источника не подтверждена.",scope,source,profile,started,dispatched,0);
             }catch(Exception e){
                 return withDispatch(searchResult("error","Prowlarr не подтвердил корректный ответ поиска или состояние источника.",scope,source,profile,-1,started),dispatched);
             }

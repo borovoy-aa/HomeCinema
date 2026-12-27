@@ -90,6 +90,15 @@ void main(){
     expect(evidence(result(count:0,inline:0,status:'empty'))?.status,'empty');
     final pause=evidence({'status':'backoff','mode':'direct','sourceId':1,'elapsedMs':22,'retryAfterSeconds':80,'_stamp':2,'_checkedAt':now});
     expect(pause?.pauseAt(now.add(const Duration(seconds:10))),70);
+    final failure=evidence({'status':'pause_unknown','mode':'direct','sourceId':1,'elapsedMs':22,
+      'searchDispatched':false,'_stamp':2,'_checkedAt':now,'url':'https://secret.invalid'});
+    expect(failure?.sourceSummary,'Пауза неизвестна · запрос не отправлен');
+    expect(failure?.count,-1);
+    expect(evidence({...result(),'status':'local_service_unavailable'}),isNull);
+    final localError=evidence({'status':'local_service_unavailable','mode':'direct','sourceId':1,'elapsedMs':22,
+      '_stamp':2,'_checkedAt':now,'localHttpStatus':503});
+    expect(localError?.sourceSummary,'Локальный API не подтвердил запрос');
+
     expect(evidence({...result(),'mode':'external'}),isNull);
     m.accept(m.beginRead(),snapshot());
     final ticket=m.beginSearch(selected:true)!;
@@ -218,23 +227,39 @@ void main(){
   }
   test('transfer evidence separates metadata, peers, bytes and ambiguity; scoped result only',(){
     final m=ViewingCheckModel(),now=DateTime.now();
-    Map<String,dynamic> transfer({int status=3,int metadata=2,int peers=2,int bytes=100,int stage=2})=>{
+    Map<String,dynamic> transfer({int status=3,int metadata=2,int peers=2,int bytes=100,int stage=2,int preloaded=40,int target=200})=>{
       'label':0,'status':status,'metadataState':metadata,'peers':peers,'bytes':bytes,'elapsedMs':3000,
-      'preloadedBytes':40,'preloadTarget':200,'transferState':stage,'hash':'SECRET_HASH','url':'SECRET_URL',
+      'preloadedBytes':preloaded,'preloadTarget':target,'transferState':stage,'hash':'SECRET_HASH','url':'SECRET_URL',
     };
     ViewingTransferEvidence? evidence(Map raw)=>ViewingTransferEvidence.from(raw,now);
     expect(evidence(transfer(status:2))?.title,'Несколько активных раздач');
     expect(evidence(transfer(status:1))?.title,'Нет активной раздачи');
     expect(evidence(transfer(metadata:1,peers:0,bytes:0))?.title,'Ожидаем метаданные');
-    expect(evidence(transfer(peers:0,bytes:0))?.title,'Нет активных пиров');
-    expect(evidence(transfer(bytes:0))?.title,'Пиры есть, новых данных нет');
+    expect(evidence(transfer(peers:0,bytes:0))?.title,'За замер нет новых данных · в конце пиров нет');
+    expect(evidence(transfer(bytes:0))?.title,'Пиры есть · за замер нет новых данных');
+    final buffered=evidence(transfer(bytes:0,peers:0,preloaded:200))!;
+    expect(buffered.title,'Предзагрузка набрана · прироста за замер нет');
+    expect(buffered.observationNote,contains('это не подтверждает кэш всего файла'));
+    expect(buffered.observationNote,contains('не доказывает блокировку'));
+    expect(evidence(transfer(metadata:1,peers:0,bytes:20))?.title,'Есть новые P2P-данные');
+    expect(evidence(transfer(bytes:0))?.observationNote,contains('не доказывает блокировку'));
+    expect(evidence({...transfer(),'elapsedMs':2000}),isNull);
     expect(evidence(transfer())?.title,'Есть новые P2P-данные');
     expect(evidence({...transfer(),'bytes':-1}),isNull);
     m.accept(m.beginRead(),snapshot());
+    final searchTicket=m.beginSearch(selected:true)!;
+    final search=ViewingSearchEvidence.from({'status':'ok','sourceId':1,'mode':'direct','count':3,'inlineCount':2,
+      'elapsedMs':340,'_stamp':2,'_checkedAt':now},source:1,route:'direct',epoch:2,now:now);
+    expect(m.acceptSearch(searchTicket,search),true);
     final t=m.beginTransfer(selected:true)!;
     m.accept(m.beginRead(),snapshot());
     expect(m.acceptTransfer(t,evidence(transfer())),true);
     expect(m.report(selected:true),contains('Полезные байты: 100 за 3000 мс'));
+    expect(m.report(selected:true),contains('Поиск не подтверждает'));
+    expect(m.report(selected:true),isNot(contains('передача и кадр не проверены')));
+    expect(m.next(selected:true).detail,contains('Поиск не подтверждает передачу и кадр'));
+    expect(m.next(selected:true).detail,isNot(contains('Передача и кадр ещё не проверены')));
+    expect(m.report(selected:true),contains('полная загрузка и кадр не подтверждены'));
     expect(m.report(selected:true),isNot(contains('SECRET')));
     expect(m.report(selected:true),contains('Принадлежность раздачи выбранному ТВ и кадр не подтверждены'));
     expect(m.acceptTransfer(t,evidence(transfer())),false);
@@ -271,7 +296,8 @@ void main(){
     await tester.tap(find.text('Измерить'));await tester.pumpAndSettle();
     expect(calls.map((c)=>c.method),['viewingCheckSnapshot','p2pMeasure','viewingCheckSnapshot']);
     expect(calls[1].arguments['label'],0);
-    expect(find.text('Пиры есть, новых данных нет'),findsOneWidget);
+    expect(find.text('Пиры есть · за замер нет новых данных'),findsOneWidget);
+    expect(find.textContaining('Это не доказывает блокировку'),findsOneWidget);
     expect(find.text('Метаданные'),findsOneWidget);
     expect(find.text('Воспроизведение'),findsOneWidget);
     expect(tester.takeException(),isNull);

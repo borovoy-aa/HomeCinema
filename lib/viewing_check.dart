@@ -70,20 +70,25 @@ class ViewingSearchEvidence {
     'ok'=>'Найдено: $count · готовых ссылок: $inlineCount',
     'empty'=>'Нет результатов',
     'backoff'=>searchDispatched==false?'На паузе · запрос не отправлен':searchDispatched==true?'Локальный запрос завершился паузой':'На паузе · отправка запроса не подтверждена',
-    'timeout'||'transport_error'=>'Нет ответа',
+    'pause_unknown'=>searchDispatched==false?'Пауза неизвестна · запрос не отправлен': 'Пауза неизвестна · поиск не подтверждён',
+    'local_auth'||'local_access_denied'=>'Локальный API отклонил доступ',
+    'local_rate_limit'=>'Локальный API ограничил частоту запросов',
+    'local_service_unavailable'||'local_http_rejected'=>'Локальный API не подтвердил запрос',
+    'timeout'=>'Истекло ожидание локального API',
+    'transport_error'=>'Нет ответа',
     _=>'Ответ не подтверждён',
   };
   static ViewingSearchEvidence? from(Map raw,{required int source,required String route,required int epoch,required DateTime now}) {
     if(source<=0||epoch<=0||raw['sourceId']!=source||raw['mode']!=route||raw['_stamp']!=epoch||
        !const ['direct','embedded','external'].contains(route)||raw['_checkedAt'] is! DateTime)return null;
     final status=raw['status'];
-    if(status is! String||!const ['ok','empty','backoff','timeout','transport_error','error','unavailable'].contains(status))return null;
+    if(status is! String||!const ['ok','empty','backoff','timeout','transport_error','error','unavailable','pause_unknown','local_auth','local_access_denied','local_rate_limit','local_service_unavailable','local_http_rejected'].contains(status))return null;
     int bounded(String key,int max)=>raw[key] is int&&raw[key]>=0&&raw[key]<=max?raw[key] as int:-1;
     final count=bounded('count',10000),inline=bounded('inlineCount',10000),elapsed=bounded('elapsedMs',600000),retry=bounded('retryAfterSeconds',604800);
     if(elapsed<0||status=='ok'&&(count<=0||inline<0||inline>count)||
        status=='empty'&&(count!=0||inline!=0)||(!const ['ok','empty'].contains(status)&&(count>=0||inline>=0)))return null;
     final e=ViewingSearchEvidence._(status,epoch,raw['_checkedAt'] as DateTime,count,inline,elapsed,status=='backoff'?retry:-1,const [],1,
-      status=='backoff'&&raw['searchDispatched'] is bool?raw['searchDispatched'] as bool:null);
+      (status=='backoff'||status=='pause_unknown')&&raw['searchDispatched'] is bool?raw['searchDispatched'] as bool:null);
     return e.freshAt(now)?e:null;
   }
 }
@@ -109,12 +114,20 @@ class ViewingTransferEvidence {
   String get title=>switch(status){
     1=>'Нет активной раздачи',2=>'Несколько активных раздач',4=>'Раздача или сеть изменились',
     5=>'TorrServer не готов',6=>'Ответ TorrServer не подтверждён',7=>'Проверка прервана',
-    3 when metadata==1=>'Ожидаем метаданные',
     3 when bytes>0=>'Есть новые P2P-данные',
-    3 when peers==0=>'Нет активных пиров',
-    3=>'Пиры есть, новых данных нет',
+    3 when metadata==1=>'Ожидаем метаданные',
+    3 when target>0&&preloaded>=target=>'Предзагрузка набрана · прироста за замер нет',
+    3 when peers==0=>'За замер нет новых данных · в конце пиров нет',
+    3=>'Пиры есть · за замер нет новых данных',
     _=>'Передача не подтверждена',
   };
+  /// A completed measurement is not a successful file transfer. A short zero
+  /// window tells us nothing about blocking; preload target isn't whole cache.
+  String get observationNote=>status!=3?'':bytes>0
+    ?'Прирост полезных данных наблюдался за время замера; полная загрузка и кадр не подтверждены.'
+    :target>0&&preloaded>=target
+      ?'Целевой объём предзагрузки набран, но это не подтверждает кэш всего файла. Нулевой прирост за короткий замер не доказывает блокировку.'
+      :'Нулевой прирост за короткий замер возможен при чтении из кэша, ожидании данных или отсутствии чтения. Это не доказывает блокировку.';
 }
 
 class ViewingNext {
@@ -315,12 +328,16 @@ class ViewingCheckModel {
         final search=searchEvidence;
         if(search!=null)return switch(search.status){
           'batch'=>ViewingNext('Источники с готовыми ссылками: ${search.readySources} из ${search.expected}',
-            'Получены результаты проверки: ${search.batch.length}. Ссылки между источниками могут совпадать. Передача и кадр ещё не проверены.',ViewingAction.search),
-          'ok' when search.inlineCount>0=>ViewingNext('Найдено: ${search.count}', 'Готовых уникальных ссылок: ${search.inlineCount}. Передача и кадр ещё не проверены.',ViewingAction.search),
+            'Получены результаты проверки: ${search.batch.length}. Ссылки между источниками могут совпадать. Поиск не подтверждает передачу и кадр; они проверяются отдельно.',ViewingAction.search),
+          'ok' when search.inlineCount>0=>ViewingNext('Найдено: ${search.count}', 'Готовых уникальных ссылок: ${search.inlineCount}. Поиск не подтверждает передачу и кадр; они проверяются отдельно.',ViewingAction.search),
           'ok'=>ViewingNext('Найдено ${search.count}. Пока нечего открыть','Готовых ссылок нет; преобразование других кандидатов здесь не выполнялось. Можно проверить другой источник.',ViewingAction.search),
           'empty'=>const ViewingNext('Найдено: 0','Источник вернул пустой ответ. Попробуйте другой запрос или источник.',ViewingAction.search),
           'backoff'=>const ViewingNext('Источник на паузе','Дождитесь окончания ограничения и проверьте снова. Пауза не сбрасывается.',ViewingAction.search),
-          'timeout'=>const ViewingNext('Источник не ответил вовремя','Проверьте соединение или другой источник.',ViewingAction.search),
+          'pause_unknown'=>const ViewingNext('Статус паузы неизвестен','Откройте состояние источника. Не повторяйте поиск до проверки статуса.',ViewingAction.search),
+          'local_auth'||'local_access_denied'=>const ViewingNext('Локальный сервис отклонил доступ','Проверьте настройки Prowlarr. Это не ошибка внешнего источника.',ViewingAction.sources),
+          'local_rate_limit'=>const ViewingNext('Слишком много запросов','Локальный сервис ограничил запросы. Дождитесь восстановления, не повторяйте поиск сейчас.',ViewingAction.refresh),
+          'local_service_unavailable'||'local_http_rejected'=>const ViewingNext('Локальный сервис не подтвердил запрос','Проверьте состояние Prowlarr; причина ответа внешнего источника неизвестна.',ViewingAction.server),
+          'timeout'=>const ViewingNext('Истекло ожидание локального сервиса','Причина ответа внешнего источника неизвестна. Проверьте состояние сервиса.',ViewingAction.search),
           _=>const ViewingNext('Поиск не подтверждён','Ответ источника не получен или не распознан. Посмотрите подробности проверки.',ViewingAction.search),
         };
         return const ViewingNext('Можно проверить поиск', 'Нужны ваш запрос и явное подтверждение выбранных источников. Поиск, передача и кадр проверяются отдельно.', ViewingAction.search);
@@ -347,13 +364,13 @@ class ViewingCheckModel {
         for(var i=0;i<search.batch.length;i++)
           'Источник ${i+1}: ${search.batch[i].sourceSummary}, ${search.batch[i].elapsedMs} мс${search.batch[i].pauseAt(DateTime.now())>=0?', пауза ${search.batch[i].pauseAt(DateTime.now())} с':''}',
         if(search.batch.length<search.expected)'Остальные: нет подтверждённого ответа',
-        'Передача и кадр не проверены',
+        'Поиск не подтверждает передачу и кадр',
       ]else if(search!=null)...[
         'Проверка поиска: ${search.status}, время: ${search.elapsedMs} мс',
-        if(search.status=='backoff')search.sourceSummary,
+        if(search.count<0)search.sourceSummary,
         if(search.count>=0)'Строк поиска: ${search.count}, готовых уникальных ссылок: ${search.inlineCount}',
         if(search.pauseAt(DateTime.now())>=0)'Остаток паузы: ${search.pauseAt(DateTime.now())} с',
-        'Разрешение дополнительных ссылок, передача и кадр не проверены',
+        'Поиск не подтверждает разрешение дополнительных ссылок, передачу и кадр',
       ],
       if(transfer!=null)...[
         'Передача: ${transfer.title}',
@@ -361,6 +378,7 @@ class ViewingCheckModel {
           'Метаданные: ${transfer.metadata}, пиры: ${transfer.peers}',
           'Полезные байты: ${transfer.bytes} за ${transfer.elapsed} мс',
           if(transfer.target>0)'Предзагрузка: ${transfer.preloaded} из ${transfer.target} байт',
+          transfer.observationNote,
         ],
         'Принадлежность раздачи выбранному ТВ и кадр не подтверждены',
       ],

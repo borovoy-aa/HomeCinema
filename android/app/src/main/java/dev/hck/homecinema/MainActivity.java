@@ -1220,6 +1220,7 @@ public class MainActivity extends FlutterActivity {
                 }
                 final String token=(String)t,query=(String)q;
                 final boolean initialCheck=Boolean.TRUE.equals(call.argument("initialCheck"));
+                final boolean connectionOnly=Boolean.TRUE.equals(call.argument("connectionOnly"));
                 final int epoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
                 final java.util.function.BooleanSupplier allowed=searchAllowed(epoch);
                 try{worker.execute(()->{
@@ -1238,7 +1239,22 @@ public class MainActivity extends FlutterActivity {
                             response=route.status();
                             response.put("notice",choice.message());
                             response.put("connectionState",choice.state.name());
-                            if(choice.ready()&&allowed.getAsBoolean()){
+                            if(connectionOnly){
+                                // Explicit diagnostic consent is not consent
+                                // to configure a source or dispatch a search.
+                                // Re-read the same source, current pause and
+                                // network before recommending a profile.
+                                response.put("connectionOnly",true);
+                                if(choice.ready()&&allowed.getAsBoolean()&&"off".equals(response.get("status"))&&
+                                    host.equals(route.existingOrigin(source,token))&&allowed.getAsBoolean()){
+                                    if(choice.profile>=0&&EmbeddedByeDpi.validScopedProfile(choice.profile)){
+                                        response.put("suggestedProfile",choice.profile);
+                                        response.put("notice","Проверенный вариант подключения найден. Профиль пока не назначен. Подтвердите отдельное назначение, затем проверьте поиск.");
+                                    }else if(choice.profile<0){
+                                        response.put("notice","Обычное защищённое соединение отвечает. Причина отказа поиска не подтверждена; профиль не назначен.");
+                                    }
+                                }else if(choice.ready())response.put("notice","Сеть или состояние изменились. Рекомендация не подтверждена.");
+                            }else if(choice.ready()&&allowed.getAsBoolean()){
                                 if(choice.profile<0){
                                     if(initialCheck){
                                         String directToken=route.existingDirectSelection(source,token,host);

@@ -54,17 +54,23 @@ final class DotFailureCard {
                 if(a<1||a>13||b< -1||b>1000000||c<0||c>300000)return null;
                 break;
             case "phone.scoped_search":
-                if(a<3||a>12||b< -1||b>1000000||c<0||c>300000)return null;
+                if(a<3||a==13||a>19||b< -1||b>1000000||c<0||c>300000)return null;
                 switch((int)a){
                     case 3:code="SOURCE_BACKOFF";meaning="Источник временно на паузе";break;
                     case 4:code="SOURCE_STALE";meaning="Проверка устарела";break;
-                    case 5:code="SOURCE_TIMEOUT";meaning="Источник не ответил вовремя";break;
+                    case 5:code="SOURCE_TIMEOUT";meaning="Истекло ожидание локального сервиса поиска";break;
                     case 6:code="SOURCE_ERROR";meaning="Не удалось проверить источник";break;
                     case 7:code="SOURCE_UNAVAILABLE";meaning="Источник недоступен";break;
                     case 8:code="SOURCE_NONE";meaning="Нет источников";break;
                     case 9:code="SOURCE_DISABLED";meaning="Источник выключен";break;
                     case 10:code="SOURCE_REMOVED";meaning="Источник удалён";break;
                     case 11:code="SOURCE_REFUSED";meaning="Проверка отклонена";break;
+                    case 14:code="SOURCE_PAUSE_UNKNOWN";meaning="Статус паузы не подтверждён";break;
+                    case 15:code="SOURCE_LOCAL_AUTH";meaning="Локальный API поиска отклонил авторизацию";break;
+                    case 16:code="SOURCE_LOCAL_DENIED";meaning="Локальный API поиска отклонил доступ";break;
+                    case 17:code="SOURCE_LOCAL_RATE_LIMIT";meaning="Локальный API поиска ограничил запросы";break;
+                    case 18:code="SOURCE_LOCAL_SERVICE";meaning="Локальный API поиска сообщил об ошибке сервиса";break;
+                    case 19:code="SOURCE_LOCAL_REJECTED";meaning="Локальный API поиска не подтвердил запрос";break;
                     default:code="SOURCE_CONTEXT_CHANGED";meaning="Изменилась сеть или состояние службы";break;
                 }
                 break;
