@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'stream_quality.dart';
+import 'playback_status_poll.dart';
 
 class OnlineCinemaScreen extends StatefulWidget {
   const OnlineCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName});
@@ -15,14 +16,16 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
   String client='',searchId='',note='Введите название и год фильма.';
   List<Map<String,dynamic>> results=[],sources=[];
   bool busy=false,visible=true,confirming=false;
-  int generation=0,checks=0;
+  int generation=0;
+  bool searchBusy=false, launching=false;
   String? command;
-  Timer? timer;
+  late final PlaybackStatusPoll watch;
   Map<String,dynamic> playback={};
   String token(){final r=Random.secure();return List.generate(16,(_)=>r.nextInt(256).toRadixString(16).padLeft(2,'0')).join();}
   List<Map<String,dynamic>> rows(Object? v)=>(v is List?v:const []).whereType<Map>().take(32).map((x)=>Map<String,dynamic>.from(x)).toList();
   String status(Object? value)=>switch(value){
     'ready'=>'Поиск завершён.','partial'=>'Часть источников не ответила.','empty'=>'Нет результатов',
+    'unavailable'=>'Источник не ответил. Повторите поиск при необходимости.',
     'results'=>'Есть результаты','timeout'=>'Не ответил вовремя','busy'=>'Занят',
     'invalid_query'=>'Введите название и год от 1888 до 2100.',
     'online_unready'=>'Онлайн-сервис не готов. Проверьте сервер.',
@@ -41,25 +44,33 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
   void cancel(){
     if(client.isNotEmpty)unawaited(widget.native.invokeMethod<void>('onlineOwnerCancel',{'tvId':widget.tvId,'clientId':client}).catchError((_){}));
   }
-  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);}
-  @override void didChangeAppLifecycleState(AppLifecycleState state){
-    visible=state==AppLifecycleState.resumed;
-    if(!visible){timer?.cancel();if(command==null){generation++;cancel();if(mounted)setState((){busy=false;results=[];sources=[];searchId='';note='Поиск отменён. Повторите при необходимости.';});}}
-    else if(command!=null)unawaited(refresh());
+  @override void initState(){
+    super.initState();WidgetsBinding.instance.addObserver(this);
+    watch=PlaybackStatusPoll(fetch:(id)=>widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId,'commandId':id}),
+      onStatus:(row){if(mounted)setState(()=>playback=row);});
   }
-  @override void dispose(){generation++;cancel();timer?.cancel();title.dispose();year.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    final next=state==AppLifecycleState.resumed;
+    if(visible==next)return;visible=next;watch.setVisible(visible);
+    // Search/preparation and a submitted playback command have independent lifecycles.
+    if(!visible&&!launching&&(searchBusy||confirming||client.isNotEmpty&&searchId.isNotEmpty)){
+      generation++;cancel();client='';
+      if(mounted)setState((){searchBusy=false;busy=false;results=[];sources=[];searchId='';note='Поиск остановлен. Повторите при необходимости.';});
+    }
+  }
+  @override void dispose(){generation++;if(!launching)cancel();watch.dispose();title.dispose();year.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<void> search()async{
     final y=int.tryParse(year.text.trim());
     if(!visible||busy||confirming)return;
     if(y==null||y<1888||y>2100||title.text.trim().isEmpty){setState(()=>note=status('invalid_query'));return;}
     cancel();client=token();final gen=++generation;
-    setState((){busy=true;results=[];sources=[];searchId='';note='Проверяем онлайн-источники…';});
+    setState((){busy=true;searchBusy=true;results=[];sources=[];searchId='';note='Проверяем онлайн-источники…';});
     try{
       final response=await call('onlineOwnerSearch',{'query':title.text.trim(),'year':y});
       if(!mounted||generation!=gen||!visible)return;
       setState((){results=rows(response['items']);sources=rows(response['sources']);searchId=response['searchId'] as String? ?? '';note='${status(response["status"])} Результатов: ${results.length}';});
     }catch(_){if(mounted&&generation==gen)setState(()=>note='Не удалось выполнить поиск.');}
-    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
+    finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
   }
   Future<bool> ask(String head,String body,String button)async{
     if(!visible||confirming||!mounted)return false;
@@ -71,12 +82,13 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
   }
   Future<void> prepare(Map<String,dynamic> row)async{
     if(!visible||busy||confirming||searchId.isEmpty)return;
-    if(!await ask('Подготовить видео?','${row["title"]}\nИсточник: ${row["source"]}. Проверим варианты просмотра; ТВ пока не начнёт воспроизведение.','Подготовить'))return;
+    final intent=generation;
+    if(!await ask('Подготовить видео?','${row["title"]}\nИсточник: ${row["source"]}. Проверим варианты просмотра; ТВ пока не начнёт воспроизведение.','Подготовить')||generation!=intent||searchId.isEmpty)return;
     final gen=generation;Map<String,dynamic>? offer;
-    setState(()=>busy=true);
+    setState((){busy=true;searchBusy=true;});
     try{offer=await call('onlineOwnerPrepare',{'searchId':searchId,'resultId':row['id'],'confirmed':true});}
     catch(_){if(mounted&&generation==gen)setState(()=>note='Источник не ответил.');}
-    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
+    finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
     if(!mounted||!visible||generation!=gen||offer==null)return;
     final prepared=offer;
     if(prepared['status']!='ready'||prepared['commandId'] is! String||prepared['resultId'] is! String){setState(()=>note=status(prepared['status']));return;}
@@ -97,23 +109,12 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Отмена')),FilledButton(onPressed:()=>Navigator.pop(ctx,quality),child:Text(replacing?'Заменить':'Смотреть'))])));
     if(mounted)setState(()=>confirming=false);
     if(chosen==null||!mounted||!visible||generation!=gen)return;
-    command=prepared['commandId'] as String;checks=0;setState(()=>busy=true);
-    try{final ack=await widget.native.invokeMapMethod<String,dynamic>('onlinePlaybackOffer',{'id':widget.tvId,'commandId':command,'resultId':prepared['resultId'],'replace':replacement,'quality':chosen,'confirmed':true});
-      if(mounted&&generation==gen)apply(ack??{'status':'unknown'});
-    }catch(_){if(mounted&&generation==gen){apply({'status':'unknown'});unawaited(refresh());}}
-    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
-  }
-  void apply(Map<String,dynamic> row){
-    if(!mounted)return;setState(()=>playback=row);timer?.cancel();
-    if(!visible)return;
-    if(['offered','accepted','loading'].contains(row['status'])&&checks<50)timer=Timer(const Duration(seconds:2),()=>unawaited(refresh()));
-    else if(['playing','paused'].contains(row['status']))timer=Timer(const Duration(seconds:15),()=>unawaited(refresh()));
-  }
-  Future<void> refresh()async{
-    final id=command;if(!visible||id==null||!mounted)return;
-    try{final response=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId,'commandId':id});
-      if(mounted&&visible&&id==command){checks++;apply(response??{'status':'unknown'});}
-    }catch(_){if(mounted&&id==command)apply({'status':'unknown'});}
+    final id=prepared['commandId'] as String;command=id;watch.select(id);
+    setState((){busy=true;searchBusy=false;launching=true;});
+    try{final ack=await widget.native.invokeMapMethod<String,dynamic>('onlinePlaybackOffer',{'id':widget.tvId,'commandId':id,'resultId':prepared['resultId'],'replace':replacement,'quality':chosen,'confirmed':true});
+      if(mounted&&command==id)watch.offer(id,ack??{'status':'unknown'});
+    }catch(_){if(mounted&&command==id){watch.offer(id,{'status':'unknown'});unawaited(watch.refresh());}}
+    finally{if(mounted&&command==id)setState((){busy=false;launching=false;});}
   }
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Онлайн')),body:ListView(padding:const EdgeInsets.all(16),children:[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
@@ -126,10 +127,10 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
     if(results.isNotEmpty)const Divider(),
     for(final row in results)ListTile(contentPadding:EdgeInsets.zero,title:Text('${row["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
       subtitle:Text('${row["source"]} · ${row["qualities"] is List?(row["qualities"] as List).join(", "):"Авто"}${row["subtitles"]==true?" · Субтитры":""}'),trailing:const Icon(Icons.chevron_right),onTap:busy||confirming?null:()=>prepare(row)),
-    if(command!=null)...[const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),Text(status(playback['status'])),
+    if(command!=null)...[const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),Text(playbackStatusText(playback,status(playback['status']))),
       if(playback['quality'] is num)Text('Выбрано: ${playback["quality"]==0?"авто":"${playback["quality"]}p"} · ${playback["actualHeight"] is num?"фактически ${playback["actualHeight"]}p":"фактическое качество неизвестно"}'),
       if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map,online:true,automatic:playback['quality']==0),
-      OutlinedButton.icon(onPressed:refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))]
+      OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))]
   ]));
 }

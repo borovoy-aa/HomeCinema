@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'stream_quality.dart';
+import 'playback_status_poll.dart';
 
 /// Ordinary, owner-only search. Diagnostics remain independent. No source
 /// request on open/typing, no URL or key in UI, no autoplay on search result.
@@ -18,29 +19,31 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   String client='',searchId='',resultId='',selectedTitle='',note='Введите название доступного вам материала.';
   List<Map<String,dynamic>> results=[],files=[];
   Map<String,dynamic> playback={};
-  bool busy=false,visible=true,confirming=false,pollBusy=false;
-  int generation=0,polls=0;
+  bool busy=false,visible=true,confirming=false,searchBusy=false,launching=false;
+  int generation=0;
   String? commandId;
-  Timer? timer;
+  late final PlaybackStatusPoll watch;
   String token(){final random=Random.secure();return List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();}
   @override
-  void initState(){super.initState();WidgetsBinding.instance.addObserver(this);}
+  void initState(){
+    super.initState();WidgetsBinding.instance.addObserver(this);
+    watch=PlaybackStatusPoll(fetch:(id)=>widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId,'commandId':id}),
+      onStatus:(row){if(mounted)setState(()=>playback=row);});
+  }
   @override
   void didChangeAppLifecycleState(AppLifecycleState s){
-    visible=s==AppLifecycleState.resumed;
-    if(!visible){
-      timer?.cancel();
-      if(commandId==null&&client.isNotEmpty){
-        generation++;cancelSearch();
-        if(mounted)setState((){busy=false;results=[];files=[];searchId='';resultId='';note='Поиск остановлен. При необходимости повторите.';});
-      }
-    }else if(commandId!=null){unawaited(refreshPlayback());}
+    final next=s==AppLifecycleState.resumed;
+    if(visible==next)return;visible=next;watch.setVisible(visible);
+    if(!visible&&!launching&&(searchBusy||confirming||client.isNotEmpty&&searchId.isNotEmpty)){
+      generation++;cancelSearch();client='';
+      if(mounted)setState((){searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';note='Поиск остановлен. При необходимости повторите.';});
+    }
   }
   void cancelSearch(){
     if(client.isNotEmpty)unawaited(widget.native.invokeMethod<void>('torrentOwnerCancel',{'tvId':widget.tvId,'clientId':client}).catchError((_){}));
   }
   @override
-  void dispose(){generation++;cancelSearch();timer?.cancel();query.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  void dispose(){generation++;if(!launching)cancelSearch();watch.dispose();query.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   String size(Object? value){
     final n=value is num?value:0;
     return n>=1073741824?'${(n/1073741824).toStringAsFixed(2)} ГиБ':n>=1048576?'${(n/1048576).toStringAsFixed(1)} МиБ':'${(n/1024).toStringAsFixed(1)} КиБ';
@@ -79,7 +82,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   Future<void> search()async{
     if(!visible||busy||confirming||query.text.trim().isEmpty)return;
     cancelSearch();final gen=++generation;client=token();
-    setState((){busy=true;results=[];files=[];searchId='';resultId='';note='Ищем в подключённых источниках…';});
+    setState((){busy=true;searchBusy=true;results=[];files=[];searchId='';resultId='';note='Ищем в подключённых источниках…';});
     try{
       final found=await call('torrentOwnerSearch',{'clientId':client,'query':query.text.trim()});
       if(!mounted||generation!=gen||!visible)return;
@@ -90,7 +93,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
         final returned=found['returned'];if(returned is num&&returned>results.length)note+=' · Не все записи поддерживаются.';
       });
     }catch(_){if(mounted&&generation==gen)setState(()=>note='Не удалось выполнить поиск.');}
-    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
+    finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
   }
   Future<bool> ask(String title,String message,String button)async{
     if(!visible||confirming)return false;
@@ -103,27 +106,28 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   }
   Future<void> metadata(Map<String,dynamic> row)async{
     if(busy||confirming||searchId.isEmpty)return;
-    if(!await ask('Получить список файлов?','${row["title"]}\nПодключимся к выбранной доступной вам раздаче, чтобы получить метаданные. Просмотр на ТВ пока не начнётся.','Получить файлы'))return;
+    final intent=generation;
+    if(!await ask('Получить список файлов?','${row["title"]}\nПодключимся к выбранной доступной вам раздаче, чтобы получить метаданные. Просмотр на ТВ пока не начнётся.','Получить файлы')||intent!=generation||searchId.isEmpty)return;
     if(!mounted)return;setState((){resultId=row['id'] as String;selectedTitle='${row["title"]}';files=[];});
     await loadMetadata(true);
   }
   Future<void> loadMetadata(bool start)async{
     if(!visible||busy||resultId.isEmpty)return;
-    final gen=generation;setState((){busy=true;note='Запрашиваем метаданные…';});
+    final gen=generation;setState((){busy=true;searchBusy=true;note='Запрашиваем метаданные…';});
     try{
       final meta=await call('torrentOwnerMetadata',{'searchId':searchId,'resultId':resultId,'confirmed':start});
       if(!mounted||generation!=gen||!visible)return;
       setState((){files=rows(meta['files']);note=meta['status']=='files_ready'?'Выберите видеофайл':status(meta['status']);
         if(meta['peers'] is num)note+=' · Пиров: ${meta["peers"]}';if(meta['usefulBytes'] is num)note+=' · Данные: ${size(meta["usefulBytes"])}';});
     }catch(_){if(mounted&&generation==gen)setState(()=>note='Метаданные недоступны.');}
-    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
+    finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
   }
   Future<void> play(Map<String,dynamic> file)async{
     if(!visible||busy||confirming)return;
-    final gen=generation;Map<String,dynamic>? prepared;setState(()=>busy=true);
+    final gen=generation;Map<String,dynamic>? prepared;setState((){busy=true;searchBusy=true;});
     try{prepared=await call('torrentOwnerPrepare',{'searchId':searchId,'resultId':resultId,'index':file['index']});}
     catch(_){if(mounted&&generation==gen)setState(()=>note='Файл недоступен.');}
-    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
+    finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
     if(!mounted||!visible||generation!=gen||prepared==null)return;
     final offer=prepared;
     if(offer['status']!='ready'||offer['commandId'] is! String||offer['resultId'] is! String){setState(()=>note=status(offer['status']));return;}
@@ -134,23 +138,13 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(!await ask(replacing?'Заменить просмотр на ${widget.tvName}?':'Смотреть на ${widget.tvName}?',
       '${offer["title"]} · ${size(offer["bytes"])}\nИсходное качество файла. Фактический кадр подтвердит плеер ТВ.${replacing?" Текущий просмотр будет заменён только после подтверждения.":""}',replacing?'Заменить':'Смотреть'))return;
     if(!mounted||generation!=gen||!visible)return;
-    commandId=offer['commandId'] as String;polls=0;setState(()=>busy=true);
+    final id=offer['commandId'] as String;commandId=id;watch.select(id);
+    setState((){busy=true;searchBusy=false;launching=true;});
     try{
-      final ack=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackOffer',{'id':widget.tvId,'commandId':commandId,'resultId':offer['resultId'],'replace':replace,'confirmed':true});
-      if(mounted&&generation==gen)applyPlayback(ack??{'status':'unknown'});
-    }catch(_){if(mounted&&generation==gen){applyPlayback({'status':'unknown'});unawaited(refreshPlayback());}}
-    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
-  }
-  void applyPlayback(Map<String,dynamic> row){
-    if(!mounted)return;setState(()=>playback=row);timer?.cancel();if(!visible)return;
-    if(['offered','accepted','loading'].contains(row['status'])&&polls<45)timer=Timer(const Duration(seconds:2),()=>unawaited(refreshPlayback()));
-    else if(['playing','paused'].contains(row['status']))timer=Timer(const Duration(seconds:15),()=>unawaited(refreshPlayback()));
-  }
-  Future<void> refreshPlayback()async{
-    final id=commandId;if(!mounted||!visible||pollBusy||id==null)return;
-    pollBusy=true;try{final row=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId,'commandId':id});
-      if(mounted&&visible&&commandId==id){polls++;applyPlayback(row??{'status':'unknown'});}
-    }catch(_){if(mounted&&commandId==id)applyPlayback({'status':'unknown'});}finally{pollBusy=false;}
+      final ack=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackOffer',{'id':widget.tvId,'commandId':id,'resultId':offer['resultId'],'replace':replace,'confirmed':true});
+      if(mounted&&commandId==id)watch.offer(id,ack??{'status':'unknown'});
+    }catch(_){if(mounted&&commandId==id){watch.offer(id,{'status':'unknown'});unawaited(watch.refresh());}}
+    finally{if(mounted&&commandId==id)setState((){busy=false;launching=false;});}
   }
   @override
   Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Торренты')),body:ListView(padding:const EdgeInsets.all(16),children:[
@@ -175,10 +169,10 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     ],
     if(commandId!=null)...[
       const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
-      Text(status(playback['status'])),if(playback['actualHeight'] is num)Text('Подтверждено: ${playback["actualHeight"]}p'),
+      Text(playbackStatusText(playback,status(playback['status']))),if(playback['actualHeight'] is num)Text('Подтверждено: ${playback["actualHeight"]}p'),
       if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map),
-      OutlinedButton.icon(onPressed:refreshPlayback,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние просмотра')),
+      OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние просмотра')),
       const Text('Пауза и перемотка доступны в управлении текущим просмотром на главном экране.'),
     ],
   ]));

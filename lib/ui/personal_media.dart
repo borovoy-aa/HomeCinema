@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'media_doctor.dart';
 import 'stream_quality.dart';
+import 'playback_status_poll.dart';
 
 /// Personal folder and explicit playback on one selected TV. Polls the local command only while this screen is visible.
 class PersonalMediaScreen extends StatefulWidget {
@@ -27,34 +28,31 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   List<Map<String,dynamic>> get visibleFiles=>searchQuery.isEmpty?files:files.where((r)=>(r["name"] as String? ?? "").toLowerCase().contains(searchQuery)).toList(growable:false);
   Map<String,dynamic> playback = {};
   String? commandId;
-  bool playBusy = false, awaitingConfirmation = false, pollBusy = false, screenVisible = true, restoring = false;
+  bool playBusy = false, awaitingConfirmation = false, screenVisible = true, restoring = false;
   String? controlId;
   bool controlBusy=false;
   int controlPolls=0;
   Timer? controlTimer;
   String controlNote='';
   double? seekPreview;
-  Timer? playTimer;
-  int polls = 0;
+  late final PlaybackStatusPoll watch;
   String get tvName => widget.tvName ?? 'Выбранный ТВ';
   bool get canPlay => widget.tvId != null && permission && revision.isNotEmpty && !busy && !playBusy && !awaitingConfirmation && !controlBusy;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     screenVisible = state == AppLifecycleState.resumed;
+    watch.setVisible(screenVisible);
     if (!screenVisible) {
-      playTimer?.cancel();
-      playTimer = null;
       controlTimer?.cancel();controlTimer=null;
     } else {
-      if (commandId != null) unawaited(refreshPlayback());
-      else if(widget.playbackOnly)unawaited(restoreActivePlayback());
+      if(commandId==null&&widget.playbackOnly)unawaited(restoreActivePlayback());
       if (controlId != null && controlBusy) unawaited(refreshControl());
     }
   }
   @override
   void dispose() {
-    playTimer?.cancel();controlTimer?.cancel();searchController.dispose();
+    watch.dispose();controlTimer?.cancel();searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -63,6 +61,8 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    watch=PlaybackStatusPoll(fetch:(id)=>widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId,'commandId':id}),
+      onStatus:(row){if(mounted)setState(()=>playback=row);});
     if(widget.playbackOnly){unawaited(restoreActivePlayback());return;}
     run(() async {
       final state = await widget.native.invokeMapMethod<String, dynamic>('personalMediaStatus');
@@ -77,8 +77,8 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     try{
       final row=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId});
       if(mounted&&screenVisible&&row!=null&&row['commandId'] is String&&['loading','playing','paused'].contains(row['status'])){
-        commandId=row['commandId'] as String;
-        applyPlayback(row);
+        commandId=row['commandId'] as String;watch.select(commandId!);
+        watch.offer(commandId!,row);
       }else if(mounted&&widget.playbackOnly){setState(()=>playback={'status':row?['status']=='idle'?'idle':'unknown'});}
     }catch(_){if(mounted&&widget.playbackOnly)setState(()=>playback={'status':'unknown'});}
     finally{restoring=false;}
@@ -192,35 +192,13 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     final seconds = ms is num ? (ms.toInt() ~/ 1000).clamp(0,86400) : 0;
     return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2,'0')}';
   }
-  void applyPlayback(Map<String,dynamic> row) {
-    if (!mounted) return;
-    setState(() => playback = row);
-    playTimer?.cancel();
-    playTimer = null;
-    final state = row['status'];
-    if (!screenVisible || commandId == null) return;
-    if (['offered','accepted','loading'].contains(state) && polls < 45) {
-      playTimer = Timer(const Duration(seconds: 2), () => unawaited(refreshPlayback()));
-    } else if (state == 'playing' || state == 'paused') {
-      playTimer = Timer(const Duration(seconds: 15), () => unawaited(refreshPlayback()));
-    }
+  void applyPlayback(Map<String,dynamic> row){
+    if(!mounted)return;
+    final id=commandId;
+    if(id==null)setState(()=>playback=row);
+    else watch.offer(id,row);
   }
-  Future<void> refreshPlayback() async {
-    final id=commandId, tv=widget.tvId;
-    if (!mounted || !screenVisible || pollBusy || id==null || tv==null) return;
-    pollBusy=true;
-    try {
-      final row=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':tv,'commandId':id});
-      if (mounted && id==commandId && row!=null) {
-        polls++;
-        applyPlayback(row);
-      }
-    } catch (_) {
-      if (mounted && id==commandId) applyPlayback({'status':'unknown'});
-    } finally {
-      pollBusy=false;
-    }
-  }
+  Future<void> refreshPlayback()=>watch.refresh();
   Future<void> playOnTv(Map<String,dynamic> row) async {
     final tv=widget.tvId;
     if (!canPlay || tv==null || !screenVisible) return;
@@ -230,11 +208,11 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
       prepared=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackPrepare',
         {'revision':revision,'id':row['id'],'tvId':tv});
     } catch (_) {
-      if(mounted) applyPlayback({'status':'media_unavailable'});
+      if(mounted)setState(()=>note=playbackLabel('media_unavailable'));
     }
     if(!mounted) return;
     if(prepared==null || prepared['status']!='ready' || prepared['commandId'] is! String || prepared['resultId'] is! String){
-      if(prepared!=null) applyPlayback(prepared);
+      if(prepared!=null)setState(()=>note=playbackLabel(prepared?['status']?.toString()));
       setState(()=>playBusy=false);
       return;
     }
@@ -266,7 +244,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     if(confirmed==null||!screenVisible){setState(()=>awaitingConfirmation=false);return;}
     setState((){awaitingConfirmation=false;playBusy=true;controlNote='';});
     final id=offer['commandId'] as String;
-    commandId=id;polls=0;playTimer?.cancel();playTimer=null;
+    commandId=id;watch.select(id);
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackOffer',{
         'id':tv,'commandId':id,'resultId':offer['resultId'],'replace':replacement,'confirmed':true,
@@ -320,7 +298,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   Future<void> sendControl(String operation,int position) async {
     final session=playback['sessionId'],tv=widget.tvId;
     if(!mounted||!screenVisible||controlBusy||playBusy||session is! String||tv==null||
-      !['playing','paused'].contains(playback['status']))return;
+      !['playing','paused'].contains(playback['status'])||playback['playerFresh']==false)return;
     final id=newControlId();
     setState((){controlId=id;controlBusy=true;controlPolls=0;controlNote='Передаём команду…';seekPreview=null;});
     try{
@@ -362,7 +340,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   }
   Widget playbackCard() {
     final state=playback['status']?.toString();
-    final canControl=['playing','paused'].contains(state)&&playback['sessionId'] is String;
+    final canControl=['playing','paused'].contains(state)&&playback['playerFresh']!=false&&playback['sessionId'] is String;
     final duration=(playback['durationMs'] as num?)?.toDouble()??0;
     final position=(seekPreview??(playback['positionMs'] as num?)?.toDouble()??0).clamp(0.0,duration>0?duration:0).toDouble();
     return Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(
@@ -371,7 +349,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         Text(tvName,style:const TextStyle(fontWeight:FontWeight.w600)),
         if(playback['title'] is String)Text(playback['title'] as String,maxLines:2,overflow:TextOverflow.ellipsis),
         const SizedBox(height:4),
-        Text(playbackLabel(state),key:const ValueKey('personalPlaybackState')),
+        Text(playbackStatusText(playback,playbackLabel(state)),key:const ValueKey('personalPlaybackState')),
         if(playback['launchUncertain']==true)const Text('Ответ ADB не подтверждён. Проверяем тот же запуск, не повторяем его.'),
         if(playback['durationMs'] is num)Text('${playbackDuration(playback['positionMs'])} / ${playbackDuration(playback['durationMs'])}'),
         if(playback['kind']=='online'&&playback['quality'] is num)Text('Выбрано: ${playback["quality"]==0?"авто":"${playback["quality"]}p"}'),

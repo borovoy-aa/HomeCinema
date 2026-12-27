@@ -3078,8 +3078,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if(localActive)nodeCard([
         nodeSection(Icons.play_circle_outline,'Текущий просмотр · $name'),
         if(localSession['title'] is String)nodeTitle(localSession['title'] as String),
-        nodeNote(localSession['status']=='playing'?'Идёт просмотр':localSession['status']=='paused'?'Пауза':'Загружается видео'),
-        if(localSession['durationMs'] is num && (localSession['durationMs'] as num)>0 && localSession['positionMs'] is num)
+        nodeNote(localSession['playerFresh']==false?'Последний ответ плеера устарел. Проверьте просмотр.':localSession['status']=='playing'?'Идёт просмотр':localSession['status']=='paused'?'Пауза':'Загружается видео'),
+        if(localSession['playerFresh']!=false && localSession['durationMs'] is num && (localSession['durationMs'] as num)>0 && localSession['positionMs'] is num)
           LinearProgressIndicator(value:((localSession['positionMs'] as num)/(localSession['durationMs'] as num)).clamp(0.0,1.0).toDouble()),
         nodeButton('Управление просмотром',Icons.tune,operation.isEmpty?openActivePlayback:null),
       ],focus:true),
