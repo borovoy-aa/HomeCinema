@@ -17,6 +17,19 @@ public final class RangeRateMeterTest {
         meter.complete(full,90000,90300); // clock went backwards
         // The finished window lies in future relative to the new clock.
         assert meter.snapshot(90300).isEmpty();
+        RangeRateMeter dynamic=new RangeRateMeter();
+        long now=1000;
+        for(int i=0;i<12;i++){dynamic.complete(full,now,now+300);now+=400;}
+        String stable=dynamic.snapshot(now);
+        assert stable.split(",").length==3;
+        for(int i=0;i<3;i++){dynamic.complete(full,now,now+1200);now+=1300;}
+        String slow=dynamic.snapshot(now);
+        assert slow.split(",").length==3;
+        for(String w:slow.split(","))assert w.startsWith("524288:1200:"):w;
+        for(int i=0;i<12;i++){dynamic.complete(full,now,now+300);now+=400;}
+        String recovered=dynamic.snapshot(now);
+        assert recovered.split(",").length==3;
+        for(String w:recovered.split(","))assert w.startsWith("2097152:1200:"):w;
         System.out.println("Range meter: full payload only, bounded 3 windows, active transfer time, gap and stale handling PASS");
     }
 }

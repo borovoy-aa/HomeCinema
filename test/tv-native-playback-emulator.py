@@ -37,7 +37,7 @@ def wait_for(fn,label,seconds=25):
 class State:
     def __init__(self,data):
         self.lock=threading.RLock();self.data=data;self.claimed=False;self.started=False
-        self.ranges=[];self.reports=[];self.controls={};self.finished={}
+        self.ranges=[];self.reports=[];self.timings=[];self.controls={};self.finished={}
     def set_control(self,token,op,position=0):
         with self.lock:self.controls[token]=[op,position,False]
     def reported(self,kind):
@@ -94,6 +94,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try:report=[raw[0],*[int(n) for n in raw[1:5]],raw[5]]
                 except ValueError:return self.deny()
                 self.state.reports.append(report)
+                timing=self.headers.get("X-Playback-Timing")
+                if timing:
+                    try:values=[int(v) for v in timing.split(":")]
+                    except ValueError:return self.deny()
+                    if len(values)!=6:return self.deny()
+                    self.state.timings.append([report[0],*values])
                 return self.json({"status":report[0]})
             if self.path=="/playback/control" and command in self.state.controls and self.state.started:
                 op,pos,claimed=self.state.controls[command]
@@ -150,6 +156,7 @@ def main():
             wait_for(lambda:state.reported("playing"),"No native rendered frame",40)
             with state.lock:
                 assert state.ranges and any(r[0]=="playing" and r[3]==360 and r[4]>0 and abs(r[1]-3000)<=2000 for r in state.reports),state.reports
+                assert any(r[0]=="playing" and 0<=r[1]<=40000 and r[2]==0 for r in state.timings),state.timings
             signal(state,"e"*32,"pause")
             assert state.reported("paused")
             signal(state,"f"*32,"seek",7000)
@@ -159,7 +166,7 @@ def main():
             wait_for(lambda:state.reported("ended"),"No native terminal report",15)
             print("TV native pinned playback: actual 360p first frame, pause, seek, resume and exit PASSED")
         finally:
-            with state.lock:(OUT/"native-playback-fixture.json").write_text(json.dumps({"ranges":state.ranges,"reports":state.reports,"controls":state.finished},indent=2))
+            with state.lock:(OUT/"native-playback-fixture.json").write_text(json.dumps({"ranges":state.ranges,"reports":state.reports,"timings":state.timings,"controls":state.finished},indent=2))
             try:adb("shell","am","force-stop",APP)
             finally:
                 try:adb("reverse","--remove","tcp:18761")

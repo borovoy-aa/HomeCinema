@@ -27,7 +27,8 @@ public final class PlaybackCommandStoreTest {
         expect(store.begin(a,id(11),session,108),"loading");
         expect(store.report(a,session,PAUSED,1,1000,1080,0,"",109),"invalid");
         expect(store.report(a,session,PLAYING,1,1000,1080,0,"",109),"unconfirmed_frame");
-        expect(store.report(a,session,PLAYING,2,1000,1080,2,"",110),"playing");
+        expect(store.report(a,session,PLAYING,2,1000,1080,2,"",110,"150:0:0:0:0:0"),"playing");
+        assert ((Map<?,?>)store.active(a,110).get("playbackTiming")).get("firstFrameMs").equals(150L);
         assert store.source(a,session,60110)==media&&store.source(b,session,60110)==null;
         expect(store.control(a,id(100),session,PLAY,0,true,60110),"applied");
         expect(store.control(a,id(101),session,PAUSE,0,false,60110),"refused");

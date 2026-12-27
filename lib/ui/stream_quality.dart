@@ -31,3 +31,23 @@ class StreamQuality extends StatelessWidget {
     ]);
   }
 }
+
+/// Observations come from native player callbacks, never from a timer alone.
+class PlaybackTimingCard extends StatelessWidget {
+  const PlaybackTimingCard({super.key,required this.timing});
+  final Map timing;
+  String seconds(Object? value)=>value is num&&value>=0
+    ? '${(value/1000).toStringAsFixed(1)} с' : '—';
+  @override
+  Widget build(BuildContext context)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    const Divider(height:24),
+    const Text('Работа плеера',style:TextStyle(fontWeight:FontWeight.w600)),
+    Text('Первый кадр после открытия плеера: ${seconds(timing["firstFrameMs"])}'),
+    if(timing['stallCount'] is num)
+      Text('Остановки: ${timing["stallCount"]} · ${seconds(timing["stallMs"])}'),
+    if(timing['buffering']==true)const Text('Плеер сообщает о буферизации'),
+    if(timing['advice']=='lower')const Text('Две или более остановки за минуту. Попробуйте другой файл с меньшим битрейтом.'),
+    if(timing['advice']=='stable')const Text('Последние две минуты без остановок.'),
+    const Text('Размер буфера не сообщается плеером.'),
+  ]);
+}

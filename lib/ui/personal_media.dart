@@ -383,6 +383,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         ],
         if(controlNote.isNotEmpty)Text(controlNote,key:const ValueKey('personalPlaybackControlStatus')),
         if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
+        if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map),
 
         if(commandId!=null)Wrap(spacing:8,children:[
           TextButton.icon(onPressed:playBusy?null:refreshPlayback,icon:const Icon(Icons.refresh),label:const Text('Проверить просмотр')),

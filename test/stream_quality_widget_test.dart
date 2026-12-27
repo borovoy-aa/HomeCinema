@@ -17,4 +17,19 @@ void main(){
     expect(find.textContaining('просмотр не блокируется'),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+  testWidgets('Native timing reports stops only when observed and does not promise buffer size',(tester)async{
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:PlaybackTimingCard(timing:{
+      'firstFrameMs':2200,'stallCount':2,'stallMs':3500,'advice':'lower','buffering':true,
+    }))));
+    expect(find.textContaining('2.2 с'),findsOneWidget);
+    expect(find.textContaining('Остановки: 2 · 3.5 с'),findsOneWidget);
+    expect(find.textContaining('другой файл'),findsOneWidget);
+    expect(find.textContaining('Размер буфера не сообщается'),findsOneWidget);
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:PlaybackTimingCard(timing:{
+      'firstFrameMs':2200,'stallCount':2,'stallMs':3500,'advice':'stable',
+    }))));
+    expect(find.textContaining('Последние две минуты'),findsOneWidget);
+    expect(find.textContaining('другой файл'),findsNothing);
+    expect(tester.takeException(),isNull);
+  });
 }

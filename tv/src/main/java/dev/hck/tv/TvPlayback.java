@@ -41,6 +41,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     private volatile Session active;
     private static final class Session {
         final Link.PlaybackStart start;
+        final dev.hck.diag.PlaybackTiming timing=new dev.hck.diag.PlaybackTiming(SystemClock.elapsedRealtime());
         MediaPlayer media;
         TvPlaybackDataSource data;
         boolean prepared,frame,playing,retired,initialSeek;
@@ -49,12 +50,12 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         Session(Link.PlaybackStart start){this.start=start;}
     }
     private static final class Report{
-        final Link.PlaybackStart start;final String state,reason,rates;final long position,duration;final int height;final boolean frame,terminal;
+        final Link.PlaybackStart start;final String state,reason,rates,timing;final long position,duration;final int height;final boolean frame,terminal;
         Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal){
-            this(start,state,reason,position,duration,height,frame,terminal,"");
+            this(start,state,reason,position,duration,height,frame,terminal,"","");
         }
-        Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal,String rates){
-            this.start=start;this.state=state;this.reason=reason;this.position=position;this.duration=duration;this.height=height;this.frame=frame;this.terminal=terminal;this.rates=rates;
+        Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal,String rates,String timing){
+            this.start=start;this.state=state;this.reason=reason;this.position=position;this.duration=duration;this.height=height;this.frame=frame;this.terminal=terminal;this.rates=rates;this.timing=timing;
         }
     }
     private final AtomicReference<Report> lastReport=new AtomicReference<>();
@@ -161,13 +162,13 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             m.setOnInfoListener((p,what,extra)->{
                 if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
                     if(!s.frame){
-                        s.frame=true;if(s.firstFrameDeadline!=null)player.removeCallbacks(s.firstFrameDeadline);render(s,"Воспроизведение");
+                        s.frame=true;s.timing.firstFrame(SystemClock.elapsedRealtime());if(s.firstFrameDeadline!=null)player.removeCallbacks(s.firstFrameDeadline);render(s,"Воспроизведение");
                         enqueueReport(sample(s,"playing","",false));player.removeCallbacks(beat);player.postDelayed(beat,HEARTBEAT);
                     }
                     return true;
                 }
-                if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_BUFFERING_START)render(s,"Буферизация…");
-                if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_BUFFERING_END)render(s,s.playing?"Воспроизведение":"Пауза");
+                if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_BUFFERING_START){s.timing.bufferingStart(SystemClock.elapsedRealtime());render(s,"Буферизация…");}
+                if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_BUFFERING_END){s.timing.bufferingEnd(SystemClock.elapsedRealtime());render(s,s.playing?"Воспроизведение":"Пауза");}
                 return false;
             });
             m.setOnSeekCompleteListener(p->{
@@ -180,6 +181,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
                 }
                 if(s.pendingSeek==null)return;
                 Link.PlaybackControl command=s.pendingSeek;s.pendingSeek=null;
+                if(s.playing)s.timing.resume(SystemClock.elapsedRealtime());
                 if(s.seekDeadline!=null)player.removeCallbacks(s.seekDeadline);
                 Report evidence=sample(s,s.playing?"playing":"paused","",false);
                 finishControl(s,command,Math.abs(evidence.position-command.position)<=5000,evidence);
@@ -211,7 +213,8 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             if(duration>0)position=Math.min(position,duration);
             int h=s.media.getVideoHeight();height=h>=64&&h<=4320?h:0;
         }catch(RuntimeException ignored){}
-        return new Report(s.start,state,reason,position,duration,height,s.frame,terminal,s.data==null?"":s.data.rateSnapshot());
+        if(terminal)s.timing.pause(SystemClock.elapsedRealtime());
+        return new Report(s.start,state,reason,position,duration,height,s.frame,terminal,s.data==null?"":s.data.rateSnapshot(),s.timing.snapshot(SystemClock.elapsedRealtime()).wire());
     }
     /** Receives only an opaque ID via a DUMP-protected receiver. Claiming via
      * the existing authenticated gateway is mandatory; no local toggle or
@@ -235,9 +238,9 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
                 if(s.media.getDuration()<=0||command.position>s.media.getDuration()){
                     finishControl(s,command,false,null);return;
                 }
-                s.pendingSeek=command;
+                s.pendingSeek=command;s.timing.seek(SystemClock.elapsedRealtime());
                 s.seekDeadline=()->{
-                    if(active==s&&s.pendingSeek==command){s.pendingSeek=null;finishControl(s,command,false,null);}
+                    if(active==s&&s.pendingSeek==command){s.pendingSeek=null;if(s.playing)s.timing.resume(SystemClock.elapsedRealtime());finishControl(s,command,false,null);}
                 };
                 player.postDelayed(s.seekDeadline,6500);
                 s.media.seekTo(command.position,MediaPlayer.SEEK_CLOSEST);
@@ -246,10 +249,11 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             boolean want="play".equals(command.operation);
             if(s.media.isPlaying()!=want){if(want)s.media.start();else s.media.pause();}
             s.playing=s.media.isPlaying();
+            if(s.playing)s.timing.resume(SystemClock.elapsedRealtime());else s.timing.pause(SystemClock.elapsedRealtime());
             render(s,s.playing?"Воспроизведение":"Пауза");
             finishControl(s,command,s.playing==want,sample(s,s.playing?"playing":"paused","",false));
         }catch(RuntimeException failed){
-            if(s.pendingSeek==command)s.pendingSeek=null;
+            if(s.pendingSeek==command){s.pendingSeek=null;if(s.playing)s.timing.resume(SystemClock.elapsedRealtime());}
             if(s.seekDeadline!=null)player.removeCallbacks(s.seekDeadline);
             finishControl(s,command,false,null);
         }
@@ -259,7 +263,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             try{
                 boolean verified=applied&&evidence!=null;
                 if(verified){
-                    try{Link.reportPlayback(evidence.start,evidence.state,evidence.position,evidence.duration,evidence.height,evidence.frame,evidence.reason,evidence.rates);}
+                    try{Link.reportPlayback(evidence.start,evidence.state,evidence.position,evidence.duration,evidence.height,evidence.frame,evidence.reason,evidence.rates,evidence.timing);}
                     catch(Exception lost){verified=false;}
                 }
                 Link.finishPlaybackControl(s.start,command.id,verified);
@@ -269,8 +273,8 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     private void toggle(){
         Session s=active;if(s==null||s.retired||!s.frame||s.pendingSeek!=null)return;
         try{
-            if(s.playing){s.media.pause();s.playing=false;render(s,"Пауза");enqueueReport(sample(s,"paused","",false));}
-            else{s.media.start();s.playing=true;render(s,"Воспроизведение");enqueueReport(sample(s,"playing","",false));}
+            if(s.playing){s.media.pause();s.playing=false;s.timing.pause(SystemClock.elapsedRealtime());render(s,"Пауза");enqueueReport(sample(s,"paused","",false));}
+            else{s.media.start();s.playing=true;s.timing.resume(SystemClock.elapsedRealtime());render(s,"Воспроизведение");enqueueReport(sample(s,"playing","",false));}
         }catch(RuntimeException failure){fail(s,"player");}
     }
     private void fail(Session s,String reason){
@@ -305,7 +309,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         });}catch(RejectedExecutionException stopped){draining.set(false);}
     }
     private static void safeReport(Report r){
-        try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason,r.rates);}catch(Exception ignored){}
+        try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason,r.rates,r.timing);}catch(Exception ignored){}
     }
     @Override protected void onStop(){
         visible=false;launchGeneration++;pendingCommand="";ui.removeCallbacks(hideControls);if(foreground.get()==this)foreground.clear();

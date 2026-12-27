@@ -1,6 +1,7 @@
 package dev.hck.homecinema;
 
 import java.security.SecureRandom;
+import dev.hck.diag.PlaybackTiming;
 import java.util.*;
 
 /** Single-process local registry for explicitly selected media commands.
@@ -53,6 +54,7 @@ final class PlaybackCommandStore {
         final long created,startPosition;long updated,access,position,duration;int height;String session="",failure="";
         State state=State.OFFERED;
         List<QualityAdvisor.Sample> usefulRates=Collections.emptyList();
+        PlaybackTiming.Snapshot timing;
         Command(Scope scope,String commandId,Result r,int quality,String replace,long startPosition,long now){
             this.scope=scope;command=commandId;result=r.id;media=r.media;this.quality=quality;this.replace=replace;this.startPosition=startPosition;created=updated=access=now;
         }
@@ -138,6 +140,15 @@ final class PlaybackCommandStore {
             quality.put("samples",count);if(latest>=0)quality.put("ageMs",last-latest);
             m.put("streamQuality",quality);
         }
+        if(c.timing!=null){
+            PlaybackTiming.Snapshot t=c.timing;
+            Map<String,Object> evidence=new HashMap<>();
+            if(t.firstFrameMs>=0)evidence.put("firstFrameMs",t.firstFrameMs);
+            evidence.put("stallCount",t.stallCount);evidence.put("stallMs",t.stallMs);
+            evidence.put("recentStalls",t.recentStalls);evidence.put("stableMs",t.stableMs);
+            evidence.put("buffering",t.buffering);evidence.put("advice",t.advice);
+            m.put("playbackTiming",evidence);
+        }
         if(claimed)m.put("firstClaim",true);
         return m;
     }
@@ -207,6 +218,9 @@ final class PlaybackCommandStore {
         c.access=now;return c.media;
     }
     synchronized Map<String,Object> report(Scope scope,String sessionId,State state,long position,long duration,int height,int presentedFrames,String failure,long now){
+        return report(scope,sessionId,state,position,duration,height,presentedFrames,failure,now,null);
+    }
+    synchronized Map<String,Object> report(Scope scope,String sessionId,State state,long position,long duration,int height,int presentedFrames,String failure,long now,String timing){
         if(scope==null||!id(sessionId)||!tick(now)||state==null)return answer("refused");
         Command c=active.get(scope.tv);
         if(c==null||!c.scope.same(scope)||!c.session.equals(sessionId)||terminal(c.state))return answer("unknown");
@@ -220,6 +234,10 @@ final class PlaybackCommandStore {
             if(!Arrays.asList("network","decode","access","unsupported","player","timeout").contains(failure))return answer("invalid");
             c.failure=failure;
         }
+        PlaybackTiming.Snapshot observed=PlaybackTiming.Snapshot.parse(timing);
+        if(observed!=null && (presentedFrames>0)==(observed.firstFrameMs>=0) &&
+            (c.timing==null || (c.timing.firstFrameMs==observed.firstFrameMs &&
+             observed.stallCount>=c.timing.stallCount && observed.stallMs>=c.timing.stallMs)))c.timing=observed;
         c.position=position;c.duration=duration;c.height=height;c.set(state,now);
         if(terminal(state))active.remove(scope.tv);
         return view(c,false);

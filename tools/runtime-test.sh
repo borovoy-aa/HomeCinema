@@ -98,7 +98,7 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/IdleSerialExecutor.ja
 java -ea -cp "$d" dev.hck.homecinema.IdleSerialExecutorTest
 
 # Stage 34 transport-independent bounded playback command and desired-state registry.
-javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaRange.java android/app/src/main/java/dev/hck/homecinema/PlaybackContent.java android/app/src/main/java/dev/hck/homecinema/QualityAdvisor.java android/app/src/main/java/dev/hck/homecinema/PlaybackCommandStore.java test/PlaybackCommandStoreTest.java
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaRange.java android/app/src/main/java/dev/hck/homecinema/PlaybackContent.java android/app/src/main/java/dev/hck/homecinema/QualityAdvisor.java shared/src/main/java/dev/hck/diag/PlaybackTiming.java android/app/src/main/java/dev/hck/homecinema/PlaybackCommandStore.java test/PlaybackCommandStoreTest.java
 java -ea -cp "$d" dev.hck.homecinema.PlaybackCommandStoreTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaRange.java test/MediaRangeTest.java
 java -ea -cp "$d" dev.hck.homecinema.MediaRangeTest
@@ -113,3 +113,5 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/QualityAdvisor.java t
 java -ea -cp "$d" dev.hck.homecinema.QualityAdvisorTest
 javac -d "$d" shared/src/main/java/dev/hck/diag/RangeRateMeter.java test/RangeRateMeterTest.java
 java -ea -cp "$d" dev.hck.diag.RangeRateMeterTest
+javac -d "$d" shared/src/main/java/dev/hck/diag/PlaybackTiming.java test/PlaybackTimingTest.java
+java -ea -cp "$d" dev.hck.diag.PlaybackTimingTest
