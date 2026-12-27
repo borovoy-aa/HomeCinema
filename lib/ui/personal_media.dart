@@ -163,7 +163,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     Map<String, dynamic>? report;
     await run(() async {
       report = await widget.native.invokeMapMethod<String, dynamic>(
-        'personalMediaInspect', {'revision': revision, 'id': row['id']});
+        'personalMediaInspect', {'revision': revision, 'id': row['id'], if(widget.tvId!=null)'tvId':widget.tvId});
     });
     if (!mounted || report == null) return;
     await showModalBottomSheet<void>(

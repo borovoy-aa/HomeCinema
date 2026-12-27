@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'stream_quality.dart';
+import 'tv_fit.dart';
 import 'playback_status_poll.dart';
 import 'playback_issue.dart';
 
@@ -22,7 +23,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   Map<String,dynamic> comparison={};
   String client='',searchId='',resultId='',selectedTitle='',note='Введите название доступного вам материала.';
   List<Map<String,dynamic>> results=[],files=[];
-  Map<String,dynamic> playback={};
+  Map<String,dynamic> playback={},tvFit={};
   bool busy=false,visible=true,confirming=false,searchBusy=false,launching=false;
   int generation=0;
   String? commandId;
@@ -229,11 +230,11 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   }
   Future<void> loadMetadata(bool start)async{
     if(!visible||busy||resultId.isEmpty)return;
-    final gen=generation;setState((){busy=true;searchBusy=true;note='Запрашиваем метаданные…';});
+    final gen=generation;setState((){busy=true;searchBusy=true;tvFit={};note='Запрашиваем метаданные…';});
     try{
       final meta=await call('torrentOwnerMetadata',{'searchId':searchId,'resultId':resultId,'confirmed':start});
       if(!mounted||generation!=gen||!visible)return;
-      setState((){files=rows(meta['files']);note=meta['status']=='files_ready'?'Выберите видеофайл':status(meta['status']);
+      setState((){files=rows(meta['files']);tvFit=meta['tvFit'] is Map?Map<String,dynamic>.from(meta['tvFit'] as Map):{};note=meta['status']=='files_ready'?'Выберите видеофайл':status(meta['status']);
         if(meta['peers'] is num)note+=' · Пиров: ${meta["peers"]}';if(meta['usefulBytes'] is num)note+=' · Данные: ${size(meta["usefulBytes"])}';});
     }catch(_){if(mounted&&generation==gen)setState(()=>note='Метаданные недоступны.');}
     finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
@@ -284,6 +285,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       Text(selectedTitle,maxLines:2,overflow:TextOverflow.ellipsis),
       TextButton.icon(onPressed:busy||confirming?null:()=>setState((){resultId='';selectedTitle='';files=[];note=searchNote.isEmpty?'Результатов: ${results.length}':searchNote;}),icon:const Icon(Icons.arrow_back),label:const Text('К результатам')),
       OutlinedButton.icon(onPressed:busy||confirming?null:()=>loadMetadata(false),icon:const Icon(Icons.refresh),label:const Text('Обновить список файлов')),
+      if(files.isNotEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:TvFit(report:tvFit,relay:true,compact:true)),
       for(final file in files)ListTile(contentPadding:EdgeInsets.zero,title:Text('${file["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
         subtitle:Text(size(file['bytes'])),trailing:const Icon(Icons.play_arrow),onTap:busy||confirming?null:()=>play(file)),
     ],

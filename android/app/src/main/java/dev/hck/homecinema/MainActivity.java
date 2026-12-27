@@ -97,10 +97,15 @@ public class MainActivity extends FlutterActivity {
         try{deadline=timers.schedule(signal::cancel,5,TimeUnit.SECONDS);return library.scan(signal);}
         finally{if(deadline!=null)deadline.cancel(false);mediaCancel=null;}
     }
-    private Object inspectMedia(PersonalMediaLibrary library,String revision,int id)throws Exception{
+    private Object inspectMedia(PersonalMediaLibrary library,String revision,int id,String tvId)throws Exception{
         CancellationSignal signal=new CancellationSignal();mediaCancel=signal;
         ScheduledFuture<?> deadline=null;
-        try{deadline=timers.schedule(signal::cancel,5,TimeUnit.SECONDS);return library.inspect(revision,id,signal);}
+        try{
+            deadline=timers.schedule(signal::cancel,5,TimeUnit.SECONDS);
+            Map<String,Object> report=library.inspect(revision,id,signal);
+            if(tvId!=null&&!signal.isCanceled())report.put("tvFit",Hub.ownerTvFit(this,tvId,report));
+            return report;
+        }
         finally{if(deadline!=null)deadline.cancel(false);mediaCancel=null;}
     }
     private ProfileHistory history(){return new ProfileHistory(new File(getFilesDir(),"profile-history"));}
@@ -516,9 +521,10 @@ public class MainActivity extends FlutterActivity {
                 String revision=call.argument("revision");Number id=call.argument("id");
                 if(revision==null||id==null||id.longValue()<0||id.longValue()>=PersonalMediaIndex.MAX_SCAN||
                     id.doubleValue()!=id.longValue()){result.error("media","Сначала обновите список файлов",null);return;}
-                if(call.method.equals("personalMediaInspect"))
-                    mediaTask(result,library->inspectMedia(library,revision,id.intValue()));
-                else mediaTask(result,library->library.viewer(revision,id.intValue()));
+                if(call.method.equals("personalMediaInspect")){
+                    String tvId=call.argument("tvId");
+                    mediaTask(result,library->inspectMedia(library,revision,id.intValue(),tvId));
+                }else mediaTask(result,library->library.viewer(revision,id.intValue()));
                 return;
             }
             case "githubReportStatus":case "githubReportSetup":case "githubReportForget":

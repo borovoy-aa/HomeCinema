@@ -474,6 +474,15 @@ public class Hub extends Service {
         long age=seenAge(id,target.key);
         return age>=0&&age<=Presence.TTL_MS&&target.host.equals(seenPeer(id,target.key))?target:null;
     }
+    /** Snapshot only for the explicit selected-file inspection. No probe or
+     * external request; both observations are scoped to this live gateway. */
+    static Map<String,Object> ownerTvFit(Context c,String id,Map<String,Object> media){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        if(gateway==null||target==null)return TvFitAdvisor.assess(media,null,null,false);
+        PlaybackCommandStore.Scope scope=gateway.playbackScope(id,target.key,true);
+        Map<String,Object> fit=gateway.tvFit(scope,id,target.key,media,false);
+        return gateway==fileGateway()&&target.same(selectedPlaybackTarget(c,id))?fit:TvFitAdvisor.assess(media,null,null,false);
+    }
     static Map<String,Object> preparePersonalPlayback(Context c,String id,PersonalMediaLibrary.PlaybackFile file){
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
@@ -516,7 +525,10 @@ public class Hub extends Service {
     }
     static Map<String,Object> ownerTorrentMetadata(Context c,String id,String search,String result,boolean start){
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
-        return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentMetadata(id,target.key,search,result,start);
+        if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
+        Map<String,Object> row=gateway.torrentMetadata(id,target.key,search,result,start);
+        if(gateway!=fileGateway()||!target.same(selectedPlaybackTarget(c,id)))return Collections.singletonMap("status","stale");
+        return row;
     }
     static Map<String,Object> ownerTorrentPrepare(Context c,String id,String search,String result,int index){
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
@@ -1277,6 +1289,16 @@ public class Hub extends Service {
             out.put("timedOut",found.timedOut);out.put("enabledSources",found.enabledSources);out.put("pausedSources",found.pausedSources);
             return out;
         }
+        Map<String,Object> tvFit(PlaybackCommandStore.Scope scope,String id,String key,Map<String,Object> media,boolean relay){
+            if(scope==null||!id.equals(playbackSelected(p)))return TvFitAdvisor.assess(media,null,null,relay);
+            Map<String,Object> clip=presence.playbackResult(id,key,scope.revision,scope.network);
+            Map<String,Object> active;
+            synchronized(playback){active=playback.active(scope,Presence.now());}
+            // Playback scope includes network epoch, revision and pairing key.
+            if(!scope.same(playbackScope(id,key,true))||!id.equals(playbackSelected(p)))
+                return TvFitAdvisor.assess(media,null,null,relay);
+            return TvFitAdvisor.assess(media,clip,active,relay);
+        }
         Map<String,Object> torrentMetadata(String id,String key,String search,String result,boolean start){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
             if(!torrAvailable.getAsBoolean())return torrentStatus("torrent_unready");
@@ -1293,7 +1315,9 @@ public class Hub extends Service {
                     s.snapshot=api.add(selected); // explicit selection, no DB save
                 }else s.snapshot=s.api.read(selected.hash); // repeated click only gets existing hash
                 if(torrentSelection!=s||torrentCandidates.selected(search,result,torrentScope(id,key))!=selected)return torrentStatus("stale");
-                return s.snapshot.view();
+                Map<String,Object> meta=s.snapshot.view();
+                if("files_ready".equals(meta.get("status")))meta.put("tvFit",tvFit(scope,id,key,null,true));
+                return meta;
             }catch(Exception unavailable){return torrentStatus("metadata_error");}
         }
         Map<String,Object> torrentPrepare(String id,String key,String search,String result,int index){
