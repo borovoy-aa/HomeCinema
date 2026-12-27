@@ -157,12 +157,14 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         # Preserve existing close behavior except explicitly marked reuse
         # probes; the client can still request closure on any connection.
         close=not marker or marker.startswith('node01probef') or self.close_connection
+        conn_header=self.headers.get('Connection','').lower().strip()
+        conn_header=conn_header if conn_header in ('close','keep-alive') else 'absent' if not conn_header else 'other'
         if close:self.close_connection=True
         with LOCK:
             hits.append((host,parsed.path,port))
             if marker and route_evidence is not None:
                 with route_evidence.open('a',encoding='ascii') as evidence:
-                    evidence.write(f'{marker}\t{host}\t{port}\t{self.client_address[1]}\t{time.monotonic_ns()}\t{self.fixture_connection}\n')
+                    evidence.write(f"{marker}\t{host}\t{port}\t{self.client_address[1]}\t{time.monotonic_ns()}\t{self.fixture_connection}\t{self.request_version}\t{conn_header}\t{'closed' if close else 'keepalive'}\n")
         native_required=native_pid_file is not None and port==443 and host in (SOURCE,VALID)
         native_owned=native_owns_connection(self.client_address,self.connection.getsockname()) if native_pid_file is not None else False
         if native_pid_file is not None and host in (SOURCE,VALID,OTHER) and port==443:
