@@ -83,11 +83,11 @@ final class ParserSearch {
     static final class Result {
         final JSONArray rows;
         final String status;
-        final int groups,responded,timedOut,authFailures,malformed;
+        final int groups,responded,timedOut,authFailures,malformed,enabledSources,pausedSources;
         final SearchResults.Projection accounting;
         final Continuation continuation;
-        Result(JSONArray r,String s,int g,int ok,int timedOut,int authFailures,int malformed,SearchResults.Projection accounting,Continuation continuation){
-            rows=r;status=s;groups=g;responded=ok;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;this.accounting=accounting;this.continuation=continuation;
+        Result(JSONArray r,String s,int g,int ok,int timedOut,int authFailures,int malformed,SearchResults.Projection accounting,Continuation continuation,int enabledSources,int pausedSources){
+            rows=r;status=s;groups=g;responded=ok;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;this.accounting=accounting;this.continuation=continuation;this.enabledSources=enabledSources;this.pausedSources=pausedSources;
         }
         boolean partial(){return responded<groups;}
     }
@@ -311,7 +311,7 @@ final class ParserSearch {
         Set<Integer> after=before;
         if(torrents==0){
             after=blocked(base,key,sources,2);
-            if(after!=null&&after.size()==sources.enabled)throw new SourceBackoff(sources.enabled,after.size());
+            if(accounting.input==0&&after!=null&&after.size()==sources.enabled)throw new SourceBackoff(sources.enabled,after.size());
         }
         String status=torrents==0?"Ответ API: результатов нет":
             "Найдено "+torrents+" · передано "+safe.length();
@@ -328,7 +328,7 @@ final class ParserSearch {
         if(malformed>0)status+=" · неверный формат в группах "+malformed;
         if(accounting.remaining()>0&&!Objects.equals(proof,routeSnapshot(route,base,key)))accounting.discardPending();
         Continuation continuation=accounting.remaining()>0?new Continuation(base,key,sources,accounting,correlation,n,responded,timedOut,authFailures,malformed,route,proof):null;
-        return new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation);
+        return new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation,sources.enabled,after==null?-1:after.size());
     }
     /** A single bounded in-memory projection. Never serialise it, persist it
      * or offer it to a different request owner. The gateway will own that
@@ -376,7 +376,7 @@ final class ParserSearch {
                 String status="Найдено "+projection.torrents+" · передано "+projection.unique()+
                     " · не проверены по лимиту "+projection.skipped;
                 if(remaining()==0)discard();
-                return new Result(projection.rows(),status,groups,responded,timedOut,authFailures,malformed,projection,closed?null:this);
+                return new Result(projection.rows(),status,groups,responded,timedOut,authFailures,malformed,projection,closed?null:this,now.enabled,blocked.size());
             }catch(Busy e){throw e;}
             catch(Exception e){discard();throw e;}
             finally{SEARCHES.release();}

@@ -49,4 +49,41 @@ void main(){
     expect(calls.last.method,'torrentOwnerCancel');
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null);
   });
+
+  testWidgets('Ordinary search counts distinguish empty, failed, rejected and selectable; more is explicit',(tester)async{
+    const native=MethodChannel('torrent-counts-fixture');
+    final calls=<MethodCall>[];
+    int attempt=0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call);
+      if(call.method=='torrentOwnerSearch'){
+        attempt++;
+        if(attempt==1)return {'status':'empty','searchId':'empty','input':0,'items':[]};
+        if(attempt==2)return {'status':'empty','searchId':'six','input':6,'items':[],'conversionFailed':4,'skipped':2,'moreToken':'one'};
+        if(attempt==3)return {'status':'empty','searchId':'reject','input':1,'items':[],'finalRejected':1};
+        return {'status':'ready','searchId':'one','input':1,'items':[{'id':'result','title':'Fixture','source':'Local'}]};
+      }
+      if(call.method=='torrentOwnerMore'){
+        expect(call.arguments['searchId'],'six');
+        expect(call.arguments['moreToken'],'one');
+        return {'status':'empty','searchId':'six','input':6,'items':[],'conversionFailed':6,'skipped':0};
+      }
+      return true;
+    });
+    await tester.pumpWidget(const MaterialApp(home:TorrentCinemaScreen(native:native,tvId:'tv',tvName:'Fixture TV')));
+    await tester.enterText(find.byType(TextField),'Synthetic');
+    Future<void> search()async{await tester.tap(find.text('Найти'));await tester.pumpAndSettle();}
+    await search();expect(find.textContaining('Получено 0. Открыть пока нечего'),findsOneWidget);
+    await search();expect(find.textContaining('Получено 6. Открыть пока нечего'),findsOneWidget);
+    expect(find.textContaining('Ссылки не получены: 4'),findsOneWidget);
+    expect(find.textContaining('Не проверены: 2'),findsOneWidget);
+    expect(calls.where((c)=>c.method=='torrentOwnerMore'),isEmpty);
+    await tester.tap(find.text('Проверить ещё'));await tester.pumpAndSettle();
+    expect(find.textContaining('Ссылки не получены: 6'),findsOneWidget);
+    expect(find.text('Проверить ещё'),findsNothing);
+    await search();expect(find.textContaining('Не поддерживаются: 1'),findsOneWidget);
+    await search();expect(find.textContaining('Доступно для выбора: 1'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox());await tester.pumpAndSettle();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null);
+  });
 }

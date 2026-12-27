@@ -15,6 +15,7 @@ class TorrentCinemaScreen extends StatefulWidget {
 }
 class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsBindingObserver {
   final query=TextEditingController();
+  String moreToken='',searchNote='';
   String client='',searchId='',resultId='',selectedTitle='',note='Введите название доступного вам материала.';
   List<Map<String,dynamic>> results=[],files=[];
   Map<String,dynamic> playback={};
@@ -54,8 +55,10 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     'search_error'=>'Поиск не завершился. Проверьте доступность источников.',
     'media_unavailable'=>'Выбранный файл временно недоступен.',
     'route_pending'=>'Подключение источников не подтверждено. Откройте проверку поиска.',
-    'no_sources'=>'Нет включённых источников.',
-    'source_backoff'=>'Источники временно на паузе после ошибок.',
+    'no_sources'=>'Источников нет. Добавьте источник в разделе настройки поиска.',
+    'sources_disabled'=>'Все источники выключены. Включите нужные в настройках поиска.',
+    'parser_malformed'=>'Локальный поиск вернул неверный формат. Проверьте состояние сервера.',
+    'source_backoff'=>'Источники временно на паузе после ошибок. Проверьте состояние в Prowlarr и повторите позже.',
     'parser_auth'=>'Локальный поиск отклонил авторизацию.',
     'timeout'=>'Источники не ответили за отведённое время.',
     'busy'=>'Поиск занят. Повторите вручную позже.',
@@ -79,17 +82,47 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   Future<void> search()async{
     if(!visible||busy||confirming||query.text.trim().isEmpty)return;
     cancelSearch();final gen=++generation;client=token();
-    setState((){busy=true;results=[];files=[];searchId='';resultId='';note='Ищем в подключённых источниках…';});
+    setState((){busy=true;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';note='Ищем в подключённых источниках…';});
     try{
       final found=await call('torrentOwnerSearch',{'clientId':client,'query':query.text.trim()});
       if(!mounted||generation!=gen||!visible)return;
       setState((){
-        searchId=found['searchId'] as String? ?? '';results=rows(found['items']);
-        note=found['status']=='ready'?'Результатов: ${results.length}':found['status']=='partial'?
-          'Часть источников не ответила. Результатов: ${results.length}':status(found['status']);
-        final returned=found['returned'];if(returned is num&&returned>results.length)note+=' · Не все записи поддерживаются.';
+        applySearchResult(found);
       });
     }catch(_){if(mounted&&generation==gen)setState(()=>note='Не удалось выполнить поиск.');}
+    finally{if(mounted&&generation==gen)setState(()=>busy=false);}
+  }
+  void applySearchResult(Map<String,dynamic> found){
+    searchId=found['searchId'] as String? ?? '';results=rows(found['items']);
+    moreToken=found['moreToken'] is String?found['moreToken'] as String:'';
+    final input=found['input'];
+    if(input is num){
+      final parts=<String>['Получено ${input.toInt()}. ${results.isEmpty?'Открыть пока нечего':'Доступно для выбора: ${results.length}'}'];
+      void count(String field,String label){final value=found[field];if(value is num&&value>0)parts.add('$label: ${value.toInt()}');}
+      count('invalid','Неверный формат');count('duplicates','Дубли');count('conversionFailed','Ссылки не получены');
+      count('skipped','Не проверены');count('finalRejected','Не поддерживаются');count('finalDuplicates','Дубли конечного списка');count('truncated','За пределом списка');
+      if(found['status']=='partial')parts.add('Часть групп не ответила');
+      count('pausedSources','Источников на паузе');
+      if((found['skipped'] is num&&(found['skipped'] as num)>0)&&moreToken.isEmpty)parts.add('Продолжение недоступно; выполните новый поиск');
+      note=parts.join(' · ');
+    }else{
+      note=found['status']=='ready'?'Результатов: ${results.length}':found['status']=='partial'?
+          'Часть источников не ответила. Результатов: ${results.length}':status(found['status']);
+      final returned=found['returned'];if(returned is num&&returned>results.length)note+=' · Не все записи поддерживаются.';
+    }
+    searchNote=note;
+  }
+  Future<void> checkMore()async{
+    if(!visible||busy||confirming||moreToken.isEmpty||searchId.isEmpty||resultId.isNotEmpty)return;
+    final gen=generation,token=moreToken;setState((){busy=true;moreToken='';note='Проверяем оставшиеся ссылки…';});
+    try{
+      final found=await call('torrentOwnerMore',{'searchId':searchId,'moreToken':token});
+      if(!mounted||!visible||gen!=generation)return;
+      setState((){
+        if(found['items'] is List){applySearchResult(found);}
+        else {note='$searchNote · Продолжение недоступно. ${status(found['status'])}';}
+      });
+    }catch(_){if(mounted&&gen==generation)setState(()=>note='$searchNote · Продолжение недоступно; выполните новый поиск.');}
     finally{if(mounted&&generation==gen)setState(()=>busy=false);}
   }
   Future<bool> ask(String title,String message,String button)async{
@@ -159,6 +192,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     FilledButton.icon(onPressed:busy||confirming?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
     if(busy)const LinearProgressIndicator(),
     const SizedBox(height:8),Text(note),
+    if(resultId.isEmpty&&moreToken.isNotEmpty)OutlinedButton.icon(onPressed:busy||confirming?null:checkMore,icon:const Icon(Icons.refresh),label:const Text('Проверить ещё')),
     if(resultId.isEmpty&&results.isNotEmpty)...[
       const Divider(),Text('Результаты',style:Theme.of(context).textTheme.titleMedium),
       for(final row in results)ListTile(contentPadding:EdgeInsets.zero,title:Text('${row["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
@@ -168,7 +202,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(resultId.isNotEmpty)...[
       const Divider(),Text('Файлы выбранной раздачи',style:Theme.of(context).textTheme.titleMedium),
       Text(selectedTitle,maxLines:2,overflow:TextOverflow.ellipsis),
-      TextButton.icon(onPressed:busy||confirming?null:()=>setState((){resultId='';selectedTitle='';files=[];note='Результатов: ${results.length}';}),icon:const Icon(Icons.arrow_back),label:const Text('К результатам')),
+      TextButton.icon(onPressed:busy||confirming?null:()=>setState((){resultId='';selectedTitle='';files=[];note=searchNote.isEmpty?'Результатов: ${results.length}':searchNote;}),icon:const Icon(Icons.arrow_back),label:const Text('К результатам')),
       OutlinedButton.icon(onPressed:busy||confirming?null:()=>loadMetadata(false),icon:const Icon(Icons.refresh),label:const Text('Обновить список файлов')),
       for(final file in files)ListTile(contentPadding:EdgeInsets.zero,title:Text('${file["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
         subtitle:Text(size(file['bytes'])),trailing:const Icon(Icons.play_arrow),onTap:busy||confirming?null:()=>play(file)),
