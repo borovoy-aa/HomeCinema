@@ -9,8 +9,8 @@ Last verified integration: `0c518e4795764a0e2a71e8a5ec1a8c2e79027e95`, all requi
 | 33 | Home/navigation, source-private journal and selected TV contract; emulator layout and D-pad | TCL remote/real latency, accessibility inspection |
 | 34 personal | Native exact HTTPS range, local synthetic video frame and control tests | Physical player/TV, transfer/continue between two real TVs |
 | 34 torrents | Ordinary phone search/selection, exact file index through pinned MatriX.152; isolated real seed sent 524,288 bytes; 32,812 exact range bytes verified, metadata, revocation; TV emulator and Android CI pass | Actual provider, authorized field torrent, decoded playback at intended quality, sustained 15-min sessions |
-| 34 online | Candidate branch: exact fixed provider DTO search, opaque result, owner-confirmed selected TV/quality, authenticated descriptor and program-frame observer | Full candidate CI, actual bundled Lampa synthetic owner playback, real provider and device playback |
-| 35 | Native useful LAN rate and actual controlled trend (10.82 → 3.25 → 11.29 Mbps), timing and monitor bench | Separate source leg and physical CPU/RAM/power/disk/quality tests |
+| 34 online | Candidate 71c5ff7d: 147 Flutter tests, exact HTTPS protocol, TV emulator and real bundled Lampa silent 360p owner token/decoded frame/pause/resume passed (Android 52058753417, TV 52058753422) | Final combined source-rate CI, actual VK/Rutube/provider and device playback |
+| 35 | Native useful LAN rate and actual controlled trend (10.82 → 3.25 → 11.29 Mbps), timing and monitor bench | Separate source-to-TV HLS payload meter in candidate; torrent source-to-phone unknown. Physical CPU/RAM/power/disk/quality tests pending. |
 | 36 Drop/queue | HTTPS browser-to-phone queue, explicit manifest, bounded hash, exact bytes, integration green | Large-file/disk reserve on Mi8, physical iPhone/TV transfer |
 | 36 AirPlay | Separate GPLv3 source candidate, API30 IPC tests, dependency checks; no shipped companion | Separate corresponding-source/license audit, hardware decode/mDNS/PIN/revoke and iPhone/TCL physical compatibility |
 

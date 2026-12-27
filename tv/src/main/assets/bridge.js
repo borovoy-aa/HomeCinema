@@ -269,6 +269,9 @@
   };
   function ownerMediaEvent(name,v){
     var owner=ownerOnline;if(!owner||!owner.proven||!ownerMatch(owner,v))return;
+    if(['waiting','stalled','playing','pause','seeking','seeked'].includes(name)){
+      try{window.Node01Diagnostics.ownerOnlineTiming(owner.token,name,v.paused?1:0);}catch(e){}
+    }
     var c=owner.control;
     if(c&&((c.operation==='pause'&&name==='pause'&&v.paused)||
         (c.operation==='play'&&name==='playing'&&!v.paused)||

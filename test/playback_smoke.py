@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import zipfile
 from urllib.parse import urlparse
 
@@ -34,6 +35,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
                     (fixture/Path(name).name).write_bytes(phone.read(name))
         assert len(list(fixture.iterdir()))==21
     requests=Counter()
+    owner_throttle={"active":False}
     def intercept(route):
         parsed=urlparse(route.request.url)
         # Everything external is denied, including audio, metadata and trackers.
@@ -54,7 +56,10 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             if name=="360_0.ts" and requests[name]==1:
                 return route.fulfill(status=503,body="retry")
             mime="application/vnd.apple.mpegurl" if file.suffix==".m3u8" else "video/mp2t"
-            return route.fulfill(body=file.read_bytes(),content_type=mime,headers={"Cache-Control":"no-store"})
+            if owner_throttle["active"] and name.startswith("360_") and file.suffix==".ts":
+                time.sleep(1.2)
+            body=file.read_bytes()
+            return route.fulfill(body=body,content_type=mime,headers={"Cache-Control":"no-store","Content-Length":str(len(body))})
         try:
             route.fulfill(body=asset(path),content_type=mimetypes.guess_type(path)[0] or "application/octet-stream")
         except (KeyError,FileNotFoundError,IsADirectoryError):
@@ -62,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
     with sync_playwright() as pw:
         with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox","--autoplay-policy=no-user-gesture-required"]) as browser:
             page=browser.new_page()
-            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.lanRequests=0;window.profileRequests=0;window.videoProof=[];window.videoStarts=0;window.ownerProof=[];window.ownerControlProof=[];window.Node01Diagnostics={ownerOnlineControlResult:function(){ownerControlProof.push(Array.from(arguments));},contentStart:function(){return true;},contentResult:function(){},ownerOnlineResult:function(){ownerProof.push(Array.from(arguments));},videoCheck:function(){videoStarts++;hcStartDiagnosticVideo(360,7);},videoResult:function(){videoProof.push(Array.from(arguments));},lanTest:function(){lanRequests++;},profileStatus:function(){profileRequests++;}};")
+            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.lanRequests=0;window.profileRequests=0;window.videoProof=[];window.videoStarts=0;window.ownerProof=[];window.ownerControlProof=[];window.ownerTimingEvents=[];window.Node01Diagnostics={ownerOnlineTiming:function(){ownerTimingEvents.push(Array.from(arguments));},ownerOnlineControlResult:function(){ownerControlProof.push(Array.from(arguments));},contentStart:function(){return true;},contentResult:function(){},ownerOnlineResult:function(){ownerProof.push(Array.from(arguments));},videoCheck:function(){videoStarts++;hcStartDiagnosticVideo(360,7);},videoResult:function(){videoProof.push(Array.from(arguments));},lanTest:function(){lanRequests++;},profileStatus:function(){profileRequests++;}};")
             page.on("pageerror",lambda e:print("Page error",str(e)[:150]))
             page.on("console",lambda m:print("Player",m.text[:180]) if "hls error" in m.text.lower() else None)
             page.route("**/*",intercept)
@@ -138,6 +143,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             # Exercise the same Lampa entry point used by an authenticated
             # online owner command, with local synthesized silent HLS only.
             token="d"*32
+            owner_throttle["active"]=True
             assert page.evaluate("""token=>window.hcStartOwnerOnline(token,{
                 title:'Synthetic online owner',method:'play',isonline:true,
                 node01_media_format:'hls',url:'http://localhost/hc-diag/360.m3u8',
@@ -153,5 +159,8 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             assert page.evaluate("a=>window.hcOwnerOnlineControl(a[0],a[1],'play',0)",[token,control])
             page.wait_for_function("id=>ownerControlProof.some(v=>v[1]===id&&v[2]===1)",arg=control,timeout=7000)
             assert not page.evaluate("Lampa.PlayerVideo.video().paused")
+            page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&v[7].split(',').length===3)""",arg=token,timeout=25000)
+            print("Owner online source leg: three measured non-overlapping complete HLS fragment windows")
+            assert page.evaluate("token=>ownerTimingEvents.some(v=>v[0]===token&&v[1]==='pause')",token)
             print("Owner online command: real bundled Lampa decoded 360p program, exact token, no external network")
             print("Real bundled Lampa quality callbacks, HLS and playback telemetry passed; no external media")
