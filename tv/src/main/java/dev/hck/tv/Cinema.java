@@ -88,6 +88,8 @@ public class Cinema extends Activity {
     private volatile boolean playbackBusy;
     private volatile boolean repairRequired;
     private boolean recoveryPending;
+    private AlertDialog connectionDialog;
+    private volatile int connectionVisit;
     private void log(String name,long a,long b,long c){if(journal!=null)journal.log(name,a,b,c);}
     private ActionTrace pendingClick;private int pendingKind;
     private synchronized void beginClick(int kind){
@@ -182,7 +184,7 @@ public class Cinema extends Activity {
         return true;
     }
     @Override protected void onResume(){
-        super.onResume();visible=true;stopped=false;trimPending=false;resumed=new java.lang.ref.WeakReference<>(this);
+        super.onResume();visible=true;connectionVisit++;stopped=false;trimPending=false;resumed=new java.lang.ref.WeakReference<>(this);
         if(web!=null){
             if(webPaused){try{web.onResume();}catch(RuntimeException ignored){}webPaused=false;}
             if(applied.isEmpty()&&active!=null&&LocalResourcePolicy.localIndex(web.getUrl()))check(web,active.optInt("rev",-1));
@@ -197,6 +199,7 @@ public class Cinema extends Activity {
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause(){
+        connectionVisit++;if(connectionDialog!=null){connectionDialog.dismiss();connectionDialog=null;}
         finishVideoCheck(5,0);contentTrial=null;if(resumed.get()==this)resumed.clear();visible=false;searchMoreWindow.clear();finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
         ui.removeCallbacks(tick);ui.removeCallbacks(initialOpen);ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;super.onPause();
     }
@@ -242,6 +245,53 @@ public class Cinema extends Activity {
         // No clearCache/clearHistory, no global pauseTimers and no System.gc:
         // other process resources, persistent user data and active viewing stay intact.
         try{old.destroy();}catch(RuntimeException ignored){}
+    }
+    /** Explicit repair prompt on an unsuccessful open, never during playback
+     * or a periodic background check. Retain cached Cinema and saved keys. */
+    private void showConnectionRepair(){
+        if(!visible||isDestroyed()||isFinishing()||playbackBusy||connectionDialog!=null||profileDialog||lanPrompt||searchDialog)return;
+        try{if(!Link.validHome(link.home()))return;}catch(Exception ignored){return;}
+        final EditText field=new EditText(this);field.setSingleLine(true);
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        field.setHint("192.168.1.10");
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(24,8,24,4);
+        TextView hint=new TextView(this);
+        hint.setText("Убедитесь, что телефон и ТВ в одной домашней сети и сервер NODE01 запущен. Если обнаружение не работает, введите адрес телефона из экрана подключения. Гостевая сеть или изоляция устройств может мешать связи. Привязка и локальные настройки сохраняются.");
+        body.addView(hint);body.addView(field);
+        TextView error=new TextView(this);error.setVisibility(View.GONE);body.addView(error);
+        final int visit=connectionVisit;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Нет связи с телефоном").setView(body)
+            .setNegativeButton("Оставить локальные настройки",null).setPositiveButton("Проверить адрес",null).create();
+        java.util.concurrent.atomic.AtomicBoolean cancelled=new java.util.concurrent.atomic.AtomicBoolean();
+        connectionDialog=dialog;dialog.setOnDismissListener(d->{cancelled.set(true);if(connectionDialog==dialog)connectionDialog=null;});
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String host=field.getText().toString().trim();
+            if(!Link.manualHost(host)){error.setText("Введите локальный IPv4-адрес телефона, например 192.168.1.10.");error.setVisibility(View.VISIBLE);return;}
+            if(loading||!visible||playbackBusy)return;
+            // Keep the action bounded and cancellable by leaving the screen.
+            loading=true;dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+            field.setEnabled(false);error.setText("Проверяем сохранённую привязку…");error.setVisibility(View.VISIBLE);
+            worker.execute(()->{
+                boolean accepted=false;
+                try{link.reconnectAt(host,()->visible&&!playbackBusy&&!cancelled.get()&&connectionVisit==visit);accepted=true;}
+                catch(Exception ignored){}
+                final boolean ok=accepted;
+                ui.post(()->{
+                    loading=false;
+                    if(!visible||isDestroyed()||isFinishing()||connectionVisit!=visit||cancelled.get())return;
+                    if(ok){
+                        if(connectionDialog==dialog)dialog.dismiss();
+                        recoveryPending=true;searchMoreWindow.clear();
+                        Toast.makeText(this,"Связь с сохранённым телефоном восстановлена",Toast.LENGTH_SHORT).show();
+                        refresh(true);
+                    }else if(connectionDialog==dialog){
+                        field.setEnabled(true);dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                        error.setText("Связь с сохранённым телефоном не подтверждена. Проверьте адрес и сеть. Если привязка отозвана, восстановите её в NODE01 на телефоне.");
+                    }
+                });
+            });
+        });
     }
     final Runnable tick=()->refresh(false);
     void refresh(boolean allowOpen){
@@ -290,6 +340,7 @@ public class Cinema extends Activity {
                 if(applyNow&&error)Toast.makeText(this,repairRequired
                     ?"Привязка недействительна. В NODE01 на телефоне выберите «Восстановить связь»."
                     :"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
+                if(applyNow&&error&&!repairRequired&&!playbackBusy)showConnectionRepair();
                 if(applyNow&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в NODE01 на телефоне",Toast.LENGTH_LONG).show();
                 ui.removeCallbacks(tick);if(visible)ui.postDelayed(tick,60000);
             });

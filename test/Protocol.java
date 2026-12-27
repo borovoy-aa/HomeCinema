@@ -251,6 +251,23 @@ public class Protocol {
             assert Boolean.FALSE.equals(matches.invoke(null,name+"wrong",identity.pin()));
             assert Boolean.FALSE.equals(matches.invoke(null,name,Identity.token()));
             // The name is only a discovery hint: subsequent HTTPS still pins the certificate.
+            // Manual repair is one literal private address, exact saved key and
+            // pin, no enrollment ticket or persistent modification.
+            Class<?> tvLink=Class.forName("dev.hck.tv.Link");
+            java.lang.reflect.Method manual=tvLink.getDeclaredMethod("manualHost",String.class);
+            manual.setAccessible(true);
+            for(String host:new String[]{"10.0.0.9","172.16.2.3","192.168.1.10"})
+                assert Boolean.TRUE.equals(manual.invoke(null,host));
+            for(String host:new String[]{"127.0.0.1","8.8.8.8","192.168.1.1/path","192.168.1.1:18761",
+                    "192.168.001.10","172.32.0.1","example.org","192.168.256.1"})
+                assert Boolean.FALSE.equals(manual.invoke(null,host));
+            java.lang.reflect.Method manualCandidate=tvLink.getDeclaredMethod("manualCandidate",JSONObject.class,String.class);
+            manualCandidate.setAccessible(true);
+            JSONObject replacement=(JSONObject)manualCandidate.invoke(null,oldCfg,"192.168.1.10");
+            assert replacement.getString("host").equals("192.168.1.10")&&replacement.getString("key").equals(previousKey)&&
+                replacement.getString("pin").equals(oldCfg.getString("pin"))&&replacement.getString("id").equals(id)&&
+                !replacement.has("ticket")&&!oldCfg.getString("host").equals(replacement.getString("host"));
+
 
             denied(cfg,"/enroll");
             denied(cfg,"/enroll-probe");

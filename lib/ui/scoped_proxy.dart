@@ -229,7 +229,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     return {...?sourceArgs({
       'sourceId':direct?chosen:report['sourceId'],
       'scope':direct?'direct':report['mode'],
-      'selection':direct?chosenRow?['selection']:report['searchSelection'],
+      'selection':direct ? (chosenRow?['selection']) : report['searchSelection'],
       'networkEpoch':stamp,
     })};
   }

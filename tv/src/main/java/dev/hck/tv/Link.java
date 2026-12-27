@@ -393,14 +393,15 @@ final class Link {
         try{return new JSONObject(raw);}catch(Exception ignored){return new JSONObject();}
     }
     private boolean unchangedRequest(String expected){return expected.equals(p.getString("request",""));}
-    private JSONObject fullProfile(JSONObject cfg)throws Exception{
-        JSONObject profile=traceOffer(new JSONObject(get(cfg,"/profile",-1,"")));
+    private JSONObject verifiedFullProfile(JSONObject cfg)throws Exception{
+        JSONObject profile=new JSONObject(get(cfg,"/profile",-1,""));
         if(!profile.has("rev")||!profile.has("plugins"))throw new IOException("Invalid profile");
         if(!profile.has("diagnosticMedia"))profile.put("diagnosticMedia",false);
         if(!profile.has("contentEvidence"))profile.put("contentEvidence",false);
         if(!profile.has("searchContinuation"))profile.put("searchContinuation",false);
         return profile;
     }
+    private JSONObject fullProfile(JSONObject cfg)throws Exception{return traceOffer(verifiedFullProfile(cfg));}
     // Do not overwrite a newer ADB request while the network operation was running.
     private JSONObject acceptProfile(JSONObject cfg,JSONObject profile,String expected)throws Exception{
         synchronized(ENROLL_LOCK){
@@ -421,6 +422,35 @@ final class Link {
             long age=System.currentTimeMillis()-p.getLong("requestAt",0);
             if(!unchangedRequest(expected)||age>=0&&age<120000L)return false;
             return p.edit().remove("request").remove("requestAt").commit();
+        }
+    }
+    /** Strict local literal only. Never let a user-entered host become a URL,
+     * redirect, hostname, loopback or arbitrary internet destination. */
+    static boolean manualHost(String host){
+        if(host==null||!host.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))return false;
+        String[] parts=host.split("\\.");int[] value=new int[4];
+        try{for(int i=0;i<4;i++){
+            value[i]=Integer.parseInt(parts[i]);
+            if(value[i]>255||!Integer.toString(value[i]).equals(parts[i]))return false;
+        }}catch(NumberFormatException invalid){return false;}
+        return value[0]==10||value[0]==172&&value[1]>=16&&value[1]<=31||value[0]==192&&value[1]==168;
+    }
+    /** Explicit address repair with the same paired key and certificate.
+     * Do not persist the candidate until the full authenticated profile is
+     * returned, and never overwrite a newer enrollment/binding. */
+    static JSONObject manualCandidate(JSONObject prior,String host)throws Exception{
+        if(!manualHost(host)||!validHome(prior))throw new RepairRequired();
+        return new JSONObject(prior.toString()).put("host",host);
+    }
+    JSONObject reconnectAt(String host,java.util.function.BooleanSupplier allowed)throws Exception{
+        if(!manualHost(host)||!allowed.getAsBoolean())throw new IOException("Invalid local address");
+        String raw=p.getString("home","");JSONObject prior=decoded(raw);
+        if(!validHome(prior)||!unchangedRequest(""))throw new RepairRequired();
+        JSONObject next=manualCandidate(prior,host);
+        JSONObject profile=verifiedFullProfile(next);
+        synchronized(ENROLL_LOCK){
+            if(!allowed.getAsBoolean()||!raw.equals(p.getString("home",""))||!unchangedRequest(""))throw new IOException("Binding changed");
+            return acceptProfile(next,traceOffer(profile),"");
         }
     }
     JSONObject poll() throws Exception{
