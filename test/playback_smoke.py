@@ -159,7 +159,12 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             assert page.evaluate("a=>window.hcOwnerOnlineControl(a[0],a[1],'play',0)",[token,control])
             page.wait_for_function("id=>ownerControlProof.some(v=>v[1]===id&&v[2]===1)",arg=control,timeout=7000)
             assert not page.evaluate("Lampa.PlayerVideo.video().paused")
-            page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&v[7].split(',').length===3)""",arg=token,timeout=25000)
+            try:
+                page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&v[7].split(',').length===3)""",arg=token,timeout=25000)
+            except Exception:
+                print("Owner numeric rate evidence:",page.evaluate("ownerProof.map(v=>[v[1],v[2],v[4],v[7]])"))
+                print("Synthetic fragment requests:",{k:v for k,v in requests.items() if k.startswith("360_")})
+                raise
             print("Owner online source leg: three measured non-overlapping complete HLS fragment windows")
             assert page.evaluate("token=>ownerTimingEvents.some(v=>v[0]===token&&v[1]==='pause')",token)
             print("Owner online command: real bundled Lampa decoded 360p program, exact token, no external network")

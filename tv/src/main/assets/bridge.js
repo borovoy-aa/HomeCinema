@@ -196,13 +196,18 @@
   // proof uses the existing post-preroll route and decoded-frame observer.
   var ownerOnline=null;
   function ownerRate(owner,data){
-    if(!owner||owner!==ownerOnline||!data||data.part||!data.frag||!data.stats)return;
-    var f=data.frag,stats=data.stats,loading=stats.loading||{};
+    if(!owner||owner!==ownerOnline||!data||data.part||!data.frag)return;
+    // In the pinned hls.js FRAG_LOADED callback, loader stats are on
+    // the fragment itself, not on the event. The completed payload is
+    // independent evidence of the exact byte count (no partial events).
+    var f=data.frag,stats=f.stats||data.stats;
+    if(!stats||!data.payload||data.payload.byteLength!==stats.loaded)return;
+    var loading=stats.loading||{};
     // Only completed main program fragments; exclude init, audio, LL-HLS
     // partials, bitrate tests, retries already counted and incomplete reads.
     if(f.type!=='main'||!Number.isInteger(f.sn)||!Number.isInteger(f.level)||f.bitrateTest||stats.aborted||
        !Number.isInteger(stats.loaded)||stats.loaded<=0||stats.loaded>134217728||
-       !Number.isInteger(stats.total)||stats.total!==stats.loaded||
+       !Number.isInteger(stats.total)||stats.total<0||(stats.total!==0&&stats.total!==stats.loaded)||
        !Number.isFinite(loading.start)||!Number.isFinite(loading.end))return;
     var start=Math.round(loading.start),end=Math.round(loading.end);
     if(start<0||end<=start||end-start>10000||end>nowMs()+10)return;
