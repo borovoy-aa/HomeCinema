@@ -29,7 +29,10 @@ def benc(v):
 
 INFO = benc({b"length":len(PAYLOAD), b"name":b"fixture.mp4", b"piece length":PIECE,
              b"pieces":b"".join(hashlib.sha1(PAYLOAD[i:i+PIECE]).digest()
-                               for i in range(0, len(PAYLOAD), PIECE)), b"private":1})
+                               for i in range(0, len(PAYLOAD), PIECE))})
+# libtorrent v2.0.12 src/ut_metadata.cpp disables BEP9 for private metainfo.
+# This synthetic swarm is instead isolated by namespace, DHT/PEX disabled and
+# one fixture tracker. No external connectivity or public peer advertising.
 HASH = hashlib.sha1(INFO).digest()
 COUNT = len(PAYLOAD)//PIECE
 events = {"tracker":0,"announce":0}
@@ -73,10 +76,13 @@ def main():
         # encrypted BitTorrent handshakes. Do not alter production policy.
         session=lt.session({"listen_interfaces":PEER_IP+":18092","outgoing_interfaces":PEER_IP,
             "enable_dht":False,"enable_lsd":False,"enable_upnp":False,"enable_natpmp":False,
-            "enable_incoming_utp":False,"enable_outgoing_utp":False})
+            "enable_incoming_utp":False,"enable_outgoing_utp":False,
+            "alert_mask":int(lt.alert.category_t.all_categories)})
         meta=d/"fixture.torrent"
         meta.write_bytes(b"d4:info"+INFO+b"e")
         info=lt.torrent_info(str(meta))
+        assert str(info.info_hash())==HASH.hex()
+        assert session.listen_port()==18092, session.listen_port()
         handle=session.add_torrent({"ti":info,"save_path":tmp,"flags":lt.torrent_flags.seed_mode})
         for _ in range(40):
             if handle.status().is_seeding:break
@@ -108,6 +114,9 @@ def main():
             except BaseException:
                 log.flush()
                 print("Fixture event counts at failure:",events,"payload",handle.status().total_payload_upload,flush=True)
+                print("Seeder:",handle.status().state,"peers",handle.status().num_peers,"listen",session.listen_port(),flush=True)
+                for alert in session.pop_alerts()[-100:]:
+                    print(type(alert).__name__,str(alert)[:300],flush=True)
                 print((d/"daemon.log").read_text(errors="replace")[-5000:])
                 raise
             finally:

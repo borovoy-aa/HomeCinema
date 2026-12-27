@@ -37,7 +37,7 @@ public final class PlaybackProtocolTest {
         Identity identity=ctor.newInstance(new File(root,"cert.p12"));
         KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         km.init(identity.store,identity.password);SSLContext tls=SSLContext.getInstance("TLS");tls.init(km.getKeyManagers(),null,null);
-        Hub.API api=new Hub.API("127.0.0.1",Protocol.memory(),"http://127.0.0.1:9",()->false,()->false);
+        Hub.API api=new Hub.API("127.0.0.1",Protocol.memory(),"http://127.0.0.1:9",()->false,()->false,()->true,()->"a".repeat(64));
         String tv=id(),other=id(),key=Identity.token(),otherKey=Identity.token();
         Protocol.values.put("config","{\"rev\":12}");
         Protocol.values.put("key."+tv,key);Protocol.values.put("key."+other,otherKey);
@@ -111,6 +111,26 @@ public final class PlaybackProtocolTest {
             finally{finished.disconnect();}
             synchronized(api.playback){assert api.playback.controlStatus(scope,control,Presence.now()).get("status").equals("applied");}
 
+            // Online program descriptor is private and readable only after
+            // an exact capable TV claims and begins its confirmed replacement.
+            Protocol.values.put("deviceScope",new JSONObject().put("id",tv).toString());
+            String descriptor=new JSONObject().put("method","play").put("isonline",true).put("title","Synthetic online").put("url","https://fixture.invalid/private").toString();
+            String onlineResult=api.playback.register(scope,PlaybackCommandStore.Media.online("Synthetic online",Set.of(1080),descriptor),Presence.now()),onlineCommand=id();
+            assert api.offerOnline(tv,key,onlineCommand,onlineResult,sid,1080).get("status").equals("tv_upgrade");
+            api.presence.playbackCapability(tv,key,12,5,true,true,true);
+            assert api.offerPersonal(tv,key,id(),onlineResult,sid,true).get("status").equals("unsupported_source");
+            assert api.offerOnline(tv,key,onlineCommand,onlineResult,"",1080).get("status").equals("replacement_required");
+            assert api.offerOnline(tv,key,onlineCommand,onlineResult,sid,1080).get("status").equals("offered");
+            JSONObject onlineClaim=json(cfg,"/playback/claim",onlineCommand,null,null);String onlineSession=onlineClaim.getString("sessionId");
+            assert onlineClaim.getBoolean("firstClaim")&&!onlineClaim.toString().contains("fixture.invalid");
+            code(cfg,"/playback/online",12,null,onlineSession,null,403);
+            assert json(cfg,"/playback/begin",onlineCommand,onlineSession,null).getString("status").equals("loading");
+            code(cfgOther,"/playback/online",12,null,onlineSession,null,403);
+            code(cfg,"/playback/online",12,null,onlineSession,"bytes=0-1",403);
+            assert json(cfg,"/playback/online",null,onlineSession,null).getString("url").equals("https://fixture.invalid/private");
+            assert json(cfg,"/playback/report",null,onlineSession,"playing:1:1000:1080:0:").getString("status").equals("unconfirmed_frame");
+            assert json(cfg,"/playback/report",null,onlineSession,"playing:1:1000:1080:1:").getString("status").equals("playing");
+            epoch.set(6);code(cfg,"/playback/online",12,null,onlineSession,null,403);epoch.set(5);
             allowed.set(false);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);allowed.set(true);
             epoch.set(6);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);
             epoch.set(5);Protocol.values.remove("key."+tv);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);

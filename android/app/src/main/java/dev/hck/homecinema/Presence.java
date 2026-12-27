@@ -124,17 +124,18 @@ final class Presence {
         return out;
     }
     private static final class PlaybackCapability {
-        final String key;final int revision,epoch;final boolean torrent;long reported=-1;
-        PlaybackCapability(String key,int revision,int epoch,boolean torrent){this.key=key;this.revision=revision;this.epoch=epoch;this.torrent=torrent;}
+        final String key;final int revision,epoch;final boolean torrent,online;long reported=-1;
+        PlaybackCapability(String key,int revision,int epoch,boolean torrent,boolean online){this.key=key;this.revision=revision;this.epoch=epoch;this.torrent=torrent;this.online=online;}
     }
     private final Map<String,PlaybackCapability> playbackCapabilities=new HashMap<>();
     synchronized void playbackCapability(String id,String key,int revision,int epoch,boolean supported){playbackCapability(id,key,revision,epoch,supported,false);}
-    synchronized void playbackCapability(String id,String key,int revision,int epoch,boolean supported,boolean torrent){
+    synchronized void playbackCapability(String id,String key,int revision,int epoch,boolean supported,boolean torrent){playbackCapability(id,key,revision,epoch,supported,torrent,false);}
+    synchronized void playbackCapability(String id,String key,int revision,int epoch,boolean supported,boolean torrent,boolean online){
         if(!supported||revision<=0||epoch<=0){playbackCapabilities.remove(id);return;}
         PlaybackCapability old=playbackCapabilities.get(id);
-        if(old!=null&&old.key.equals(key)&&old.revision==revision&&old.epoch==epoch&&old.torrent==torrent)return;
+        if(old!=null&&old.key.equals(key)&&old.revision==revision&&old.epoch==epoch&&old.torrent==torrent&&old.online==online)return;
         if(playbackCapabilities.size()<16||old!=null)
-            playbackCapabilities.put(id,new PlaybackCapability(key,revision,epoch,torrent));
+            playbackCapabilities.put(id,new PlaybackCapability(key,revision,epoch,torrent,online));
     }
     synchronized boolean playbackCapable(String id,String key,int revision,int epoch){
         PlaybackCapability c=playbackCapabilities.get(id);
@@ -142,6 +143,9 @@ final class Presence {
     }
     synchronized boolean torrentCapable(String id,String key,int revision,int epoch){
         PlaybackCapability c=playbackCapabilities.get(id);return c!=null&&c.torrent&&playbackCapable(id,key,revision,epoch);
+    }
+    synchronized boolean onlineCapable(String id,String key,int revision,int epoch){
+        PlaybackCapability c=playbackCapabilities.get(id);return c!=null&&c.online&&playbackCapable(id,key,revision,epoch);
     }
     synchronized void recordPlayback(String id,String key,String ip,int revision,int epoch){
         PlaybackCapability c=playbackCapabilities.get(id);

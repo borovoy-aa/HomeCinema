@@ -1407,13 +1407,14 @@ public class MainActivity extends FlutterActivity {
             }
             case "tvKey":handleRemoteKey(call,result);return;
             case "deploy":case "pair":case "checkTvClient":case "tvInspect":case "tvSettings":case "tvAppInfo":case "tvAppOpen":
-            case "tvChangePrepare":case "tvChangeApply":case "tvChangeRestore":case "personalPlaybackOffer":case "personalPlaybackControl":break;
+            case "tvChangePrepare":case "tvChangeApply":case "tvChangeRestore":case "personalPlaybackOffer":case "onlinePlaybackOffer":case "personalPlaybackControl":break;
             default:result.notImplemented();return;
         }
         if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
         remoteSession.invalidateIdle();
         final boolean clientCheck=call.method.equals("checkTvClient");
-        final boolean playbackLaunch=call.method.equals("personalPlaybackOffer");
+        final boolean onlineLaunch=call.method.equals("onlinePlaybackOffer");
+        final boolean playbackLaunch=call.method.equals("personalPlaybackOffer")||onlineLaunch;
         final boolean playbackControl=call.method.equals("personalPlaybackControl");
         final boolean playbackAction=playbackLaunch||playbackControl;
         final String controlId=playbackControl?call.argument("controlId"):null;
@@ -1432,6 +1433,12 @@ public class MainActivity extends FlutterActivity {
         final String playbackResult=playbackLaunch?call.argument("resultId"):null;
         final String playbackReplace=playbackLaunch?call.argument("replace"):null;
         final Number resumePosition=playbackLaunch?call.argument("positionMs"):null;
+        final Number onlineQuality=onlineLaunch?call.argument("quality"):null;
+        if(onlineLaunch&&(onlineQuality==null||onlineQuality.doubleValue()!=onlineQuality.intValue()||
+            !Arrays.asList(0,360,480,720,1080,1440,2160).contains(onlineQuality.intValue()))){
+            result.error("playback","Выберите качество",null);return;
+        }
+
         if(resumePosition!=null&&(resumePosition.longValue()<0||resumePosition.longValue()>86400000L||
             resumePosition.doubleValue()!=resumePosition.longValue())){
             result.error("playback","Позиция просмотра недействительна",null);return;
@@ -1505,13 +1512,14 @@ public class MainActivity extends FlutterActivity {
                         if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId)))throw new IOException("Выбранный ТВ изменился");
                         installer.connectPlayback(target,stage);
                         if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId))||j.stop.get()!=null)throw new IOException("Связь с выбранным ТВ изменилась");
-                        Map<String,Object> offer=Hub.offerPersonalPlayback(getApplicationContext(),toolboxId,playbackCommand,playbackResult,playbackReplace,resumePosition==null?0:resumePosition.longValue(),true);
+                        Map<String,Object> offer=onlineLaunch?Hub.offerOnlinePlayback(getApplicationContext(),toolboxId,playbackCommand,playbackResult,playbackReplace,onlineQuality.intValue()):
+                            Hub.offerPersonalPlayback(getApplicationContext(),toolboxId,playbackCommand,playbackResult,playbackReplace,resumePosition==null?0:resumePosition.longValue(),true);
                         if(Boolean.TRUE.equals(offer.get("firstOffer"))){
                             stage.accept("Открываем подтверждённое видео");
                             if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId))||
                                 !"offered".equals(Hub.ownerPlaybackStatus(getApplicationContext(),toolboxId,playbackCommand).get("status"))||
                                 j.stop.get()!=null){Hub.cancelUnconfirmedPlayback(toolboxId);throw new IOException("Выбранный ТВ или команда изменились");}
-                            try{installer.launchPersonalPlayback(playbackCommand);}
+                            try{if(onlineLaunch)installer.launchOnlinePlayback(playbackCommand);else installer.launchPersonalPlayback(playbackCommand);}
                             catch(Exception uncertain){
                                 Map<String,Object> last=new HashMap<>(Hub.ownerPlaybackStatus(getApplicationContext(),toolboxId,playbackCommand));
                                 last.put("launchUncertain",true);payload=last;

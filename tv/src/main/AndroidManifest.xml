@@ -3,6 +3,7 @@
  <uses-feature android:name="android.software.leanback" android:required="false"/>
  <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
  <application android:label="NODE01 TV" android:allowBackup="false" android:usesCleartextTraffic="true" android:icon="@mipmap/node_icon" android:banner="@drawable/node_banner" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:hardwareAccelerated="true">
+  <activity android:name=".OnlinePlaybackLaunch" android:exported="true" android:permission="android.permission.DUMP" android:excludeFromRecents="true" android:noHistory="true"/>
   <receiver android:name=".PlaybackControlReceiver" android:exported="true" android:permission="android.permission.DUMP"/>
   <receiver android:name=".Enroll" android:exported="true" android:permission="android.permission.DUMP"/>
   <activity android:name=".TvPlayback" android:exported="true" android:permission="android.permission.DUMP" android:launchMode="singleTask" android:taskAffinity="dev.hck.tv.playback" android:excludeFromRecents="true" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden"/>

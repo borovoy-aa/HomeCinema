@@ -14,6 +14,64 @@ import dev.hck.diag.ActionTrace;
 public class Cinema extends Activity {
     private static final String ORIGIN="http://localhost";
     private final TvHubNavigation hubNavigation=new TvHubNavigation();
+    private volatile String pendingOnline;
+    private volatile long onlineDeadline;
+    private volatile boolean onlineLoading;
+    private Link.PlaybackStart ownerOnlineSession;
+    private WebView ownerOnlineView;
+    private boolean ownerOnlineProven;
+    private final Runnable onlineTimeout=()->{
+        if(ownerOnlineSession!=null&&!ownerOnlineProven)finishOwnerOnline("failed","timeout");
+    };
+    private void acceptOnline(android.content.Intent intent){
+        if(intent==null||!"dev.hck.tv.INTERNAL_ONLINE".equals(intent.getAction()))return;
+        String command=OnlinePlaybackLaunch.consume();
+        if(command==null)return;
+        pendingOnline=command;onlineDeadline=SystemClock.elapsedRealtime()+50000;
+        pumpOwnerOnline();
+    }
+    private void pumpOwnerOnline(){
+        String command=pendingOnline;WebView view=web;
+        if(command==null||onlineLoading||!visible||view==null||!LocalResourcePolicy.localIndex(view.getUrl())||!"ok".equals(applied))return;
+        if(SystemClock.elapsedRealtime()>onlineDeadline){pendingOnline=null;return;}
+        if(playbackBusy&&ownerOnlineSession==null){
+            pendingOnline=null;Toast.makeText(this,"Закройте текущий просмотр на ТВ и повторите.",Toast.LENGTH_LONG).show();return;
+        }
+        onlineLoading=true;
+        worker.execute(()->{
+            Link.PlaybackStart start=null;JSONObject data=null;
+            try{
+                start=link.beginOnlinePlayback(command,()->visible&&view==web&&command.equals(pendingOnline)&&SystemClock.elapsedRealtime()<=onlineDeadline);
+                data=Link.onlineDescriptor(start);
+            }catch(Exception unavailable){
+                if(start!=null)try{Link.reportPlayback(start,"failed",0,0,0,false,"network");}catch(Exception ignored){}
+                start=null;
+            }
+            final Link.PlaybackStart ready=start;final JSONObject descriptor=data;
+            ui.post(()->{
+                onlineLoading=false;
+                if(!visible||view!=web||!command.equals(pendingOnline)||SystemClock.elapsedRealtime()>onlineDeadline){
+                    if(ready!=null)worker.execute(()->{try{Link.reportPlayback(ready,"failed",0,0,0,false,"player");}catch(Exception ignored){}});
+                    pumpOwnerOnline();return;
+                }
+                pendingOnline=null;
+                if(ready==null||descriptor==null){Toast.makeText(this,"Не удалось принять онлайн-видео.",Toast.LENGTH_LONG).show();return;}
+                ownerOnlineSession=ready;ownerOnlineView=view;ownerOnlineProven=false;
+                ui.removeCallbacks(onlineTimeout);ui.postDelayed(onlineTimeout,45000);
+                try{
+                    view.evaluateJavascript("window.hcStartOwnerOnline&&window.hcStartOwnerOnline("+JSONObject.quote(ready.session)+","+descriptor.toString()+")",response->{
+                        if(ownerOnlineSession==ready&&!"true".equals(response))finishOwnerOnline("failed","player");
+                    });
+                }catch(RuntimeException failure){finishOwnerOnline("failed","player");}
+            });
+        });
+    }
+    private void finishOwnerOnline(String state,String reason){
+        Link.PlaybackStart start=ownerOnlineSession;ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;
+        ui.removeCallbacks(onlineTimeout);
+        if(start!=null&&!worker.isShutdown())worker.execute(()->{try{Link.reportPlayback(start,state,0,0,0,false,reason);}catch(Exception ignored){}});
+    }
+
     private void acceptOrigin(android.content.Intent intent){
         try{hubNavigation.launch(intent==null?null:intent.getStringExtra(TvHubNavigation.EXTRA_ORIGIN));}
         catch(RuntimeException invalidExtra){hubNavigation.launch(null);}
@@ -146,7 +204,7 @@ public class Cinema extends Activity {
     public void onCreate(Bundle b){
         super.onCreate(b);
         if(b!=null&&b.containsKey(TvHubNavigation.SAVED_RETURN))hubNavigation.restore(b.getBoolean(TvHubNavigation.SAVED_RETURN));
-        else acceptOrigin(getIntent());
+        else {acceptOrigin(getIntent());acceptOnline(getIntent());}
         link=new Link(this);journal=dev.hck.diag.Journal.open(getFilesDir());dev.hck.diag.Journal.installCrashHandler("tv.crash");log("tv.start",Build.VERSION.SDK_INT,0,0);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff0a0d17);
@@ -189,16 +247,17 @@ public class Cinema extends Activity {
             if(webPaused){try{web.onResume();}catch(RuntimeException ignored){}webPaused=false;}
             if(applied.isEmpty()&&active!=null&&LocalResourcePolicy.localIndex(web.getUrl()))check(web,active.optInt("rev",-1));
         }else{showPlaceholder(rendererFailed);scheduleInitial();}
-        refresh(true);
+        refresh(true);pumpOwnerOnline();
     }
     @Override protected void onNewIntent(android.content.Intent intent){
-        super.onNewIntent(intent);setIntent(intent);acceptOrigin(intent);refresh(true);
+        super.onNewIntent(intent);setIntent(intent);acceptOrigin(intent);acceptOnline(intent);refresh(true);
     }
     @Override protected void onSaveInstanceState(Bundle state){
         state.putBoolean(TvHubNavigation.SAVED_RETURN,hubNavigation.save());
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause(){
+        pendingOnline=null;finishOwnerOnline(ownerOnlineProven?"ended":"failed",ownerOnlineProven?"":"player");
         connectionVisit++;if(connectionDialog!=null){connectionDialog.dismiss();connectionDialog=null;}
         finishVideoCheck(5,0);contentTrial=null;if(resumed.get()==this)resumed.clear();visible=false;searchMoreWindow.clear();finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
         ui.removeCallbacks(tick);ui.removeCallbacks(initialOpen);ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;super.onPause();
@@ -342,7 +401,7 @@ public class Cinema extends Activity {
                     :"Нет связи с телефоном. Загружены локальные настройки",Toast.LENGTH_LONG).show();
                 if(applyNow&&error&&!repairRequired&&!playbackBusy)showConnectionRepair();
                 if(applyNow&&!link.p.contains("home"))Toast.makeText(this,"Подключите этот ТВ в NODE01 на телефоне",Toast.LENGTH_LONG).show();
-                ui.removeCallbacks(tick);if(visible)ui.postDelayed(tick,60000);
+                ui.removeCallbacks(tick);if(visible)ui.postDelayed(tick,60000);pumpOwnerOnline();
             });
         });
     }
@@ -384,6 +443,19 @@ public class Cinema extends Activity {
                     !dev.hck.diag.ContentPlaybackReport.result(t.format,outcome,mask,frames,width,height,failure,http,elapsed))return;
                 t.result=new int[]{outcome,mask,frames,width,height,failure,http,elapsed};
                 finishContentIfReady(t);
+            });
+        }
+        @JavascriptInterface public void ownerOnlineResult(String token,String state,long position,long duration,int height,int frame,String reason){
+            if(token==null||!token.matches("[0-9a-f]{32}")||state==null||!state.matches("playing|paused|ended|failed")||
+                position<0||position>86400000L||duration<0||duration>86400000L||height<0||height>4320||
+                frame<0||frame>1||reason==null||!reason.matches("|network|decode|access|unsupported|player|timeout"))return;
+            ui.post(()->{
+                Link.PlaybackStart start=ownerOnlineSession;
+                if(start==null||owner!=web||owner!=ownerOnlineView||!visible||!token.equals(start.session))return;
+                if("playing".equals(state)&&frame==1&&height>0){ownerOnlineProven=true;ui.removeCallbacks(onlineTimeout);}
+                else if("playing".equals(state)||"paused".equals(state)&&!ownerOnlineProven)return;
+                if("failed".equals(state)||"ended".equals(state)){ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ui.removeCallbacks(onlineTimeout);}
+                worker.execute(()->{try{Link.reportPlayback(start,state,position,duration,height,frame==1,reason);}catch(Exception ignored){}});
             });
         }
         @JavascriptInterface public void profileStatus(String status){
@@ -782,7 +854,7 @@ public class Cinema extends Activity {
             int currentRevision=active==null?n:active.optInt("rev",n);
             log("tv.profile",currentRevision,ok?1:0,1);
             worker.execute(()->link.ack(currentRevision,ok?"ok":"error"));
-            if(!ok)Toast.makeText(this,"Проверьте расширения в NODE01",Toast.LENGTH_LONG).show();
+            if(!ok)Toast.makeText(this,"Проверьте расширения в NODE01",Toast.LENGTH_LONG).show();else pumpOwnerOnline();
         });}catch(RuntimeException unavailable){if(checkingView==view&&sequence==checkSequence)checkingView=null;}
     }
     private long mediaEventWindow;private int mediaEventCount;

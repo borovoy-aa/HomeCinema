@@ -69,6 +69,7 @@ final class Link {
             con.setRequestProperty("X-Node01-Content-Capability","1");
             con.setRequestProperty("X-Node01-Playback-Capability","1");
             con.setRequestProperty("X-Node01-Torrent-Capability","1");
+            con.setRequestProperty("X-Node01-Online-Capability","1");
             con.setRequestProperty("X-Node01-Search-Capability","1");
         }
         return con;
@@ -282,13 +283,16 @@ final class Link {
         }finally{transfer.clear(con);con.disconnect();}
     }
     static final class PlaybackStart {
-        final JSONObject binding;final int revision;final String command,session,title,mime;final long bytes,startPosition;
+        final JSONObject binding;final int revision,quality;final String command,session,title,mime,kind;final long bytes,startPosition;
         PlaybackStart(JSONObject binding,int revision,String command,JSONObject claim)throws Exception{
             this.binding=new JSONObject(binding.toString());this.revision=revision;this.command=command;
-            session=claim.getString("sessionId");title=claim.getString("title");mime=claim.getString("mime");bytes=claim.getLong("bytes");startPosition=claim.optLong("startPositionMs",0);
+            session=claim.getString("sessionId");title=claim.getString("title");kind=claim.optString("kind");quality=claim.optInt("quality",0);
+            mime=claim.optString("mime");bytes=claim.optLong("bytes",0);startPosition=claim.optLong("startPositionMs",0);
             if(!command.equals(claim.getString("commandId"))||!binding.getString("id").equals(claim.getString("tvId"))||
-                !session.matches("[0-9a-f]{32}")||!("personal".equals(claim.optString("kind"))||"torrent".equals(claim.optString("kind")))||
-                !mime.startsWith("video/")||mime.length()>80||bytes<=0||startPosition<0||startPosition>86400000L||title.isEmpty()||title.length()>256)throw new IOException("Invalid playback offer");
+                !session.matches("[0-9a-f]{32}")||!("personal".equals(kind)||"torrent".equals(kind)||"online".equals(kind))||
+                (!"online".equals(kind)&&(!mime.startsWith("video/")||mime.length()>80||bytes<=0))||
+                ("online".equals(kind)&&(bytes!=0||startPosition!=0||!java.util.Arrays.asList(0,360,480,720,1080,1440,2160).contains(quality)))||
+                startPosition<0||startPosition>86400000L||title.isEmpty()||title.length()>256)throw new IOException("Invalid playback offer");
         }
     }
     private static JSONObject playbackRequest(JSONObject binding,int revision,String operation,String command,String session,String report)throws Exception{
@@ -314,12 +318,19 @@ final class Link {
      * never start again. Only a known first claim may recover a lost begin ACK
      * by looking up that exact command and session. */
     PlaybackStart beginPlayback(String command,java.util.function.BooleanSupplier alive)throws Exception{
+        return beginPlayback(command,alive,false);
+    }
+    PlaybackStart beginOnlinePlayback(String command,java.util.function.BooleanSupplier alive)throws Exception{
+        return beginPlayback(command,alive,true);
+    }
+    private PlaybackStart beginPlayback(String command,java.util.function.BooleanSupplier alive,boolean online)throws Exception{
         String rawHome=p.getString("home","{}");
         JSONObject binding=new JSONObject(rawHome);int revision=current().optInt("rev",0);
         if(!alive.getAsBoolean())throw new IOException();
         JSONObject claim=playbackRequest(binding,revision,"claim",command,null,null);
         if(!claim.optBoolean("firstClaim")||!"accepted".equals(claim.optString("status")))throw new IOException("Offer expired or already accepted");
         PlaybackStart start=new PlaybackStart(binding,revision,command,claim);
+        if(online!="online".equals(start.kind))throw new IOException("Playback type mismatch");
         if(!alive.getAsBoolean()||!rawHome.equals(p.getString("home","{}"))||revision!=current().optInt("rev",0))throw new IOException();
         JSONObject begin;
         try{begin=playbackRequest(binding,revision,"begin",command,start.session,null);}
@@ -333,6 +344,22 @@ final class Link {
             throw new IOException("Playback cancelled");
         }
         return start;
+    }
+    static JSONObject onlineDescriptor(PlaybackStart start)throws Exception{
+        if(!"online".equals(start.kind))throw new IOException("Playback type mismatch");
+        HttpsURLConnection c=connect(start.binding,"/playback/online",start.revision,"",5000);
+        c.setRequestProperty("X-Playback-Session",start.session);
+        try{
+            if(c.getResponseCode()!=200)throw new IOException("Online descriptor unavailable");
+            JSONObject data=new JSONObject(ReadBudget.text(c.getInputStream(),128*1024,ReadBudget.deadline(5000)));
+            if(!"play".equals(data.optString("method"))||!data.optBoolean("isonline")||!start.title.equals(data.optString("title")))throw new IOException("Online descriptor invalid");
+            if(start.quality!=0){
+                JSONObject q=data.optJSONObject("quality");String url=q==null?"":q.optString(start.quality+"p",q.optString(Integer.toString(start.quality)));
+                if(url.isEmpty())throw new IOException("Selected quality unavailable");
+                data.put("url",url);data.put("quality",new JSONObject().put(Integer.toString(start.quality),url));
+            }
+            return data;
+        }finally{c.disconnect();}
     }
     static void reportPlayback(PlaybackStart start,String state,long position,long duration,int height,boolean frame,String reason)throws Exception{
         reportPlayback(start,state,position,duration,height,frame,reason,null,null);

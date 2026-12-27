@@ -121,6 +121,11 @@ final class Installer extends AbsAdbConnectionManager {
         String out=shell("am start --user current -n dev.hck.tv/.TvPlayback -a dev.hck.tv.PLAY_PERSONAL --es commandId "+commandId);
         if(out.contains("Error")||out.contains("Exception")||out.contains("unable to resolve"))throw new IOException("ТВ не подтвердил открытие плеера");
     }
+    void launchOnlinePlayback(String commandId)throws Exception{
+        if(commandId==null||!commandId.matches("[0-9a-f]{32}"))throw new IOException("Команда недействительна");
+        String out=shell("am start --user current -n dev.hck.tv/.OnlinePlaybackLaunch -a dev.hck.tv.PLAY_ONLINE --es commandId "+commandId);
+        if(out.contains("Error")||out.contains("Exception")||out.contains("unable to resolve"))throw new IOException("ТВ не подтвердил команду онлайн");
+    }
     void signalPersonalControl(String id)throws Exception{
         if(id==null||!id.matches("[0-9a-f]{32}"))throw new IOException("Команда недействительна");
         String out=shell("am broadcast --user current -n dev.hck.tv/.PlaybackControlReceiver -a dev.hck.tv.PLAYBACK_CONTROL --es controlId "+id);

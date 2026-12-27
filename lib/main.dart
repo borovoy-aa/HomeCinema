@@ -21,6 +21,7 @@ import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
 import 'ui/drop_queue.dart';
 import 'ui/torrent_cinema.dart';
+import 'ui/online_cinema.dart';
 import 'ui/panel_qr.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
@@ -3143,6 +3144,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>TorrentCinemaScreen(native:native,tvId:tv['id'] as String,tvName:tv['name']?.toString()??'ТВ')));
   }
 
+  Future<void> openOnlineCinema()async{
+    if(operation.isNotEmpty||!mounted||!foreground)return;
+    if(selectedTv==null)await chooseTelevision();
+    if(!mounted||!foreground)return;
+    final tv=selectedTv;if(tv==null)return;
+    await persistDeviceScope();
+    if(!mounted||!foreground||selectedTv?['id']!=tv['id'])return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>OnlineCinemaScreen(native:native,tvId:tv['id'] as String,tvName:tv['name']?.toString()??'ТВ')));
+  }
+
   List<Widget> serverOverview() => [
     if(stateFresh && running)...[
       Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,children:[
@@ -3188,6 +3199,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeSection(Icons.search,'Торренты'),
       nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
       nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
+    ]),
+    nodeCard([
+      nodeSection(Icons.play_circle_outline,'Онлайн'),
+      nodeNote('Поиск доступных фильмов и запуск на выбранном ТВ.'),
+      nodeButton('Поиск онлайн',Icons.search,operation.isEmpty?openOnlineCinema:null),
     ]),
     nodeCard([
       nodeSection(Icons.video_library_outlined,'Личные видео'),

@@ -191,6 +191,45 @@
   // Only the pinned post-Preroll path supplies explicitContent and its media
   // element. Parser/DASH/TS/external/unknown routes do not provide proof here.
   // URLs only stay in JS memory for equality; native sees numeric evidence.
+  // An owner command is distinct from ordinary browsing and from an ad.
+  // Exact command token travels only in the locally invoked player data;
+  // proof uses the existing post-preroll route and decoded-frame observer.
+  var ownerOnline=null;
+  function ownerReport(owner,state,v,frame,reason){
+    if(!owner||ownerOnline!==owner)return;
+    var pos=v&&isFinite(v.currentTime)?Math.max(0,Math.min(86400000,Math.round(v.currentTime*1000))):0;
+    var dur=v&&isFinite(v.duration)?Math.max(0,Math.min(86400000,Math.round(v.duration*1000))):0;
+    if(dur>0)pos=Math.min(pos,dur);
+    var h=frame&&v?Math.round(v.videoHeight||0):0;if(h<64||h>4320)h=0;
+    try{window.Node01Diagnostics.ownerOnlineResult(owner.token,state,pos,dur,h,frame?1:0,reason||'');}catch(e){}
+    owner.last=nowMs();
+    if(state==='ended'||state==='failed'){clearTimeout(owner.timer);ownerOnline=null;}
+  }
+  function ownerMatch(owner,v){
+    var trial=owner&&owner.trial;
+    if(!trial||!v||v!==trial.video)return false;
+    try{
+      if(v!==Lampa.PlayerVideo.video()||!document.contains(v))return false;
+      return trial.kind===1?new URL(v.currentSrc,location.href).href===trial.source:
+        trial.hls!==null&&trial.hls.media===v&&/^blob:/.test(v.currentSrc||'');
+    }catch(e){return false;}
+  }
+  function ownerMediaEvent(name,v){
+    var owner=ownerOnline;if(!owner||!owner.proven||!ownerMatch(owner,v))return;
+    if(name==='ended')ownerReport(owner,'ended',v,true,'');
+    else if(name==='error')ownerReport(owner,'failed',v,false,'player');
+    else if(name==='pause')ownerReport(owner,'paused',v,true,'');
+    else if(name==='playing'||name==='timeupdate'&&nowMs()-owner.last>=15000&&!v.paused)ownerReport(owner,'playing',v,true,'');
+  }
+  window.hcStartOwnerOnline=function(token,data){
+    if(!/^[0-9a-f]{32}$/.test(token)||!data||data.isonline!==true||typeof data.url!=='string'||
+       !window.Node01Diagnostics||!window.Lampa||!Lampa.Player)return false;
+    if(ownerOnline)ownerReport(ownerOnline,'ended',null,false,'');
+    var owner={token:token,trial:null,proven:false,last:0,timer:null};ownerOnline=owner;
+    owner.timer=setTimeout(function(){ownerReport(owner,'failed',null,false,'timeout');},42000);
+    data.node01_owner_online=token;
+    try{Lampa.Player.play(data);return true;}catch(e){ownerReport(owner,'failed',null,false,'player');return false;}
+  };
   var actualTrial=null, actualSequence=0;
   function stopContent(trial){
     if(!trial)return;
@@ -203,6 +242,10 @@
     actualTrial=null;stopContent(trial);
     var width=outcome<=2?Math.round(trial.video.videoWidth||0):0,height=outcome<=2?Math.round(trial.video.videoHeight||0):0;
     try{if(window.Node01Diagnostics)window.Node01Diagnostics.contentResult(trial.sequence,outcome,trial.mask,frames||0,width,height,trial.failure,trial.http,Math.max(0,Math.min(35000,Math.round(nowMs()-trial.started))));}catch(e){}
+    if(trial.owner&&ownerOnline===trial.owner){
+      if(outcome<=2&&frames>=2){trial.owner.proven=true;clearTimeout(trial.owner.timer);ownerReport(trial.owner,'playing',trial.video,true,'');}
+      else ownerReport(trial.owner,'failed',null,false,outcome===4?'timeout':'player');
+    }
   }
   function observeContentRoute(engine,src,format,data,video,explicitContent){
     if(actualTrial)finishContent(actualTrial,5,0);
@@ -217,6 +260,7 @@
     var trial={sequence:++actualSequence,kind:kind,source:url.href,video:video,hls:null,loaded:false,mask:0,
       timer:null,callback:null,frameTime:null,frameCount:0,baseTime:null,baseFrames:null,failure:0,http:0,started:nowMs()};
     actualTrial=trial;
+    if(ownerOnline&&data.node01_owner_online===ownerOnline.token){ownerOnline.trial=trial;trial.owner=ownerOnline;}
     try{if(window.Node01Diagnostics.contentStart(trial.sequence,engine,kind)!==true){actualTrial=null;return;}}catch(e){actualTrial=null;return;}
     trial.timer=setTimeout(function(){finishContent(trial,4,0);},32000);
   }
@@ -313,7 +357,7 @@
       var v=e.target;
       if(!v||v.tagName!=='VIDEO')return;
       diagnosticMediaEvent(name,v);
-      contentMediaEvent(name,v);
+      contentMediaEvent(name,v);ownerMediaEvent(name,v);
       trace(3,media.indexOf(name)+1,Math.min(100000,Math.round(v.currentTime||0)),v.error?v.error.code:0);
       var state=playbackState(v);
       if(name==='loadstart'){endWait(state,3);state.started=false;state.width=0;state.height=0;beginWait(state,1);}
@@ -339,7 +383,7 @@
       }
     },true);
   });
-  document.addEventListener('timeupdate',function(e){if(e.target&&e.target.tagName==='VIDEO'){diagnosticMediaEvent('timeupdate',e.target);contentMediaEvent('timeupdate',e.target);}},true);
+  document.addEventListener('timeupdate',function(e){if(e.target&&e.target.tagName==='VIDEO'){diagnosticMediaEvent('timeupdate',e.target);contentMediaEvent('timeupdate',e.target);ownerMediaEvent('timeupdate',e.target);}},true);
   window.addEventListener('error',function(){trace(5,1);});
   window.addEventListener('unhandledrejection',function(){trace(5,2);});
   var c=window.hcProfile||{}, s=window.localStorage, errors=0;

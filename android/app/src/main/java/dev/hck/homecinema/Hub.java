@@ -492,6 +492,10 @@ public class Hub extends Service {
         if("ready".equals(row.get("status")))row.put("commandId",Identity.token().substring(0,32));
         return row;
     }
+    static Map<String,Object> offerOnlinePlayback(Context c,String id,String command,String result,String replacement,int quality){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        return gateway==null||target==null?OnlineOwnerSearch.status("tv_unready"):gateway.offerOnline(id,target.key,command,result,replacement,quality);
+    }
     static void ownerOnlineCancel(String tv,String client){
         API gateway=fileGateway();if(gateway!=null)gateway.onlineCandidates.clear(tv,client);
     }
@@ -1275,6 +1279,20 @@ public class Hub extends Service {
                 return playback.offer(scope,command,result,0,replacement,position,confirmed,now);
             }
         }
+        Map<String,Object> offerOnline(String id,String key,String command,String result,String replacement,int quality){
+            PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
+            if(scope==null||!id.equals(playbackSelected(p)))return OnlineOwnerSearch.status("tv_unready");
+            if(!presence.onlineCapable(id,key,scope.revision,scope.network))return OnlineOwnerSearch.status("tv_upgrade");
+            if(!onlineAvailable.getAsBoolean())return OnlineOwnerSearch.status("online_unready");
+            synchronized(playback){
+                long now=Presence.now();
+                Map<String,Object> existing=playback.status(scope,command,now);
+                if(!"unknown".equals(existing.get("status")))return playback.offer(scope,command,result,quality,replacement,true,now);
+                PlaybackCommandStore.Media media=playback.resultMedia(scope,result,now);
+                if(media==null||media.kind!=PlaybackCommandStore.Kind.ONLINE||media.onlineDescriptor==null)return OnlineOwnerSearch.status("stale_result");
+                return playback.offer(scope,command,result,quality,replacement,true,now);
+            }
+        }
         private Response playbackRequest(IHTTPSession req,String id,String key)throws Exception{
             if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||
                 req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())return deny();
@@ -1283,6 +1301,15 @@ public class Hub extends Service {
             String command=req.getHeaders().getOrDefault("x-playback-command","");
             String sid=req.getHeaders().getOrDefault("x-playback-session","");
             String path=req.getUri();
+            if(path.equals("/playback/online")){
+                if(req.getHeaders().containsKey("range")||!presence.onlineCapable(id,key,scope.revision,scope.network)||
+                    !onlineAvailable.getAsBoolean()||!accepting.getAsBoolean())return deny();
+                synchronized(playback){
+                    PlaybackCommandStore.Media media=playback.source(scope,sid,Presence.now());
+                    if(media==null||media.kind!=PlaybackCommandStore.Kind.ONLINE||media.onlineDescriptor==null)return deny();
+                    Response r=json(media.onlineDescriptor);r.addHeader("Cache-Control","no-store");return r;
+                }
+            }
             if(path.equals("/playback/media")){
                 PlaybackCommandStore.Media media;
                 synchronized(playback){media=playback.source(scope,sid,Presence.now());}
@@ -1547,7 +1574,8 @@ public class Hub extends Service {
                 if(!req.getUri().equals("/profile"))return deny();
                 presence.profile(id,key,req.getRemoteIpAddress());
                 presence.playbackCapability(id,key,header.revision,diagnosticEpoch.getAsInt(),
-                    "1".equals(req.getHeaders().get("x-node01-playback-capability")),"1".equals(req.getHeaders().get("x-node01-torrent-capability")));
+                    "1".equals(req.getHeaders().get("x-node01-playback-capability")),"1".equals(req.getHeaders().get("x-node01-torrent-capability")),
+                    "1".equals(req.getHeaders().get("x-node01-online-capability")));
                 boolean torr=torrAvailable.getAsBoolean();
                 String last=req.getHeaders().getOrDefault("x-result","");
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");

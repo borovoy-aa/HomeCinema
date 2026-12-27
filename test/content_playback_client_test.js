@@ -40,3 +40,21 @@ const prior=results.length;old(0,{mediaTime:2,presentedFrames:40});assert.equal(
 for(const fn of failing.error)fn(0,{fatal:true,details:'fragLoadError',response:{code:503}});
 assert.equal(results.at(-1)[1],3);assert.equal(results.at(-1)[6],6);assert.equal(results.at(-1)[7],503);
 assert(!JSON.stringify({results,starts}).includes('secret'));console.log('Content bridge: explicit post-preroll MP4/HLS, route/element, two frames, recovered 503, fatal segment, decoded fallback, no secrets OK');
+// Remote owner command: a preroll or wrong token cannot certify the program.
+const ownerReports=[];let ownerData;
+context.Node01Diagnostics.ownerOnlineResult=(...args)=>ownerReports.push(args);
+context.Lampa.Player={play(data){ownerData=data;}};
+const ownerToken='a'.repeat(32);
+assert.equal(context.hcStartOwnerOnline(ownerToken,{isonline:true,url:direct,vast:{url:'https://ad.invalid/clip'}}),true);
+assert.equal(ownerData.vast.url,'https://ad.invalid/clip');
+make('https://example.invalid/ad.mp4');route(1,video.currentSrc,'direct',ownerData,false);send('playing');
+assert.equal(ownerReports.length,0);
+make(direct);route(1,direct,'direct',{isonline:true,node01_owner_online:'b'.repeat(32)});send('loadstart');send('playing');firstFrames();
+assert.equal(ownerReports.length,0);
+make(direct);route(1,direct,'direct',ownerData,true);send('loadstart');send('playing');firstFrames();
+assert.equal(ownerReports.length,1);
+assert.deepEqual(ownerReports[0].slice(0,2),[ownerToken,'playing']);
+assert.equal(ownerReports[0][4],1080);
+send('pause');assert.equal(ownerReports.at(-1)[1],'paused');
+send('ended');assert.equal(ownerReports.at(-1)[1],'ended');
+assert(!JSON.stringify(ownerReports).includes('secret'));console.log('Owner online bridge: ad not counted, wrong token refused, exact decoded frames, pause/end, private URL omitted PASS');
