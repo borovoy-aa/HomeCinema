@@ -234,7 +234,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     })};
   }
   Future<void> loadMemory()async{
-    if(!mounted||memoryBusy)return;
+    if(!mounted||memoryBusy||!parserReady||memoryArgs()['selection'] is! String)return;
     final request=++memoryRequest,visit=window.visit,args=memoryArgs();
     Map<String,dynamic> found={};
     try{found=await widget.native.invokeMapMethod<String,dynamic>('routeMemoryState',args)??{};}catch(_){}

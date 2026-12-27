@@ -101,6 +101,7 @@ public class MainActivity extends FlutterActivity {
     }
     private ProfileHistory history(){return new ProfileHistory(new File(getFilesDir(),"profile-history"));}
     private final AppUpdater updater=new AppUpdater(this);
+    private OwnedTempCleanup.Plan cleanupPlan; // worker-owned, one-use and two minutes
     private final ParserReturnGate parserReturn=new ParserReturnGate();
     private final DeviceMetrics deviceMetrics=new DeviceMetrics();
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -224,11 +225,11 @@ public class MainActivity extends FlutterActivity {
         s.put("status",hub.status);s.put("ready",hub.ready);s.put("ip",hub.ip);
         s.put("testStartedAt",p.getLong("testStartedAt",0));
         s.putAll(Hub.panelInfo(this));s.putAll(Hub.tvFileInfo());s.putAll(PhoneTrace.traceSyncStatus());s.put("castSupported",true);
-        s.put("health",Hub.healthInfo(this));
+        s.put("health",Hub.healthInfo(this));s.put("recovery",Hub.recoveryInfo());
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
-        s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());s.put("guestDnsWarning",Hub.guestDnsWarning());
+        s.put("torrRunning",Hub.running());s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());s.put("guestDnsWarning",Hub.guestDnsWarning());
         ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexersPaused",sources.paused);s.put("indexerStatus",sources.label());s.put("starterStatus",p.getString("managedStarterStatus",""));s.put("searchStatus",Hub.lastSearch);
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
@@ -588,6 +589,29 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("byedpi","Операция не выполнена.",null);}return;
             }
             case "networkRouteStamp":result.success(NetworkDoctor.stamp(getApplicationContext()));return;
+            case "previewTempCleanup":case "cleanTempFiles":{
+                final boolean preview="previewTempCleanup".equals(call.method);
+                final Object token=call.argument("token");
+                if(!preview&&(!Boolean.TRUE.equals(call.argument("confirmed"))||!(token instanceof String))){
+                    result.error("cleanup","Подтвердите показанный объём.",null);return;
+                }
+                try{worker.execute(()->{
+                    try{
+                        Map<String,Object> report;
+                        if(preview){cleanupPlan=OwnedTempCleanup.preview(getCacheDir().toPath(),getFilesDir().toPath(),System.currentTimeMillis());report=cleanupPlan.summary();}
+                        else{OwnedTempCleanup.Plan plan=cleanupPlan;cleanupPlan=null;report=OwnedTempCleanup.clean(plan,(String)token,System.currentTimeMillis());}
+                        ui.post(()->result.success(report));
+                    }catch(Exception changed){cleanupPlan=null;ui.post(()->result.error("cleanup","Состав временных файлов изменился. Проверьте объём ещё раз.",null));}
+                });}catch(RejectedExecutionException e){result.error("cleanup","Экран закрыт.",null);}
+                return;
+            }
+            case "retryModule":{
+                Object module=call.argument("module");
+                if(!(module instanceof String)||!Boolean.TRUE.equals(call.argument("confirmed"))){
+                    result.error("module","Подтвердите запуск модуля.",null);return;
+                }
+                result.success(Hub.retryModule((String)module));return;
+            }
             case "networkReadiness":result.success(Hub.networkReadiness(getApplicationContext()));return;
             case "networkDoctor":case "localProxyDoctor":case "p2pMeasure":case "dohDoctor":{
                 final boolean proxy=call.method.equals("localProxyDoctor"),p2p=call.method.equals("p2pMeasure"),doh=call.method.equals("dohDoctor");

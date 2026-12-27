@@ -54,31 +54,35 @@ final class ManagedRuntime {
     private volatile boolean onlineReady;
     private volatile String onlineAccess="";
     String onlineLocalAccess(){return onlineReady()?onlineAccess:"";}
-    private volatile boolean onlineAttempted;
+    private volatile boolean onlineAttempted,onlineRecoverable,parserRecoverable;
+    boolean onlineAttempted(){return onlineAttempted;}
+    boolean onlineRecoverable(){return onlineRecoverable;}
+    boolean parserRecoverable(){return parserRecoverable;}
     boolean onlineReady(){OwnedProcess p=onlineProbeProcess;return onlineReady&&p!=null&&p.alive();}
     private volatile Thread onlineProbeThread;
     private volatile OwnedProcess onlineProbeProcess;
     String onlineProbeStatus(){return onlineProbeStatus;}
     boolean onlineProbeBusy(){Thread t=onlineProbeThread;return t!=null&&t.isAlive();}
-    synchronized boolean startOnlineProbe(){
+    synchronized boolean startOnlineProbe(){return startOnline(false);}
+    private boolean startOnline(boolean recovery){
         if(stopping||onlineProbeBusy())return false;
-        onlineAttempted=true;
+        onlineAttempted=true;onlineRecoverable=false;
         prefs.edit().putBoolean("wantedOnline",true).apply();
         onlineProbeStatus="Проверяем ресурсы";
-        onlineProbeThread=new Thread(this::runOnlineProbe,"hc-online-probe");
+        onlineProbeThread=new Thread(recovery?this::runOnlineRecovered:this::runOnlineProbe,"hc-online-probe");
         onlineProbeThread.setDaemon(true);onlineProbeThread.start();return true;
     }
     synchronized void startWantedOnline(){
         if(!onlineAttempted&&prefs.getBoolean("wantedOnline",false))startOnlineProbe();
     }
     synchronized boolean startOnlineRecovery(){
-        return prefs.getBoolean("wantedOnline",false)&&startOnlineProbe();
+        return prefs.getBoolean("wantedOnline",false)&&startOnline(true);
     }
-    synchronized void disableOnline(){prefs.edit().putBoolean("wantedOnline",false).apply();stopOnlineProbe();}
+    synchronized void disableOnline(){onlineRecoverable=false;prefs.edit().putBoolean("wantedOnline",false).apply();stopOnlineProbe();}
     synchronized void restartOnline(){
         if(stopping)return;
         prefs.edit().putBoolean("wantedOnline",true).apply();
-        onlineAttempted=false;stopOnlineProbe();
+        onlineAttempted=false;onlineRecoverable=false;stopOnlineProbe();
     }
     void stopOnlineProbe(){
         onlineReady=false;onlineAccess="";Thread t=onlineProbeThread;if(t!=null)t.interrupt();
@@ -90,6 +94,18 @@ final class ManagedRuntime {
         onlineProbeProcess=p;
         if(stopping||Thread.currentThread().isInterrupted()){p.stop();throw new InterruptedException();}
         return p;
+    }
+    private void runOnlineRecovered(){
+        try{
+            if(!guestPrepared||!guestInstalled(ctx))throw new IOException();
+            ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
+            ctx.getSystemService(ActivityManager.class).getMemoryInfo(mem);
+            if(mem.availMem<512L*1024*1024){onlineProbeStatus="Нужно не менее 512 МБ свободной RAM";return;}
+            if(ctx.getFilesDir().getUsableSpace()<512L*1024*1024){onlineProbeStatus="Нужно не менее 512 МБ свободного места";return;}
+            runOnlineCore(true);
+        }catch(InterruptedException stopped){onlineProbeStatus="Онлайн остановлен";}
+        catch(Exception failure){onlineProbeStatus="Онлайн: ошибка восстановления; запустите вручную";}
+        finally{onlineReady=false;onlineAccess="";OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
     }
     private void runOnlineProbe(){
         try{
@@ -142,7 +158,7 @@ final class ManagedRuntime {
                 }
                 if(!probeOk)onlineProbeStatus="ASP.NET 10: HTTP-проба не прошла";
             }finally{running.stop();onlineProbeProcess=null;}
-            if(probeOk)runOnlineCore();
+            if(probeOk)runOnlineCore(false);
         }catch(InterruptedException stopped){onlineProbeStatus="Онлайн остановлен";}
         catch(Exception e){onlineProbeStatus=e instanceof IOException&&e.getMessage()!=null&&e.getMessage().startsWith("DNS Linux:")?e.getMessage():"Онлайн: ошибка подготовки или запуска";}
         finally{onlineReady=false;onlineAccess="";OwnedProcess p=onlineProbeProcess;if(p!=null)p.stop();onlineProbeProcess=null;}
@@ -155,7 +171,7 @@ final class ManagedRuntime {
             return ReadBudget.text(c.getInputStream(),max,ReadBudget.deadline(3000));
         }finally{c.disconnect();}
     }
-    private void runOnlineCore()throws Exception{
+    private void runOnlineCore(boolean recovery)throws Exception{
         cancelled();
         try(ServerSocket socket=new ServerSocket(19118,1,InetAddress.getByName("127.0.0.1"))){}
         catch(IOException conflict){onlineProbeStatus="Онлайн: порт 19118 занят";return;}
@@ -166,6 +182,7 @@ final class ManagedRuntime {
         String leaf="node01-lampac-"+sha.substring(0,16);
         Path dir=new File(opt,leaf).toPath(),stage=new File(opt,leaf+".stage").toPath();
         if(!Files.isRegularFile(dir.resolve(".verified"))||!sha.equals(new String(Files.readAllBytes(dir.resolve(".verified")),StandardCharsets.US_ASCII))){
+            if(recovery)throw new IOException("Local package changed");
             onlineProbeStatus="Распаковываем проверенный Lampac";
             GuestTar.remove(stage);Files.createDirectory(stage);
             try{
@@ -188,6 +205,7 @@ final class ManagedRuntime {
         }finally{Files.deleteIfExists(passstage);}
         onlineProbeStatus="Запускаем Lampac · проверяем API и локальный доступ";
         OwnedProcess running=spawnOnlineProbe("/bin/sh","-c","cd /opt/"+leaf+" && exec /usr/bin/env DOTNET_GCConserveMemory=7 DOTNET_GCHeapHardLimit=0x18000000 /usr/bin/dotnet Core.dll");
+        onlineRecoverable=true;
         int success=0,misses=0;
         try{
             for(int attempt=0;attempt<120&&running.alive();attempt++){
@@ -212,7 +230,7 @@ final class ManagedRuntime {
                     if(failure instanceof InterruptedException)throw failure;
                     if(failure instanceof OnlineRelay.Busy)continue; // active TV requests take priority; not a health fault
                     onlineReady=false;onlineAccess="";onlineProbeStatus="Lampac: API или локальный доступ временно недоступны";
-                    if(++misses>=3)return;
+                    if(++misses>=3)onlineProbeStatus="Lampac: API не отвечает; работающий процесс сохранён";
                 }
             }
             onlineProbeStatus="Lampac остановился · можно повторить запуск";
@@ -245,15 +263,17 @@ final class ManagedRuntime {
     boolean busy(){Thread t=thread;return t!=null&&t.isAlive();}
     OwnedProcess parserProcess(){return process;}
     OwnedProcess onlineProcess(){return onlineProbeProcess;}
-    synchronized boolean start(){
+    synchronized boolean start(){return start(false);}
+    synchronized boolean startRecovery(){return start(true);}
+    private boolean start(boolean recovery){
         if(stopping)return false;
         if(busy())return !parserStopping;
-        parserStopping=false;status="Подготовка";ready=false;
-        thread=new Thread(this::run,"hc-prowlarr");thread.setDaemon(true);thread.start();return true;
+        parserStopping=false;parserRecoverable=false;status="Подготовка";ready=false;
+        thread=new Thread(()->run(recovery),"hc-prowlarr");thread.setDaemon(true);thread.start();return true;
     }
     synchronized void stop(){stopping=true;stopOnlineProbe();stopParser();}
     void stopParser(){
-        parserStopping=true;ready=false;
+        parserStopping=true;parserRecoverable=false;ready=false;
         Thread t=thread;
         if(t!=null)t.interrupt();
         OwnedProcess p=process;if(p!=null)p.stop();
@@ -327,6 +347,10 @@ final class ManagedRuntime {
         return networkProbe(expected,stage,port);
     }
     private NetworkCheck networkProbe(NetworkSnapshot expected,int stage,int port){
+        if(!OwnedTempCleanup.PROBE_LOCK.tryLock())return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,6);
+        try{return networkProbeLocked(expected,stage,port);}finally{OwnedTempCleanup.PROBE_LOCK.unlock();}
+    }
+    private NetworkCheck networkProbeLocked(NetworkSnapshot expected,int stage,int port){
         File out=null;OwnedProcess owned=null;
         try{
             if(!guestInstalled(root))return new NetworkCheck(stage,NetworkCheck.UNAVAILABLE,2);
@@ -488,12 +512,14 @@ final class ManagedRuntime {
             "Настройка основных источников не завершена. Можно повторить вручную.").apply();}
         lastIndexerCheck=0;checkIndexers();
     }
-    private void run(){
+    private void run(boolean recovery){
         try{
+            if(recovery&&(!guestPrepared||!guestInstalled(ctx)))throw new IOException("Linux не запустился");
             ensureGuest(false);cancelled();
             File marker=new File(root,"opt/Prowlarr/.homecinema-build");
             boolean current=marker.isFile()&&APP_SHA.equals(new String(Files.readAllBytes(marker.toPath()),StandardCharsets.UTF_8).trim());
             if(!current){
+                if(recovery)throw new IOException("Установка Prowlarr не завершена");
                 if(home.getUsableSpace()<768L*1024*1024)throw new IOException("Освободите не менее 768 МБ для Prowlarr");
                 status="Ожидаем установку системных пакетов";
                 gate.lockPackages();
@@ -505,12 +531,13 @@ final class ManagedRuntime {
                 }finally{gate.unlockPackages();}
             }
             configuration();
-            for(int attempt=0;attempt<4;attempt++){
+            {
                 cancelled();ready=false;
                 try(ServerSocket test=new ServerSocket(PORT,1,InetAddress.getByName("127.0.0.1"))){}
                 catch(IOException e){throw new IOException("Порт "+PORT+" занят. Остановите конфликтующий сервис");}
                 status="Запуск Prowlarr";
                 OwnedProcess p=spawn(new File("/dev/null"),"/opt/Prowlarr/Prowlarr","-nobrowser","-data=/var/lib/prowlarr");
+                parserRecoverable=true;
                 try{
                     int polls=0,misses=0;
                     while(p.alive()&&!stopping&&!parserStopping){
@@ -522,9 +549,8 @@ final class ManagedRuntime {
                     }
                 }finally{p.stop();process=null;ready=false;}
                 cancelled();
-                if(attempt<3){status="Повтор запуска "+(attempt+1)+"/3";Thread.sleep(5000L*(1L<<attempt));}
             }
-            status="Ошибка запуска · лимит повторов";
+            status="Ошибка запуска · процесс завершился";
         }catch(InterruptedException e){status="Выключен";}
         catch(Exception e){status=stopping||parserStopping?"Выключен":e instanceof IOException&&e.getMessage()!=null?e.getMessage():"Не удалось запустить Linux/Prowlarr"; }
         finally{ready=false;OwnedProcess p=process;process=null;if(p!=null)p.stop();if(stopping||parserStopping)status="Выключен";}

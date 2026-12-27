@@ -46,6 +46,10 @@ final class AppUpdater {
         }finally{c.disconnect();}
     }
     File download(long requestedCode)throws Exception{
+        OwnedTempCleanup.UPDATE_LOCK.lockInterruptibly();
+        try{return downloadLocked(requestedCode);}finally{OwnedTempCleanup.UPDATE_LOCK.unlock();}
+    }
+    private File downloadLocked(long requestedCode)throws Exception{
         UpdateRelease release=candidate;
         if(release==null||requestedCode!=release.code)throw new IOException("Сначала проверьте обновления");
         PackageInfo installed=current();

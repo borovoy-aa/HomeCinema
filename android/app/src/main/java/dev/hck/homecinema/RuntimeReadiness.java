@@ -50,7 +50,9 @@ final class RuntimeReadiness {
         if(ready)return row("ready","Локальный API TorrServer отвечает.");
         if(!running&&(detail.startsWith("Процесс запущен")||detail.startsWith("Процесс работает")))return row("error","Процесс TorrServer завершился; дождитесь проверки или повторите запуск.");
         switch(ServerNotice.torrent(true,false,running,deferred,detail)){
-            case FAILED:return row("error","Не удалось запустить TorrServer. Повторите запуск в разделе «Кино».");
+            case FAILED:return row("error",detail.startsWith("API недоступен")?
+                "API передачи не отвечает. Процесс сохранён, чтобы не прервать возможное воспроизведение.":
+                detail.startsWith("Мало места")?"Недостаточно места для запуска. Освободите место.":"Не удалось запустить TorrServer. Повторите запуск в разделе «Кино».");
             case DEFERRED:return row("deferred","Защита ресурсов отложила запуск TorrServer.");
             case STARTING:return row("starting","Процесс TorrServer запускается; ответ локального API ещё не подтверждён.");
             default:return row("starting","TorrServer ещё не подтвердил запуск.");

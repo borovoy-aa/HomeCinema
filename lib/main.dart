@@ -1133,6 +1133,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (!stateFresh || !running) {
       throw const FormatException('Сервер пока недоступен. Проверьте домашнюю сеть и повторите установку.');
     }
+    if(mode=='install'&&config['managedParser']==true&&state['parserReady']!=true&&state['parserBusy']==true){
+      final onlyTv=await confirm('Поиск ещё готовится',
+        'Можно установить клиент ТВ сейчас. Функции, которым нужен поиск, будут недоступны до готовности Prowlarr. Или дождитесь окончания установки поиска.',
+        'Установить только ТВ');
+      if(!mounted||!onlyTv){if(mounted)message('Дождитесь готовности поиска и повторите установку ТВ.');return;}
+    }
     operation = '${mode == 'update' ? 'Обновление' : mode == 'link' ? 'Привязка' : 'Установка'} · ${tv['name']}';
     adbInstalling = true;
     scheduleRefresh();
@@ -1156,11 +1162,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
            : mode == 'update' ? 'Клиент обновлён'
            : linkPending ? 'Команда привязки отправлена' : 'Привязка подтверждена';
       final connection = linkProbeDescription(result['linkState']);
-      adbChecks[tv['id']] = '$detail · сборка ${result['current']}. $connection';
+      final searchPending=config['managedParser']==true&&state['parserReady']!=true;
+      adbChecks[tv['id']] = '$detail · сборка ${result['current']}. $connection${searchPending?' Поиск ещё не подтверждён.':''}';
       tv['installed'] = true;
       await save('tvs', tvs);
       await refresh();
-      message('${tv['name']}: $detail. $connection');
+      message('${tv['name']}: $detail. $connection${searchPending?' Поиск ещё не подтверждён.':''}');
     } on PlatformException catch (e) {
       tvClientChecks.remove(tv['id']);
       adbChecks[tv['id']] = e.message ?? 'Ошибка операции с клиентом';
@@ -3125,6 +3132,32 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ],focus:true);
   }
 
+  Widget recoveryNote(String module, bool ready) {
+    final raw=state['recovery'];
+    if(ready||raw is! Map||raw[module] is! Map)return const SizedBox.shrink();
+    final value=raw[module] as Map;
+    if(value['exhausted']==true) {
+      return nodeNote('Автовосстановление завершено. Повторите запуск вручную.');
+    }
+    final attempts=value['attempts'];
+    final wait=value['waitMs'];
+    if(wait is num&&wait>0) {
+      return nodeNote('Ожидаем повторный запуск · около ${(wait/1000).ceil()} сек.');
+    }
+    if(attempts is int&&attempts>0) {
+      return nodeNote('Автовосстановление: попытка $attempts из 3.');
+    }
+    return const SizedBox.shrink();
+  }
+
+  Future<void> retryOnlyModule(String module,String name) async {
+    if(!await confirm('Повторить запуск $name?',
+      'NODE01 повторит запуск только этой службы. Остальные службы, настройки и привязки не изменятся.', 'Запустить'))return;
+    if(!mounted)return;
+    final accepted=await native.invokeMethod<bool>('retryModule',{'module':module,'confirmed':true})??false;
+    if(mounted)message(accepted?'Запуск запрошен. Проверим состояние отдельно.':'Служба сейчас работает, занята или нет домашней сети.');
+  }
+
   List<Widget> serverSources() => [
     if (!stateFresh) nodeNote('Нет свежего состояния сервера.'),
     if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
@@ -3138,6 +3171,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeCard([
         nodeSection(Icons.movie_filter_outlined, 'Онлайн'),
         serviceStatus(serviceRows(state, config)[2]),
+        if(state['wantedOnline']==true)recoveryNote('online',state['onlineReady']==true),
         if (state['onlineProbeBusy'] == true || state['onlineReady'] == true)
           TextButton.icon(
             onPressed: operation.isEmpty ? () => run('Останавливаем онлайн…', () async {
@@ -3162,6 +3196,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeCard([
         nodeSection(Icons.search, 'Поиск по источникам'),
         serviceStatus(serviceRows(state, config)[1]),
+        if(config['managedParser']==true)recoveryNote('parser',state['parserReady']==true),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: managedParser,
@@ -3179,7 +3214,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 ? serverActive ? 'Применить настройки поиска' : 'Сохранить и запустить'
                 : 'Повторить запуск поиска',
             Icons.settings_outlined,
-            () => run('Запускаем сервер…', applyServerSettings),
+            () => parserChanged?run('Применяем настройки…',applyServerSettings):
+                run('Запускаем поиск…',()=>retryOnlyModule('parser','поиска')),
           ),
         TextButton.icon(
           onPressed: operation.isEmpty
@@ -3238,6 +3274,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeCard([
         nodeSection(Icons.play_circle_outline, 'Воспроизведение'),
         serviceStatus(serviceRows(state, config)[0]),
+        recoveryNote('torrent',state['torrReady']==true),
+        if(serverActive&&state['torrReady']!=true&&state['torrRunning']==false)
+          button('Повторить запуск передачи',Icons.refresh,()=>run('Запускаем передачу…',()=>retryOnlyModule('torrent','TorrServer'))),
         nodeNote('Это состояние службы, видео проверяется на ТВ.'),
       ]),
     ],
@@ -3485,6 +3524,24 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]),
   ];
 
+  Future<void> cleanTemporaryFiles() async {
+    final plan=await native.invokeMapMethod<String,dynamic>('previewTempCleanup')??{};
+    if(!mounted)return;
+    final bytes=plan['bytes'],files=plan['files'],token=plan['token'];
+    if(bytes is! num||files is! int||token is! String||files<=0){
+      message(plan['busy']==true?'Часть временных файлов сейчас занята. Повторите проверку позже.':'Просроченных временных файлов нет.');
+      return;
+    }
+    final amount='${(bytes/1048576).toStringAsFixed(2)} МБ';
+    if(!await confirm('Освободить $amount?',
+      'Удалим $files просроченных незавершённых временных файлов NODE01. Буфер видео, фильмы, настройки, журналы, базы и ключи не затрагиваются.', 'Очистить'))return;
+    if(!mounted)return;
+    final result=await native.invokeMapMethod<String,dynamic>('cleanTempFiles',{'token':token,'confirmed':true})??{};
+    if(!mounted)return;
+    final removed=result['bytes'] as num? ?? 0,skipped=result['skipped'] as int? ?? 0;
+    message('Освобождено ${(removed/1048576).toStringAsFixed(2)} МБ.${skipped>0?' Занятые или изменённые файлы оставлены.':''}');
+  }
+
   List<Widget> recoverySettings() => [
     nodeCard([
       nodeSection(Icons.restart_alt, 'Восстановление'),
@@ -3508,6 +3565,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.fact_check_outlined),
         label: const Text('Открыть диагностику'),
       ),
+    ]),
+    nodeCard([
+      nodeSection(Icons.cleaning_services_outlined,'Временные файлы'),
+      nodeNote('Только собственные незавершённые загрузки обновления и старые результаты сетевых проб. Личные файлы и активный кэш не удаляются.'),
+      button('Проверить объём',Icons.storage_outlined,()=>run('Проверяем временные файлы…',cleanTemporaryFiles)),
     ]),
   ];
 

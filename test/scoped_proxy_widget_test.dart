@@ -185,6 +185,8 @@ void main(){
           return args['sourceId']==1?
             {'status':'ok','mode':'direct','sourceId':1,'count':7,'inlineCount':4}:
             {'status':'empty','mode':'direct','sourceId':args['sourceId'],'count':0};
+        case 'routeMemoryState':
+          expect((call.arguments as Map)['confirmed'],isNull);return {'enabled':false,'permission':false,'current':false};
         default:mutations.add(call.method);return null;
       }
     });

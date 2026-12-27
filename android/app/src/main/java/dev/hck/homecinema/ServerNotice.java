@@ -28,7 +28,8 @@ final class ServerNotice {
     static State torrent(boolean network,boolean ready,boolean running,boolean deferred,String status){
         if(!network)return State.WAIT_NETWORK;
         if(ready)return State.READY;
-        if(starts(status,"Ошибка запуска"))return State.FAILED;
+        if(starts(status,"Ошибка запуска","API недоступен","Мало места"))return State.FAILED;
+        if(starts(status,"Ожидаем восстановление"))return State.STARTING;
         if(deferred&&!running)return State.DEFERRED;
         if(running||starts(status,"Процесс запущен","Процесс работает"))return State.STARTING;
         return State.UNKNOWN;
