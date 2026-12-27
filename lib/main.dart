@@ -20,6 +20,7 @@ import 'ui/oled_monitor.dart';
 import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
 import 'ui/drop_queue.dart';
+import 'ui/torrent_cinema.dart';
 import 'ui/panel_qr.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
@@ -3132,8 +3133,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
-  List<Widget> serverOverview() => [
+  Future<void> openTorrentCinema()async{
+    if(operation.isNotEmpty||!mounted||!foreground)return;
+    if(selectedTv==null)await chooseTelevision();
+    if(!mounted||!foreground)return;
+    final tv=selectedTv;if(tv==null)return;
+    await persistDeviceScope();
+    if(!mounted||!foreground||selectedTv?['id']!=tv['id'])return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>TorrentCinemaScreen(native:native,tvId:tv['id'] as String,tvName:tv['name']?.toString()??'ТВ')));
+  }
 
+  List<Widget> serverOverview() => [
     if(stateFresh && running)...[
       Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,children:[
         const Text('Сервер работает',style:TextStyle(color:cyan,fontWeight:FontWeight.w600)),
@@ -3173,6 +3183,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           title: const Text('Не все ТВ ответили'),
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
           trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
+    ]),
+    nodeCard([
+      nodeSection(Icons.search,'Торренты'),
+      nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
+      nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
     ]),
     nodeCard([
       nodeSection(Icons.video_library_outlined,'Личные видео'),

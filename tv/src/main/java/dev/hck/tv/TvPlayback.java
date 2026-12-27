@@ -68,7 +68,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         surfaceView=new SurfaceView(this);root.addView(surfaceView,new FrameLayout.LayoutParams(-1,-1));surfaceView.getHolder().addCallback(this);
         LinearLayout panel=new LinearLayout(this);controlsPanel=panel;panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(24),dp(16),dp(24),dp(16));panel.setBackgroundColor(0xdb101523);
-        TextView brand=new TextView(this);brand.setText("NODE01  /  ЛИЧНОЕ ВИДЕО");brand.setTextColor(ACCENT);brand.setTextSize(13);panel.addView(brand);
+        TextView brand=new TextView(this);brand.setText("NODE01  /  ВИДЕО");brand.setTextColor(ACCENT);brand.setTextSize(13);panel.addView(brand);
         heading=new TextView(this);heading.setTextColor(TEXT);heading.setTextSize(24);heading.setMaxLines(1);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);panel.addView(heading);
         status=new TextView(this);status.setTextColor(DIM);status.setTextSize(17);panel.addView(status);
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
@@ -111,7 +111,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     private void acceptIntent(Intent intent){
         String command=intent==null?null:intent.getStringExtra("commandId");
         if(intent==null||!ACTION.equals(intent.getAction())||command==null||!command.matches("[0-9a-f]{32}")){
-            if(lastCommand.isEmpty())paint("Нет команды","Откройте личное видео на телефоне.",false,false);return;
+            if(lastCommand.isEmpty())paint("Нет команды","Выберите видео на телефоне.",false,false);return;
         }
         if(command.equals(lastCommand)||command.equals(pendingCommand))return;
         pendingCommand=command;launchIfReady();

@@ -481,6 +481,24 @@ public class Hub extends Service {
         if("ready".equals(reply.get("status")))reply.put("commandId",Identity.token().substring(0,32));
         return reply;
     }
+    static Map<String,Object> ownerTorrentSearch(Context c,String id,String client,String query){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentSearch(id,target.key,client,query);
+    }
+    static Map<String,Object> ownerTorrentMetadata(Context c,String id,String search,String result,boolean start){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentMetadata(id,target.key,search,result,start);
+    }
+    static Map<String,Object> ownerTorrentPrepare(Context c,String id,String search,String result,int index){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
+        Map<String,Object> row=gateway.torrentPrepare(id,target.key,search,result,index);
+        if("ready".equals(row.get("status")))row.put("commandId",Identity.token().substring(0,32));
+        return row;
+    }
+    static void ownerTorrentCancel(String tv,String client){
+        API gateway=fileGateway();if(gateway!=null&&gateway.torrentCandidates.clear(tv,client))gateway.torrentSelection=null;
+    }
     /** Private phone snapshot only. No title in notification, browser or log.
      * Avoid Android network checks if no active local player exists. */
     static Map<String,Object> ownerPlaybackSummary(Context c){
@@ -1010,13 +1028,24 @@ public class Hub extends Service {
         final Presence presence=new Presence();
         final TvFileShare tvFiles=new TvFileShare();
         final PlaybackCommandStore playback=new PlaybackCommandStore();
+        final TorrentCandidates torrentCandidates=new TorrentCandidates(Presence::now);
+        private volatile TorrentSelection torrentSelection;
+        private static final class TorrentSelection{
+            final PlaybackCommandStore.Scope scope;final String search,result;
+            final TorrentLocalApi api;final TorrentCandidates.Candidate candidate;
+            volatile TorrentLocalApi.Snapshot snapshot;
+            TorrentSelection(PlaybackCommandStore.Scope scope,String search,String result,TorrentLocalApi api,TorrentCandidates.Candidate candidate){
+                this.scope=scope;this.search=search;this.result=result;this.api=api;this.candidate=candidate;
+            }
+            boolean matches(PlaybackCommandStore.Scope other,String search,String result){return scope.same(other)&&this.search.equals(search)&&this.result.equals(result);}
+        }
         final PlaybackStreams playbackStreams=new PlaybackStreams();
         volatile PlaybackHistoryStore playbackHistory;
         private final SearchContinuationRegistry searchContinuations=new SearchContinuationRegistry();
         // Only exact direct or read-only verified app-owned managed inventory.
         volatile java.util.function.BooleanSupplier continuationDirect=()->false;
         volatile java.util.function.Supplier<ParserSearch.RoutePolicy> continuationManaged=()->null;
-        @Override public void stop(){playbackStreams.close();searchContinuations.close();super.stop();}
+        @Override public void stop(){playbackStreams.close();searchContinuations.close();torrentCandidates.clear();torrentSelection=null;super.stop();}
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
@@ -1064,6 +1093,77 @@ public class Hub extends Service {
                 return new PlaybackCommandStore.Scope(id,hash,presence.generation,epoch,revision);
             }catch(Exception invalid){return null;}
         }
+        private Map<String,Object> torrentStatus(String status){return new HashMap<>(Collections.singletonMap("status",status));}
+        private PlaybackCommandStore.Scope torrentScope(String id,String key){
+            PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
+            return scope!=null&&id.equals(playbackSelected(p))&&presence.torrentCapable(id,key,scope.revision,scope.network)?scope:null;
+        }
+        Map<String,Object> torrentSearch(String id,String key,String client,String query){
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
+            if(query==null||query.trim().isEmpty()||query.length()>120||query.codePoints().anyMatch(Character::isISOControl))return torrentStatus("invalid_query");
+            if(!parserAvailable.getAsBoolean())return torrentStatus("parser_unready");
+            String localKey=p.getString("managedParserKey","");
+            if(localKey.isEmpty())return torrentStatus("parser_unready");
+            TorrentCandidates.Lease lease=torrentCandidates.begin(scope,client);torrentSelection=null;
+            if(lease==null)return torrentStatus("invalid_query");
+            try{
+                if(searchGuard.get()!=ScopedProxyRoute.SearchGuard.READY)return torrentStatus("route_pending");
+                ParserSearch.Result found=ParserSearch.searchTraced(managedBase,localKey,query.trim(),"search",Collections.emptyList(),0);
+                PlaybackCommandStore.Scope current=torrentScope(id,key);
+                if(current==null||!scope.same(current)||!localKey.equals(p.getString("managedParserKey",""))||!parserAvailable.getAsBoolean())return torrentStatus("stale");
+                List<TorrentCandidates.Raw> input=new ArrayList<>();
+                for(int i=0;i<Math.min(found.rows.length(),512);i++){
+                    JSONObject row=found.rows.optJSONObject(i);if(row==null)continue;
+                    input.add(new TorrentCandidates.Raw(row.optString("downloadUrl"),row.optString("title"),row.optString("indexer"),row.optLong("size",-1),row.optLong("seeders",-1)));
+                }
+                List<Map<String,Object>> rows=torrentCandidates.commit(lease,current,input);if(rows==null)return torrentStatus("stale");
+                Map<String,Object> out=torrentStatus(found.partial()?"partial":"ready");out.put("searchId",lease.id);out.put("items",rows);
+                out.put("returned",found.rows.length());out.put("groups",found.groups);out.put("responded",found.responded);return out;
+            }catch(ParserSearch.NoSources e){return torrentStatus("no_sources");}
+            catch(ParserSearch.SourceBackoff e){return torrentStatus("source_backoff");}
+            catch(ParserSearch.Busy e){return torrentStatus("busy");}
+            catch(ParserSearch.ApiAuthorization e){return torrentStatus("parser_auth");}
+            catch(java.net.SocketTimeoutException e){return torrentStatus("timeout");}
+            catch(Exception unavailable){return torrentStatus("search_error");}
+        }
+        Map<String,Object> torrentMetadata(String id,String key,String search,String result,boolean start){
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
+            if(!torrAvailable.getAsBoolean())return torrentStatus("torrent_unready");
+            TorrentCandidates.Candidate selected=torrentCandidates.selected(search,result,scope);
+            if(selected==null)return torrentStatus("stale");
+            try{
+                TorrentSelection s=torrentSelection;
+                if(s==null||!s.matches(scope,search,result)){
+                    if(!start)return torrentStatus("stale");
+                    String pass=p.getString("tsPass","");
+                    TorrentLocalApi api=new TorrentLocalApi(boundHost,18090,pass,()->accepting.getAsBoolean()&&
+                        key.equals(p.getString("key."+id,""))&&pass.equals(p.getString("tsPass","")));
+                    s=new TorrentSelection(scope,search,result,api,selected);torrentSelection=s;
+                    s.snapshot=api.add(selected); // explicit selection, no DB save
+                }else s.snapshot=s.api.read(selected.hash); // repeated click only gets existing hash
+                if(torrentSelection!=s||torrentCandidates.selected(search,result,torrentScope(id,key))!=selected)return torrentStatus("stale");
+                return s.snapshot.view();
+            }catch(Exception unavailable){return torrentStatus("metadata_error");}
+        }
+        Map<String,Object> torrentPrepare(String id,String key,String search,String result,int index){
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
+            TorrentSelection s=torrentSelection;
+            if(s==null||!s.matches(scope,search,result)||torrentCandidates.selected(search,result,scope)!=s.candidate||s.snapshot==null)return torrentStatus("stale");
+            if(!torrAvailable.getAsBoolean())return torrentStatus("torrent_unready");
+            try{
+                TorrentLocalApi.Snapshot fresh=s.api.read(s.candidate.hash);
+                TorrentLocalApi.FileChoice initial=s.snapshot.choice(index),current=fresh.choice(index);
+                if(initial==null||current==null||initial.bytes!=current.bytes||!initial.title.equals(current.title)||!initial.mime.equals(current.mime)||
+                    torrentSelection!=s||torrentCandidates.selected(search,result,torrentScope(id,key))!=s.candidate)return torrentStatus("stale");
+                PlaybackContent content=s.api.content(fresh,index);if(content==null)return torrentStatus("media_unavailable");
+                synchronized(playback){
+                    long now=Presence.now();
+                    String token=playback.register(scope,new PlaybackCommandStore.Media(PlaybackCommandStore.Kind.TORRENT,"selected",current.title,Collections.emptySet(),content),now);
+                    if(token==null)return torrentStatus("busy");
+                    Map<String,Object> row=torrentStatus("ready");row.put("resultId",token);row.put("title",current.title);row.put("bytes",current.bytes);row.put("active",playback.active(scope,now));return row;
+                }
+            }catch(Exception unavailable){return torrentStatus("metadata_error");}
+        }
         private boolean playbackAccess(String id,String key,PlaybackCommandStore.Scope scope,String sessionId,PlaybackCommandStore.Media media,long[] checked){
             try{
                 if(!accepting.getAsBoolean()||!key.equals(p.getString("key."+id,""))||
@@ -1109,8 +1209,12 @@ public class Hub extends Service {
                 Map<String,Object> existing=playback.status(scope,command,now);
                 if(!"unknown".equals(existing.get("status")))
                     return playback.offer(scope,command,result,0,replacement,position,confirmed,now);
+                PlaybackCommandStore.Media selected=playback.resultMedia(scope,result,now);
+                if(selected!=null&&selected.kind==PlaybackCommandStore.Kind.TORRENT&&
+                    (!presence.torrentCapable(id,key,scope.revision,scope.network)||selected.content==null||!selected.content.permitted()))
+                    return torrentStatus("tv_upgrade");
                 if(position>0){
-                    PlaybackCommandStore.Media media=playback.resultMedia(scope,result,now);
+                    PlaybackCommandStore.Media media=selected;
                     PlaybackHistoryStore history=playbackHistory;
                     PlaybackHistory.Position resume=media!=null&&media.content!=null&&history!=null?history.find(media.content.historyKey()):null;
                     if(resume==null||resume.position!=position)return Collections.singletonMap("status","stale_resume");
@@ -1390,7 +1494,7 @@ public class Hub extends Service {
                 if(!req.getUri().equals("/profile"))return deny();
                 presence.profile(id,key,req.getRemoteIpAddress());
                 presence.playbackCapability(id,key,header.revision,diagnosticEpoch.getAsInt(),
-                    "1".equals(req.getHeaders().get("x-node01-playback-capability")));
+                    "1".equals(req.getHeaders().get("x-node01-playback-capability")),"1".equals(req.getHeaders().get("x-node01-torrent-capability")));
                 boolean torr=torrAvailable.getAsBoolean();
                 String last=req.getHeaders().getOrDefault("x-result","");
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");

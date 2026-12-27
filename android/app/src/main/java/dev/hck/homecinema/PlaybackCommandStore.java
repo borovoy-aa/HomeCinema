@@ -126,7 +126,7 @@ final class PlaybackCommandStore {
         if(c.height>0)m.put("actualHeight",c.height);
         if(!c.session.isEmpty())m.put("sessionId",c.session);
         if(!c.failure.isEmpty())m.put("reason",c.failure);
-        if(c.media.content!=null&&c.duration>0&&!terminal(c.state)){
+        if(c.media.kind==Kind.PERSONAL&&c.media.content!=null&&c.duration>0&&!terminal(c.state)){
             double bitrate=QualityAdvisor.bitrate(c.media.content.size(),c.duration);
             QualityAdvisor.Estimate estimate=QualityAdvisor.estimate(QualityAdvisor.Route.LOCAL_FILE,c.session,bitrate,c.usefulRates,last);
             Map<String,Object> quality=new HashMap<>();

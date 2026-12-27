@@ -68,6 +68,7 @@ final class Link {
         if(path.equals("/profile")){
             con.setRequestProperty("X-Node01-Content-Capability","1");
             con.setRequestProperty("X-Node01-Playback-Capability","1");
+            con.setRequestProperty("X-Node01-Torrent-Capability","1");
             con.setRequestProperty("X-Node01-Search-Capability","1");
         }
         return con;
@@ -286,7 +287,7 @@ final class Link {
             this.binding=new JSONObject(binding.toString());this.revision=revision;this.command=command;
             session=claim.getString("sessionId");title=claim.getString("title");mime=claim.getString("mime");bytes=claim.getLong("bytes");startPosition=claim.optLong("startPositionMs",0);
             if(!command.equals(claim.getString("commandId"))||!binding.getString("id").equals(claim.getString("tvId"))||
-                !session.matches("[0-9a-f]{32}")||!"personal".equals(claim.optString("kind"))||
+                !session.matches("[0-9a-f]{32}")||!("personal".equals(claim.optString("kind"))||"torrent".equals(claim.optString("kind")))||
                 !mime.startsWith("video/")||mime.length()>80||bytes<=0||startPosition<0||startPosition>86400000L||title.isEmpty()||title.length()>256)throw new IOException("Invalid playback offer");
         }
     }
