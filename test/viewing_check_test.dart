@@ -277,6 +277,75 @@ void main(){
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('viewing outcome review screens at 320px',(tester)async{
+    tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    const channel=MethodChannel('node01/viewing-review');
+    final calls=<MethodCall>[];
+    final messenger=tester.binding.defaultBinaryMessenger;
+    Map<String,Object?> response=snapshot();
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      calls.add(call);if(call.method=='viewingCheckSnapshot')return response;
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+    final shots=Platform.environment.containsKey('HC_SHOTS'),boundary=GlobalKey();
+    if(shots)await tester.runAsync(()async{
+      await (FontLoader('Onest')..addFont(File('android/app/src/main/assets/panel/onest.ttf').readAsBytes().then(ByteData.sublistView))).load();
+      final fonts="${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts";
+      await (FontLoader('MaterialIcons')..addFont(File('$fonts/MaterialIcons-Regular.otf').readAsBytes().then(ByteData.sublistView))).load();
+    });
+    Future<void> mount({bool selected=true})async{
+      await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+      await tester.pumpWidget(RepaintBoundary(key:boundary,child:Builder(builder:(ctx){
+        final app=const HomeCinema().build(ctx) as MaterialApp;
+        return MaterialApp(theme:app.theme,builder:(context,child)=>MediaQuery(data:MediaQuery.of(context).copyWith(textScaler:TextScaler.linear(1.3)),child:child!),
+          home:ViewingCheckScreen(native:channel,tvId:selected?'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa':null,tvName:selected?'TCL':null));
+      })));
+      await tester.pumpAndSettle();
+    }
+    Future<void> visible(Finder target)async{
+      if(target.evaluate().isEmpty)await tester.scrollUntilVisible(target,100,scrollable:find.byType(Scrollable).first);
+      await tester.ensureVisible(target);await tester.pumpAndSettle();
+      expect(target.hitTestable(),findsOneWidget);
+    }
+    Future<void> capture(String name,String title)async{
+      final target=find.text(title);await visible(target);
+      expect(tester.takeException(),isNull);
+      if(shots)await tester.runAsync(()async{
+        final image=await (boundary.currentContext!.findRenderObject() as RenderRepaintBoundary).toImage(pixelRatio:2);
+        final data=await image.toByteData(format:ui.ImageByteFormat.png);
+        File('build/node01-31-$name.png').writeAsBytesSync(data!.buffer.asUint8List());image.dispose();
+      });
+    }
+    final cases=<({String key,String title,Map<String,Object?> data,bool selected})>[
+      (key:'select-tv',title:'Телевизор не выбран',data:snapshot(),selected:false),
+      (key:'server',title:'Сервер ещё не готов',data:snapshot(ready:false),selected:true),
+      (key:'link',title:'Нет свежей связи с ТВ',data:snapshot(recent:false),selected:true),
+      (key:'profile',title:'Настройки ещё не применены',data:snapshot(profile:'pending'),selected:true),
+      (key:'no-sources',title:'Нет источников поиска',data:snapshot(total:0,enabled:0),selected:true),
+      (key:'disabled',title:'Источники выключены',data:snapshot(enabled:0),selected:true),
+      (key:'unknown',title:'Не удалось проверить источники',data:snapshot(total:-1,enabled:-1,paused:-1),selected:true),
+      (key:'paused',title:'Все источники на паузе',data:snapshot(paused:3),selected:true),
+    ];
+    for(final c in cases){
+      response=c.data;await mount(selected:c.selected);await capture(c.key,c.title);
+    }
+    Future<void> tapVisible(Finder target)async{await visible(target);await tester.tap(target);await tester.pumpAndSettle();}
+    response=snapshot();await mount();
+    await tapVisible(find.widgetWithText(ChoiceChip,'Онлайн'));
+    await capture('online-ready','Онлайн-служба отвечает');
+    await tapVisible(find.text('Начать проверку онлайн'));
+    await tester.tap(find.text('Понятно'));await tester.pumpAndSettle();
+    response={...snapshot(),'contentPlayback':{'attemptId':1,'status':'failed','format':2,'stageMask':3,'failure':6,'http':503,'elapsedMs':900}};
+    await tapVisible(find.text('Обновить результат'));await capture('online-fragment','Онлайн не запустился');
+    await tapVisible(find.text('Новая онлайн-попытка'));
+    await tester.tap(find.text('Понятно'));await tester.pumpAndSettle();
+    response={...snapshot(),'contentPlayback':{'attemptId':2,'status':'player_frames','format':2,'stageMask':15,'frames':2,'height':1080,'width':1920,'elapsedMs':1400}};
+    await tapVisible(find.text('Обновить результат'));await capture('online-frame','Плеер сообщил о кадрах');
+    expect(calls.every((c)=>c.method=='viewingCheckSnapshot'),true);
+    await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();
+  });
   testWidgets('small screen: only local snapshot, choose local test and refresh, no auto search', (tester) async {
     tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);

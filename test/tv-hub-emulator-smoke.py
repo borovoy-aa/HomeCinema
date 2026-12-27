@@ -32,14 +32,26 @@ def top():
     return next((line for line in text.splitlines()
         if ("mResumedActivity" in line or "topResumedActivity" in line) and "ActivityRecord{" in line),"")
 def focused():
-    adb("shell","uiautomator","dump","--compressed","/sdcard/node01-hub.xml",timeout=20)
+    # uiautomator can exit successfully after an idle-state error and leave
+    # the old XML. Never treat a previous snapshot as a current focus read.
+    adb("shell","rm","-f","/sdcard/node01-hub.xml")
+    info=adb("shell","uiautomator","dump","--compressed","/sdcard/node01-hub.xml",timeout=20)
+    if "dumped to:" not in info:raise OSError("Current UI snapshot unavailable")
     xml=ET.fromstring(adb("shell","cat","/sdcard/node01-hub.xml"))
     return next((v.attrib for v in xml.iter("node") if v.get("focused")=="true" and v.get("package")=="dev.hck.tv"),{})
 def focus_name():
     node=focused()
     return node.get("content-desc") or node.get("text") or ""
 def verify_focus(prefix,w,h):
-    wait(lambda:focus_name().startswith(prefix),"D-pad focus not "+prefix)
+    try:
+        wait(lambda:focus_name().startswith(prefix),"D-pad focus not "+prefix)
+    except AssertionError:
+        try:
+            print("Observed focus:",focus_name(),"top:",top(),flush=True)
+            (out/f"focus-failure-{h}p.xml").write_text(adb("shell","cat","/sdcard/node01-hub.xml"),encoding="utf-8")
+            png(f"focus-failure-{h}p",w,h)
+        except (OSError,subprocess.SubprocessError,ET.ParseError,AssertionError):pass
+        raise
     node=focused()
     coords=list(map(int,re.findall(r"\d+",node["bounds"])))
     assert len(coords)==4
@@ -64,20 +76,22 @@ def exercise(w,h,density):
     launch_hub()
     verify_focus("Кинотеатр",w,h)
     png(f"hub-{h}p-cinema",w,h)
-    for _ in range(6):
-        name=focus_name()
-        if name.startswith("На главный экран ТВ"):break
-        if has_files and name.startswith("Файлы"):
-            verify_focus("Файлы",w,h);png(f"hub-{h}p-files",w,h)
+    # Exactly one direction key per known route, verify each actual step.
+    if has_files:
         adb("shell","input","keyevent","20")
-        time.sleep(.35)
+        verify_focus("Файлы",w,h);png(f"hub-{h}p-files",w,h)
+    adb("shell","input","keyevent","20")
     verify_focus("На главный экран ТВ",w,h)
     png(f"hub-{h}p-exit",w,h)
-    for _ in range(6):
-        if focus_name().startswith("Кинотеатр"):break
+    adb("shell","input","keyevent","20")
+    verify_focus("На главный экран ТВ",w,h) # no wrap
+    if has_files:
         adb("shell","input","keyevent","19")
-        time.sleep(.35)
+        verify_focus("Файлы",w,h)
+    adb("shell","input","keyevent","19")
     verify_focus("Кинотеатр",w,h)
+    adb("shell","input","keyevent","19")
+    verify_focus("Кинотеатр",w,h) # no wrap
     adb("shell","input","keyevent","23")
     wait(lambda:"dev.hck.tv/" in top() and "Cinema" in top(),"D-pad center did not open actual Cinema")
     # Give the existing journal its normal buffered flush window.

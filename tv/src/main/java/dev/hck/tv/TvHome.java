@@ -236,6 +236,19 @@ public final class TvHome extends Activity {
                     focused.performClick();
                 }
                 handled=true;
+            }else if(key==KeyEvent.KEYCODE_DPAD_UP||key==KeyEvent.KEYCODE_DPAD_DOWN){
+                // ScrollView's default arrow handling can scroll the viewport
+                // without moving focus when focus candidates are near its edge.
+                // This finite vertical route list owns Up/Down; never wrap or
+                // let a decorative container take the remote's focus.
+                if(event.getAction()==KeyEvent.ACTION_DOWN&&!launching&&!isFinishing()&&!isDestroyed()&&
+                    hasWindowFocus()&&!routeButtons.isEmpty()){
+                    int index=routeButtons.indexOf(getCurrentFocus());
+                    int target=index<0?Math.min(selectedRoute,routeButtons.size()-1):
+                        Math.max(0,Math.min(routeButtons.size()-1,index+(key==KeyEvent.KEYCODE_DPAD_DOWN?1:-1)));
+                    if(routeButtons.get(target).requestFocus())selectedRoute=target;
+                }
+                handled=true;
             }else handled=super.dispatchKeyEvent(event);
             if(span!=null)span.end(handled?ActionTrace.HANDLED:ActionTrace.IGNORED);
             return handled;
