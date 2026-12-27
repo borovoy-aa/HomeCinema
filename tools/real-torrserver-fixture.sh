@@ -18,5 +18,5 @@ sudo unshare --net --mount --propagation private bash -euc '
   test -z "$(ip -6 route show default)"
   test "$(ip -brief link | wc -l)" -eq 1
   mount --bind "$1" /etc/hosts
-  exec python3 test/real_torrserver_fixture.py "$2" "$3"
+  exec /usr/bin/python3 test/real_torrserver_fixture.py "$2" "$3"
 ' -- "$d/hosts" "$d/TorrServer" "$d/classes:$d/json.jar"

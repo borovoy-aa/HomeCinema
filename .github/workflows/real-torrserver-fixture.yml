@@ -15,4 +15,5 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-libtorrent
       - run: bash tools/real-torrserver-fixture.sh
