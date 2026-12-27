@@ -67,16 +67,20 @@ final class SearchContinuationRegistry implements AutoCloseable {
         lease.token=Identity.token().substring(0,32);
         return lease.token;
     }
-    synchronized Lease take(String device,String token){
-        if(!token.matches("[0-9a-f]{32}"))return null;
+    synchronized Lease take(String device,String token){return take(device,null,token);}
+    synchronized Lease take(String device,String group,String token){
+        if(token==null||!token.matches("[0-9a-f]{32}"))return null;
         for(Lease l:new ArrayList<>(leases)){
             if(!l.current()){remove(l);continue;}
-            if(l.device.equals(device)&&l.token.equals(token)&&l.pending!=null){
+            if(l.device.equals(device)&&(group==null||l.group.equals(group))&&l.token.equals(token)&&l.pending!=null){
                 l.token=""; // consumed before I/O, including failures
                 return l;
             }
         }
         return null;
+    }
+    synchronized void cancelGroup(String device,String group){
+        for(Lease l:new ArrayList<>(leases))if(l.device.equals(device)&&l.group.equals(group))remove(l);
     }
     synchronized void cancelDevice(String device){
         for(Lease l:new ArrayList<>(leases))if(l.device.equals(device))remove(l);

@@ -2,7 +2,7 @@ name: TV hub emulator proof
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online']
+    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated']
 permissions:
   contents: read
 jobs:

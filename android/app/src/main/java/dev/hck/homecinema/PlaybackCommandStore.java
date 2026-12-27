@@ -9,7 +9,7 @@ import java.util.*;
  * Integration must supply a current authenticated binding and actual player
  * evidence, not a network or search-health approximation. */
 final class PlaybackCommandStore {
-    static final long RESULT_MS=120000,COMMAND_MS=60000,HISTORY_MS=600000,LOADING_MS=90000,SESSION_IDLE_MS=600000;
+    static final long RESULT_MS=120000,COMMAND_MS=60000,HISTORY_MS=600000,LOADING_MS=90000,SESSION_IDLE_MS=600000,PLAYER_FRESH_MS=45000;
     static final int MAX_RESULTS=64,MAX_COMMANDS=128,MAX_TVS=16;
     enum Kind { PERSONAL, TORRENT, ONLINE }
     enum State { OFFERED, ACCEPTED, LOADING, PLAYING, PAUSED, ENDED, FAILED, CANCELLED, EXPIRED, REPLACED }
@@ -58,7 +58,7 @@ final class PlaybackCommandStore {
     }
     private static final class Command {
         final Scope scope;final String command,result,replace;final Media media;final int quality;
-        final long created,startPosition;long updated,access,position,duration;int height;String session="",failure="";
+        final long created,startPosition;long updated,access,position,duration,reportSequence,playerUpdated=-1;int height;String session="",failure="";
         State state=State.OFFERED;
         List<QualityAdvisor.Sample> usefulRates=Collections.emptyList();
         PlaybackTiming.Snapshot timing;
@@ -129,6 +129,7 @@ final class PlaybackCommandStore {
         m.put("title",c.media.title);m.put("kind",c.media.kind.name().toLowerCase(Locale.ROOT));m.put("quality",c.quality);
         if(c.media.content!=null){m.put("bytes",c.media.content.size());m.put("mime",c.media.content.mime());}
         if(c.startPosition>0)m.put("startPositionMs",c.startPosition);
+        if(c.playerUpdated>=0){m.put("playerAgeMs",last-c.playerUpdated);m.put("playerFresh",last-c.playerUpdated<PLAYER_FRESH_MS);m.put("reportSequenced",c.reportSequence>0);}
         m.put("positionMs",c.position);if(c.duration>0)m.put("durationMs",c.duration);
         if(c.height>0)m.put("actualHeight",c.height);
         if(!c.session.isEmpty())m.put("sessionId",c.session);
@@ -226,13 +227,22 @@ final class PlaybackCommandStore {
         if(c==null||!c.scope.same(scope)||!c.session.equals(sessionId)||terminal(c.state))return null;
         c.access=now;return c.media;
     }
+    synchronized Media reportSource(Scope scope,String sessionId,long now){
+        if(scope==null||!id(sessionId)||!tick(now))return null;
+        Command c=active.get(scope.tv);
+        return c!=null&&c.scope.same(scope)&&c.session.equals(sessionId)&&!terminal(c.state)?c.media:null;
+    }
     synchronized Map<String,Object> report(Scope scope,String sessionId,State state,long position,long duration,int height,int presentedFrames,String failure,long now){
         return report(scope,sessionId,state,position,duration,height,presentedFrames,failure,now,null);
     }
     synchronized Map<String,Object> report(Scope scope,String sessionId,State state,long position,long duration,int height,int presentedFrames,String failure,long now,String timing){
-        if(scope==null||!id(sessionId)||!tick(now)||state==null)return answer("refused");
+        return report(scope,sessionId,state,position,duration,height,presentedFrames,failure,now,timing,0);
+    }
+    synchronized Map<String,Object> report(Scope scope,String sessionId,State state,long position,long duration,int height,int presentedFrames,String failure,long now,String timing,long sequence){
+        if(scope==null||!id(sessionId)||!tick(now)||state==null||sequence<0)return answer("refused");
         Command c=active.get(scope.tv);
         if(c==null||!c.scope.same(scope)||!c.session.equals(sessionId)||terminal(c.state))return answer("unknown");
+        if(sequence<=c.reportSequence&&(sequence>0||c.reportSequence>0))return answer("stale_event");
         if(position<0||duration<0||position>86400000L||duration>86400000L||duration>0&&position>duration||height!=0&&(height<64||height>4320))return answer("invalid");
         if(state!=State.PLAYING&&state!=State.PAUSED&&state!=State.ENDED&&state!=State.FAILED)return answer("invalid");
         if(state==State.PAUSED&&c.state==State.LOADING)return answer("invalid");
@@ -247,7 +257,7 @@ final class PlaybackCommandStore {
         if(observed!=null && (presentedFrames>0)==(observed.firstFrameMs>=0) &&
             (c.timing==null || (c.timing.firstFrameMs==observed.firstFrameMs &&
              observed.stallCount>=c.timing.stallCount && observed.stallMs>=c.timing.stallMs)))c.timing=observed;
-        c.position=position;c.duration=duration;c.height=height;c.set(state,now);
+        c.position=position;c.duration=duration;c.height=height;c.reportSequence=sequence;c.playerUpdated=now;c.set(state,now);
         if(terminal(state))active.remove(scope.tv);
         return view(c,false);
     }
@@ -273,7 +283,8 @@ final class PlaybackCommandStore {
         for(Control c:controls.values())if(c.scope.tv.equals(scope.tv)&&c.outcome.equals("pending"))return answer("pending_other");
         // Already desired state is an acknowledged no-op; never wake or toggle.
         Control c=new Control(scope,controlId,sessionId,op,target,now);
-        if(op==Operation.PLAY&&session.state==State.PLAYING||op==Operation.PAUSE&&session.state==State.PAUSED)c.outcome="applied";
+        if(session.reportSequence>0&&session.playerUpdated>=0&&now-session.playerUpdated<PLAYER_FRESH_MS&&
+            (op==Operation.PLAY&&session.state==State.PLAYING||op==Operation.PAUSE&&session.state==State.PAUSED))c.outcome="applied";
         controls.put(controlId,c);Map<String,Object> reply=c.view(false);if(c.outcome.equals("pending"))reply.put("firstOffer",true);return reply;
     }
     synchronized Map<String,Object> controlStatus(Scope scope,String controlId,long now){
@@ -299,7 +310,7 @@ final class PlaybackCommandStore {
         if(session==null||!session.scope.same(scope)||!session.session.equals(c.session))return answer("no_session");
         // An ACK alone is not evidence of a change. Require fresh matching
         // player telemetry received after the command was offered.
-        if(applied&&(session.updated<=c.created||
+        if(applied&&(session.playerUpdated<=c.created||
             c.operation==Operation.PLAY&&session.state!=State.PLAYING||
             c.operation==Operation.PAUSE&&session.state!=State.PAUSED||
             c.operation==Operation.SEEK&&Math.abs(session.position-c.target)>5000))return answer("awaiting_player");

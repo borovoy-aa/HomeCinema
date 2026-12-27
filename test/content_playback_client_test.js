@@ -1,9 +1,9 @@
 'use strict';
 // Production bridge, synthetic video callbacks only; no external media or I/O.
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const listeners={},starts=[],results=[];let video,frame,clock=0,enabled=true;
+const listeners={},starts=[],results=[];let video,frame,clock=0,enabled=true;const timers=new Map();let nextTimer=0;
 const context={URL,Date,performance:{now(){return ++clock;}},location:{href:'http://localhost/index.html',origin:'http://localhost'},
-  document:{contains(v){return v===video;},addEventListener(name,fn){listeners[name]=fn;}},addEventListener(){},setTimeout(){return 1;},clearTimeout(){},
+  document:{contains(v){return v===video;},addEventListener(name,fn){listeners[name]=fn;}},addEventListener(){},setTimeout(fn,ms){let id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout(id){timers.delete(id);},
   localStorage:{getItem(){return 'ru';},setItem(){}},hcProfile:{},Lampa:{PlayerVideo:{video(){return video;}}},
   Node01Diagnostics:{contentStart(...v){starts.push(v);return enabled;},contentResult(...v){results.push(v);}},
   Hls:{Events:{ERROR:'error',MANIFEST_LOADED:'manifest',LEVEL_LOADED:'level',FRAG_LOADED:'frag'}}};
@@ -60,12 +60,21 @@ video.duration=120;video.pause=function(){this.paused=true;};video.play=function
 assert.equal(context.hcOwnerOnlineControl('b'.repeat(32),'1'.repeat(32),'pause',0),false);
 assert.equal(context.hcOwnerOnlineControl(ownerToken,'1'.repeat(32),'pause',0),true);
 assert.equal(ownerReports.at(-1)[1],'paused');assert.deepEqual(controls.at(-1),[ownerToken,'1'.repeat(32),1]);
+// Simulated scheduler: paused owner sends a fresh report every 15s,
+// including beyond the server's 10-minute idle limit, without autoplay.
+for(let i=0;i<80;i++){
+  const heartbeat=[...timers].find(([,t])=>t.ms===15000);assert(heartbeat);
+  timers.delete(heartbeat[0]);clock+=15000;heartbeat[1].fn();
+  assert.equal(ownerReports.at(-1)[1],'paused');assert.equal(video.paused,true);
+  if([35,43,79].includes(i))assert.equal(ownerReports.at(-1)[0],ownerToken);
+}
+
 assert.equal(context.hcOwnerOnlineControl(ownerToken,'2'.repeat(32),'play',0),true);
 assert.equal(controls.length,1);send('playing');assert.equal(controls.at(-1)[1],'2'.repeat(32));
 assert.equal(context.hcOwnerOnlineControl(ownerToken,'3'.repeat(32),'seek',20000),true);
 assert.equal(controls.length,2);send('seeked');assert.equal(controls.at(-1)[1],'3'.repeat(32));
 assert.equal(ownerReports.at(-1)[2],20000);
-send('ended');assert.equal(ownerReports.at(-1)[1],'ended');
+send('ended');assert.equal(ownerReports.at(-1)[1],'ended');assert(![...timers.values()].some(t=>t.ms===15000));
 assert(!JSON.stringify(ownerReports).includes('secret'));console.log('Owner online bridge: ad not counted, wrong token refused, exact decoded frames, pause/end, private URL omitted PASS');
 // Actual source->TV sampling accepts only complete main HLS program fragments.
 const rateToken='c'.repeat(32);

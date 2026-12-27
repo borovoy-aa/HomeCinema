@@ -5,6 +5,7 @@ import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONObject;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -12,17 +13,26 @@ import java.util.concurrent.atomic.AtomicInteger;
  * The connector is fixture-only: both permitted synthetic TLS hosts terminate
  * at a loopback HTTP server in the isolated network namespace. */
 public final class MultiProwlarrFixture {
+    // Test-only map of actual connected socket endpoints to authenticated relay
+    // session identities. A reused Prowlarr connection needs no new CONNECT.
+    static final Map<Integer,Integer> socketOwners=new ConcurrentHashMap<>();
+    static final Set<String> seenConnections=new HashSet<>();
+    static Path evidence;
+    static int newConnections,reusedConnections;
     static final class Session implements ScopedEnginePool.Session{
         final ScopedRelay relay;
         final ScopedProxyRoute.Lease lease;
         final AtomicInteger sourceHits=new AtomicInteger();
+        final int session;
+        final String host;
         Session(int n,int profile,String host,Semaphore budget)throws IOException{
+            this.session=n;this.host=host;
             String user="node01-"+String.format("%032x",n),password=String.format("%064x",n+100);
             relay=new ScopedRelay(host,user,password,(target,port)->{
                 if(port!=443||!(host.equals(target)||"prowlarr.servarr.com".equals(target)))throw new IOException("Unexpected target");
                 if(host.equals(target))sourceHits.incrementAndGet();
                 Socket socket=new Socket();
-                try{socket.connect(new InetSocketAddress("127.0.0.1",4443),2000);return socket;}
+                try{socket.connect(new InetSocketAddress("127.0.0.1",4443),2000);socketOwners.put(socket.getLocalPort(),n);return socket;}
                 catch(IOException failure){socket.close();throw failure;}
             },budget);
             lease=new ScopedProxyRoute.Lease(relay.port(),profile,user,password,host);
@@ -60,10 +70,28 @@ public final class MultiProwlarrFixture {
         }
         throw new IOException("Source selection unavailable");
     }
-    static void search(ScopedProxyRoute route,int id,String mode,String token)throws IOException{
-        Map<String,Object> result=route.checkSearch(id,mode,token,"NODE01 synthetic",true);
+    /** Evidence is collected by the actual synthetic TLS HTTP handler; result
+     * counts alone and connection-opening counts cannot establish a route. */
+    static void search(ScopedProxyRoute route,int id,String mode,String token,String host,Session expected,boolean fresh)throws IOException{
+        String marker="node01probe"+(fresh?"f":"r")+UUID.randomUUID().toString().replace("-","");
+        Map<String,Object> result=route.checkSearch(id,mode,token,marker,true);
+        List<String> observed=new ArrayList<>();
+        if(Files.exists(evidence))for(String line:Files.readAllLines(evidence)){
+            String[] v=line.split("\\t",-1);
+            if(v.length!=9||!marker.equals(v[0]))continue;
+            observed.add(line);
+            int port=Integer.parseInt(v[2]),peer=Integer.parseInt(v[3]);
+            Integer owner=socketOwners.get(peer);
+            boolean correct=host.equals(v[1])&&(expected==null?port==443:
+                port==4443&&Objects.equals(expected.session,owner));
+            require(correct,"Wrong synthetic route marker="+marker+" event="+line+
+                " owner="+owner+" expected="+(expected==null?"direct":expected.session));
+            if(seenConnections.add(v[5]))newConnections++;else reusedConnections++;
+        }
+        require(!observed.isEmpty(),"No server request for marker="+marker+" mode="+mode+" status="+result.get("status")+"; not proof of route");
         require("ok".equals(result.get("status"))&&Objects.equals(1,result.get("count")),
-            "Real search failed: "+result.get("status")+" / "+result.get("detail"));
+            "Real search failed: "+result.get("status")+" / "+result.get("detail")+" marker="+marker+" observed="+observed);
+        System.out.println("Marked request "+mode+" expected="+(expected==null?"direct":expected.session)+" "+observed);
     }
     static String active(ScopedProxyRoute route)throws IOException{
         Map<String,Object> state=route.status();state(state,"active");return String.valueOf(state.get("searchSelection"));
@@ -97,6 +125,7 @@ public final class MultiProwlarrFixture {
         if(args.length!=3&&args.length!=4)throw new IOException("Args");
         int a=Integer.parseInt(args[0]),b=Integer.parseInt(args[1]);
         Path path=Path.of(args[2]);String key=System.getenv("NODE01_TEST_KEY");
+        evidence=Path.of(Objects.requireNonNull(System.getenv("NODE01_ROUTE_EVIDENCE")));
         ScopedRouteSlots.Store store=new ScopedRouteSlots.Store(){
             public String read()throws IOException{return Files.exists(path)?Files.readString(path):"";}
             public void write(String value)throws IOException{
@@ -129,8 +158,7 @@ public final class MultiProwlarrFixture {
                 require(Boolean.TRUE.equals(result.get("tested"))&&Boolean.FALSE.equals(result.get("saved"))&&
                     "https://independent.example.org/".equals(result.get("address")),"Saved alternate not verified: "+result.get("message"));
                 require(store.read().equals(kept.journal)&&session.live()&&session.sourceHits.get()==before,"Alternate inherited existing proxy");
-                search(multi.source(b),b,"embedded",active(multi.source(b)));
-                require(session.sourceHits.get()>before,"Other route lost");
+                search(multi.source(b),b,"embedded",active(multi.source(b)),session.host,session,false);
                 state(multi.revert(b,String.valueOf(multi.source(b).status().get("revertSelection")),true),"off");
                 require(store.read().isEmpty()&&engine.pool.snapshot().isEmpty(),"Alternate cleanup");
                 System.out.println("Real saved alternate: direct unsaved Test with disjoint managed route preserved PASS");
@@ -154,12 +182,12 @@ public final class MultiProwlarrFixture {
                 require(created>0&&created!=b,"Provisional slot acquired saved ID");
                 require(entry(slots,b).journal.equals(kept.journal)&&session.live()&&session.sourceHits.get()==before,
                     "Pre-add interfered with ordinary source");
-                search(multi.source(created),created,"embedded",active(multi.source(created)));
+                Session addedSession=engine.pool.current(entry(slots,created).identity.marker);
+                search(multi.source(created),created,"embedded",active(multi.source(created)),addedSession.host,addedSession,false);
                 require(session.sourceHits.get()==before,"New source leaked to existing relay");
                 state(multi.revert(created,String.valueOf(multi.source(created).status().get("revertSelection")),true),"off");
                 require(store.read().equals(kept.journal)&&session.live(),"New-source rollback interfered");
-                search(multi.source(b),b,"embedded",active(multi.source(b)));
-                require(session.sourceHits.get()>before,"Existing source stopped working");
+                search(multi.source(b),b,"embedded",active(multi.source(b)),session.host,session,false);
                 state(multi.revert(b,String.valueOf(multi.source(b).status().get("revertSelection")),true),"off");
                 require(store.read().isEmpty()&&engine.pool.snapshot().isEmpty(),"Candidate cleanup");
                 System.out.println("Real multi-source catalog addition: Test/Save, isolated new source, exact rollback and existing route preserved PASS");
@@ -185,26 +213,29 @@ public final class MultiProwlarrFixture {
             require(proof.matches("[a-f0-9]{64}")&&multi.continuationListenersLive()&&store.read().equals(durable)&&
                 sessionA.sourceHits.get()==countA&&sessionB.sourceHits.get()==countB,"Managed read-only proof");
 
-            search(multi.source(a),a,"embedded",active(multi.source(a)));
-            require(sessionA.sourceHits.get()>countA&&sessionB.sourceHits.get()==countB,"Source A leaked route");
-            countA=sessionA.sourceHits.get();
-            search(multi.source(b),b,"embedded",active(multi.source(b)));
-            require(sessionB.sourceHits.get()>countB&&sessionA.sourceHits.get()==countA,"Source B leaked route");
+            search(multi.source(a),a,"embedded",active(multi.source(a)),sessionA.host,sessionA,false);
+            search(multi.source(b),b,"embedded",active(multi.source(b)),sessionB.host,sessionB,false);
             // Rollback A only; B still has same durable bytes and same live port.
             String revertA=String.valueOf(multi.source(a).status().get("revertSelection"));
             state(multi.revert(a,revertA,true),"off");
             require(!sessionA.live()&&sessionB.live()&&store.read().equals(two.journal)&&engine.starts==2,"Rollback crossed slots");
             require(!proof.equals(multi.continuationProof()),"Changed managed ownership must invalidate continuation");
             System.out.println("Real Prowlarr read-only exact managed inventory and rollback fingerprint PASS");
-            countB=sessionB.sourceHits.get();
-            ScopedProxyRoute direct=multi.source(a);search(direct,a,"direct",selection(direct,a,"selection"));
-            require(sessionB.sourceHits.get()==countB,"Direct source used B");
-            search(multi.source(b),b,"embedded",active(multi.source(b)));
-            require(sessionB.sourceHits.get()>countB,"Remaining source lost route");
+            ScopedProxyRoute direct=multi.source(a);
+            // Fifteen remaining-source proofs per rollback order; every
+            // direct/embedded query has its own token and observed socket.
+            for(int n=0;n<15;n++){
+                boolean fresh=n%3==2;
+                search(direct,a,"direct",selection(direct,a,"selection"),sessionA.host,null,fresh);
+                search(multi.source(b),b,"embedded",active(multi.source(b)),sessionB.host,sessionB,fresh);
+            }
             String revertB=String.valueOf(multi.source(b).status().get("revertSelection"));
             state(multi.revert(b,revertB,true),"off");
             require(store.read().isEmpty()&&engine.pool.snapshot().isEmpty()&&!sessionB.live(),"Cleanup");
-            ScopedProxyRoute directB=multi.source(b);search(directB,b,"direct",selection(directB,b,"selection"));
+            ScopedProxyRoute directB=multi.source(b);search(directB,b,"direct",selection(directB,b,"selection"),sessionB.host,null,true);
+            System.out.println("Marked rollback observations: new connections="+newConnections+" reused connections="+reusedConnections+"; 15 remaining-source checks");
+            require(newConnections>0,"No observed synthetic HTTP connections");
+            if(reusedConnections==0)System.out.println("Prowlarr reused-connection coverage UNVERIFIED: client did not reuse any marked HTTP connection; fresh marked request proofs remain valid");
             System.out.println("Real Prowlarr two assigned sources: separate credentials/listeners, isolated searches, independent rollback, legacy journal recovery PASS");
         }finally{
             try{if(!store.read().isEmpty())multi.stopManaged();}

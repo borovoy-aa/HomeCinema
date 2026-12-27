@@ -51,20 +51,36 @@ final class TorrentCandidates {
     }
     synchronized boolean clear(String tv,String client){if(current!=null&&current.scope.tv.equals(tv)&&current.client.equals(client)){clear();return true;}return false;}
     synchronized void clear(){current=null;rows.clear();}
+    static final class Projection {
+        final List<Map<String,Object>> items;
+        final int rejected,duplicates,truncated;
+        Projection(List<Map<String,Object>> items,int rejected,int duplicates,int truncated){
+            this.items=items;this.rejected=rejected;this.duplicates=duplicates;this.truncated=truncated;
+        }
+    }
+    synchronized Lease current(String search,String client,PlaybackCommandStore.Scope scope){
+        long n=now();
+        return current!=null&&current.committed&&current.id.equals(search)&&current.client.equals(client)&&live(current,scope,n)?current:null;
+    }
+    synchronized boolean current(Lease lease,PlaybackCommandStore.Scope scope){return live(lease,scope,now());}
     synchronized List<Map<String,Object>> commit(Lease lease,PlaybackCommandStore.Scope scope,List<Raw> input){
-        long n=now();if(!live(lease,scope,n)||input==null||lease.committed)return null;
+        Projection projection=project(lease,scope,input,false);return projection==null?null:projection.items;
+    }
+    synchronized Projection project(Lease lease,PlaybackCommandStore.Scope scope,List<Raw> input,boolean resume){
+        long n=now();if(!live(lease,scope,n)||input==null||lease.committed!=resume)return null;
         lease.committed=true;rows.clear();Set<List<String>> seen=new HashSet<>();
-        int scanned=0;
+        int scanned=0,rejected=0,duplicates=0,truncated=0;
         for(Raw r:input){
-            if(++scanned>512||rows.size()>=MAX_ROWS)break;
-            if(r==null)continue;Magnet m=parseMagnet(r.magnet);
+            if(++scanned>512||rows.size()>=MAX_ROWS){truncated=input.size()-scanned+1;break;}
+            if(r==null){rejected++;continue;}Magnet m=parseMagnet(r.magnet);
             String title=safeLabel(r.title,256),source=safeLabel(r.source,96);
-            if(m==null||title==null)continue;
-            if(!seen.add(Arrays.asList(m.value,title,Long.toString(r.size))))continue;
+            if(m==null||title==null){rejected++;continue;}
+            if(!seen.add(Arrays.asList(m.value,title,Long.toString(r.size)))){duplicates++;continue;}
             Candidate c=new Candidate(m,title,source==null?"Источник":source,r.size,r.seeders);
             rows.put(c.id,c);
         }
-        List<Map<String,Object>> result=new ArrayList<>();for(Candidate c:rows.values())result.add(c.view());return result;
+        List<Map<String,Object>> result=new ArrayList<>();for(Candidate c:rows.values())result.add(c.view());
+        return new Projection(result,rejected,duplicates,truncated);
     }
     synchronized Candidate selected(String search,String id,PlaybackCommandStore.Scope scope){
         long n=now();if(current==null||!current.id.equals(search)||!live(current,scope,n))return null;return rows.get(id);

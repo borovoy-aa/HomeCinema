@@ -14,6 +14,48 @@ public final class TorrentLocalApiTest {
         PlaybackCommandStore.Scope tv=new PlaybackCommandStore.Scope("b".repeat(32),"c".repeat(64),1,1,1);
         PlaybackCommandStore.Scope other=new PlaybackCommandStore.Scope("d".repeat(32),"e".repeat(64),1,1,1);
         TorrentCandidates registry=new TorrentCandidates(time::get);
+        // Independent review: projection counters must distinguish no API rows,
+        // conversion failures/skips, terminal magnet rejection and a selectable result.
+        var diagnostics=new TorrentCandidates(time::get);
+        for(int n=0;n<4;n++){
+            JSONArray inputRows=new JSONArray();
+            if(n==1)for(int i=0;i<6;i++)inputRows.put(new JSONObject().put("protocol","torrent").put("title","Fixture "+i).put("downloadUrl","local:"+i));
+            if(n>=2)inputRows.put(new JSONObject().put("protocol","torrent").put("title","Fixture").put("magnetUrl",MAGNET+(n==2?"&xl=100":"")));
+            var projection=SearchResults.project(inputRows,"",link->true,(link,deadline)->"",4,5000L,()->1L);
+            var input=new ArrayList<TorrentCandidates.Raw>();
+            for(int i=0;i<projection.rows().length();i++){
+                var row=projection.rows().getJSONObject(i);
+                input.add(new TorrentCandidates.Raw(row.optString("downloadUrl"),row.optString("title"),"Fixture",1,1));
+            }
+            var generation=diagnostics.begin(tv);
+            var projected=diagnostics.project(generation,tv,input,false);
+            check(projected.items.size()==(n==3?1:0)&&projected.rejected==(n==2?1:0));
+            check(projection.input==(n==1?6:n==0?0:1));
+            check(projection.failed==(n==1?4:0)&&projection.skipped==(n==1?2:0));
+            check(projected.items.size()+projected.rejected+projected.duplicates+projected.truncated==projection.rows().length());
+            check(diagnostics.current(generation.id,generation.client,tv)==generation);
+            check(diagnostics.current(generation.id,generation.client,other)==null);
+            check(diagnostics.current(generation.id,"0".repeat(32),tv)==null);
+            var refreshed=diagnostics.project(generation,tv,input,true);check(refreshed!=null);
+        }
+        for(boolean reversed:new boolean[]{false,true}){
+            List<JSONObject> rawRows=new ArrayList<>();
+            rawRows.add(new JSONObject().put("protocol","torrent").put("title","First").put("magnetUrl",MAGNET));
+            rawRows.add(new JSONObject().put("protocol","torrent").put("title","Second").put("magnetUrl","magnet:?xt=urn:btih:"+"b".repeat(40)));
+            rawRows.add(rawRows.get(0));
+            rawRows.add(new JSONObject().put("protocol","torrent").put("title","Invalid").put("downloadUrl","invalid"));
+            for(int i=1;i<=6;i++)rawRows.add(new JSONObject().put("protocol","torrent").put("title","Candidate "+i).put("indexerId",1).put("downloadUrl","local:"+i));
+            if(reversed)Collections.reverse(rawRows);
+            List<String> attempts=new ArrayList<>();
+            SearchResults.Resolver resolver=(link,deadline)->{
+                int i=Integer.parseInt(link.substring(6));attempts.add(link);
+                return i%2==1?"magnet:?xt=urn:btih:"+String.valueOf(i).repeat(40):"";
+            };
+            var projected=SearchResults.project(new JSONArray(rawRows),"",x->x.startsWith("local:"),resolver,4,5000L,()->1L,row->true);
+            check(projected.input==10&&projected.unique()==4&&projected.duplicates()==1&&projected.invalid==1&&projected.failed==2&&projected.skipped==2&&projected.remaining()==2);
+            check(SearchResults.resume(projected,"",x->x.startsWith("local:"),resolver,4,5000L,()->1L,()->true)==2);
+            check(attempts.size()==6&&new HashSet<>(attempts).size()==6&&projected.completeAccounting()&&projected.skipped==0&&projected.unique()==5);
+        }
         var first=registry.begin(tv);
         var second=registry.begin(tv,"f".repeat(32));
         check(!registry.clear(tv.tv,"0".repeat(32)));

@@ -503,6 +503,10 @@ public class Hub extends Service {
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentSearch(id,target.key,client,query);
     }
+    static Map<String,Object> ownerTorrentMore(Context c,String id,String client,String search,String token){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentMore(id,target.key,client,search,token);
+    }
     static Map<String,Object> ownerTorrentMetadata(Context c,String id,String search,String result,boolean start){
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentMetadata(id,target.key,search,result,start);
@@ -515,7 +519,10 @@ public class Hub extends Service {
         return row;
     }
     static void ownerTorrentCancel(String tv,String client){
-        API gateway=fileGateway();if(gateway!=null&&gateway.torrentCandidates.clear(tv,client))gateway.torrentSelection=null;
+        API gateway=fileGateway();if(gateway!=null){
+            gateway.phoneSearchContinuations.cancelGroup(tv,client);
+            if(gateway.torrentCandidates.clear(tv,client))gateway.torrentSelection=null;
+        }
     }
     /** Private phone snapshot only. No title in notification, browser or log.
      * Avoid Android network checks if no active local player exists. */
@@ -1047,6 +1054,7 @@ public class Hub extends Service {
         final TvFileShare tvFiles=new TvFileShare();
         final PlaybackCommandStore playback=new PlaybackCommandStore();
         final TorrentCandidates torrentCandidates=new TorrentCandidates(Presence::now);
+        final SearchContinuationRegistry phoneSearchContinuations=new SearchContinuationRegistry();
         final OnlineCandidates onlineCandidates=new OnlineCandidates(Presence::now);
         private volatile TorrentSelection torrentSelection;
         private static final class TorrentSelection{
@@ -1064,7 +1072,7 @@ public class Hub extends Service {
         // Only exact direct or read-only verified app-owned managed inventory.
         volatile java.util.function.BooleanSupplier continuationDirect=()->false;
         volatile java.util.function.Supplier<ParserSearch.RoutePolicy> continuationManaged=()->null;
-        @Override public void stop(){playbackStreams.close();searchContinuations.close();torrentCandidates.clear();torrentSelection=null;onlineCandidates.begin(null,null);super.stop();}
+        @Override public void stop(){playbackStreams.close();searchContinuations.close();phoneSearchContinuations.close();torrentCandidates.clear();torrentSelection=null;onlineCandidates.begin(null,null);super.stop();}
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
@@ -1160,27 +1168,80 @@ public class Hub extends Service {
             if(!parserAvailable.getAsBoolean())return torrentStatus("parser_unready");
             String localKey=p.getString("managedParserKey","");
             if(localKey.isEmpty())return torrentStatus("parser_unready");
+            phoneSearchContinuations.cancelDevice(id);
             TorrentCandidates.Lease lease=torrentCandidates.begin(scope,client);torrentSelection=null;
             if(lease==null)return torrentStatus("invalid_query");
+            SearchContinuationRegistry.Lease retained=null;boolean offered=false;
             try{
                 if(searchGuard.get()!=ScopedProxyRoute.SearchGuard.READY)return torrentStatus("route_pending");
-                ParserSearch.Result found=ParserSearch.searchTraced(managedBase,localKey,query.trim(),"search",Collections.emptyList(),0);
-                PlaybackCommandStore.Scope current=torrentScope(id,key);
-                if(current==null||!scope.same(current)||!localKey.equals(p.getString("managedParserKey",""))||!parserAvailable.getAsBoolean())return torrentStatus("stale");
-                List<TorrentCandidates.Raw> input=new ArrayList<>();
-                for(int i=0;i<Math.min(found.rows.length(),512);i++){
-                    JSONObject row=found.rows.optJSONObject(i);if(row==null)continue;
-                    input.add(new TorrentCandidates.Raw(row.optString("downloadUrl"),row.optString("title"),row.optString("indexer"),row.optLong("size",-1),row.optLong("seeders",-1)));
+                ParserSearch.RoutePolicy route=continuationDirect.getAsBoolean()?ParserSearch.directPolicy(continuationDirect):continuationManaged.get();
+                if(route!=null){
+                    String profileFingerprint=ParserSearch.fingerprint(p.getString("config","{}"));
+                    retained=phoneSearchContinuations.begin(id,client,()->{
+                        try{return torrentCandidates.current(lease,torrentScope(id,key))&&parserAvailable.getAsBoolean()&&
+                            localKey.equals(p.getString("managedParserKey",""))&&profileFingerprint.equals(ParserSearch.fingerprint(p.getString("config","{}")))&&route.live();}
+                        catch(Exception unavailable){return false;}
+                    });
                 }
-                List<Map<String,Object>> rows=torrentCandidates.commit(lease,current,input);if(rows==null)return torrentStatus("stale");
-                Map<String,Object> out=torrentStatus(found.partial()?"partial":"ready");out.put("searchId",lease.id);out.put("items",rows);
-                out.put("returned",found.rows.length());out.put("groups",found.groups);out.put("responded",found.responded);return out;
-            }catch(ParserSearch.NoSources e){return torrentStatus("no_sources");}
-            catch(ParserSearch.SourceBackoff e){return torrentStatus("source_backoff");}
+                ParserSearch.Result found=retained==null?ParserSearch.searchTraced(managedBase,localKey,query.trim(),"search",Collections.emptyList(),0):
+                    ParserSearch.searchRetained(managedBase,localKey,query.trim(),"search",Collections.emptyList(),0,route);
+                if(!localKey.equals(p.getString("managedParserKey",""))||!parserAvailable.getAsBoolean())return torrentStatus("stale");
+                Map<String,Object> out=torrentProjection(lease,torrentScope(id,key),found,false);
+                if(retained!=null&&out.containsKey("items")&&((List<?>)out.get("items")).size()<TorrentCandidates.MAX_ROWS){
+                    String token=phoneSearchContinuations.offer(retained,found);
+                    if(!token.isEmpty()){out.put("moreToken",token);offered=true;}
+                }
+                return out;
+            }catch(ParserSearch.NoSources e){return torrentStatus(e.sources.total==0?"no_sources":"sources_disabled");}
+            catch(ParserSearch.SourceBackoff e){Map<String,Object> m=torrentStatus("source_backoff");m.put("enabledSources",e.enabled);m.put("pausedSources",e.blocked);return m;}
             catch(ParserSearch.Busy e){return torrentStatus("busy");}
             catch(ParserSearch.ApiAuthorization e){return torrentStatus("parser_auth");}
+            catch(ParserSearch.ApiMalformed e){return torrentStatus("parser_malformed");}
             catch(java.net.SocketTimeoutException e){return torrentStatus("timeout");}
             catch(Exception unavailable){return torrentStatus("search_error");}
+            finally{if(retained!=null&&!offered)phoneSearchContinuations.remove(retained);}
+        }
+        Map<String,Object> torrentMore(String id,String key,String client,String search,String token){
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);
+            TorrentCandidates.Lease lease=torrentCandidates.current(search,client,scope);
+            if(lease==null)return torrentStatus("stale");
+            SearchContinuationRegistry.Lease retained=phoneSearchContinuations.take(id,client,token);
+            if(retained==null)return torrentStatus("stale");
+            boolean offered=false;
+            try{
+                if(searchGuard.get()!=ScopedProxyRoute.SearchGuard.READY)return torrentStatus("route_pending");
+                ParserSearch.Continuation pending=retained.pending;
+                if(pending==null||!retained.current())return torrentStatus("stale");
+                ParserSearch.Result found=pending.resume(managedBase,p.getString("managedParserKey",""),retained::current);
+                if(!retained.current())return torrentStatus("stale");
+                Map<String,Object> out=torrentProjection(lease,torrentScope(id,key),found,true);
+                if(out.containsKey("items")&&((List<?>)out.get("items")).size()<TorrentCandidates.MAX_ROWS){
+                    String next=phoneSearchContinuations.offer(retained,found);
+                    if(!next.isEmpty()){out.put("moreToken",next);offered=true;}
+                }
+                return out;
+            }catch(ParserSearch.Busy busy){return torrentStatus("busy");}
+            catch(Exception unavailable){return torrentStatus("stale");}
+            finally{if(!offered)phoneSearchContinuations.remove(retained);}
+        }
+        Map<String,Object> torrentProjection(TorrentCandidates.Lease lease,PlaybackCommandStore.Scope scope,ParserSearch.Result found,boolean resume){
+            List<TorrentCandidates.Raw> input=new ArrayList<>();
+            for(int i=0;i<Math.min(found.rows.length(),512);i++){
+                JSONObject row=found.rows.optJSONObject(i);
+                input.add(row==null?null:new TorrentCandidates.Raw(row.optString("downloadUrl"),row.optString("title"),row.optString("indexer"),row.optLong("size",-1),row.optLong("seeders",-1)));
+            }
+            TorrentCandidates.Projection selected=torrentCandidates.project(lease,scope,input,resume);
+            if(selected==null)return torrentStatus("stale");
+            Map<String,Object> out=torrentStatus(found.partial()?"partial":selected.items.isEmpty()?"empty":"ready");
+            out.put("searchId",lease.id);out.put("items",selected.items);
+            SearchResults.Projection a=found.accounting;
+            out.put("input",a.input);out.put("torrentRows",a.torrents);out.put("returned",found.rows.length());
+            out.put("invalid",a.invalid);out.put("conversionFailed",a.failed);out.put("skipped",a.skipped);
+            out.put("duplicates",a.duplicates());out.put("finalRejected",selected.rejected);
+            out.put("finalDuplicates",selected.duplicates);out.put("truncated",selected.truncated+found.rows.length()-input.size());
+            out.put("groups",found.groups);out.put("responded",found.responded);out.put("timedOut",found.timedOut);
+            out.put("enabledSources",found.enabledSources);out.put("pausedSources",found.pausedSources);
+            return out;
         }
         Map<String,Object> torrentMetadata(String id,String key,String search,String result,boolean start){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
@@ -1339,7 +1400,7 @@ public class Hub extends Service {
             synchronized(playback){
                 long now=Presence.now();
                 switch(path){
-                    case "/playback/claim":result=playback.claim(scope,command,now);break;
+                    case "/playback/claim":result=playback.claim(scope,command,now);result.put("reportSequenceVersion",1);break;
                     case "/playback/begin":{
                         Object previous=playback.active(scope,now).get("sessionId");
                         result=playback.begin(scope,command,sid,now);
@@ -1350,13 +1411,14 @@ public class Hub extends Service {
                     case "/playback/status":result=playback.status(scope,command,now);break;
                     case "/playback/report":{
                         String[] f=req.getHeaders().getOrDefault("x-playback-report","").split(":",-1);
-                        if(f.length!=6||!f[0].matches("playing|paused|ended|failed")||
+                        if((f.length!=6&&f.length!=7)||!f[0].matches("playing|paused|ended|failed")||
                             !f[1].matches("[0-9]{1,9}")||!f[2].matches("[0-9]{1,9}")||
                             !f[3].matches("[0-9]{1,4}")||!f[4].matches("[0-9]{1,8}")||
-                            !f[5].matches("|network|decode|access|unsupported|player|timeout"))return deny();
-                        PlaybackCommandStore.Media selected=playback.source(scope,sid,now);
+                            !f[5].matches("|network|decode|access|unsupported|player|timeout")||
+                            f.length==7&&!f[6].matches("[1-9][0-9]{0,17}"))return deny();
+                        PlaybackCommandStore.Media selected=playback.reportSource(scope,sid,now);
                         result=playback.report(scope,sid,PlaybackCommandStore.State.valueOf(f[0].toUpperCase(Locale.ROOT)),
-                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now,req.getHeaders().get("x-playback-timing"));
+                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now,req.getHeaders().get("x-playback-timing"),f.length==7?Long.parseLong(f[6]):0);
                         if(f[0].equals(result.get("status"))){
                             presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);
                             playback.usefulRanges(scope,sid,req.getHeaders().get("x-playback-rates"),now);
@@ -1398,7 +1460,7 @@ public class Hub extends Service {
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
                 if(authority==0)return deny();
-                if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);playbackStreams.invalidate(id);synchronized(playback){playback.invalidate(id,Presence.now());}}
+                if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);phoneSearchContinuations.cancelDevice(id);playbackStreams.invalidate(id);synchronized(playback){playback.invalidate(id,Presence.now());}}
                 if(req.getUri().startsWith("/playback/"))return playbackRequest(req,id,key);
                 if(req.getUri().startsWith("/tv-file/")){
                     if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||(req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())||!key.equals(p.getString("key."+id,"")))return deny();

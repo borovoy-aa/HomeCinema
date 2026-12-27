@@ -432,15 +432,18 @@ public class MainActivity extends FlutterActivity {
                 }
                 result.success(true);return;
             }
-            case "torrentOwnerSearch":case "torrentOwnerMetadata":case "torrentOwnerPrepare":{
+            case "torrentOwnerSearch":case "torrentOwnerMore":case "torrentOwnerMetadata":case "torrentOwnerPrepare":{
                 String method=call.method,tv=call.argument("tvId"),client=call.argument("clientId"),
                     query=call.argument("query"),search=call.argument("searchId"),selection=call.argument("resultId");
                 Number index=call.argument("index");
-                boolean isSearch=method.equals("torrentOwnerSearch"),isMeta=method.equals("torrentOwnerMetadata");
+                String more=call.argument("moreToken");
+                boolean isSearch=method.equals("torrentOwnerSearch"),isMeta=method.equals("torrentOwnerMetadata"),isMore=method.equals("torrentOwnerMore");
                 if(tv==null||!tv.matches("[0-9a-f]{32}")||
                     (client==null||!client.matches("[0-9a-f]{32}"))||isSearch&&(query==null||query.length()>120)||
-                    !isSearch&&(search==null||!search.matches("[0-9a-f]{32}")||selection==null||!selection.matches("[0-9a-f]{32}"))||
-                    !isSearch&&!isMeta&&(index==null||index.longValue()<1||index.longValue()>100000||index.doubleValue()!=index.longValue())){
+                    !isSearch&&(search==null||!search.matches("[0-9a-f]{32}"))||
+                    !isSearch&&!isMore&&(selection==null||!selection.matches("[0-9a-f]{32}"))||
+                    isMore&&(more==null||!more.matches("[0-9a-f]{32}"))||
+                    !isSearch&&!isMeta&&!isMore&&(index==null||index.longValue()<1||index.longValue()>100000||index.doubleValue()!=index.longValue())){
                     result.success(Collections.singletonMap("status","invalid"));return;
                 }
                 boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
@@ -450,6 +453,7 @@ public class MainActivity extends FlutterActivity {
                 try{torrentWorker.execute(()->{
                     Map<String,Object> response;
                     try{response=!owner.equals(torrentOwner.get())?Collections.singletonMap("status","stale"):isSearch?Hub.ownerTorrentSearch(this,tv,client,query):
+                        isMore?Hub.ownerTorrentMore(this,tv,client,search,more):
                         isMeta?Hub.ownerTorrentMetadata(this,tv,search,selection,confirmed):
                         Hub.ownerTorrentPrepare(this,tv,search,selection,index.intValue());}
                     catch(Exception unavailable){response=Collections.singletonMap("status","unavailable");}
