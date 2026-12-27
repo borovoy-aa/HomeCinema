@@ -2,7 +2,7 @@
 Run ONLY in an isolated loopback-only netns. The first scenarios use a test
 SOCKS relay and subsequent profiles use the production-form native host binary.
 No Android, ISP or external source behavior is claimed."""
-import contextlib, http.server, json, os, pathlib, secrets, select, socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+import re, contextlib, http.server, json, os, pathlib, secrets, select, socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 EXE=pathlib.Path(sys.argv[1]).resolve()
 CP=sys.argv[2]
 NATIVE=pathlib.Path(sys.argv[3]).resolve()
@@ -15,6 +15,8 @@ KEY=secrets.token_hex(16); USER='node01-'+secrets.token_hex(16); PASS=secrets.to
 hits=[]; proxy_hits=[]; blocked=False
 native_hits=[]; native_pid_file=None; native_profile=None
 LOCK=threading.Lock()
+route_evidence=None
+connection_seq=0
 TITLE='NODE01 synthetic legal test item'
 REQ='NODE01 synthetic'
 DEFINITION="""id: {id}
@@ -139,10 +141,28 @@ def native_owns_connection(client,server):
         print(f'Fixture socket observation unavailable: {type(error).__name__}',flush=True)
     return False
 class HTTP(http.server.BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    def setup(self):
+        global connection_seq
+        super().setup()
+        with LOCK:
+            connection_seq+=1
+            self.fixture_connection=connection_seq
     def do_GET(self):
         parsed=urllib.parse.urlsplit(self.path);host=self.headers.get('Host','').split(':')[0]
         port=self.server.server_port
-        with LOCK:hits.append((host,parsed.path,port))
+        marker=next((m.group(0) for q in urllib.parse.parse_qs(parsed.query).values() for value in q
+            if (m:=re.fullmatch(r'node01probe[fr][0-9a-f]{32}',value,re.I))),None)
+        if marker:marker=marker.lower()
+        # Preserve existing close behavior except explicitly marked reuse
+        # probes; the client can still request closure on any connection.
+        close=not marker or marker.startswith('node01probef') or self.close_connection
+        if close:self.close_connection=True
+        with LOCK:
+            hits.append((host,parsed.path,port))
+            if marker and route_evidence is not None:
+                with route_evidence.open('a',encoding='ascii') as evidence:
+                    evidence.write(f'{marker}\t{host}\t{port}\t{self.client_address[1]}\t{time.monotonic_ns()}\t{self.fixture_connection}\n')
         native_required=native_pid_file is not None and port==443 and host in (SOURCE,VALID)
         native_owned=native_owns_connection(self.client_address,self.connection.getsockname()) if native_pid_file is not None else False
         if native_pid_file is not None and host in (SOURCE,VALID,OTHER) and port==443:
@@ -160,7 +180,9 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                 body=('<table><tr class="fixture"><td><a class="title" href="/details">'+TITLE+'</a><a class="download" href="/never-download">fake</a></td></tr></table>').encode()
                 code=200;kind='text/html'
         else:body=b'no external or content request';code=404;kind='text/plain'
-        self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+        self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));
+        if close:self.send_header('Connection','close')
+        self.end_headers();self.wfile.write(body)
     def log_message(self,*args):pass
 def api(method,path,data=None,timeout=50):
     raw=None if data is None else json.dumps(data).encode()
@@ -185,11 +207,13 @@ def java(action,source_id,port,journal):
         raise RuntimeError('ScopedProxyRoute transaction failed')
     print(result.stdout.strip(),flush=True)
 def java_multi(source,other,journal,candidate=None):
-    env=dict(os.environ,NODE01_TEST_KEY=KEY)
+    env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_ROUTE_EVIDENCE=str(route_evidence))
     result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.MultiProwlarrFixture',
-        str(source),str(other),str(journal)]+([str(candidate)] if candidate else []),env=env,capture_output=True,text=True,timeout=150)
+        str(source),str(other),str(journal)]+([str(candidate)] if candidate else []),env=env,capture_output=True,text=True,timeout=210)
     if result.returncode:
+        print(result.stdout.strip(),flush=True)
         print(result.stderr.replace(KEY,'[redacted]'),flush=True)
+        print('Marked route evidence (synthetic only):\n'+route_evidence.read_text(),flush=True)
         raise RuntimeError('Multi-source real Prowlarr transaction failed')
     print(result.stdout.strip(),flush=True)
 def java_native(profile,source,other,port,journal,pidfile,managed=False,preadd=None):
@@ -215,7 +239,7 @@ def wait_ready():
         except (OSError,RuntimeError,TimeoutError):time.sleep(.5)
     raise RuntimeError('Pinned Prowlarr not ready')
 with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
-    root=pathlib.Path(temp);data=root/'data';custom=data/'Definitions'/'Custom';custom.mkdir(parents=True)
+    root=pathlib.Path(temp);route_evidence=root/'route-evidence.tsv';route_evidence.touch();data=root/'data';custom=data/'Definitions'/'Custom';custom.mkdir(parents=True)
     for id,name,host in [('node01fixture','NODE01 Fixture',SOURCE),('node01other','NODE01 Other',OTHER)]:
         (custom/(id+'.yml')).write_text(DEFINITION.format(id=id,name=name,host=host))
     (custom/'node01alternate.yml').write_text(DEFINITION.format(id='node01alternate',name='NODE01 Alternate',host=SOURCE).replace('  - https://'+SOURCE+'/','  - https://'+SOURCE+'/\n  - https://'+OTHER+'/'))
@@ -422,6 +446,8 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         snapshot_tags=api('GET','tag');snapshot_proxies=api('GET','indexerproxy')
         d1=count(SOURCE,443);p1=count(SOURCE,4443);d2=count(OTHER,443);p2=count(OTHER,4443)
         java_multi(i,j,journal)
+        assert not journal.read_text()
+        java_multi(j,i,journal) # Reverse both assignment and rollback order.
         assert not journal.read_text()
         assert count(SOURCE,443)>d1 and count(SOURCE,4443)>p1 and count(OTHER,443)>d2 and count(OTHER,4443)>p2
         assert api('GET','tag')==snapshot_tags and api('GET','indexerproxy')==snapshot_proxies
