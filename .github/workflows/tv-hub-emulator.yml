@@ -2,7 +2,7 @@ name: TV hub emulator proof
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf']
+    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback']
 permissions:
   contents: read
 jobs:
@@ -20,6 +20,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Prepare synthetic video fixture tools
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg openssl
+          fi
       - name: Prepare exact TV app and test APK
         run: |
           python3 tools/prepare.py --lampa-only
@@ -107,6 +113,7 @@ jobs:
               timeout 180 adb wait-for-device
               if [ -f build/tv-memory-baseline.apk ]; then python3 test/tv-memory-benchmark.py; fi
               python3 test/tv-hub-emulator-smoke.py
+              if [ -f test/tv-native-playback-emulator.py ]; then python3 test/tv-native-playback-emulator.py; fi
             '
       - uses: actions/upload-artifact@v4
         if: always()
