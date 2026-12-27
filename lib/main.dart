@@ -3144,12 +3144,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> serverOverview() => [
-    nodeCard([
-      nodeSection(Icons.search,'Торренты'),
-      nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
-      nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
-    ]),
-
     if(stateFresh && running)...[
       Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,children:[
         const Text('Сервер работает',style:TextStyle(color:cyan,fontWeight:FontWeight.w600)),
@@ -3189,6 +3183,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           title: const Text('Не все ТВ ответили'),
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
           trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
+    ]),
+    nodeCard([
+      nodeSection(Icons.search,'Торренты'),
+      nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
+      nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
     ]),
     nodeCard([
       nodeSection(Icons.video_library_outlined,'Личные видео'),
