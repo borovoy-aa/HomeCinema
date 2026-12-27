@@ -26,6 +26,21 @@ void main(){
     expect(find.textContaining('Битрейт варианта: Не измерено'),findsOneWidget);
     expect(find.textContaining('HLS-фрагменты'),findsOneWidget);
   });
+  testWidgets('Online finding distinguishes declared average, peak and calculated buffer',(tester)async{
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:StreamQuality(report:{
+      'direction':'source_to_tv','status':'within_estimate','samples':3,'measuredMbps':8,'recommendedMbps':5.6,
+      'bitrateBasis':'declared_hls_average','bitrateMbps':4,'declaredPeakMbps':10,'peakRisk':true,
+      'bufferEstimateBytes':10000000,'bufferEstimateSeconds':20,'bufferApplied':false,
+    }))));
+    expect(find.textContaining('4.0 Мбит/с'),findsOneWidget);
+    expect(find.textContaining('10.0 Мбит/с'),findsOneWidget);
+    expect(find.textContaining('пиковый битрейт выше'),findsOneWidget);
+    expect(find.textContaining('Не выделено плеером'),findsOneWidget);
+    expect(find.textContaining('По среднему битрейту есть запас'),findsNothing);
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:PlaybackTimingCard(online:true,timing:{'advice':'lower'}))));
+    expect(find.textContaining('более низкое качество'),findsOneWidget);
+    expect(find.textContaining('другой файл'),findsNothing);
+  });
   testWidgets('Native timing reports stops only when observed and does not promise buffer size',(tester)async{
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:PlaybackTimingCard(timing:{
       'firstFrameMs':2200,'stallCount':2,'stallMs':3500,'advice':'lower','buffering':true,

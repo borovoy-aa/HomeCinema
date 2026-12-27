@@ -105,6 +105,33 @@ public final class PlaybackCommandStoreTest {
         // No heartbeat means normal expiry, not an indefinite extension.
         expect(review.status(tv,cmd,time+600001),"expired");
         expect(review.report(tv,sid,PLAYING,6000,30000,720,1,"",time+600002,null,event),"unknown");
+        // Declared 4 Mbit/s average / 10 peak, observed 8 Mbit/s minimum,
+        // calculated safe estimate 5.6. Switch and seek revoke sample windows.
+        var qs=new PlaybackCommandStore();
+        var qm=PlaybackCommandStore.Media.online("HLS",Set.of(720,1080),"{}");
+        var qid=qs.register(tv,qm,10);
+        String qcmd="f".repeat(32);qs.offer(tv,qcmd,qid,0,"",true,20);
+        String qsession=(String)qs.claim(tv,qcmd,30).get("sessionId");qs.begin(tv,qcmd,qsession,40);
+        qs.report(tv,qsession,PLAYING,10000,30000,1080,1,"",20000,null,1);
+        String qwire="v1:1:4000000:10000000;1500000:1500:10000:8500,2100000:1500:8000:6500,1800000:1500:6000:4500";
+        qs.usefulRanges(tv,qsession,qwire,20000);
+        Map<?,?> q=(Map<?,?>)qs.active(tv,20000).get("streamQuality");
+        assert q.get("status").equals("within_estimate")&&Boolean.TRUE.equals(q.get("peakRisk"));
+        assert Math.abs(((Number)q.get("recommendedMbps")).doubleValue()-5.6)<0.0001;
+        assert ((Number)q.get("bitrateMbps")).doubleValue()==4&&((Number)q.get("declaredPeakMbps")).doubleValue()==10;
+        assert ((Number)q.get("bufferEstimateBytes")).longValue()==10000000&&!Boolean.TRUE.equals(q.get("bufferApplied"));
+        qs.report(tv,qsession,PLAYING,11000,30000,720,1,"",21000,null,2);
+        qs.usefulRanges(tv,qsession,"v1:2:2000000:3000000;",21000);
+        q=(Map<?,?>)qs.active(tv,21000).get("streamQuality");
+        assert ((Number)q.get("samples")).intValue()==0&&!q.containsKey("recommendedMbps");
+        qs.usefulRanges(tv,qsession,qwire,22000);
+        q=(Map<?,?>)qs.active(tv,22000).get("streamQuality");
+        assert ((Number)q.get("samples")).intValue()==0&&!q.containsKey("recommendedMbps");
+        qs.report(tv,qsession,PAUSED,5000,30000,720,1,"",23000,null,3);
+        qs.usefulRanges(tv,qsession,"v1:3:2000000:3000000;",23000);
+        q=(Map<?,?>)qs.active(tv,23000).get("streamQuality");
+        assert ((Number)q.get("samples")).intValue()==0&&q.get("status").equals("unknown");
+        System.out.println("Review 31 HLS: declared average 4, peak 10 vs measured 8 / limit 5.6; switch and seek reset; buffer calculated not allocated PASS");
         System.out.println("Review 31: 9/11/20min pause heartbeat, delayed report, backwards seek, stale control, expiry PASS");
         System.out.println("Playback commands: exact TV and configuration, one-shot claim, duplicate/lost ACK, expiry, replacement, revoke, no private refs PASS");
     }

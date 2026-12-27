@@ -61,6 +61,8 @@ final class PlaybackCommandStore {
         final long created,startPosition;long updated,access,position,duration,reportSequence,playerUpdated=-1;int height;String session="",failure="";
         State state=State.OFFERED;
         List<QualityAdvisor.Sample> usefulRates=Collections.emptyList();
+        QualityAdvisor.Rendition rendition;
+        long renditionEpoch;
         PlaybackTiming.Snapshot timing;
         Command(Scope scope,String commandId,Result r,int quality,String replace,long startPosition,long now){
             this.scope=scope;command=commandId;result=r.id;media=r.media;this.quality=quality;this.replace=replace;this.startPosition=startPosition;created=updated=access=now;
@@ -135,13 +137,25 @@ final class PlaybackCommandStore {
         if(!c.session.isEmpty())m.put("sessionId",c.session);
         if(!c.failure.isEmpty())m.put("reason",c.failure);
         if(!terminal(c.state)&&(c.media.content!=null&&c.duration>0||c.media.kind==Kind.ONLINE)){
-            double bitrate=c.media.content==null?-1:QualityAdvisor.bitrate(c.media.content.size(),c.duration);
+            double bitrate=c.media.content==null?(c.rendition==null||c.rendition.averageBps==0?-1:c.rendition.averageBps/1000000d):QualityAdvisor.bitrate(c.media.content.size(),c.duration);
             QualityAdvisor.Route route=c.media.kind==Kind.ONLINE?QualityAdvisor.Route.DIRECT_TV:c.media.kind==Kind.TORRENT?QualityAdvisor.Route.RELAY:QualityAdvisor.Route.LOCAL_FILE;
             QualityAdvisor.Estimate estimate=QualityAdvisor.estimate(route,c.session,bitrate,c.usefulRates,last);
             Map<String,Object> quality=new HashMap<>();
             quality.put("status",estimate.status);quality.put("method",c.media.kind==Kind.ONLINE?"player_payload":"native_media_range");quality.put("direction",c.media.kind==Kind.ONLINE?"source_to_tv":"phone_to_tv");
             quality.put("sourceLegUnknown",c.media.kind==Kind.TORRENT);
-            if(bitrate>0)quality.put("bitrateMbps",bitrate);
+            if(bitrate>0){
+                quality.put("bitrateMbps",bitrate);
+                quality.put("bitrateBasis",c.media.kind==Kind.ONLINE?"declared_hls_average":"file_average");
+                // 20 seconds is a calculation, not an allocated/player buffer.
+                QualityAdvisor.BufferPlan plan=QualityAdvisor.buffer(bitrate,20,0,0,0,0,0,false);
+                quality.put("bufferEstimateBytes",plan.targetBytes);quality.put("bufferEstimateSeconds",20);
+                quality.put("bufferApplied",false);
+            }
+            if(c.rendition!=null&&c.rendition.peakBps>0){
+                double peak=c.rendition.peakBps/1000000d;
+                quality.put("declaredPeakMbps",peak);
+                if(estimate.limit>0)quality.put("peakRisk",peak>estimate.limit);
+            }
             if(estimate.limit>0)quality.put("recommendedMbps",estimate.limit);
             Double rate=estimate.rates.get(c.media.kind==Kind.ONLINE?QualityAdvisor.Leg.SOURCE_TO_TV:QualityAdvisor.Leg.PHONE_TO_TV);
             if(rate!=null)quality.put("measuredMbps",rate);
@@ -239,6 +253,9 @@ final class PlaybackCommandStore {
         return report(scope,sessionId,state,position,duration,height,presentedFrames,failure,now,timing,0);
     }
     synchronized Map<String,Object> report(Scope scope,String sessionId,State state,long position,long duration,int height,int presentedFrames,String failure,long now,String timing,long sequence){
+        return report(scope,sessionId,state,position,duration,height,presentedFrames,failure,now,timing,sequence,null);
+    }
+    synchronized Map<String,Object> report(Scope scope,String sessionId,State state,long position,long duration,int height,int presentedFrames,String failure,long now,String timing,long sequence,String rates){
         if(scope==null||!id(sessionId)||!tick(now)||state==null||sequence<0)return answer("refused");
         Command c=active.get(scope.tv);
         if(c==null||!c.scope.same(scope)||!c.session.equals(sessionId)||terminal(c.state))return answer("unknown");
@@ -257,16 +274,27 @@ final class PlaybackCommandStore {
         if(observed!=null && (presentedFrames>0)==(observed.firstFrameMs>=0) &&
             (c.timing==null || (c.timing.firstFrameMs==observed.firstFrameMs &&
              observed.stallCount>=c.timing.stallCount && observed.stallMs>=c.timing.stallMs)))c.timing=observed;
+        if(c.height!=height||position<c.position-1000){c.usefulRates=Collections.emptyList();c.rendition=null;}
         c.position=position;c.duration=duration;c.height=height;c.reportSequence=sequence;c.playerUpdated=now;c.set(state,now);
         if(terminal(state))active.remove(scope.tv);
+        else usefulRanges(scope,sessionId,rates,now);
         return view(c,false);
     }
     synchronized void usefulRanges(Scope scope,String session,String header,long now){
         if(scope==null||!id(session)||!tick(now))return;
         Command c=active.get(scope.tv);
         if(c==null||!c.scope.same(scope)||!c.session.equals(session))return;
-        List<QualityAdvisor.Sample> parsed=c.media.kind==Kind.ONLINE?QualityAdvisor.parsePlayerPayload(session,header,now):QualityAdvisor.parseNativeRanges(session,header,now);
-        if(!parsed.isEmpty())c.usefulRates=parsed; // replace, never count re-reported windows twice
+        // Each authenticated, accepted report replaces its snapshot. Empty or
+        // malformed data explicitly revokes old samples (seek, switch, expiry).
+        c.usefulRates=Collections.emptyList();c.rendition=null;
+        if(c.media.kind==Kind.ONLINE){
+            QualityAdvisor.Rendition current=QualityAdvisor.parseRendition(session,header,now);
+            if(current!=null&&c.reportSequence>0&&current.epoch>=c.renditionEpoch){
+                c.rendition=current;c.renditionEpoch=current.epoch;c.usefulRates=current.samples;
+            }else if(c.renditionEpoch==0){
+                c.usefulRates=QualityAdvisor.parsePlayerPayload(session,header,now);
+            }
+        }else c.usefulRates=QualityAdvisor.parseNativeRanges(session,header,now);
     }
     /** Desired playback state, not a toggle. A seek is a final absolute
      * position (no slider updates), and external/uncontrolled players must

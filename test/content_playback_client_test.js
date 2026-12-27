@@ -6,7 +6,7 @@ const context={URL,Date,performance:{now(){return ++clock;}},location:{href:'htt
   document:{contains(v){return v===video;},addEventListener(name,fn){listeners[name]=fn;}},addEventListener(){},setTimeout(fn,ms){let id=++nextTimer;timers.set(id,{fn,ms});return id;},clearTimeout(id){timers.delete(id);},
   localStorage:{getItem(){return 'ru';},setItem(){}},hcProfile:{},Lampa:{PlayerVideo:{video(){return video;}}},
   Node01Diagnostics:{contentStart(...v){starts.push(v);return enabled;},contentResult(...v){results.push(v);}},
-  Hls:{Events:{ERROR:'error',MANIFEST_LOADED:'manifest',LEVEL_LOADED:'level',FRAG_LOADED:'frag'}}};
+  Hls:{Events:{ERROR:'error',MANIFEST_LOADED:'manifest',LEVEL_LOADED:'level',LEVEL_SWITCHED:'switched',FRAG_LOADED:'frag'}}};
 context.window=context;vm.createContext(context);vm.runInContext(fs.readFileSync('tv/src/main/assets/bridge.js','utf8'),context);
 const direct='https://example.invalid/video.mp4?private=secret',hls='https://example.invalid/video.m3u8?secret=x';
 function make(src){video={tagName:'VIDEO',currentSrc:src,videoWidth:1920,videoHeight:1080,readyState:2,paused:false,seeking:false,currentTime:0,
@@ -81,7 +81,8 @@ const rateToken='c'.repeat(32);
 assert.equal(context.hcStartOwnerOnline(rateToken,{isonline:true,url:hls}),true);
 make('blob:http://localhost/owner');
 route(2,hls,'hls',ownerData,true);
-const rateEvents={};context.hcHlsObserve({media:video,on(name,fn){(rateEvents[name]??=[]).push(fn);}},hls,false);
+const rateEvents={},rateEngine={media:video,levels:[{attrs:{'AVERAGE-BANDWIDTH':'4000000',BANDWIDTH:'10000000'}},{attrs:{'AVERAGE-BANDWIDTH':'2000000',BANDWIDTH:'3000000'}}],on(name,fn){(rateEvents[name]??=[]).push(fn);}};
+context.hcHlsObserve(rateEngine,hls,false);clock=0;for(const fn of rateEvents.switched)fn(0,{level:0});
 for(const fn of rateEvents.manifest)fn(0,{});for(const fn of rateEvents.level)fn(0,{});
 clock=10000;
 function sample(sn,start,end,bytes,type='main',part=null,detached=false){
@@ -97,6 +98,14 @@ for(const fn of rateEvents.frag)fn(0,{frag:{sn:99,level:0,type:'main',stats:{loa
 send('loadstart');send('playing');firstFrames();
 const rateReport=ownerReports.at(-1);assert.equal(rateReport[0],rateToken);
 assert.equal(rateReport[1],'playing');
-const windows=rateReport[7].split(',');assert.equal(windows.length,3);
+assert.equal(rateReport[7].split(';')[0],'v1:1:4000000:10000000');
+const windows=rateReport[7].split(';')[1].split(',');assert.equal(windows.length,3);
 assert.deepEqual(windows.map(x=>Number(x.split(':')[0])),[1500000,2100000,1800000]);
 console.log('Owner source rate: 3 complete nonoverlapping main fragments, duplicate/audio excluded PASS');
+
+for(const fn of rateEvents.switched)fn(0,{level:1});
+assert.equal(ownerReports.at(-1)[7],'v1:2:2000000:3000000;');
+sample(10,1000,2500,1500000); // delayed old level cannot contribute
+send('seeking');
+assert.equal(ownerReports.at(-1)[7],'v1:3:2000000:3000000;');
+console.log('HLS declared average/peak, switch and seek discard stale windows PASS');
