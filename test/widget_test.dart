@@ -80,11 +80,11 @@ void main() {
     final history = LoadHistory();
     expect(history.add(0, {'appCpu':3,'appRssMb':200}), true);
     expect(history.add(1000, {'appCpu':99}), false);
-    for(var i=1;i<=40;i++) {
-      history.add(i*15000, {'appCpu':i,'appRssMb':200+i,'rxMbps':i==39 ? -1 : i/2});
+    for(var i=1;i<=150;i++) {
+      history.add(i*3000, {'appCpu':i,'appRssMb':200+i,'rxMbps':i==149 ? -1 : i/2});
     }
     expect(history.points.length, LoadHistory.limit);
-    expect(history.points.last.cpu, 40);
+    expect(history.points.last.cpu, 150);
     expect(history.points[history.points.length-2].rx, isNull);
     expect(history.points.first.ms, greaterThanOrEqualTo(history.points.last.ms-LoadHistory.windowMs));
     expect(history.add(500, {'appCpu':double.nan}), true);
@@ -1178,6 +1178,54 @@ void main() {
     expect(find.text('9.0 %'),findsOneWidget);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('Monitor polls only visible metrics and OLED samples more slowly', (tester) async {
+    var metrics=0, states=0;
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      switch(call.method){
+        case 'load':return '';
+        case 'save':return true;
+        case 'state':states++;return {'ready':true,'active':true};
+        case 'metrics':metrics++;return {'sampleMs':metrics*3000,'ramFreeMb':1200,'appPssMb':37.0};
+        case 'oledScreen':return true;
+      }
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    expect(metrics,0);
+    await goServerSection(tester,'Нагрузка');await tester.pumpAndSettle();
+    final baseline=metrics, stateBaseline=states;
+    expect(baseline,greaterThan(0));
+    await tester.pump(const Duration(seconds:3));await tester.pumpAndSettle();
+    expect(metrics,baseline+1);
+    expect(states,stateBaseline);
+    final oled=find.text('OLED');
+    await tester.ensureVisible(oled);await tester.pumpAndSettle();
+    await tester.tap(oled);await tester.pumpAndSettle();
+    final oledBaseline=metrics;
+    await tester.pump(const Duration(seconds:6));await tester.pumpAndSettle();
+    expect(metrics,oledBaseline);
+    await tester.pump(const Duration(seconds:9));await tester.pumpAndSettle();
+    expect(metrics,oledBaseline+1);
+    await tester.tap(find.byTooltip('Закрыть монитор'));await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.paused);await tester.pump();
+    final pausedBaseline=metrics;
+    await tester.pump(const Duration(seconds:18));
+    expect(metrics,pausedBaseline);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);await tester.pumpAndSettle();
+    expect(metrics,greaterThan(pausedBaseline));
+    await selectOmniTab(tester,'home');await tester.pumpAndSettle();
+    final homeBaseline=metrics;
+    await tester.pump(const Duration(seconds:18));await tester.pumpAndSettle();
+    expect(metrics,homeBaseline);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(),isNull);
   });
   testWidgets('Resource panel distinguishes device RAM and visible process RSS', (tester) async {
     tester.view.physicalSize = const Size(720, 1560);

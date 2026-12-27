@@ -1172,9 +1172,10 @@ public class Hub extends Service {
                             !f[5].matches("|network|decode|access|unsupported|player|timeout"))return deny();
                         PlaybackCommandStore.Media selected=playback.source(scope,sid,now);
                         result=playback.report(scope,sid,PlaybackCommandStore.State.valueOf(f[0].toUpperCase(Locale.ROOT)),
-                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now);
+                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now,req.getHeaders().get("x-playback-timing"));
                         if(f[0].equals(result.get("status"))){
                             presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);
+                            playback.usefulRanges(scope,sid,req.getHeaders().get("x-playback-rates"),now);
                             if(selected!=null)historyContent=selected.content;
                         }break;
                     }

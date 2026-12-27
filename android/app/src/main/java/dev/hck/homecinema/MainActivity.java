@@ -721,7 +721,7 @@ public class MainActivity extends FlutterActivity {
                     catch(Exception e){ui.post(()->result.error("network","Проверка сети не завершилась",null));}
                 });}catch(RejectedExecutionException e){result.error("network","Проверка сети уже выполняется",null);}return;
             }
-            case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
+            case "metrics":metricsWorker.execute(()->{Map<String,Object> m=deviceMetrics.sample(this,true);PhoneTrace.log("phone.metrics",number(m,"ramFreeMb"),number(m,"appCpu"),number(m,"batteryTemp"));PhoneTrace.log("phone.metrics_memory",number(m,"appRssMb"),number(m,"appProcessCount"),m.get("lowMemory") instanceof Boolean?Boolean.TRUE.equals(m.get("lowMemory"))?1:0:-1);PhoneTrace.moduleMetrics(m);ui.post(()->result.success(m));});return;
             case "starterDigest":{
                 String value=call.argument("text");
                 if(value==null||value.length()>300000){result.error("starter","Некорректный код",null);return;}

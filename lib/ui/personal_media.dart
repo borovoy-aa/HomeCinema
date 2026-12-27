@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'media_doctor.dart';
+import 'stream_quality.dart';
 
 /// Personal folder and explicit playback on one selected TV. Polls the local command only while this screen is visible.
 class PersonalMediaScreen extends StatefulWidget {
@@ -381,6 +382,8 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
           ),
         ],
         if(controlNote.isNotEmpty)Text(controlNote,key:const ValueKey('personalPlaybackControlStatus')),
+        if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
+        if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map),
 
         if(commandId!=null)Wrap(spacing:8,children:[
           TextButton.icon(onPressed:playBusy?null:refreshPlayback,icon:const Icon(Icons.refresh),label:const Text('Проверить просмотр')),

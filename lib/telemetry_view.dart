@@ -20,7 +20,7 @@ class LoadPoint {
 }
 
 class LoadHistory {
-  static const limit = 25;
+  static const limit = 120;
   static const windowMs = 360000;
   List<LoadPoint> _points = const [];
   List<LoadPoint> get points => _points;

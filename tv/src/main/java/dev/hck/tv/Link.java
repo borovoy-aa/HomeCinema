@@ -291,6 +291,9 @@ final class Link {
         }
     }
     private static JSONObject playbackRequest(JSONObject binding,int revision,String operation,String command,String session,String report)throws Exception{
+        return playbackRequest(binding,revision,operation,command,session,report,null,null);
+    }
+    private static JSONObject playbackRequest(JSONObject binding,int revision,String operation,String command,String session,String report,String rates,String timing)throws Exception{
         if(revision<=0||binding.has("ticket")||!binding.getString("id").matches("[0-9a-f]{32}")||
             !binding.getString("key").matches("[0-9a-f]{64}")||
             !operation.matches("claim|begin|status|report|control|control-result")||
@@ -299,6 +302,8 @@ final class Link {
         if(command!=null)c.setRequestProperty("X-Playback-Command",command);
         if(session!=null)c.setRequestProperty("X-Playback-Session",session);
         if(report!=null&&"report".equals(operation))c.setRequestProperty("X-Playback-Report",report);
+        if(rates!=null&&!rates.isEmpty()&&rates.length()<=256&&"report".equals(operation))c.setRequestProperty("X-Playback-Rates",rates);
+        if(timing!=null&&timing.length()<=96&&"report".equals(operation))c.setRequestProperty("X-Playback-Timing",timing);
         try{
             if(c.getResponseCode()!=200)throw new IOException("Playback session unavailable");
             return new JSONObject(ReadBudget.text(c.getInputStream(),8192,ReadBudget.deadline(5000)));
@@ -329,12 +334,15 @@ final class Link {
         return start;
     }
     static void reportPlayback(PlaybackStart start,String state,long position,long duration,int height,boolean frame,String reason)throws Exception{
+        reportPlayback(start,state,position,duration,height,frame,reason,null,null);
+    }
+    static void reportPlayback(PlaybackStart start,String state,long position,long duration,int height,boolean frame,String reason,String rates,String timing)throws Exception{
         if(!state.matches("playing|paused|ended|failed")||position<0||duration<0||height<0||reason==null||
             !reason.matches("|network|decode|access|unsupported|player|timeout"))throw new IOException();
         // The server independently gates session scope and accepts PLAYING only
         // after this native player's actual first-frame event.
         String report=state+":"+position+":"+duration+":"+height+":"+(frame?1:0)+":"+reason;
-        JSONObject reply=playbackRequest(start.binding,start.revision,"report",null,start.session,report);
+        JSONObject reply=playbackRequest(start.binding,start.revision,"report",null,start.session,report,rates,timing);
         if(!state.equals(reply.optString("status")))throw new IOException("Playback confirmation unavailable");
     }
     static final class PlaybackControl {
@@ -362,6 +370,8 @@ final class Link {
         private final int revision;
         private final String session;
         private final long size;
+        private final dev.hck.diag.RangeRateMeter rateMeter=new dev.hck.diag.RangeRateMeter();
+        String rateSnapshot(){return rateMeter.snapshot(android.os.SystemClock.elapsedRealtime());}
         private volatile String validatedHome,validatedProfile;
         private volatile boolean closed;
         private volatile HttpsURLConnection flight;
@@ -391,6 +401,7 @@ final class Link {
         @Override public byte[] range(long start,int length)throws IOException{
             if(start<0||length<=0||length>PlaybackReadCache.BLOCK||start>=size||length>size-start||!currentBinding())throw new IOException("Playback unavailable");
             HttpsURLConnection con=null;long deadline=ReadBudget.deadline(6500);
+            long transferStart=android.os.SystemClock.elapsedRealtime();
             try{
                 con=connect(binding,"/playback/media",revision,"",6500);
                 con.setRequestProperty("X-Playback-Session",session);
@@ -417,6 +428,7 @@ final class Link {
                     }
                 }
                 if(deadline-System.nanoTime()<=0||!currentBinding())throw new IOException("Playback cancelled");
+                rateMeter.complete(length,transferStart,android.os.SystemClock.elapsedRealtime());
                 return result;
             }catch(IOException failed){throw failed;}
             catch(Exception failure){throw new IOException("Local video unavailable",failure);}

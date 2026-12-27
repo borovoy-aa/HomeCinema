@@ -35,8 +35,10 @@ public final class HubInstrumentation extends Instrumentation {
     private boolean filesChecked;
     private final StringBuilder memoryProof=new StringBuilder();
     private boolean memoryChecked;
+    private long rateSize;
     @Override public void onCreate(Bundle args){
-        super.onCreate(args);tvImage=args==null||!"aosp".equals(args.getString("node01Kind"));start();
+        super.onCreate(args);tvImage=args==null||!"aosp".equals(args.getString("node01Kind"));
+        if(args!=null&&args.getString("node01RateSize")!=null)rateSize=Long.parseLong(args.getString("node01RateSize"));start();
     }
     private String launcherCategory(){return tvImage?Intent.CATEGORY_LEANBACK_LAUNCHER:Intent.CATEGORY_LAUNCHER;}
     private static void require(boolean value,String message){if(!value)throw new AssertionError(message);}
@@ -353,9 +355,50 @@ public final class HubInstrumentation extends Instrumentation {
         require(!windowFocused(hub),"hub still focused after Back");
         SystemClock.sleep(2300); // test only: let the existing bounded journal flush.
     }
+    /** Separate test-only mode. Exercise the real pinned HTTPS range reader
+     * against the generated fixture's controlled fast/slow/fast byte stream.
+     * It measures transport, not the decoder or a provider. */
+    private String checkRate()throws Exception{
+        stage="pinned useful transfer";require(rateSize>=27L*512*1024,"fixture size");
+        Context ctx=getTargetContext();
+        android.content.SharedPreferences prefs=ctx.getSharedPreferences("hc",0);
+        org.json.JSONObject bind=new org.json.JSONObject(prefs.getString("home","{}"));
+        int revision=new org.json.JSONObject(prefs.getString("profile","{}")).getInt("rev");
+        Class<?> linkType=Class.forName("dev.hck.tv.Link");
+        java.lang.reflect.Constructor<?> linkCtor=linkType.getDeclaredConstructor(Context.class);linkCtor.setAccessible(true);
+        Object link=linkCtor.newInstance(ctx);
+        Class<?> readerType=Class.forName("dev.hck.tv.Link$PlaybackLink");
+        java.lang.reflect.Constructor<?> ctor=readerType.getDeclaredConstructor(linkType,org.json.JSONObject.class,int.class,String.class,long.class);ctor.setAccessible(true);
+        Object reader=ctor.newInstance(link,bind,revision,"dddddddddddddddddddddddddddddddd",rateSize);
+        Method range=readerType.getDeclaredMethod("range",long.class,int.class),snapshot=readerType.getDeclaredMethod("rateSnapshot"),cancel=readerType.getDeclaredMethod("cancel");
+        range.setAccessible(true);snapshot.setAccessible(true);cancel.setAccessible(true);
+        String[] snapshots=new String[3];
+        try{
+            for(int i=0;i<27;i++){
+                byte[] bytes=(byte[])range.invoke(reader,i*512L*1024,512*1024);
+                require(bytes.length==512*1024,"short media range");
+                if(i==11||i==14||i==26)snapshots[i==11?0:i==14?1:2]=(String)snapshot.invoke(reader);
+            }
+        }finally{cancel.invoke(reader);}
+        double fast=rate(snapshots[0]),slow=rate(snapshots[1]),recovered=rate(snapshots[2]);
+        require(fast>slow*1.5&&recovered>slow*1.5,"controlled rate did not drop/recover: "+fast+"/"+slow+"/"+recovered);
+        return "NODE01 TV pinned HTTPS rates PASS "+fast+" "+slow+" "+recovered+"\n";
+    }
+    private static double rate(String snapshot){
+        String[] rows=snapshot.split(",");require(rows.length==3,"three completed comparable windows: "+snapshot);
+        double min=Double.MAX_VALUE;long before=Long.MAX_VALUE;
+        for(String row:rows){
+            String[] p=row.split(":");require(p.length==4,"numeric window");
+            long bytes=Long.parseLong(p[0]),active=Long.parseLong(p[1]),old=Long.parseLong(p[2]),recent=Long.parseLong(p[3]);
+            require(bytes>=512*1024&&active>=1000&&old>=recent&&old<=before&&old-recent>=active,"window freshness/order");
+            before=recent;min=Math.min(min,bytes*8d/(active*1000d));
+        }
+        return min;
+    }
     @Override public void onStart(){
         Bundle result=new Bundle();
         try {
+            if(rateSize>0){result.putString("stream","\n"+checkRate());finish(Activity.RESULT_OK,result);return;}
             checkRoutes();
             result.putString("stream","\nNODE01 TV hub real Activity/D-pad/exit tests PASSED\n"+
                 (filesChecked?"NODE01 TV Files offline + PNG + D-pad Back tests PASSED\n":"")+
