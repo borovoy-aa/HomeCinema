@@ -84,6 +84,7 @@ final class RuntimeReadiness {
     static String torrentReason(Map<String,Object> row){
         switch(status(row)){
             case "stopped":return "server_stopped";
+            case "disabled":return "server_disabled";
             case "wait_network":return "wait_network";
             case "starting":return "server_starting";
             case "deferred":return "server_deferred";

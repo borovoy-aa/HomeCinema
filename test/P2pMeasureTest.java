@@ -41,7 +41,7 @@ public final class P2pMeasureTest {
         assert run(a,a).get("metadataState").equals(0); // size is not metadata proof
         Map<String,Object> idle=run(P2pMeasure.project("[]"),a);
         assert idle.get("status").equals(P2pMeasure.NO_ACTIVE)&&idle.get("reason").equals("no_active");
-        for(String cause:Arrays.asList("server_stopped","server_starting","wait_network","server_unhealthy","server_deferred")){
+        for(String cause:Arrays.asList("server_stopped","server_starting","wait_network","server_unhealthy","server_deferred","server_disabled")){
             Map<String,Object> unavailable=P2pMeasure.unavailable(0,cause);
             assert unavailable.get("reason").equals(cause)&&P2pMeasure.reasonCode(unavailable)>0;
             assert unavailable.get("status").equals(P2pMeasure.UNAVAILABLE)&&!unavailable.toString().contains("SECRET");

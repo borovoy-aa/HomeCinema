@@ -19,7 +19,7 @@ final class P2pMeasure {
     // Additional typed cause keeps the stable status codes used in journals.
     private static final String[] REASONS={"","no_active","multiple","complete","changed","unavailable","invalid_response",
         "interrupted","server_stopped","server_starting","wait_network","server_unhealthy","server_deferred",
-        "endpoint_auth","endpoint_unreachable","endpoint_http"};
+        "endpoint_auth","endpoint_unreachable","endpoint_http","server_disabled"};
     static int reasonCode(Map<String,Object> report){
         Object reason=report.get("reason");for(int i=1;i<REASONS.length;i++)if(REASONS[i].equals(reason))return i;return 0;
     }
@@ -154,6 +154,7 @@ final class P2pMeasure {
                 break;
             default:
                 switch(reason){
+                    case "server_disabled":summary="Передача торрентов выключена владельцем. Включите её в настройках кино.";break;
                     case "server_stopped":summary="Сервер NODE01 выключен. Запустите его.";break;
                     case "server_starting":summary="TorrServer ещё запускается. Дождитесь готовности.";break;
                     case "wait_network":summary="Нет подтверждённого сетевого подключения.";break;

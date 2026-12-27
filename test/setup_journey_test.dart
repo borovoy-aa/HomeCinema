@@ -76,6 +76,7 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('omni:television')));await tester.pumpAndSettle();
     expect(find.text('Настроить сервер'),findsOneWidget);
     expect(find.text('Найти телевизор'),findsOneWidget);
     expect(find.text('Добавить по IP'),findsOneWidget);
@@ -125,6 +126,7 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('omni:television')));await tester.pumpAndSettle();
     final source=find.text('Настроить источники');
     if(source.hitTestable().evaluate().isEmpty) await tester.scrollUntilVisible(source,150,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(source);await tester.tap(source);await tester.pumpAndSettle();
@@ -155,6 +157,7 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('omni:television')));await tester.pumpAndSettle();
     final guide=find.byKey(const ValueKey('viewing-journey'));
     await tester.scrollUntilVisible(guide,150,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(guide);await tester.pumpAndSettle();

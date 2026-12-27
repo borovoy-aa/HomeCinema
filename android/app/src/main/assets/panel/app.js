@@ -52,7 +52,7 @@ function draw(s){
   $('role').textContent=admin?'Управление':'Только просмотр';
   $('headline').textContent=s.gateway?'Станция в сети':'Ожидаем сервисы';
   $('health').textContent='ТВ недавно ответили: '+s.freshTvs+' / '+s.linkedTvs;
-  status('gateway',s.gateway);status('torrent',s.torrent);status('parser',s.parser);status('online',s.online,s.onlineBusy&&!s.online);
+  status('gateway',s.gateway);status('torrent',s.torrent);if(s.torrentWanted===false)$('torrent').textContent='Выключен';status('parser',s.parser);status('online',s.online,s.onlineBusy&&!s.online);
   $('torrent-detail').textContent=s.torrentDetail||'Воспроизведение';$('parser-detail').textContent=s.parserDetail||'Поиск';$('online-detail').textContent=s.onlineDetail||'Онлайн';
   const tvs=Array.isArray(s.tvs)?s.tvs:[];
   const list=$('tv-list');list.textContent='';
@@ -95,7 +95,7 @@ function draw(s){
   document.querySelectorAll('.admin').forEach(b=>{b.hidden=!admin;b.disabled=working;});
   $('start-online').hidden=!admin||s.online||s.onlineBusy;
   $('stop-online').hidden=!admin||(!s.online&&!s.onlineBusy&&!s.onlineWanted);
-  document.querySelector('[data-command="RETRY_TORRENT"]').hidden=!admin||s.torrent;
+  document.querySelector('[data-command="RETRY_TORRENT"]').hidden=!admin||s.torrent||s.torrentWanted===false;
   document.querySelector('[data-command="RETRY_PARSER"]').hidden=!admin||s.parser||!s.parserWanted;
   visible('RESTART_ONLINE',admin&&s.online);
   visible('RESTART_PARSER',admin&&s.parser);

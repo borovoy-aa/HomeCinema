@@ -245,7 +245,7 @@ public class MainActivity extends FlutterActivity {
         s.put("active",hub.active);s.put("autoBoot",p.getBoolean("autoBoot",false));
         s.put("wanted",p.getBoolean("wanted",false));
         s.put("torrStatus",Hub.running()?hub.torrStatus:hub.torrStatus.equals("Процесс запущен")?"Процесс завершился":hub.torrStatus);
-        s.put("torrRunning",Hub.running());s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());s.put("guestDnsWarning",Hub.guestDnsWarning());
+        s.put("torrentWanted",Hub.torrentWanted(this));s.put("parserProgress",Hub.parserProgress());s.put("torrRunning",Hub.running());s.put("torrReady",Hub.torrReady());s.put("parserStatus",Hub.parserStatus());s.put("parserReady",Hub.parserReady());s.put("parserBusy",Hub.parserBusy());s.put("guestDnsWarning",Hub.guestDnsWarning());
         ParserSearch.Sources sources=Hub.indexers();s.put("indexersEnabled",sources.enabled);s.put("indexersPaused",sources.paused);s.put("indexerStatus",sources.label());s.put("starterStatus",p.getString("managedStarterStatus",""));s.put("searchStatus",Hub.lastSearch);
         s.put("wantedOnline",p.getBoolean("wantedOnline",false));s.put("onlineReady",Hub.onlineReady());s.put("onlineProbeStatus",Hub.onlineProbeStatus());s.put("onlineProbeBusy",Hub.onlineProbeBusy());
         AdbJob j=adbJob;s.put("adbBusy",j!=null);s.put("adbStage",j==null?lastAdbStage:j.stage);
@@ -643,6 +643,17 @@ public class MainActivity extends FlutterActivity {
                         ui.post(()->result.success(report));
                     }catch(Exception changed){cleanupPlan=null;ui.post(()->result.error("cleanup","Состав временных файлов изменился. Проверьте объём ещё раз.",null));}
                 });}catch(RejectedExecutionException e){result.error("cleanup","Экран закрыт.",null);}
+                return;
+            }
+            case "torrentWanted":{
+                Object value=call.argument("wanted");
+                if(!(value instanceof Boolean)||!Boolean.TRUE.equals(call.argument("confirmed"))){
+                    result.error("module","Подтвердите изменение передачи.",null);return;
+                }
+                try{worker.execute(()->{
+                    boolean saved=Hub.setTorrentWanted(getApplicationContext(),(Boolean)value);
+                    ui.post(()->result.success(saved));
+                });}catch(RejectedExecutionException closed){result.error("module","Экран закрыт.",null);}
                 return;
             }
             case "retryModule":{

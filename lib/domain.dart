@@ -321,6 +321,7 @@ Json healthRow(String name, String level, String detail) => {
 
 List<Json> serviceRows(Map state, Json config) {
   final active = state['active'] == true || state['ready'] == true;
+  final torrentWanted=state['torrentWanted']!=false;
   final parserWanted = config['managedParser'] == true;
   final parserReady = state['parserReady'] == true && active && parserWanted;
   final onlineWanted = state['wantedOnline'] == true ||
@@ -328,8 +329,8 @@ List<Json> serviceRows(Map state, Json config) {
   final indexers = state['indexersEnabled'] as int? ?? -1;
   return [
     healthRow('TorrServer · воспроизведение',
-      !active ? 'off' : state['torrReady'] == true ? 'ok' : 'warn',
-      !active ? 'Остановлен вместе с сервером' :
+      !active||!torrentWanted ? 'off' : state['torrReady'] == true ? 'ok' : 'warn',
+      !torrentWanted?'Выключен владельцем':!active ? 'Остановлен вместе с сервером' :
       state['torrReady'] == true ? 'API отвечает · видео отдельно не проверено' :
       state['torrStatus'] ?? 'Запуск или ошибка · проверьте службу'),
     healthRow('Prowlarr · поиск',

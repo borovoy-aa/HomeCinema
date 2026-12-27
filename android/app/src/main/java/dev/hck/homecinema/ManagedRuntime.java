@@ -243,6 +243,26 @@ final class ManagedRuntime {
         proc=new File(home,"proc");libs=new File(c.getApplicationInfo().nativeLibraryDir);
     }
     String status(){return status;}
+    Map<String,Object> parserProgress(){
+        if(!busy()||!status.startsWith("Загрузка и установка Prowlarr"))return Collections.emptyMap();
+        Map<String,Object> value=new LinkedHashMap<>();value.put("phase","packages");
+        File stage=new File(root,"opt/.homecinema-prowlarr-new"),phase=new File(stage,"phase");
+        try{
+            if(!phase.isFile()||phase.length()!=1)return value;
+            String step=new String(Files.readAllBytes(phase.toPath()),StandardCharsets.US_ASCII);
+            String name="1".equals(step)?"download":"2".equals(step)?"verify":"3".equals(step)?"unpack":"4".equals(step)?"activate":"packages";
+            value.put("phase",name);
+            if("download".equals(name)){
+                File partial=new File(stage,"app.tgz");
+                long bytes=partial.isFile()?partial.length():0;
+                // GitHub pinned release asset metadata for musl arm64, SHA256
+                // remains authoritative for package validation.
+                long total=99280338L;
+                if(bytes>=0&&bytes<=total){value.put("bytes",bytes);value.put("total",total);}
+            }
+        }catch(Exception ignored){}
+        return value;
+    }
     String diagnostic(){
         String s=status;
         for(String prefix:new String[]{"Выключен","Подготовка","Ожидаем Linux-среду","Ожидаем установку системных пакетов","Распаковка Alpine","Проверка PRoot","Загрузка и установка Prowlarr","Запуск Prowlarr","Работает","API отвечает","API временно не отвечает","Повтор запуска","Ошибка запуска","Linux не запустился","Prowlarr: не удалось установить библиотеки","Prowlarr: загрузка не удалась","Prowlarr: неверная контрольная сумма","Prowlarr: ошибка распаковки","Prowlarr: неподходящая структура архива","Prowlarr: ошибка замены файлов","Prowlarr: несовместимая архитектура","Установка Prowlarr не завершена","Освободите","Порт","Wi-Fi не предоставил DNS","DNS Linux:","Повреждён Alpine","Незавершённая Linux-среда"})
