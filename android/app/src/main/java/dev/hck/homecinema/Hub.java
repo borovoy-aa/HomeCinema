@@ -704,7 +704,8 @@ public class Hub extends Service {
 
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("hc",MODE_PRIVATE);}
     private static boolean physicalLan(android.net.NetworkCapabilities cap){
-        return cap!=null&&!cap.hasTransport(4)&&(cap.hasTransport(1)||cap.hasTransport(3));
+        return cap!=null&&!cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)&&
+            (cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)||cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET));
     }
     static String networkIdentity(Context c,String ip){
         if(ip.isEmpty())return "";
@@ -751,7 +752,7 @@ public class Hub extends Service {
     static Map<String,Object> routeHint(Context c,String gateway,String tv){
         Map<String,Object> result=new HashMap<>();
         result.put("gatewayIp",gateway);result.put("tvIp",tv);
-        int prefix=-1;
+        Integer observedPrefix=null;
         try{
             android.net.ConnectivityManager cm=c.getSystemService(android.net.ConnectivityManager.class);
             for(android.net.Network n:cm.getAllNetworks()){
@@ -759,7 +760,7 @@ public class Hub extends Service {
                 android.net.LinkProperties lp=cm.getLinkProperties(n);
                 if(lp==null||!physicalLan(cap))continue;
                 for(android.net.LinkAddress a:lp.getLinkAddresses())
-                    if(gateway.equals(a.getAddress().getHostAddress()))prefix=a.getPrefixLength();
+                    if(gateway.equals(a.getAddress().getHostAddress()))observedPrefix=a.getPrefixLength();
             }
         }catch(Exception ignored){}
         // A connected datagram socket asks the kernel for its local source
@@ -771,8 +772,8 @@ public class Hub extends Service {
             if(!peer.isSiteLocalAddress())throw new IOException();
             socket.connect(peer,9);route=socket.getLocalAddress().getHostAddress();
         }catch(Exception ignored){}
-        result.put("routeHint",RouteAssessment.hint(gateway,prefix,tv,route));
-        if(prefix>=0)result.put("gatewayPrefix",prefix);
+        result.put("routeHint",RouteAssessment.hint(gateway,observedPrefix==null?-1:observedPrefix,tv,route));
+        if(observedPrefix!=null)result.put("gatewayPrefix",observedPrefix);
         return result;
     }
     static String read(InputStream is,int max) throws IOException{
@@ -785,7 +786,7 @@ public class Hub extends Service {
     public IBinder onBind(Intent i){return null;}
     public int onStartCommand(Intent intent,int flags,int id){
         NotificationManager m=getSystemService(NotificationManager.class);
-        m.createNotificationChannel(new NotificationChannel("sync","Домашняя сеть",2));
+        m.createNotificationChannel(new NotificationChannel("sync","Домашняя сеть",NotificationManager.IMPORTANCE_LOW));
         notificationText="";
         startForeground(29,notification(ServerNotice.startup(),publicMetricSummary()));
         if(!prefs(this).getBoolean("wanted",false)){stopSelf();return START_NOT_STICKY;}

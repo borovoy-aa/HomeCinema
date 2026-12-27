@@ -951,7 +951,7 @@ public class MainActivity extends FlutterActivity {
             }
             case "start":
                 try{
-                    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0&&!p.getBoolean("asked",false)){
+                    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED&&!p.getBoolean("asked",false)){
                         p.edit().putBoolean("asked",true).apply();
                         requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},7);
                     }
