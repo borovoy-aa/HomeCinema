@@ -481,6 +481,20 @@ public class Hub extends Service {
         if("ready".equals(reply.get("status")))reply.put("commandId",Identity.token().substring(0,32));
         return reply;
     }
+    static Map<String,Object> ownerOnlineSearch(Context c,String id,String client,String query,int year,java.util.function.BooleanSupplier live){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        return gateway==null||target==null?OnlineOwnerSearch.status("tv_unready"):gateway.onlineSearch(id,target.key,client,query,year,live);
+    }
+    static Map<String,Object> ownerOnlinePrepare(Context c,String id,String client,String search,String result,java.util.function.BooleanSupplier live){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        if(gateway==null||target==null)return OnlineOwnerSearch.status("tv_unready");
+        Map<String,Object> row=gateway.onlinePrepare(id,target.key,client,search,result,live);
+        if("ready".equals(row.get("status")))row.put("commandId",Identity.token().substring(0,32));
+        return row;
+    }
+    static void ownerOnlineCancel(String tv,String client){
+        API gateway=fileGateway();if(gateway!=null)gateway.onlineCandidates.clear(tv,client);
+    }
     static Map<String,Object> ownerTorrentSearch(Context c,String id,String client,String query){
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentSearch(id,target.key,client,query);
@@ -1029,6 +1043,7 @@ public class Hub extends Service {
         final TvFileShare tvFiles=new TvFileShare();
         final PlaybackCommandStore playback=new PlaybackCommandStore();
         final TorrentCandidates torrentCandidates=new TorrentCandidates(Presence::now);
+        final OnlineCandidates onlineCandidates=new OnlineCandidates(Presence::now);
         private volatile TorrentSelection torrentSelection;
         private static final class TorrentSelection{
             final PlaybackCommandStore.Scope scope;final String search,result;
@@ -1045,7 +1060,7 @@ public class Hub extends Service {
         // Only exact direct or read-only verified app-owned managed inventory.
         volatile java.util.function.BooleanSupplier continuationDirect=()->false;
         volatile java.util.function.Supplier<ParserSearch.RoutePolicy> continuationManaged=()->null;
-        @Override public void stop(){playbackStreams.close();searchContinuations.close();torrentCandidates.clear();torrentSelection=null;super.stop();}
+        @Override public void stop(){playbackStreams.close();searchContinuations.close();torrentCandidates.clear();torrentSelection=null;onlineCandidates.begin(null,null);super.stop();}
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
@@ -1097,6 +1112,43 @@ public class Hub extends Service {
         private PlaybackCommandStore.Scope torrentScope(String id,String key){
             PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
             return scope!=null&&id.equals(playbackSelected(p))&&presence.torrentCapable(id,key,scope.revision,scope.network)?scope:null;
+        }
+        Map<String,Object> onlineSearch(String id,String key,String client,String query,int year,java.util.function.BooleanSupplier ownerLive){
+            PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
+            if(scope==null||!id.equals(playbackSelected(p)))return OnlineOwnerSearch.status("tv_unready");
+            String access=onlineLocalAccess.get();
+            if(!onlineAvailable.getAsBoolean()||!OnlineRelay.validLocalAccess(access))return OnlineOwnerSearch.status("online_unready");
+            java.util.function.BooleanSupplier live=()->{
+                if(!ownerLive.getAsBoolean()||!accepting.getAsBoolean()||!onlineAvailable.getAsBoolean()||
+                    !access.equals(onlineLocalAccess.get())||!id.equals(playbackSelected(p)))return false;
+                PlaybackCommandStore.Scope current=playbackScope(id,key,true);
+                return current!=null&&scope.same(current);
+            };
+            return OnlineOwnerSearch.run(onlineCandidates,scope,client,query,year,live,
+                (path,parameters)->OnlineRelay.fetch(ManagedRuntime.ONLINE_BASE,path,parameters,access));
+        }
+        Map<String,Object> onlinePrepare(String id,String key,String client,String search,String result,java.util.function.BooleanSupplier ownerLive){
+            PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
+            if(scope==null||!id.equals(playbackSelected(p)))return OnlineOwnerSearch.status("tv_unready");
+            String access=onlineLocalAccess.get();
+            if(!onlineAvailable.getAsBoolean()||!OnlineRelay.validLocalAccess(access))return OnlineOwnerSearch.status("online_unready");
+            OnlineCandidates.Candidate row=onlineCandidates.get(search,result,scope);
+            if(row==null||!ownerLive.getAsBoolean())return OnlineOwnerSearch.status("stale");
+            try{
+                OnlineDescriptor descriptor=OnlineDescriptor.resolve(row,(path,query)->OnlineRelay.fetch(ManagedRuntime.ONLINE_BASE,path,query,access));
+                PlaybackCommandStore.Scope current=playbackScope(id,key,true);
+                if(current==null||!scope.same(current)||!id.equals(playbackSelected(p))||!ownerLive.getAsBoolean()||
+                    !access.equals(onlineLocalAccess.get())||!onlineAvailable.getAsBoolean()||
+                    onlineCandidates.get(search,result,current)!=row)return OnlineOwnerSearch.status("stale");
+                synchronized(playback){
+                    long now=Presence.now();
+                    String token=playback.register(scope,PlaybackCommandStore.Media.online(row.title,descriptor.qualities,descriptor.json),now);
+                    if(token==null)return OnlineOwnerSearch.status("busy");
+                    Map<String,Object> out=OnlineOwnerSearch.status("ready");
+                    out.put("resultId",token);out.put("title",row.title);out.put("source",row.source.label);
+                    out.put("qualities",new ArrayList<>(descriptor.qualities));out.put("active",playback.active(scope,now));return out;
+                }
+            }catch(Exception unsupported){return OnlineOwnerSearch.status("unsupported_source");}
         }
         Map<String,Object> torrentSearch(String id,String key,String client,String query){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
@@ -1210,6 +1262,7 @@ public class Hub extends Service {
                 if(!"unknown".equals(existing.get("status")))
                     return playback.offer(scope,command,result,0,replacement,position,confirmed,now);
                 PlaybackCommandStore.Media selected=playback.resultMedia(scope,result,now);
+                if(selected!=null&&selected.kind==PlaybackCommandStore.Kind.ONLINE)return OnlineOwnerSearch.status("unsupported_source");
                 if(selected!=null&&selected.kind==PlaybackCommandStore.Kind.TORRENT&&
                     (!presence.torrentCapable(id,key,scope.revision,scope.network)||selected.content==null||!selected.content.permitted()))
                     return torrentStatus("tv_upgrade");

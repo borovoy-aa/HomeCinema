@@ -53,6 +53,8 @@ public class MainActivity extends FlutterActivity {
     // Manual network checks must not delay start/stop or other TV operations.
     private final ExecutorService networkDoctorWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
     private final java.util.concurrent.atomic.AtomicReference<String> torrentOwner=new java.util.concurrent.atomic.AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicReference<String> onlineOwner=new java.util.concurrent.atomic.AtomicReference<>();
+    private final ExecutorService onlineSearchWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
     private final ExecutorService torrentWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
     private final ExecutorService mediaWorker=new ThreadPoolExecutor(0,1,5,TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>());
     private PersonalMediaLibrary personalMedia;
@@ -388,6 +390,47 @@ public class MainActivity extends FlutterActivity {
                     result.error("media","Подтвердите очистку истории",null);return;
                 }
                 mediaTask(result,library->{if(!library.clearHistory(revision,index==null?null:index.intValue()))throw new IOException();return library.status();});return;
+            }
+            case "onlineOwnerSearch":{
+                String tv=call.argument("tvId"),client=call.argument("clientId"),query=call.argument("query");Number year=call.argument("year");
+                if(tv==null||!tv.matches("[0-9a-f]{32}")||client==null||!client.matches("[0-9a-f]{32}")||
+                    query==null||query.length()>120||year==null||year.longValue()<1888||year.longValue()>2100||year.doubleValue()!=year.longValue()){
+                    result.success(OnlineOwnerSearch.status("invalid_query"));return;
+                }
+                String owner=tv+client;
+                if(!onlineOwner.compareAndSet(null,owner)){result.success(OnlineOwnerSearch.status("busy"));return;}
+                try{onlineSearchWorker.execute(()->{
+                    Map<String,Object> response;
+                    try{response=Hub.ownerOnlineSearch(this,tv,client,query,year.intValue(),()->owner.equals(onlineOwner.get()));}
+                    catch(Exception unavailable){response=OnlineOwnerSearch.status("unavailable");}
+                    if(!owner.equals(onlineOwner.get())){Hub.ownerOnlineCancel(tv,client);response=OnlineOwnerSearch.status("stale");}
+                    Map<String,Object> reply=response;ui.post(()->result.success(reply));
+                });}catch(RejectedExecutionException busy){onlineOwner.compareAndSet(owner,null);result.success(OnlineOwnerSearch.status("busy"));}
+                return;
+            }
+            case "onlineOwnerPrepare":{
+                String tv=call.argument("tvId"),client=call.argument("clientId"),search=call.argument("searchId"),selection=call.argument("resultId");
+                if(tv==null||!tv.matches("[0-9a-f]{32}")||client==null||!client.matches("[0-9a-f]{32}")||
+                    search==null||!search.matches("[0-9a-f]{32}")||selection==null||!selection.matches("[0-9a-f]{32}")||
+                    !Boolean.TRUE.equals(call.argument("confirmed"))){result.success(OnlineOwnerSearch.status("invalid"));return;}
+                String owner=tv+client;
+                if(!owner.equals(onlineOwner.get())){result.success(OnlineOwnerSearch.status("stale"));return;}
+                try{onlineSearchWorker.execute(()->{
+                    Map<String,Object> response;
+                    try{response=Hub.ownerOnlinePrepare(this,tv,client,search,selection,()->owner.equals(onlineOwner.get()));}
+                    catch(Exception unavailable){response=OnlineOwnerSearch.status("unavailable");}
+                    if(!owner.equals(onlineOwner.get())){Hub.ownerOnlineCancel(tv,client);response=OnlineOwnerSearch.status("stale");}
+                    Map<String,Object> reply=response;ui.post(()->result.success(reply));
+                });}catch(RejectedExecutionException busy){result.success(OnlineOwnerSearch.status("busy"));}
+                return;
+            }
+            case "onlineOwnerCancel":{
+                String tv=call.argument("tvId"),client=call.argument("clientId");
+                if(tv!=null&&tv.matches("[0-9a-f]{32}")&&client!=null&&client.matches("[0-9a-f]{32}")){
+                    String current=onlineOwner.get();if((tv+client).equals(current))onlineOwner.compareAndSet(current,null);
+                    Hub.ownerOnlineCancel(tv,client);
+                }
+                result.success(true);return;
             }
             case "torrentOwnerSearch":case "torrentOwnerMetadata":case "torrentOwnerPrepare":{
                 String method=call.method,tv=call.argument("tvId"),client=call.argument("clientId"),
@@ -1646,5 +1689,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){searchVisit=new Object();super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){searchVisit=null;stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();torrentOwner.set(null);torrentWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();torrentOwner.set(null);torrentWorker.shutdownNow();onlineOwner.set(null);onlineSearchWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

@@ -29,7 +29,7 @@ final class PlaybackCommandStore {
         boolean same(Scope s){return s!=null&&tv.equals(s.tv)&&binding.equals(s.binding)&&gateway==s.gateway&&network==s.network&&revision==s.revision;}
     }
     static final class Media {
-        final Kind kind;final String privateReference,title;final Set<Integer> qualities;final PlaybackContent content;final long resumePosition;
+        final Kind kind;final String privateReference,title,onlineDescriptor;final Set<Integer> qualities;final PlaybackContent content;final long resumePosition;
         Media(Kind kind,String privateReference,String title,Set<Integer> qualities){
             this(kind,privateReference,title,qualities,null,0);
         }
@@ -37,10 +37,17 @@ final class PlaybackCommandStore {
             this(kind,privateReference,title,qualities,content,0);
         }
         Media(Kind kind,String privateReference,String title,Set<Integer> qualities,PlaybackContent content,long resumePosition){
+            this(kind,privateReference,title,qualities,content,resumePosition,null);
+        }
+        static Media online(String title,Set<Integer> qualities,String descriptor){
+            return new Media(Kind.ONLINE,"online",title,qualities,null,0,descriptor);
+        }
+        private Media(Kind kind,String privateReference,String title,Set<Integer> qualities,PlaybackContent content,long resumePosition,String descriptor){
+            if(descriptor!=null&&(kind!=Kind.ONLINE||content!=null||descriptor.isEmpty()||descriptor.length()>32768))throw new IllegalArgumentException("Invalid online descriptor");
             if(kind==null||privateReference==null||privateReference.isEmpty()||privateReference.length()>8192||
                 title==null||title.isEmpty()||title.length()>256||title.codePoints().anyMatch(cp->Character.isISOControl(cp)||Character.getType(cp)==Character.FORMAT)||
                 resumePosition<0||resumePosition>86400000L||qualities==null||qualities.size()>8||qualities.stream().anyMatch(q->q==null||!quality(q)))throw new IllegalArgumentException("Invalid result");
-            this.kind=kind;this.privateReference=privateReference;this.title=title;this.content=content;this.resumePosition=resumePosition;
+            this.kind=kind;this.privateReference=privateReference;this.title=title;this.content=content;this.resumePosition=resumePosition;this.onlineDescriptor=descriptor;
             this.qualities=Collections.unmodifiableSet(new HashSet<>(qualities));
         }
     }
