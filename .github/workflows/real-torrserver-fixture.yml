@@ -1,7 +1,7 @@
 name: Real TorrServer isolated fixture
 on:
   push:
-    branches: ['fix/node01-stage34-ordinary']
+    branches: ['fix/node01-stage34-ordinary', 'fix/node01-cinema-pdf']
   workflow_dispatch:
 permissions:
   contents: read

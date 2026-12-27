@@ -251,4 +251,36 @@ void main() {
     expect(tester.takeException(),isNull);
   });
 
+  testWidgets('Current playback opens without media permissions and controls exact online session', (tester) async {
+    const tv='11111111111111111111111111111111', command='22222222222222222222222222222222', session='33333333333333333333333333333333';
+    final calls=<String>[]; bool paused=false;
+    final messenger=tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel,(call)async{
+      calls.add(call.method);
+      if(call.method=='personalPlaybackStatus'){
+        expect((call.arguments as Map)['id'],tv);
+        return {'status':paused?'paused':'playing','kind':'online','quality':2160,'actualHeight':1080,
+          'title':'Synthetic clip','commandId':command,'sessionId':session,'durationMs':60000,'positionMs':10000};
+      }
+      if(call.method=='personalPlaybackControl'){
+        expect((call.arguments as Map)['id'],tv);
+        expect((call.arguments as Map)['sessionId'],session);
+        expect((call.arguments as Map)['operation'],'pause');
+        paused=true;return {'status':'applied'};
+      }
+      fail('Unexpected method: ${call.method}');
+    });
+    await tester.pumpWidget(const MaterialApp(home:PersonalMediaScreen(native:channel,tvId:tv,tvName:'TCL',playbackOnly:true)));
+    await tester.pumpAndSettle();
+    expect(find.text('Текущий просмотр'),findsOneWidget);
+    expect(find.text('Выбрано: 2160p'),findsOneWidget);
+    expect(find.text('Фактическая высота: 1080p'),findsOneWidget);
+    expect(find.text('Выбрать папку'),findsNothing);
+    await tester.tap(find.text('Пауза'));await tester.pumpAndSettle();
+    expect(find.text('Воспроизвести'),findsOneWidget);
+    expect(calls.where((s)=>s=='personalPlaybackControl').length,1);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(channel,null);
+    expect(tester.takeException(),isNull);
+  });
+
 }

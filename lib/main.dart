@@ -3081,7 +3081,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         nodeNote(localSession['status']=='playing'?'Идёт просмотр':localSession['status']=='paused'?'Пауза':'Загружается видео'),
         if(localSession['durationMs'] is num && (localSession['durationMs'] as num)>0 && localSession['positionMs'] is num)
           LinearProgressIndicator(value:((localSession['positionMs'] as num)/(localSession['durationMs'] as num)).clamp(0.0,1.0).toDouble()),
-        nodeButton('Управление просмотром',Icons.tune,operation.isEmpty?openPersonalMedia:null),
+        nodeButton('Управление просмотром',Icons.tune,operation.isEmpty?openActivePlayback:null),
       ],focus:true),
       nodeCard([
         nodeSection(Icons.bolt_outlined,'Быстрые действия'),
@@ -3635,6 +3635,17 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         icon: const Icon(Icons.settings_outlined), label: const Text('Настроить подключение браузера'),
       ),
     ]);
+  }
+
+  Future<void> openActivePlayback() async {
+    if(operation.isNotEmpty)return;
+    await persistDeviceScope();
+    if(!mounted)return;
+    final tv=selectedTv;
+    if(tv==null)return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>PersonalMediaScreen(
+      native:native,tvId:tv['id'] as String,tvName:tv['name'] as String?,playbackOnly:true,
+    )));
   }
 
   Future<void> openPersonalMedia() async {

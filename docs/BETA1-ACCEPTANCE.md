@@ -9,9 +9,9 @@ Last verified integration: `0c518e4795764a0e2a71e8a5ec1a8c2e79027e95`, all requi
 | 33 | Home/navigation, source-private journal and selected TV contract; emulator layout and D-pad | TCL remote/real latency, accessibility inspection |
 | 34 personal | Native exact HTTPS range, local synthetic video frame and control tests | Physical player/TV, transfer/continue between two real TVs |
 | 34 torrents | Ordinary phone search/selection, exact file index through pinned MatriX.152; isolated real seed sent 524,288 bytes; 32,812 exact range bytes verified, metadata, revocation; TV emulator and Android CI pass | Actual provider, authorized field torrent, decoded playback at intended quality, sustained 15-min sessions |
-| 34 online | Candidate 71c5ff7d: 147 Flutter tests, exact HTTPS protocol, TV emulator and real bundled Lampa silent 360p owner token/decoded frame/pause/resume passed (Android 52058753417, TV 52058753422) | Final combined source-rate CI, actual VK/Rutube/provider and device playback |
-| 35 | Native useful LAN rate and actual controlled trend (10.82 → 3.25 → 11.29 Mbps), timing and monitor bench | Separate source-to-TV HLS payload meter in candidate; torrent source-to-phone unknown. Physical CPU/RAM/power/disk/quality tests pending. |
-| 36 Drop/queue | HTTPS browser-to-phone queue, explicit manifest, bounded hash, exact bytes, integration green | Large-file/disk reserve on Mi8, physical iPhone/TV transfer |
+| 34 online | Candidate 71c5ff7d: 147 Flutter tests, exact HTTPS protocol, TV emulator and real bundled Lampa silent 360p owner token/decoded frame/pause/resume passed (Android 52058753417, TV 52058753422); source-leg candidate f913ad0d passed Android 52059775593 and TV 52059775560 | Final combined source-rate CI, actual VK/Rutube/provider and device playback |
+| 35 | Native useful LAN rate and actual controlled trend (10.82 → 3.25 → 11.29 Mbps), timing and monitor bench | Separate source-to-TV HLS payload meter in candidate; controlled actual HLS rate and online timing are under CI. Torrent source-to-phone unknown. Physical CPU/RAM/power/disk/quality tests pending. |
+| 36 Drop/queue | HTTPS browser-to-phone queue, explicit manifest, bounded hash, exact bytes, integration green | Large-file/disk reserve on Mi8, physical iPhone/TV transfer; direct browser-to-TV without storage is not implemented (use file queue then play from phone) |
 | 36 AirPlay | Separate GPLv3 source candidate, API30 IPC tests, dependency checks; no shipped companion | Separate corresponding-source/license audit, hardware decode/mDNS/PIN/revoke and iPhone/TCL physical compatibility |
 
 ## F01–F08 — field acceptance (all not run on owner's devices)
@@ -27,6 +27,12 @@ Record build, TV client version, Android/TV model, network band and selected pla
 - F07: change Wi-Fi and come back, restart phone with requested startup option, verify selected TV, stale route cancellation and no unintended launch.
 - F08: one-screen remote, exit paths, replacement and control on selected TV only; second TV if available.
 - Resource comparison: idle, launch, 15-minute playback, background and recovery, CPU/RAM/temperature, useful bytes and disk writes; compare to prior signed build on the same hardware and identical material.
+
+## Candidate boundaries
+
+The unified current-playback screen (phone) does not need a personal folder to show an active torrent/online/personal session; the actual command and session are still checked by the existing owner channel. Test for the new screen is included in candidate CI.
+
+The candidate version is 0.2.0-alpha.24+31, not published, not Beta 1. External audio/track switching and cross-TV resume for external sources are not claimed; local opt-in history and physical field checks remain distinct. No direct browser live stream is presented as available. Source-to-phone transfer per selected torrent is unknown rather than estimated from a global daemon counter. AirPlay is separately disabled.
 
 ## Release rule
 

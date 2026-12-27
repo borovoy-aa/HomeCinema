@@ -8,9 +8,10 @@ import 'stream_quality.dart';
 
 /// Personal folder and explicit playback on one selected TV. Polls the local command only while this screen is visible.
 class PersonalMediaScreen extends StatefulWidget {
-  const PersonalMediaScreen({super.key, required this.native, this.tvId, this.tvName});
+  const PersonalMediaScreen({super.key, required this.native, this.tvId, this.tvName, this.playbackOnly=false});
   final MethodChannel native;
   final String? tvId, tvName;
+  final bool playbackOnly;
 
   @override
   State<PersonalMediaScreen> createState() => _PersonalMediaScreenState();
@@ -26,7 +27,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   List<Map<String,dynamic>> get visibleFiles=>searchQuery.isEmpty?files:files.where((r)=>(r["name"] as String? ?? "").toLowerCase().contains(searchQuery)).toList(growable:false);
   Map<String,dynamic> playback = {};
   String? commandId;
-  bool playBusy = false, awaitingConfirmation = false, pollBusy = false, screenVisible = true;
+  bool playBusy = false, awaitingConfirmation = false, pollBusy = false, screenVisible = true, restoring = false;
   String? controlId;
   bool controlBusy=false;
   int controlPolls=0;
@@ -47,6 +48,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
       controlTimer?.cancel();controlTimer=null;
     } else {
       if (commandId != null) unawaited(refreshPlayback());
+      else if(widget.playbackOnly)unawaited(restoreActivePlayback());
       if (controlId != null && controlBusy) unawaited(refreshControl());
     }
   }
@@ -61,6 +63,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if(widget.playbackOnly){unawaited(restoreActivePlayback());return;}
     run(() async {
       final state = await widget.native.invokeMapMethod<String, dynamic>('personalMediaStatus');
       if (mounted && state != null) describe(state);
@@ -69,13 +72,16 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   }
 
   Future<void> restoreActivePlayback() async {
+    if(!mounted||!screenVisible||restoring||widget.tvId==null)return;
+    restoring=true;
     try{
       final row=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId});
-      if(mounted&&row!=null&&row['commandId'] is String&&['loading','playing','paused'].contains(row['status'])){
+      if(mounted&&screenVisible&&row!=null&&row['commandId'] is String&&['loading','playing','paused'].contains(row['status'])){
         commandId=row['commandId'] as String;
         applyPlayback(row);
-      }
-    }catch(_){}
+      }else if(mounted&&widget.playbackOnly){setState(()=>playback={'status':row?['status']=='idle'?'idle':'unknown'});}
+    }catch(_){if(mounted&&widget.playbackOnly)setState(()=>playback={'status':'unknown'});}
+    finally{restoring=false;}
   }
 
   Future<void> run(Future<void> Function() task) async {
@@ -368,7 +374,9 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         Text(playbackLabel(state),key:const ValueKey('personalPlaybackState')),
         if(playback['launchUncertain']==true)const Text('Ответ ADB не подтверждён. Проверяем тот же запуск, не повторяем его.'),
         if(playback['durationMs'] is num)Text('${playbackDuration(playback['positionMs'])} / ${playbackDuration(playback['durationMs'])}'),
-        if(playback['actualHeight'] is num)Text('Фактическая высота: ${playback['actualHeight']}p'),
+        if(playback['kind']=='online'&&playback['quality'] is num)Text('Выбрано: ${playback["quality"]==0?"авто":"${playback["quality"]}p"}'),
+        if(playback['actualHeight'] is num)Text('Фактическая высота: ${playback['actualHeight']}p')
+        else if(playback['kind']=='online')const Text('Фактическое качество неизвестно'),
         if(canControl)...[
           if(duration>0)Slider(
             key:const ValueKey('personalPlaybackSeek'),value:position,max:duration,
@@ -383,7 +391,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         ],
         if(controlNote.isNotEmpty)Text(controlNote,key:const ValueKey('personalPlaybackControlStatus')),
         if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
-        if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map),
+        if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map,online:playback['kind']=='online',automatic:playback['quality']==0),
 
         if(commandId!=null)Wrap(spacing:8,children:[
           TextButton.icon(onPressed:playBusy?null:refreshPlayback,icon:const Icon(Icons.refresh),label:const Text('Проверить просмотр')),
@@ -411,6 +419,16 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
 
   @override
   Widget build(BuildContext context) {
+    if(widget.playbackOnly)return Scaffold(appBar:AppBar(title:const Text('Текущий просмотр')),
+      body:ListView(padding:const EdgeInsets.all(16),children:[
+        if(playback.isEmpty)const Center(child:CircularProgressIndicator())
+        else if(commandId!=null)playbackCard()
+        else ...[
+          Text(tvName,style:Theme.of(context).textTheme.titleMedium),
+          Text(playback['status']=='idle'?'На выбранном ТВ нет активного просмотра.':'Не удалось подтвердить текущий просмотр.'),
+          OutlinedButton.icon(onPressed:restoreActivePlayback,icon:const Icon(Icons.refresh),label:const Text('Проверить просмотр')),
+        ],
+      ]));
     final shown=visibleFiles;
     return Scaffold(
     appBar: AppBar(title: const Text('Личные медиа')),
