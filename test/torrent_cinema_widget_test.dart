@@ -124,9 +124,17 @@ void main(){
     expect(calls.where((x)=>x.method=='torrentOwnerSearch').length,1);
     expect(find.textContaining('Первое расхождение: Подготовка ссылок'),findsOneWidget);
     expect(find.textContaining('Список на экране ТВ: неизвестно'),findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pumpAndSettle();
     expect(calls.last.method,'torrentOwnerCancel');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(find.textContaining('Сравнение с ТВ'),findsNothing);

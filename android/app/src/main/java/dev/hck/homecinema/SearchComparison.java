@@ -15,6 +15,9 @@ final class SearchComparison {
         {"records","input","torrentRows"},
         {"projection","invalid","duplicates","conversionFailed","skipped","returned"}
     };
+    private static final Set<String> OUTCOMES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "ready","empty","partial","parser_unready","route_pending","no_sources","sources_disabled",
+        "source_backoff","busy","parser_auth","parser_malformed","timeout","search_error")));
     private final LongSupplier clock;
     private Window current;
     SearchComparison(LongSupplier clock){this.clock=clock;}
@@ -35,8 +38,7 @@ final class SearchComparison {
         Sample(Map<String,Object> raw,long at){
             Object status=raw.get("status");
             String value=status instanceof String?(String)status:"unknown";
-            outcome=Set.of("ready","empty","partial","parser_unready","route_pending","no_sources","sources_disabled",
-                "source_backoff","busy","parser_auth","parser_malformed","timeout","search_error").contains(value)?
+            outcome=OUTCOMES.contains(value)?
                 (value.equals("ready")||value.equals("empty")?"answered":value):"unknown";
             // Whitelist only counters with identical gateway semantics.
             for(String[] stage:STAGES)for(int i=1;i<stage.length;i++){
