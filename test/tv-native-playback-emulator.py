@@ -137,10 +137,10 @@ def main():
                         "-keyout",str(key),"-out",str(cert)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
         pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
         state=State(data)
-        http=http.server.ThreadingHTTPServer(("127.0.0.1",18761),Handler);http.state=state
+        server=http.server.ThreadingHTTPServer(("127.0.0.1",18761),Handler);server.state=state
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2
-        ctx.load_cert_chain(cert,key);http.socket=ctx.wrap_socket(http.socket,server_side=True)
-        thread=threading.Thread(target=http.serve_forever,daemon=True);thread.start()
+        ctx.load_cert_chain(cert,key);server.socket=ctx.wrap_socket(server.socket,server_side=True)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         try:
             adb("reverse","tcp:18761","tcp:18761")
             set_preferences(pin)
@@ -163,6 +163,6 @@ def main():
             try:adb("shell","am","force-stop",APP)
             finally:
                 try:adb("reverse","--remove","tcp:18761")
-                finally:http.shutdown();http.server_close()
+                finally:server.shutdown();server.server_close()
 
 if __name__=="__main__":main()
