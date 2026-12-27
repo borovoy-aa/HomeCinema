@@ -819,7 +819,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
   }
 
-  Future<bool> confirm(String heading, String body, String action) async {
+  Future<bool> confirm(String heading, String body, String action,{String cancelLabel='Отмена'}) async {
     int trace = 0, outcome = 2;
     try { trace = await native.invokeMethod<int>('traceActionBegin', {'action': 22, 'id': selectedTvId}) ?? 0; } catch (_) {}
     try {
@@ -828,9 +828,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(heading),
-          content: Text(body),
+          content: SingleChildScrollView(child:Text(body)),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(cancelLabel)),
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
           ],
         ),
@@ -1136,7 +1136,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if(mode=='install'&&config['managedParser']==true&&state['parserReady']!=true&&state['parserBusy']==true){
       final onlyTv=await confirm('Поиск ещё готовится',
         'Можно установить клиент ТВ сейчас. Функции, которым нужен поиск, будут недоступны до готовности Prowlarr. Или дождитесь окончания установки поиска.',
-        'Установить только ТВ');
+        'Установить только ТВ',cancelLabel:'Дождаться поиска');
       if(!mounted||!onlyTv){if(mounted)message('Дождитесь готовности поиска и повторите установку ТВ.');return;}
     }
     operation = '${mode == 'update' ? 'Обновление' : mode == 'link' ? 'Привязка' : 'Установка'} · ${tv['name']}';
@@ -3158,6 +3158,38 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if(mounted)message(accepted?'Запуск запрошен. Проверим состояние отдельно.':'Служба сейчас работает, занята или нет домашней сети.');
   }
 
+  Widget parserInstallProgress(){
+    final progress=state['parserProgress'];
+    if(progress is! Map||!stateFresh)return const SizedBox.shrink();
+    final phase=progress['phase'];
+    if(phase==null)return const SizedBox.shrink();
+    final detail=switch(phase){
+      'packages'=>'Устанавливаем системные пакеты',
+      'download'=>'Скачиваем пакет Prowlarr',
+      'verify'=>'Проверяем целостность пакета',
+      'unpack'=>'Распаковываем проверенный пакет',
+      'activate'=>'Сохраняем установленный Prowlarr',
+      _=>'Подготовка поиска',
+    };
+    final bytes=progress['bytes'],total=progress['total'];
+    final known=phase=='download'&&bytes is num&&total is num&&total>0&&bytes>=0&&bytes<=total;
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      nodeNote(known?'$detail · ${(bytes/1048576).toStringAsFixed(1)} из ${(total/1048576).toStringAsFixed(1)} МБ':detail),
+      if(known)LinearProgressIndicator(value:(bytes/total).toDouble()),
+    ]);
+  }
+
+  Future<void> changeTorrentWanted(bool wanted) async{
+    final approved=await confirm(wanted?'Включить передачу торрентов?':'Выключить передачу торрентов?',
+      wanted?'TorrServer запустится вместе со станцией. Остальные службы не изменятся.':
+        'Текущий просмотр через TorrServer может прерваться. Поиск, онлайн и настройки останутся без изменений. Автоматический запуск будет отключён.',
+      wanted?'Включить':'Выключить');
+    if(!approved||!mounted)return;
+    final result=await native.invokeMethod<bool>('torrentWanted',{'wanted':wanted,'confirmed':true})??false;
+    if(!result)throw const FormatException('Не удалось сохранить состояние передачи.');
+    await refresh();
+  }
+
   List<Widget> serverSources() => [
     if (!stateFresh) nodeNote('Нет свежего состояния сервера.'),
     if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
@@ -3196,6 +3228,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeCard([
         nodeSection(Icons.search, 'Поиск по источникам'),
         serviceStatus(serviceRows(state, config)[1]),
+        parserInstallProgress(),
         if(config['managedParser']==true)recoveryNote('parser',state['parserReady']==true),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -3274,8 +3307,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeCard([
         nodeSection(Icons.play_circle_outline, 'Воспроизведение'),
         serviceStatus(serviceRows(state, config)[0]),
-        recoveryNote('torrent',state['torrReady']==true),
-        if(serverActive&&state['torrReady']!=true&&state['torrRunning']==false)
+        if(state['torrentWanted']!=false)recoveryNote('torrent',state['torrReady']==true),
+        SwitchListTile(contentPadding:EdgeInsets.zero,
+          title:const Text('Передача торрентов (TorrServer)'),
+          subtitle:Text(state['torrentWanted']==false?'Выключена владельцем':'Запускается вместе со станцией'),
+          value:state['torrentWanted']!=false,onChanged:operation.isEmpty?(wanted)=>run('Сохраняем состояние передачи…',()=>changeTorrentWanted(wanted)):null),
+        if(serverActive&&state['torrentWanted']!=false&&state['torrReady']!=true&&state['torrRunning']==false)
           button('Повторить запуск передачи',Icons.refresh,()=>run('Запускаем передачу…',()=>retryOnlyModule('torrent','TorrServer'))),
         nodeNote('Это состояние службы, видео проверяется на ТВ.'),
       ]),

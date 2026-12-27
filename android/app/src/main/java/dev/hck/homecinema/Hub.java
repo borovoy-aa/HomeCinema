@@ -75,14 +75,28 @@ public class Hub extends Service {
     static Snapshot snapshot(){return new Snapshot(current);}
     private static ManagedRuntime currentRuntime(Hub h){return h!=null&&h.active&&!h.destroyed&&h.runtimeStarted?h.runtime:null;}
     private static ManagedRuntime currentRuntime(){return currentRuntime(current);}
+    static Map<String,Object> parserProgress(){ManagedRuntime r=currentRuntime();return r==null?Collections.emptyMap():r.parserProgress();}
     static String parserStatus(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.status();}
     static String guestDnsWarning(){ManagedRuntime r=currentRuntime();return r==null?"":r.dnsWarning();}
     static Map<String,Object> networkDoctor(Context c){return NetworkDoctor.run(c,currentRuntime());}
     static Map<String,Object> localProxyDoctor(Context c,int port){return NetworkDoctor.proxy(c,currentRuntime(),port);}
     private static boolean live(Hub h){return h!=null&&h.active&&!h.destroyed;}
     private static boolean waitingNetwork(Hub h){return live(h)&&"Ожидаем домашнюю сеть".equals(h.status);}
+    private boolean torrentWanted(){return prefs(this).getBoolean("wantedTorrent",true);}
+    static boolean torrentWanted(Context c){return prefs(c).getBoolean("wantedTorrent",true);}
+    static boolean setTorrentWanted(Context c,boolean wanted){
+        if(!prefs(c).edit().putBoolean("wantedTorrent",wanted).commit())return false;
+        Hub h=current;
+        if(live(h))MONITOR.execute(()->{
+            if(!live(h)||current!=h)return;
+            if(!h.torrentWanted()){h.stopTorrent();h.torrentBudget.reset();h.torrStatus="Выключен владельцем";}
+            else if(wanted){h.torrentBudget.reset();h.misses=0;h.monitoredTick();}
+        });
+        return true;
+    }
     private static Map<String,Object> torrentReadiness(Hub h){
         boolean active=live(h);
+        if(active&&!h.torrentWanted())return RuntimeReadiness.row("disabled","Передача торрентов выключена владельцем.");
         return RuntimeReadiness.torrent(active,active&&h.runtimeStarted,waitingNetwork(h),
             active&&h.isTorrReady(),active&&h.isRunning(),active&&h.healthDefers(),active?h.torrStatus:"Выключен");
     }
@@ -102,6 +116,7 @@ public class Hub extends Service {
         data.put("parser",RuntimeReadiness.parser(active,initialized,active&&h.parserRequested,waitingNetwork(h),
             parserReady,busy,active&&h.parserPending,active&&h.healthDefers(),r==null?"Выключен":r.diagnostic()));
         data.put("torrent",torrentReadiness(h));
+        if(r!=null)data.put("parserProgress",r.parserProgress());
         data.put("online",RuntimeReadiness.online(active,initialized,prefs(c).getBoolean("wantedOnline",false),
             waitingNetwork(h),r!=null&&r.onlineReady(),onlineBusy,active&&h.healthDefers(),r==null?"Выключен":r.onlineProbeStatus()));
         int[] tv=tvCounts(prefs(c));
@@ -172,12 +187,12 @@ public class Hub extends Service {
         if(runtime==null||h.healthDefers()||h.observedIp.isEmpty())return false;
         if(!"parser".equals(module)&&!"torrent".equals(module))return false;
         if("parser".equals(module)&&(!h.parserRequested||runtime.ready()||runtime.busy()))return false;
-        if("torrent".equals(module)&&(h.isTorrReady()||h.isRunning()))return false;
+        if("torrent".equals(module)&&(!h.torrentWanted()||h.isTorrReady()||h.isRunning()))return false;
         MONITOR.execute(()->{
             if(!live(h)||current!=h||h.healthDefers()||h.observedIp.isEmpty())return;
             if("parser".equals(module)&&h.parserRequested&&!runtime.ready()&&!runtime.busy()){
                 h.parserBudget.reset();h.parserPending=true;h.monitoredTick();
-            }else if("torrent".equals(module)&&!h.isTorrReady()&&!h.isRunning()){
+            }else if("torrent".equals(module)&&h.torrentWanted()&&!h.isTorrReady()&&!h.isRunning()){
                 h.torrentBudget.reset();h.misses=0;h.monitoredTick();
             }
         });
@@ -195,7 +210,7 @@ public class Hub extends Service {
     static boolean onlineReady(){ManagedRuntime r=currentRuntime();return r!=null&&r.onlineReady();}
     static boolean onlineProbeBusy(){ManagedRuntime r=currentRuntime();return r!=null&&r.onlineProbeBusy();}
     static boolean torrReady(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.isTorrReady();}
-    private boolean isTorrReady(){return isRunning()&&torrHealthy;}
+    private boolean isTorrReady(){return torrentWanted()&&isRunning()&&torrHealthy;}
     static OwnedProcess[] moduleProcesses(){
         Hub h=current;ManagedRuntime r=currentRuntime(h);
         return new OwnedProcess[]{h==null||h.destroyed?null:h.torrent,r==null?null:r.parserProcess(),r==null?null:r.onlineProcess()};
@@ -361,7 +376,7 @@ public class Hub extends Service {
         boolean panelWanted=PanelManager.enabled(this),panelReadyNow=panel!=null&&panel.ready();
         String panelStatus=panelWanted&&!panelReadyNow&&panel!=null?String.valueOf(panel.info().get("panelStatus")):"";
         ServerNotice notice=ServerNotice.project(ServerNotice.gateway(ready,status),
-            ServerNotice.torrent(network,torrReady(),isRunning(),guard,torrStatus),
+            torrentWanted()?ServerNotice.torrent(network,torrReady(),isRunning(),guard,torrStatus):ServerNotice.State.OFF,
             ServerNotice.parser(parserRequested,network,parserReadyNow,enabledSources,parserBusy(),parserPending,guard,parserDiagnostic()),enabledSources,
             ServerNotice.online(p.getBoolean("wantedOnline",false),network,onlineReady(),onlineProbeBusy(),guard,onlineProbeStatus()),
             ServerNotice.panel(panelWanted,network,panelReadyNow,panelStatus),tv[0],tv[1],guard);
@@ -518,11 +533,12 @@ public class Hub extends Service {
             panelLong(metrics,"diskFreeMb"),panelLong(metrics,"ramFreeMb"),panelLong(metrics,"ramTotalMb"),panelLong(metrics,"appRssMb"),
             panelLong(metrics,"batteryPercent"),panelDouble(metrics,"appCpu"),panelDouble(metrics,"batteryTemp"),panelTvs(),
             history,torrStatus,runtime.diagnostic(),runtime.onlineProbeStatus(),
-            prefs(this).getBoolean("autoBoot",false),prefs(this).getBoolean("nativeMetrics",true),prefs(this).getBoolean("nativeTorrent",true),healthInfo(this));
+            prefs(this).getBoolean("autoBoot",false),prefs(this).getBoolean("nativeMetrics",true),prefs(this).getBoolean("nativeTorrent",true),healthInfo(this),torrentWanted());
     }
     private boolean panelCommand(PanelHttp.Command command){
         if(destroyed||!active||current!=this||!runtimeStarted||!PanelManager.enabled(this)||!panelCommandQueued.compareAndSet(false,true))return false;
-        if(healthDefers()&&PanelHttp.heavy(command)||command==PanelHttp.Command.RETRY_TORRENT&&isTorrReady()||
+        if(healthDefers()&&PanelHttp.heavy(command)||(command==PanelHttp.Command.RETRY_TORRENT||command==PanelHttp.Command.RESTART_TORRENT)&&!torrentWanted()||
+           command==PanelHttp.Command.RETRY_TORRENT&&isTorrReady()||
            command==PanelHttp.Command.RETRY_PARSER&&(!parserRequested||runtime.ready()||runtime.busy())){
             panelCommandQueued.set(false);return false;
         }
@@ -535,10 +551,10 @@ public class Hub extends Service {
                     case START_ONLINE:accepted=!runtime.onlineReady()&&runtime.startOnlineProbe();if(accepted)onlineBudget.markStarted();break;
                     case STOP_ONLINE:runtime.disableOnline();onlineBudget.reset();accepted=true;break;
                     case RETRY_PARSER:if(parserRequested&&!runtime.ready()&&!runtime.busy()){parserBudget.reset();parserPending=true;accepted=true;}break;
-                    case RETRY_TORRENT:if(!isTorrReady()){stopTorrent();torrentBudget.reset();misses=0;accepted=true;}break;
+                    case RETRY_TORRENT:if(torrentWanted()&&!isTorrReady()){stopTorrent();torrentBudget.reset();misses=0;accepted=true;}break;
                     case RESTART_ONLINE:runtime.restartOnline();onlineBudget.reset();accepted=true;break;
                     case RESTART_PARSER:if(parserRequested){runtime.stopParser();parserBudget.reset();parserPending=true;accepted=true;}break;
-                    case RESTART_TORRENT:stopTorrent();torrentBudget.reset();misses=0;accepted=true;break;
+                    case RESTART_TORRENT:if(torrentWanted()){stopTorrent();torrentBudget.reset();misses=0;accepted=true;}break;
                     case HEALTH_ON:case HEALTH_OFF:accepted=prefs(this).edit().putBoolean("healthGuard",command==PanelHttp.Command.HEALTH_ON).commit();break;
                     case AUTOBOOT_ON:case AUTOBOOT_OFF:accepted=prefs(this).edit().putBoolean("autoBoot",command==PanelHttp.Command.AUTOBOOT_ON).commit();break;
                     case METRICS_RUST_ON:case METRICS_RUST_OFF:accepted=prefs(this).edit().putBoolean("nativeMetrics",command==PanelHttp.Command.METRICS_RUST_ON).commit();break;
@@ -806,6 +822,10 @@ public class Hub extends Service {
                 catch(Exception e){status="Не удалось открыть HTTPS · повтор позже";event("Не удалось открыть HTTPS");}
             }else if(networkBudget.exhausted())status="HTTPS: лимит повторов. Нажмите повтор";
         }else {networkBudget.healthy(now);status="Работает";}
+        if(!torrentWanted()){
+            if(torrent!=null)stopTorrent();
+            torrStatus="Выключен владельцем";return;
+        }
         // API readiness and retry budget are independent from the parser and the HTTPS listener.
         if(isRunning()){
             torrHealthy=probeTorrent();
@@ -829,7 +849,7 @@ public class Hub extends Service {
     private boolean isRunning(){OwnedProcess p=torrent;return p!=null&&p.alive();}
     static boolean running(){Hub h=current;return h!=null&&h.active&&!h.destroyed&&h.isRunning();}
     private void startTorrent(){
-        if(destroyed||isRunning())return;
+        if(destroyed||!torrentWanted()||isRunning())return;
         startedAt=SystemClock.elapsedRealtime();
         if(torrent!=null){torrent.stop();torrent=null;}
         try{

@@ -56,10 +56,17 @@ final class PanelStatus {
     private final JSONArray history;
     private final Map<String,Object> health;
     final String torrentDetail,parserDetail,onlineDetail;
-    final boolean autoBoot,nativeMetrics,nativeTorrent;
+    final boolean autoBoot,nativeMetrics,nativeTorrent,torrentWanted;
     PanelStatus(boolean gateway,boolean torrent,boolean parser,boolean online,boolean onlineBusy,boolean onlineWanted,boolean parserWanted,
                 int freshTvs,int linkedTvs,long sampleAgeSec,long freeMb,long ramFreeMb,long ramTotalMb,long rssMb,long batteryPercent,double cpu,double batteryTemp,List<Tv> tvs,JSONArray history,
                 String torrentDetail,String parserDetail,String onlineDetail,boolean autoBoot,boolean nativeMetrics,boolean nativeTorrent,Map<String,Object> health){
+        this(gateway,torrent,parser,online,onlineBusy,onlineWanted,parserWanted,freshTvs,linkedTvs,sampleAgeSec,freeMb,ramFreeMb,ramTotalMb,rssMb,batteryPercent,cpu,batteryTemp,tvs,history,
+            torrentDetail,parserDetail,onlineDetail,autoBoot,nativeMetrics,nativeTorrent,health,true);
+    }
+    PanelStatus(boolean gateway,boolean torrent,boolean parser,boolean online,boolean onlineBusy,boolean onlineWanted,boolean parserWanted,
+                int freshTvs,int linkedTvs,long sampleAgeSec,long freeMb,long ramFreeMb,long ramTotalMb,long rssMb,long batteryPercent,double cpu,double batteryTemp,List<Tv> tvs,JSONArray history,
+                String torrentDetail,String parserDetail,String onlineDetail,boolean autoBoot,boolean nativeMetrics,boolean nativeTorrent,Map<String,Object> health,boolean torrentWanted){
+        this.torrentWanted=torrentWanted;
         this.gateway=gateway;this.torrent=torrent;this.parser=parser;this.online=online;this.onlineBusy=onlineBusy;this.onlineWanted=onlineWanted;this.parserWanted=parserWanted;
         this.freshTvs=freshTvs;this.linkedTvs=linkedTvs;this.sampleAgeSec=sampleAgeSec;this.freeMb=freeMb;this.ramFreeMb=ramFreeMb;this.ramTotalMb=ramTotalMb;this.rssMb=rssMb;
         this.batteryPercent=batteryPercent;this.cpu=cpu;this.batteryTemp=batteryTemp;this.tvs=new ArrayList<>(tvs);this.history=history;
@@ -69,7 +76,7 @@ final class PanelStatus {
     JSONObject json()throws Exception{
         JSONArray list=new JSONArray();for(Tv tv:tvs)list.put(tv.json());
         return new JSONObject().put("tvs",list).put("health",new JSONObject(health)).put("history",history).put("torrentDetail",torrentDetail).put("parserDetail",parserDetail).put("onlineDetail",onlineDetail)
-            .put("autoBoot",autoBoot).put("nativeMetrics",nativeMetrics).put("nativeTorrent",nativeTorrent).put("gateway",gateway).put("torrent",torrent).put("parser",parser)
+            .put("autoBoot",autoBoot).put("nativeMetrics",nativeMetrics).put("nativeTorrent",nativeTorrent).put("torrentWanted",torrentWanted).put("gateway",gateway).put("torrent",torrent).put("parser",parser)
             .put("online",online).put("onlineBusy",onlineBusy).put("onlineWanted",onlineWanted).put("parserWanted",parserWanted)
             .put("sampleAgeSec",metric(sampleAgeSec)).put("freshTvs",freshTvs).put("linkedTvs",linkedTvs).put("freeMb",metric(freeMb))
             .put("ramFreeMb",metric(ramFreeMb)).put("ramTotalMb",metric(ramTotalMb)).put("rssMb",metric(rssMb))
