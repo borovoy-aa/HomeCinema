@@ -27,12 +27,12 @@ void main(){
     await tester.pumpAndSettle();expect(calls,isEmpty);
     await tester.tap(find.text('Найти'));await tester.pumpAndSettle();
     expect(calls.single.method,'torrentOwnerSearch');
-    await tester.tap(find.text('Synthetic fixture'));await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile,'Synthetic fixture'));await tester.pumpAndSettle();
     expect(find.text('Получить список файлов?'),findsOneWidget);
     expect(calls.length,1);
     await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
     expect(calls.length,1);
-    await tester.tap(find.text('Synthetic fixture'));await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile,'Synthetic fixture'));await tester.pumpAndSettle();
     await tester.tap(find.text('Получить файлы'));await tester.pumpAndSettle();
     expect(calls.last.method,'torrentOwnerMetadata');
     expect(calls.last.arguments['confirmed'],true);

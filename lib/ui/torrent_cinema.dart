@@ -50,6 +50,9 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     'tv_upgrade'=>'Обновите клиент NODE01 на выбранном ТВ и дождитесь связи.',
     'tv_unready'=>'Выбранный ТВ недоступен. Проверьте привязку и соединение.',
     'parser_unready'=>'Поиск не готов. Проверьте сервер и источники.',
+    'invalid_query'=>'Введите корректное название.',
+    'search_error'=>'Поиск не завершился. Проверьте доступность источников.',
+    'media_unavailable'=>'Выбранный файл временно недоступен.',
     'route_pending'=>'Подключение источников не подтверждено. Откройте проверку поиска.',
     'no_sources'=>'Нет включённых источников.',
     'source_backoff'=>'Источники временно на паузе после ошибок.',
@@ -150,7 +153,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     }catch(_){if(mounted&&commandId==id)applyPlayback({'status':'unknown'});}finally{pollBusy=false;}
   }
   @override
-  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Поиск видео')),body:ListView(padding:const EdgeInsets.all(16),children:[
+  Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Торренты')),body:ListView(padding:const EdgeInsets.all(16),children:[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
     TextField(controller:query,maxLength:120,enabled:!busy&&!confirming,textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
     FilledButton.icon(onPressed:busy||confirming?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),

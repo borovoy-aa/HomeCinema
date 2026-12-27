@@ -3145,9 +3145,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> serverOverview() => [
     nodeCard([
-      nodeSection(Icons.search,'Поиск видео'),
+      nodeSection(Icons.search,'Торренты'),
       nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
-      nodeButton('Найти видео',Icons.search,operation.isEmpty?openTorrentCinema:null),
+      nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
     ]),
 
     if(stateFresh && running)...[
