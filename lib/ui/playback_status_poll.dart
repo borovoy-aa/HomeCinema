@@ -10,19 +10,20 @@ class PlaybackStatusPoll {
   int _generation=0, _checks=0, _inFlightGeneration=-1;
   bool _visible=true, _disposed=false, _inFlight=false, _queued=false, _expired=false, _observed=false;
   Timer? _timer, _deadline;
+  Map<String,dynamic>? _pendingRow;
 
   static bool pending(Object? state)=>const ['offered','accepted','loading'].contains(state);
   static bool active(Object? state)=>const ['playing','paused'].contains(state);
   void select(String command) {
     if(_disposed||_command==command)return;
     _command=command;_generation++;_checks=0;_expired=false;_queued=false;_observed=false;
-    _timer?.cancel();_deadline?.cancel();_deadline=null;
+    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;
   }
   void setVisible(bool visible){
     if(_disposed||_visible==visible)return;
     _visible=visible;_generation++;
     _timer?.cancel();_deadline?.cancel();_deadline=null;_queued=false;
-    if(visible)unawaited(refresh());
+    if(visible){if(_pendingRow!=null)_apply(_pendingRow!);unawaited(refresh());}
   }
   void dispose(){
     _disposed=true;_generation++;_timer?.cancel();_deadline?.cancel();_deadline=null;_queued=false;
@@ -36,19 +37,25 @@ class PlaybackStatusPoll {
     final state=row['status'];
     _timer?.cancel();
     if(pending(state)){
+      _pendingRow=row;
       if(_checks>=45||_expired){
         _expired=true;_deadline?.cancel();_deadline=null;
         onStatus({...row,'status':'launch_unconfirmed'});
         return;
       }
       _deadline??=Timer(const Duration(seconds:90),(){
-        _deadline=null;_expired=true;
-        unawaited(refresh());
+        _deadline=null;_expired=true;_timer?.cancel();
+        if(!_disposed&&_visible&&_pendingRow!=null)onStatus({..._pendingRow!,'status':'launch_unconfirmed'});
       });
       onStatus(row);
       _timer=Timer(const Duration(seconds:2),()=>unawaited(refresh()));
     }else{
-      _deadline?.cancel();_deadline=null;
+      if((state=='unknown'||state==null)&&_pendingRow!=null){
+        if(_expired||_checks>=45){_expired=true;_deadline?.cancel();_deadline=null;onStatus({..._pendingRow!,'status':'launch_unconfirmed'});}
+        else {_timer=Timer(const Duration(seconds:2),()=>unawaited(refresh()));}
+        return;
+      }
+      _pendingRow=null;_deadline?.cancel();_deadline=null;
       onStatus(row);
       if(active(state))_timer=Timer(const Duration(seconds:15),()=>unawaited(refresh()));
     }
@@ -66,7 +73,7 @@ class PlaybackStatusPoll {
         _apply(row??{'status':'unknown'});
       }
     }catch(_){
-      if(!_disposed&&_visible&&generation==_generation&&id==_command)_apply({'status':'unknown'});
+      if(!_disposed&&_visible&&generation==_generation&&id==_command){_checks++;_apply({'status':'unknown'});}
     }finally{
       _inFlight=false;
       if(_queued){_queued=false;if(!_disposed&&_visible)unawaited(refresh());}

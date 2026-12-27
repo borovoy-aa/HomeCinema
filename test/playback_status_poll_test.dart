@@ -21,11 +21,20 @@ void main(){
   });
   testWidgets('Deadline resolves a pending command without another launch',(tester)async{
     final shown=<Map<String,dynamic>>[];int reads=0;
-    final poll=PlaybackStatusPoll(fetch:(id)async{expect(id,'same');reads++;return {'status':'loading'};},onStatus:shown.add);
+    final commands=<String>[];
+    final poll=PlaybackStatusPoll(fetch:(id)async{commands.add(id);reads++;return {'status':'loading'};},onStatus:shown.add);
     poll.select('same');poll.offer('same',{'status':'offered'});
     for(int i=0;i<60;i++){await tester.pump(const Duration(seconds:2));await tester.pump();}
-    expect(shown.last['status'],'launch_unconfirmed');expect(reads,lessThanOrEqualTo(46));
+    expect(shown.last['status'],'launch_unconfirmed');expect(reads,lessThanOrEqualTo(46));expect(commands,everyElement('same'));
     final count=reads;await tester.pump(const Duration(seconds:30));expect(reads,count);
+    poll.dispose();
+  });
+  testWidgets('Transient unavailable status cannot strand a known launch',(tester)async{
+    final shown=<Map<String,dynamic>>[];
+    final poll=PlaybackStatusPoll(fetch:(_)async=>{'status':'unknown'},onStatus:shown.add);
+    poll.select('same');poll.offer('same',{'status':'loading'});
+    for(int i=0;i<50;i++){await tester.pump(const Duration(seconds:2));await tester.pump();}
+    expect(shown.last['status'],'launch_unconfirmed');
     poll.dispose();
   });
   test('Status messages are safe and stale player state not asserted',(){
