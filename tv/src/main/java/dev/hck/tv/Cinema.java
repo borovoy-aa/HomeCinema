@@ -482,17 +482,17 @@ public class Cinema extends Activity {
                 if(start!=null&&visible&&owner==web&&owner==ownerOnlineView&&token.equals(start.session)&&id.equals(ownerControlId))finishOwnerControl(applied==1);
             });
         }
-        @JavascriptInterface public void ownerOnlineResult(String token,String state,long position,long duration,int height,int frame,String reason){
+        @JavascriptInterface public void ownerOnlineResult(String token,String state,long position,long duration,int height,int frame,String reason,String rates){
             if(token==null||!token.matches("[0-9a-f]{32}")||state==null||!state.matches("playing|paused|ended|failed")||
                 position<0||position>86400000L||duration<0||duration>86400000L||height<0||height>4320||
-                frame<0||frame>1||reason==null||!reason.matches("|network|decode|access|unsupported|player|timeout"))return;
+                frame<0||frame>1||rates==null||rates.length()>256||reason==null||!reason.matches("|network|decode|access|unsupported|player|timeout"))return;
             ui.post(()->{
                 Link.PlaybackStart start=ownerOnlineSession;
                 if(start==null||owner!=web||owner!=ownerOnlineView||!visible||!token.equals(start.session))return;
                 if("playing".equals(state)&&frame==1&&height>0){ownerOnlineProven=true;ui.removeCallbacks(onlineTimeout);}
                 else if("playing".equals(state)||"paused".equals(state)&&!ownerOnlineProven)return;
                 if("failed".equals(state)||"ended".equals(state)){finishOwnerControl(false);ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ui.removeCallbacks(onlineTimeout);}
-                worker.execute(()->{try{Link.reportPlayback(start,state,position,duration,height,frame==1,reason);}catch(Exception ignored){}});
+                worker.execute(()->{try{Link.reportPlayback(start,state,position,duration,height,frame==1,reason,rates,"");}catch(Exception ignored){}});
             });
         }
         @JavascriptInterface public void profileStatus(String status){

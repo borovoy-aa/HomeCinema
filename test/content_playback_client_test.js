@@ -67,3 +67,23 @@ assert.equal(controls.length,2);send('seeked');assert.equal(controls.at(-1)[1],'
 assert.equal(ownerReports.at(-1)[2],20000);
 send('ended');assert.equal(ownerReports.at(-1)[1],'ended');
 assert(!JSON.stringify(ownerReports).includes('secret'));console.log('Owner online bridge: ad not counted, wrong token refused, exact decoded frames, pause/end, private URL omitted PASS');
+// Actual source->TV sampling accepts only complete main HLS program fragments.
+const rateToken='c'.repeat(32);
+assert.equal(context.hcStartOwnerOnline(rateToken,{isonline:true,url:hls}),true);
+make('blob:http://localhost/owner');
+route(2,hls,'hls',ownerData,true);
+const rateEvents={};context.hcHlsObserve({media:video,on(name,fn){(rateEvents[name]??=[]).push(fn);}},hls,false);
+for(const fn of rateEvents.manifest)fn(0,{});for(const fn of rateEvents.level)fn(0,{});
+clock=10000;
+function sample(sn,start,end,bytes,type='main',part=null){
+  for(const fn of rateEvents.frag)fn(0,{frag:{sn,level:0,type},part,stats:{loaded:bytes,total:bytes,loading:{start,end}}});
+}
+sample(1,1000,2500,1500000);sample(1,2500,4000,1500000); // duplicate
+sample(2,4000,5500,2000000,'audio'); // not program video
+sample(3,3000,4500,2100000);sample(4,5000,6500,1800000);
+send('loadstart');send('playing');firstFrames();
+const rateReport=ownerReports.at(-1);assert.equal(rateReport[0],rateToken);
+assert.equal(rateReport[1],'playing');
+const windows=rateReport[7].split(',');assert.equal(windows.length,3);
+assert.deepEqual(windows.map(x=>Number(x.split(':')[0])),[1500000,2100000,1800000]);
+console.log('Owner source rate: 3 complete nonoverlapping main fragments, duplicate/audio excluded PASS');

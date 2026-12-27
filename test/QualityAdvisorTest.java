@@ -11,6 +11,13 @@ public final class QualityAdvisorTest{
     }
     static void eq(double a,double b){assert Math.abs(a-b)<.0001:a+" vs "+b;}
     public static void main(String[] args){
+        String wireId="a".repeat(32);
+        var player=QualityAdvisor.parsePlayerPayload(wireId,"1500000:1500:10000:8500,2100000:1500:8000:6500,1800000:1500:6000:4500",20000);
+        assert player.size()==3&&player.get(0).leg==SOURCE_TO_TV;
+        eq(QualityAdvisor.estimate(DIRECT_TV,wireId,4,player,20000).limit,5.6);
+        assert QualityAdvisor.parseNativeRanges(wireId,"1500000:1500:10000:8500",20000).isEmpty();
+        assert QualityAdvisor.parsePlayerPayload(wireId,"1500000:1500:10000:8500,2100000:1500:9000:7500",20000).isEmpty();
+
         List<QualityAdvisor.Sample> samples=new ArrayList<>();
         samples.add(window("s",PHONE_TO_TV,NATIVE_MEDIA_RANGE,1000,40));
         samples.add(window("s",PHONE_TO_TV,NATIVE_MEDIA_RANGE,3000,35));

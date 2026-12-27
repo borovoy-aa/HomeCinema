@@ -17,6 +17,15 @@ void main(){
     expect(find.textContaining('просмотр не блокируется'),findsOneWidget);
     expect(tester.takeException(),isNull);
   });
+  testWidgets('Direct online does not present phone LAN or unknown bitrate as measured',(tester)async{
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:StreamQuality(report:{
+      'direction':'source_to_tv','method':'player_payload','status':'unknown','samples':3,'measuredMbps':8,'recommendedMbps':5.6,'ageMs':1000,
+    }))));
+    expect(find.textContaining('Источник → ТВ'),findsOneWidget);
+    expect(find.textContaining('Телефон → ТВ'),findsNothing);
+    expect(find.textContaining('Битрейт варианта: Не измерено'),findsOneWidget);
+    expect(find.textContaining('HLS-фрагменты'),findsOneWidget);
+  });
   testWidgets('Native timing reports stops only when observed and does not promise buffer size',(tester)async{
     await tester.pumpWidget(const MaterialApp(home:Scaffold(body:PlaybackTimingCard(timing:{
       'firstFrameMs':2200,'stallCount':2,'stallMs':3500,'advice':'lower','buffering':true,

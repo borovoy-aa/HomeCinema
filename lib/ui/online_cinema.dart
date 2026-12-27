@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'stream_quality.dart';
 
 class OnlineCinemaScreen extends StatefulWidget {
   const OnlineCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName});
@@ -127,6 +128,7 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       subtitle:Text('${row["source"]} · ${row["qualities"] is List?(row["qualities"] as List).join(", "):"Авто"}${row["subtitles"]==true?" · Субтитры":""}'),trailing:const Icon(Icons.chevron_right),onTap:busy||confirming?null:()=>prepare(row)),
     if(command!=null)...[const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),Text(status(playback['status'])),
       if(playback['actualHeight'] is num)Text('Подтверждено: ${playback["actualHeight"]}p'),
+      if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       OutlinedButton.icon(onPressed:refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))]
   ]));
 }

@@ -176,6 +176,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(commandId!=null)...[
       const Divider(),Text('Просмотр на ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
       Text(status(playback['status'])),if(playback['actualHeight'] is num)Text('Подтверждено: ${playback["actualHeight"]}p'),
+      if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map),
       OutlinedButton.icon(onPressed:refreshPlayback,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние просмотра')),
       const Text('Пауза и перемотка доступны в управлении текущим просмотром на главном экране.'),

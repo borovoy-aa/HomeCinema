@@ -82,7 +82,9 @@ final class QualityAdvisor {
     /** TV monotonic ages, never compare device wall clocks. Only the defined
      * full media-range transport may report this leg. A malformed batch is
      * discarded, not interpreted as zero bandwidth. */
-    static List<Sample> parseNativeRanges(String session,String value,long now){
+    static List<Sample> parseNativeRanges(String session,String value,long now){return parsePayload(session,value,now,false);}
+    static List<Sample> parsePlayerPayload(String session,String value,long now){return parsePayload(session,value,now,true);}
+    private static List<Sample> parsePayload(String session,String value,long now,boolean directTv){
         if(session==null||!session.matches("[0-9a-f]{32}")||value==null||value.isEmpty()||value.length()>256||now<0)return Collections.emptyList();
         String[] windows=value.split(",",-1);if(windows.length>REQUIRED_WINDOWS)return Collections.emptyList();
         List<Sample> parsed=new ArrayList<>();long previousEnd=-1;
@@ -91,8 +93,8 @@ final class QualityAdvisor {
             try{
                 String[] f=row.split(":");
                 long bytes=Long.parseLong(f[0]),active=Long.parseLong(f[1]),firstAge=Long.parseLong(f[2]),lastAge=Long.parseLong(f[3]);
-                if(bytes%524288!=0||firstAge>now||lastAge>firstAge||firstAge>FRESH_MS+MAX_INTERVAL_MS||lastAge>FRESH_MS)return Collections.emptyList();
-                Sample sample=new Sample(session,Leg.PHONE_TO_TV,Method.NATIVE_MEDIA_RANGE,now-firstAge,now-lastAge,bytes,active);
+                if(!directTv&&bytes%524288!=0||firstAge>now||lastAge>firstAge||firstAge>FRESH_MS+MAX_INTERVAL_MS||lastAge>FRESH_MS)return Collections.emptyList();
+                Sample sample=new Sample(session,directTv?Leg.SOURCE_TO_TV:Leg.PHONE_TO_TV,directTv?Method.PLAYER_PAYLOAD:Method.NATIVE_MEDIA_RANGE,now-firstAge,now-lastAge,bytes,active);
                 if(!sample.valid(session,now)||sample.first<previousEnd)return Collections.emptyList();
                 parsed.add(sample);previousEnd=sample.last;
             }catch(NumberFormatException malformed){return Collections.emptyList();}

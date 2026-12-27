@@ -195,13 +195,41 @@
   // Exact command token travels only in the locally invoked player data;
   // proof uses the existing post-preroll route and decoded-frame observer.
   var ownerOnline=null;
+  function ownerRate(owner,data){
+    if(!owner||owner!==ownerOnline||!data||data.part||!data.frag||!data.stats)return;
+    var f=data.frag,stats=data.stats,loading=stats.loading||{};
+    // Only completed main program fragments; exclude init, audio, LL-HLS
+    // partials, bitrate tests, retries already counted and incomplete reads.
+    if(f.type!=='main'||!Number.isInteger(f.sn)||!Number.isInteger(f.level)||f.bitrateTest||stats.aborted||
+       !Number.isInteger(stats.loaded)||stats.loaded<=0||stats.loaded>134217728||
+       !Number.isInteger(stats.total)||stats.total!==stats.loaded||
+       !Number.isFinite(loading.start)||!Number.isFinite(loading.end))return;
+    var start=Math.round(loading.start),end=Math.round(loading.end);
+    if(start<0||end<=start||end-start>10000||end>nowMs()+10)return;
+    var id=f.level+':'+f.sn;
+    if(owner.rateSeen.has(id))return;
+    if(owner.rateSeen.size>=128)owner.rateSeen.delete(owner.rateSeen.keys().next().value);
+    owner.rateSeen.add(id);
+    var r=owner.rateWindow;
+    if(r&&(start<r.last||start-r.last>1000||end-r.first>10000)){owner.rateWindow=null;r=null;}
+    if(!r)r=owner.rateWindow={first:start,last:start,bytes:0,active:0};
+    r.last=end;r.bytes+=stats.loaded;r.active+=end-start;
+    if(r.active>=1000){
+      owner.rateDone.push(r);if(owner.rateDone.length>3)owner.rateDone.shift();owner.rateWindow=null;
+    }
+  }
+  function ownerRateSnapshot(owner){
+    var now=Math.round(nowMs());
+    owner.rateDone=owner.rateDone.filter(r=>now>=r.last&&now-r.last<=60000&&now-r.first<=70000);
+    return owner.rateDone.map(r=>[r.bytes,r.active,now-r.first,now-r.last].join(':')).join(',');
+  }
   function ownerReport(owner,state,v,frame,reason){
     if(!owner||ownerOnline!==owner)return;
     var pos=v&&isFinite(v.currentTime)?Math.max(0,Math.min(86400000,Math.round(v.currentTime*1000))):0;
     var dur=v&&isFinite(v.duration)?Math.max(0,Math.min(86400000,Math.round(v.duration*1000))):0;
     if(dur>0)pos=Math.min(pos,dur);
     var h=frame&&v?Math.round(v.videoHeight||0):0;if(h<64||h>4320)h=0;
-    try{window.Node01Diagnostics.ownerOnlineResult(owner.token,state,pos,dur,h,frame?1:0,reason||'');}catch(e){}
+    try{window.Node01Diagnostics.ownerOnlineResult(owner.token,state,pos,dur,h,frame?1:0,reason||'',ownerRateSnapshot(owner));}catch(e){}
     owner.last=nowMs();
     if(state==='ended'||state==='failed'){clearTimeout(owner.timer);if(owner.control){clearTimeout(owner.control.timer);owner.control=null;}ownerOnline=null;}
   }
@@ -256,7 +284,7 @@
     if(!/^[0-9a-f]{32}$/.test(token)||!data||data.isonline!==true||typeof data.url!=='string'||
        !window.Node01Diagnostics||!window.Lampa||!Lampa.Player)return false;
     if(ownerOnline)ownerReport(ownerOnline,'ended',null,false,'');
-    var owner={token:token,trial:null,proven:false,last:0,timer:null};ownerOnline=owner;
+    var owner={token:token,trial:null,proven:false,last:0,timer:null,rateSeen:new Set(),rateWindow:null,rateDone:[]};ownerOnline=owner;
     owner.timer=setTimeout(function(){ownerReport(owner,'failed',null,false,'timeout');},42000);
     data.node01_owner_online=token;
     try{Lampa.Player.play(data);return true;}catch(e){ownerReport(owner,'failed',null,false,'player');return false;}
@@ -310,6 +338,9 @@
     trial.hls=hls;
     [[events.MANIFEST_LOADED,1],[events.LEVEL_LOADED,2],[events.FRAG_LOADED,4]].forEach(function(item){
       if(item[0])hls.on(item[0],function(){if(trial===actualTrial)trial.mask|=item[1];});
+    });
+    if(events.FRAG_LOADED&&trial.owner)hls.on(events.FRAG_LOADED,function(_,data){
+      if(ownerOnline===trial.owner&&trial.owner.trial===trial&&trial.hls===hls)ownerRate(trial.owner,data);
     });
     if(events.ERROR)hls.on(events.ERROR,function(_,data){
       if(trial!==actualTrial||!data||!data.fatal)return;

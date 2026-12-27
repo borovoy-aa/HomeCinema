@@ -1,0 +1,35 @@
+# NODE01 Beta 1 acceptance (working evidence, not a release)
+
+Last verified integration: `0c518e4795764a0e2a71e8a5ec1a8c2e79027e95`, all required integration workflows passed (Android 52057275638, TV 52057275609, Prowlarr 52057275589). A candidate is not a release.
+
+| ID | Evidence available | Still required |
+|---|---|---|
+| 31 | Network diagnostics, authenticated source search and route tests; real Prowlarr isolated fixture passes | Actual provider and selected network field checks |
+| 32 | TV memory/release and phone lifecycle bench tests | Physical PSS/RAM, temperature, battery, codec checks |
+| 33 | Home/navigation, source-private journal and selected TV contract; emulator layout and D-pad | TCL remote/real latency, accessibility inspection |
+| 34 personal | Native exact HTTPS range, local synthetic video frame and control tests | Physical player/TV, transfer/continue between two real TVs |
+| 34 torrents | Ordinary phone search/selection, exact file index through pinned MatriX.152; isolated real seed sent 524,288 bytes; 32,812 exact range bytes verified, metadata, revocation; TV emulator and Android CI pass | Actual provider, authorized field torrent, decoded playback at intended quality, sustained 15-min sessions |
+| 34 online | Candidate branch: exact fixed provider DTO search, opaque result, owner-confirmed selected TV/quality, authenticated descriptor and program-frame observer | Full candidate CI, actual bundled Lampa synthetic owner playback, real provider and device playback |
+| 35 | Native useful LAN rate and actual controlled trend (10.82 → 3.25 → 11.29 Mbps), timing and monitor bench | Separate source leg and physical CPU/RAM/power/disk/quality tests |
+| 36 Drop/queue | HTTPS browser-to-phone queue, explicit manifest, bounded hash, exact bytes, integration green | Large-file/disk reserve on Mi8, physical iPhone/TV transfer |
+| 36 AirPlay | Separate GPLv3 source candidate, API30 IPC tests, dependency checks; no shipped companion | Separate corresponding-source/license audit, hardware decode/mDNS/PIN/revoke and iPhone/TCL physical compatibility |
+
+## F01–F08 — field acceptance (all not run on owner's devices)
+
+Record build, TV client version, Android/TV model, network band and selected player; never include passwords, raw media URLs, query titles or source tokens in reports. Use a permitted control material. Mark PASS / FAIL / BLOCKED / N/A and one clear reason.
+
+- F01: update phone over the previously installed signed build, old TV client then TV update. Check pairing, configuration, profile, and version compatibility.
+- F02: direct local network check and diagnostic silent test clip; record LAN direction, actual decoded resolution and first frame.
+- F03: same permitted search on phone and TV, compare per-source counts and failure reasons.
+- F04: three authorized torrent trials, each 15 minutes, log peers/useful bytes/first frame/stall count, stop/seek/pause.
+- F05: three authorized online trials, each 15 minutes, record main program (not advertisement), chosen/decoded quality, seek and playback stability. Separate external-player evidence if no telemetry.
+- F06: lock phone for 11 minutes during viewing; no duplicate server or re-issued old probe, playback stays stable.
+- F07: change Wi-Fi and come back, restart phone with requested startup option, verify selected TV, stale route cancellation and no unintended launch.
+- F08: one-screen remote, exit paths, replacement and control on selected TV only; second TV if available.
+- Resource comparison: idle, launch, 15-minute playback, background and recovery, CPU/RAM/temperature, useful bytes and disk writes; compare to prior signed build on the same hardware and identical material.
+
+## Release rule
+
+Beta is blocked until primary claimed functions have verified F01–F08 and no unresolved data-loss/security/reproducible main-path issues. The owner-signing pipeline, original certificate, APK hash and update path must be validated **after** separate owner release authorization. No public signing or publication from an unverified candidate. Retain the prior signed APK and profile backup; never promise downgrade compatibility.
+
+Tracking links: [integration CI](https://github.com/borovoy-aa/HomeCinema/commit/0c518e4795764a0e2a71e8a5ec1a8c2e79027e95), [real isolated torrent](https://github.com/borovoy-aa/HomeCinema/actions/runs/52056036707), [AirPlay source candidate](https://github.com/borovoy-aa/HomeCinema/commit/4ca9698e07b99b7ce595816d279411383fbd5ea1).

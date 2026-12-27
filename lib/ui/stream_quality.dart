@@ -19,9 +19,10 @@ class StreamQuality extends StatelessWidget {
     return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Divider(height:24),
       const Text('Качество потока',style:TextStyle(fontWeight:FontWeight.w600)),
-      Text('Средний битрейт файла: ${rate("bitrateMbps")}'),
-      Text('Телефон → ТВ, полезные байты видео: ${enough?rate("measuredMbps"):"$samples из 3 измерений"}'),
-      if(age is num&&enough)Text('Последний интервал: ${(age/1000).round()} с назад · HTTPS, включая установление связи'),
+      Text('${report["direction"]=="source_to_tv"?"Битрейт варианта":"Средний битрейт файла"}: ${rate("bitrateMbps")}'),
+      Text('${report["direction"]=="source_to_tv"?"Источник → ТВ":"Телефон → ТВ"}, полезные байты видео: ${enough?rate("measuredMbps"):"$samples из 3 измерений"}'),
+      if(report['sourceLegUnknown']==true)const Text('Источник → телефон: точных измерений нет.'),
+      if(age is num&&enough)Text('Последний интервал: ${(age/1000).round()} с назад · ${report["method"]=="player_payload"?"полные HLS-фрагменты":"HTTPS, включая установление связи"}'),
       if(enough)Text('Ориентир с запасом: ${rate("recommendedMbps")}'),
       if(!enough)const Text('Пока недостаточно сопоставимых измерений этого сеанса.'),
       if(risk)Text('Средний битрейт выше ориентира. Возможна буферизация; просмотр не блокируется.',

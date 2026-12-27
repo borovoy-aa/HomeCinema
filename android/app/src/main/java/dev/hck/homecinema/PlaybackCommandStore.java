@@ -133,14 +133,16 @@ final class PlaybackCommandStore {
         if(c.height>0)m.put("actualHeight",c.height);
         if(!c.session.isEmpty())m.put("sessionId",c.session);
         if(!c.failure.isEmpty())m.put("reason",c.failure);
-        if(c.media.kind==Kind.PERSONAL&&c.media.content!=null&&c.duration>0&&!terminal(c.state)){
-            double bitrate=QualityAdvisor.bitrate(c.media.content.size(),c.duration);
-            QualityAdvisor.Estimate estimate=QualityAdvisor.estimate(QualityAdvisor.Route.LOCAL_FILE,c.session,bitrate,c.usefulRates,last);
+        if(!terminal(c.state)&&(c.media.content!=null&&c.duration>0||c.media.kind==Kind.ONLINE)){
+            double bitrate=c.media.content==null?-1:QualityAdvisor.bitrate(c.media.content.size(),c.duration);
+            QualityAdvisor.Route route=c.media.kind==Kind.ONLINE?QualityAdvisor.Route.DIRECT_TV:c.media.kind==Kind.TORRENT?QualityAdvisor.Route.RELAY:QualityAdvisor.Route.LOCAL_FILE;
+            QualityAdvisor.Estimate estimate=QualityAdvisor.estimate(route,c.session,bitrate,c.usefulRates,last);
             Map<String,Object> quality=new HashMap<>();
-            quality.put("status",estimate.status);quality.put("method","native_media_range");quality.put("direction","phone_to_tv");
+            quality.put("status",estimate.status);quality.put("method",c.media.kind==Kind.ONLINE?"player_payload":"native_media_range");quality.put("direction",c.media.kind==Kind.ONLINE?"source_to_tv":"phone_to_tv");
+            quality.put("sourceLegUnknown",c.media.kind==Kind.TORRENT);
             if(bitrate>0)quality.put("bitrateMbps",bitrate);
             if(estimate.limit>0)quality.put("recommendedMbps",estimate.limit);
-            Double rate=estimate.rates.get(QualityAdvisor.Leg.PHONE_TO_TV);
+            Double rate=estimate.rates.get(c.media.kind==Kind.ONLINE?QualityAdvisor.Leg.SOURCE_TO_TV:QualityAdvisor.Leg.PHONE_TO_TV);
             if(rate!=null)quality.put("measuredMbps",rate);
             long latest=-1;int count=0;
             for(QualityAdvisor.Sample sample:c.usefulRates)if(sample.valid(c.session,last)){latest=Math.max(latest,sample.last);count++;}
@@ -252,8 +254,8 @@ final class PlaybackCommandStore {
     synchronized void usefulRanges(Scope scope,String session,String header,long now){
         if(scope==null||!id(session)||!tick(now))return;
         Command c=active.get(scope.tv);
-        if(c==null||!c.scope.same(scope)||!c.session.equals(session)||c.media.kind!=Kind.PERSONAL)return;
-        List<QualityAdvisor.Sample> parsed=QualityAdvisor.parseNativeRanges(session,header,now);
+        if(c==null||!c.scope.same(scope)||!c.session.equals(session))return;
+        List<QualityAdvisor.Sample> parsed=c.media.kind==Kind.ONLINE?QualityAdvisor.parsePlayerPayload(session,header,now):QualityAdvisor.parseNativeRanges(session,header,now);
         if(!parsed.isEmpty())c.usefulRates=parsed; // replace, never count re-reported windows twice
     }
     /** Desired playback state, not a toggle. A seek is a final absolute
