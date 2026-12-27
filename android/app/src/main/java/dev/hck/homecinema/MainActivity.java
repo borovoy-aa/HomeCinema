@@ -877,7 +877,7 @@ public class MainActivity extends FlutterActivity {
                                     }else response.put("notice","Обычное защищённое соединение отвечает. Причина сбоя поиска не подтверждена; другой профиль не назначен.");
                                 }
                                 else if(host.equals(route.existingOrigin(source,token))&&allowed.getAsBoolean()){
-                                    response=route.applyEmbedded(source,choice.profile,token,true);
+                                    response=route.applyEmbedded(source,choice.profile,token,true,allowed);
                                     PhoneTrace.scopedRoute(response);
                                     if("active".equals(response.get("status"))){
                                         Map<String,Object> checked=route.checkSearch(source,"embedded",String.valueOf(response.get("searchSelection")),query,true,allowed);
@@ -905,18 +905,20 @@ public class MainActivity extends FlutterActivity {
                 final Object token=call.argument("selection");
                 final String selection=token instanceof String?(String)token:"";
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                final int epoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
+                final java.util.function.BooleanSupplier allowed=searchAllowed(epoch);
                 if(("scopedProxyApply".equals(method)&&(port==0||source==0||!confirmed||!selection.matches("[0-9a-f]{64}")))||
                     ("scopedProxyEmbeddedApply".equals(method)&&(source==0||!EmbeddedByeDpi.validProfile(profile)||!confirmed||!selection.matches("[0-9a-f]{64}")))||
                     ("scopedProxyRevert".equals(method)&&(!confirmed||exact))||
-                    (exact&&source==0)){
+                    (exact&&source==0)||(("scopedProxyApply".equals(method)||"scopedProxyEmbeddedApply".equals(method))&&epoch==0)){
                     result.error("proxy","Подтвердите выбранное действие и параметры.",null);return;
                 }
                 try{worker.execute(()->{
                     Map<String,Object> report;
                     try{
                         ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(this,p,source,exact);
-                        report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed):
-                            "scopedProxyEmbeddedApply".equals(method)?route.applyEmbedded(source,profile,selection,confirmed):
+                        report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed,allowed):
+                            "scopedProxyEmbeddedApply".equals(method)?route.applyEmbedded(source,profile,selection,confirmed,allowed):
                             "scopedProxyRevert".equals(method)?route.revert(confirmed):exact?EmbeddedRouteBridge.sourceStatus(this,p,source):route.status();
                      }catch(Exception e){report=EmbeddedRouteBridge.unavailable(this);}
                     PhoneTrace.scopedRoute(report);

@@ -31,6 +31,7 @@ public final class ScopedProxyRouteTest {
         FakeEngine embedded;
         boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch,preAdd,foreignOnSave;
         int searchCalls; String expiryOverride; boolean omittedPause;
+        Runnable mutationHook=()->{};
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
             tags.put(5,new JSONObject().put("id",5).put("label","existing-one"));tags.put(6,new JSONObject().put("id",6).put("label","existing-two"));
@@ -64,7 +65,7 @@ public final class ScopedProxyRouteTest {
             if(failBefore.equals(step)){failBefore="";throw new IOException("simulated pre-mutation timeout");}
         }
         void mutated(String step)throws Exception{
-            mutations.add(step);if(failAfter.equals(step)){failAfter="";throw new IOException("simulated lost response");}
+            mutations.add(step);mutationHook.run();if(failAfter.equals(step)){failAfter="";throw new IOException("simulated lost response");}
         }
         @Override public String request(String method,String path,JSONObject body)throws Exception{
             if(method.equals("GET")){
@@ -343,11 +344,11 @@ public final class ScopedProxyRouteTest {
             base.put("value","https://127.0.0.1/");assert embeddedSelection(route,1).isEmpty();
             assertState(route.applyEmbedded(1,1,consent,true),"off");assert e.starts==0;
             base.put("value","https://someone.example.net/");assert embeddedSelection(route,1).isEmpty();
-            // Cardigann's pinned first default path is equivalent when baseUrl is null.
+            // Equivalent effective origin is not consent to a changed saved configuration.
             base.put("value",JSONObject.NULL);
-            assert embeddedSelection(route,1).equals(consent);
+            assert !embeddedSelection(route,1).equals(consent);
             base.remove("value"); // Pinned serializer WhenWritingNull.
-            assert embeddedSelection(route,1).equals(consent);
+            assert !embeddedSelection(route,1).equals(consent);
             base.put("value","https://authorized.example.org/");
             assertState(route.applyEmbedded(1,1,consent,true),"active");
             assert e.auth==1&&e.starts==1&&e.current()!=null;
@@ -560,8 +561,34 @@ public final class ScopedProxyRouteTest {
         assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->true).get("status").equals("ok");
         assert f.searchCalls==2&&f.mutations.isEmpty();
     }
+    static void exactConfigAndMutationEpoch()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
+        String token=selection(route,1);
+        f.indexers.get(1).put("priority",30);
+        assertState(route.apply(1,1080,token,true,()->true),"off");
+        assert f.mutations.isEmpty();
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("stale");
+        assert f.searchCalls==0;
+        token=selection(route,1);
+        assertState(route.apply(1,1080,token,true,()->false),"off");
+        assert f.mutations.isEmpty();
+        boolean[] current={true};
+        f.mutationHook=()->current[0]=false;
+        assertState(route.apply(1,1080,token,true,()->current[0]),"pending");
+        assert f.mutations.equals(Collections.singletonList("tag"));
+        f.mutationHook=()->{};assertState(route.revert(true),"off");assert f.journal.value.isEmpty();
+        // Change only a non-origin business setting during proxy creation.
+        f=new Fake(new Memory());route=engine(f);Fake changed=f;
+        f.mutationHook=()->{if(changed.mutations.contains("proxy"))try{
+            changed.indexers.get(1).put("priority",35);
+        }catch(Exception e){throw new RuntimeException(e);}};
+        assertState(route.apply(1,1080,selection(route,1),true,()->true),"pending");
+        assert f.mutations.equals(Arrays.asList("tag","proxy"));
+        f.mutationHook=()->{};assertState(route.revert(true),"off");assert f.journal.value.isEmpty();
+        assert f.indexers.get(1).getInt("priority")==35;
+    }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();batchEpochChecks();
+        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

@@ -257,7 +257,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
 
   Future<void> apply() async{
     if(locked||!canApply)return;
-    final visit=window.visit;
+    final visit=window.visit,consentStamp=stamp;
     final id=chosen!,targetPort=port,selectedMethod=method;
     final useEmbedded=selectedMethod!=5;
     final selected=chosenRow!;
@@ -269,16 +269,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       'Источник: ${selected['name']} · 127.0.0.1:$targetPort. Подтвердите, что это разрешённый источник и ваш доверенный уже запущенный локальный прокси. Прочие настройки не изменятся.',
       guided?'Применить и проверить':'Применить');
     if(!mounted||!window.accepts(visit)||!agreed||locked||!canApply||chosen!=id||port!=targetPort||method!=selectedMethod)return;
-    if(widget.networkEntry){
-      final now=await currentStamp();
-      if(!mounted||locked)return;
-      if(now==0||now!=stamp){setState(()=>stamp=now);return;}
-      if(!canApply||chosen!=id||method!=selectedMethod)return;
-    }
+    final now=await currentStamp();
+    if(!mounted||locked||!window.accepts(visit))return;
+    if(now==0||now!=consentStamp||stamp!=consentStamp){setState(()=>stamp=now);return;}
+    if(!canApply||chosen!=id||method!=selectedMethod||chosenRow?[useEmbedded?'embeddedSelection':'selection']!=selection)return;
     if(useEmbedded){
-      await request('scopedProxyEmbeddedApply',{'sourceId':id,'profile':selectedMethod,'selection':selection,'confirmed':true});
+      await request('scopedProxyEmbeddedApply',{'sourceId':id,'profile':selectedMethod,'selection':selection,'confirmed':true,'networkEpoch':consentStamp});
     }else{
-      await request('scopedProxyApply',{'sourceId':id,'port':targetPort,'selection':selection,'confirmed':true});
+      await request('scopedProxyApply',{'sourceId':id,'port':targetPort,'selection':selection,'confirmed':true,'networkEpoch':consentStamp});
     }
     if(mounted&&active){
       goToSearch();
