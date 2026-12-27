@@ -433,7 +433,7 @@ public class Hub extends Service {
         // The enabled flag and invalidated credentials must become durable
         // together. A failed revocation must not resurrect old browser sessions
         // on the next process start or re-enable.
-        if(!enable)PanelManager.drop(c).cancel();
+        if(!enable){PanelManager.drop(c).cancel();PanelManager.queue(c).cancel();}
         if(!enable||!p.getBoolean("panelEnabled",false)){
             if(!PanelManager.sessions(c).resetForToggle(()->p.edit().putBoolean("panelEnabled",enable)
                     .putString("panel.sessions","").commit()))return false;
@@ -453,7 +453,7 @@ public class Hub extends Service {
     }
     static boolean panelRevoke(Context c){
         Hub h=current;
-        PanelManager.drop(c).cancel();
+        PanelManager.drop(c).cancel();PanelManager.queue(c).cancel();
         return h!=null&&h.panel!=null?h.panel.revoke():PanelManager.sessions(c).revokeAll();
     }
     static NodeDrop.Consent dropIssue(long limit){

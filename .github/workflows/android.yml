@@ -70,6 +70,7 @@ jobs:
           python3 test/hls_transport_smoke.py
           python3 test/search_more_browser.py
           python3 test/panel_cast_smoke.py
+          python3 test/panel_queue_smoke.py
       - uses: actions/upload-artifact@v4
         with:
           name: NODE01-panel-previews

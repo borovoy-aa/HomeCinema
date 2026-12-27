@@ -63,6 +63,14 @@ public final class PanelHttpTest {
         try{try(OutputStream out=c.getOutputStream()){for(long left=size;left>0;){int n=(int)Math.min(left,chunk.length);out.write(chunk,0,n);left-=n;}}
             return c.getResponseCode();}finally{c.disconnect();}
     }
+    static int queueUpload(SSLSocketFactory client,String origin,String cookie,String csrf,String id,String ticket,byte[] bytes)throws Exception{
+        HttpsURLConnection c=(HttpsURLConnection)new URL(origin+"/panel/api/queue-upload").openConnection(Proxy.NO_PROXY);
+        c.setSSLSocketFactory(client);c.setConnectTimeout(2000);c.setReadTimeout(5000);c.setRequestMethod("POST");
+        c.setRequestProperty("Connection","close");c.setRequestProperty("Cookie",cookie);c.setRequestProperty("X-Node01-CSRF",csrf);
+        c.setRequestProperty("Origin",origin);c.setRequestProperty("X-Node01-Queue-Id",id);c.setRequestProperty("X-Node01-Queue-Ticket",ticket);
+        c.setRequestProperty("Content-Type","application/octet-stream");c.setDoOutput(true);c.setFixedLengthStreamingMode(bytes.length);
+        try{try(OutputStream out=c.getOutputStream()){out.write(bytes);}return c.getResponseCode();}finally{c.disconnect();}
+    }
     // No huge allocation or upload: prove the real HTTPS parser accepts a >2 GiB
     // Content-Length and reaches ticket validation (403, not integer parse error).
     static int declaredDrop(SSLSocketFactory client,String origin,String cookie,String csrf,long size)throws Exception{
@@ -100,6 +108,7 @@ public final class PanelHttpTest {
         PanelSessions sessions=new PanelSessions(new PanelSessions.Store(){String value="";public String load(){return value;}public boolean save(String s){value=s;return true;}});
         AtomicInteger commands=new AtomicInteger();java.util.concurrent.atomic.AtomicBoolean enabled=new java.util.concurrent.atomic.AtomicBoolean(true);
         File inbox=java.nio.file.Files.createTempDirectory("node-drop-https").toFile();NodeDrop drop=new NodeDrop(inbox,System::nanoTime,()->16L*1024*1024*1024);
+        File queueDir=java.nio.file.Files.createTempDirectory("node-queue-https").toFile();DropQueueInbox queue=new DropQueueInbox(queueDir,()->0L,()->16L*1024*1024*1024);
         PanelRemoteTest.Fixture remoteFixture=new PanelRemoteTest.Fixture();
         PanelHttp http=new PanelHttp("127.0.0.1",0,sessions,new PanelHttp.Backend(){
             public PanelRemote remote(){return remoteFixture.remote;}
@@ -108,7 +117,7 @@ public final class PanelHttpTest {
             public boolean available(){return enabled.get();}
             public byte[] logs(){return "redacted fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8);}
             public Map<String,Object> pulse(){return Map.of("available",true,"events",List.of(Map.of("title","Fixture","level",1)));}
-        },n->new ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)),drop);
+        },n->new ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)),drop,queue);
         http.makeSecure(serverTls.getServerSocketFactory(),new String[]{"TLSv1.2"});http.start(3000,true);
         SSLSocketFactory client=clientTls.getSocketFactory();String origin=http.origin(),p="/panel/api/";
         try{
@@ -222,11 +231,32 @@ public final class PanelHttpTest {
             assert !new JSONObject(call(client,origin,p+"status","GET",null,reader,null,null).body).has("dropCapacity");
             assert drop.deleteReceipt();
             assert drop(client,origin,admin,access,origin,ticket,64,false)==403;
+            byte[] qBytes=new byte[128];System.arraycopy(new byte[]{(byte)137,80,78,71,13,10,26,10},0,qBytes,0,8);
+            String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(qBytes));
+            JSONObject fileEntry=new JSONObject().put("name","queue.png").put("mime","image/png").put("bytes",128);
+            String manifest=new JSONObject().put("items",new org.json.JSONArray().put(fileEntry)).toString();
+            assert call(client,origin,p+"queue-request","POST",manifest,reader,csrf,origin).status==403;
+            assert call(client,origin,p+"queue-request","POST",manifest,admin,null,origin).status==403;
+            assert call(client,origin,p+"queue-request","POST",manifest,admin,access,"https://outside.example").status==403;
+            Answer requested=call(client,origin,p+"queue-request","POST",manifest,admin,access,origin);
+            assert requested.status==200:requested.body;
+            String qid=new JSONObject(requested.body).getString("id");
+            JSONObject prep=new JSONObject(fileEntry.toString()).put("id",qid).put("index",0).put("sha256",digest);
+            assert call(client,origin,p+"queue-prepare","POST",prep.toString(),admin,access,origin).status==403;
+            assert queue.approve(qid,true);
+            Answer prepared=call(client,origin,p+"queue-prepare","POST",prep.toString(),admin,access,origin);
+            assert prepared.status==200:prepared.body;
+            String qTicket=new JSONObject(prepared.body).getString("ticket");
+            assert queueUpload(client,origin,reader,csrf,qid,qTicket,qBytes)==403;
+            assert queueUpload(client,origin,admin,access,qid,qTicket,qBytes)==200;
+            assert queueUpload(client,origin,admin,access,qid,qTicket,qBytes)==403;
+            assert new File(queueDir,"queue.png").length()==128;
+            assert !call(client,origin,p+"status","GET",null,admin,null,null).body.contains("queue.png");
             assert call(client,origin,p+"logout","POST","{}",admin,access,origin).status==200;
             assert call(client,origin,p+"status","GET",null,admin,null,null).status==401;
             enabled.set(false);
             assert call(client,origin,p+"status","GET",null,reader,null,null).status==403;
             System.out.println("Panel real HTTPS: trusted fixture, unauthorized denial, role/CSRF/origin, command allowlist, Drop >64 MiB streaming + >2 GiB Content-Length + preflight role/CSRF/origin/ticket, logout and disabled listener");
-        }finally{http.stop();drop.cancel();if(drop.receipt()!=null)drop.deleteReceipt();inbox.delete();}
+        }finally{http.stop();queue.cancel();for(File f:queueDir.listFiles())f.delete();queueDir.delete();drop.cancel();if(drop.receipt()!=null)drop.deleteReceipt();inbox.delete();}
     }
 }

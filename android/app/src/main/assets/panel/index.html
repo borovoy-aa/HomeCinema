@@ -78,6 +78,13 @@
     <progress id="drop-progress" max="1" value="0" hidden aria-label="Отправлено браузером"></progress>
     <p id="drop-result" role="status" aria-live="polite">Файл сохраняется только после полного приёма. Потребуется удалить предыдущий файл на телефоне, чтобы принять новый.</p>
   </section>
+  <section id="queue-card" class="card" data-views="files" hidden><h2>Очередь файлов</h2>
+    <p>Выберите до 10 файлов (до 8 ГиБ суммарно). Подтвердите точный список на телефоне. Файлы отправляются по одному и проверяются по SHA-256.</p>
+    <label for="queue-files">Файлы</label><input id="queue-files" type="file" multiple accept=".png,.jpg,.jpeg,.pdf,.mp4,.mov,.webm,.mkv">
+    <div class="actions"><button id="queue-request" type="button">Запросить приём</button><button id="queue-refresh" type="button">Проверить разрешение</button>
+      <button id="queue-start" type="button">Начать / повторить</button><button id="queue-cancel" type="button">Отменить очередь</button></div>
+    <div id="queue-items"></div><p id="queue-result" role="status" aria-live="polite">Запросов нет.</p>
+  </section>
   <section id="cast-card" class="card" data-views="streams" hidden><h2>Трансляции</h2>
     <p>Локальное видео с iPhone или другого браузера на ПК. Файл не сохраняется на NODE01: передаются только нужные фрагменты. Оба браузера должны быть подключены с правом управления. Это не зеркалирование экрана.</p>
     <button class="secondary" id="cast-create">Принимать видео на этом устройстве</button>

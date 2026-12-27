@@ -526,6 +526,33 @@ public class MainActivity extends FlutterActivity {
             }
             case "panelRevoke":
                 worker.execute(()->{boolean ok=Hub.panelRevoke(this);ui.post(()->{if(ok)result.success(true);else result.error("panel","Не удалось сохранить отзыв доступа",null);});});return;
+            case "dropQueueInfo":
+                worker.execute(()->{Map<String,Object> q=PanelManager.queue(this).phoneInfo();ui.post(()->result.success(q));});return;
+            case "dropQueueApprove":{
+                String id=call.argument("id");boolean confirm=Boolean.TRUE.equals(call.argument("confirmed"));
+                worker.execute(()->{boolean ok=Hub.panelInfo(this).get("panelReady")==Boolean.TRUE&&PanelManager.queue(this).approve(id,confirm);ui.post(()->result.success(ok));});return;
+            }
+            case "dropQueueCancel":{
+                String id=call.argument("id");
+                worker.execute(()->{boolean ok=PanelManager.queue(this).cancelPlan(null,id,true);ui.post(()->result.success(ok));});return;
+            }
+            case "dropQueueCancelItem":{
+                String id=call.argument("id");Object index=call.argument("index");int i=index instanceof Number?((Number)index).intValue():-1;
+                worker.execute(()->{boolean ok=PanelManager.queue(this).cancelItem(null,id,i,true);ui.post(()->result.success(ok));});return;
+            }
+            case "dropQueueDelete":{
+                String id=call.argument("id");boolean confirm=Boolean.TRUE.equals(call.argument("confirmed"));
+                worker.execute(()->{boolean ok=confirm&&PanelManager.queue(this).delete(id);ui.post(()->result.success(ok));});return;
+            }
+            case "dropQueueShare":
+                try{
+                    String id=call.argument("id");File f=PanelManager.queue(this).receipt(id);
+                    if(f==null||isFinishing()||isDestroyed())throw new IOException();
+                    android.net.Uri uri=androidx.core.content.FileProvider.getUriForFile(this,getPackageName()+".diagnostics",f);
+                    Intent share=new Intent(Intent.ACTION_SEND).setType(NodeDrop.mime(f.getName())).putExtra(Intent.EXTRA_STREAM,uri);
+                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);share.setClipData(ClipData.newRawUri("NODE Drop",uri));
+                    startActivity(Intent.createChooser(share,"Передать принятый файл"));result.success(true);
+                }catch(Exception failed){result.error("drop","Принятый файл недоступен.",null);}return;
             case "dropIssue":{
                 Object requested=call.argument("limit");
                 long limit=requested instanceof Number?((Number)requested).longValue():0;
