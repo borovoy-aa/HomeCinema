@@ -427,6 +427,12 @@ void main(){
     expect(find.textContaining('Воспроизведение ещё не проверено'),findsOneWidget);
     epoch=2;await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
     expect(find.text('Нужна новая проверка'),findsOneWidget);
+    expect(find.text('Результаты поиска получены'),findsNothing);
+    expect(find.textContaining('Найдено: 2'),findsNothing);
+    expect(scopes,['direct','embedded']);
+    await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
+    expect(find.text('Нужна новая проверка'),findsOneWidget);
+    expect(scopes,['direct','embedded']);
     await tap(tester,find.text('Вернуть обычное подключение'));expect(mutations,['apply']);
     await tester.tap(find.text('Вернуть').last);await tester.pumpAndSettle();
     expect(mutations,['apply','revert']);

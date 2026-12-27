@@ -47,6 +47,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   final scroll=ScrollController();
   final Map<String,Map<String,dynamic>> checks={};
   Map<String,dynamic>? _guided;
+  // Presentation-only marker; never retain an obsolete result as evidence.
+  bool _needsFreshSearch=false;
   int? checkedSource,chosen,port;
   int stamp=0,playbackStamp=0,inventoryRevision=0;
   DateTime playbackReadAt=DateTime.fromMillisecondsSinceEpoch(0);
@@ -170,7 +172,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }
   }
   void clearChecks(){
-    checks.clear();_guided=null;
+    checks.clear();_guided=null;_needsFreshSearch=false;
     window.clear();batchResults.clear();batchScope=[];batchNotice=null;batchStamp=0;
     checkedSource=null;
     directIdentity=null;
@@ -240,6 +242,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final previousSource=chosen??(report['sourceId'] is int?report['sourceId'] as int:null);
     final previousSelection=currentSelection,previousKey=currentKey,previousStamp=stamp,visit=window.visit;
     final previousCheck=currentCheck,previousGuide=lastGuided;
+    final previousNeedsFreshSearch=_needsFreshSearch;
     setState((){busy=true;memory={};memoryRequest++;});
     try{
       final startStamp=await currentStamp();
@@ -272,6 +275,11 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           previousSelection==currentSelection&&previousKey==currentKey&&parserReady;
         if(command=='scopedProxyStatus'&&!coherent)clearChecks();
         reconcileChecks();
+        if(command=='scopedProxyStatus'&&parserReady&&previousSource!=null&&
+            previousSource==chosen&&previousSelection==currentSelection&&previousKey==currentKey){
+          _needsFreshSearch=(previousNeedsFreshSearch||previousCheck!=null||previousGuide!=null)&&
+            (!coherent||previousNeedsFreshSearch)&&currentCheck==null;
+        }
         if(coherent){
           // A local snapshot can confirm that a previously observed pause
           // ended. This is not a search and cannot be exported as one.
@@ -464,7 +472,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       'Подобрать и проверить');
     if(!mounted||!window.accepts(visit)||!approved||locked||stamp!=before||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query||
       (initial?!canInitialGuided:!(alternativesSuggested||guidedRetryAllowed)))return;
-    setState((){checking=true;memory={};memoryRequest++;_guided=null;if(completeCheck)clearChecks();});
+    setState((){checking=true;memory={};memoryRequest++;_guided=null;_needsFreshSearch=false;if(completeCheck)clearChecks();});
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',sourceArgs({
         'sourceId':id,'selection':token,'query':query,'confirmed':true,'networkEpoch':before,if(completeCheck)'initialCheck':true}));
@@ -713,7 +721,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       (direct?(status!='off'||chosen!=id||chosenRow?['selection']!=token):
         (status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
     setState((){
-      checking=true;memory={};memoryRequest++;_guided=null;
+      checking=true;memory={};memoryRequest++;_guided=null;_needsFreshSearch=false;
       if(checkedSource!=id||direct){clearChecks();checkedSource=id;}
       else {checks.remove(key);}
       if(direct){directIdentity=token;}else{activeIdentity=token;}
@@ -1035,7 +1043,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final compact=preflight||pauseActive;
     final title=unavailable?'Состояние поиска неизвестно':checking?'Выполняем проверку…':!parserReady?'Поиск недоступен':
       preflight?(guide['connectionState']=='OK'?'Подключение проверено':'Подключение не подтверждено'):
-      !valid?(v==null?'Поиск ещё не проверен':'Нужна новая проверка'):
+      !valid?(v==null&&!_needsFreshSearch?'Поиск ещё не проверен':'Нужна новая проверка'):
       success?'Результаты поиска получены':
       switch(result){
         'empty'=>'В выдаче нет результатов',
@@ -1046,7 +1054,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ждём результат.':
       !parserReady?'Сначала запустите сервис поиска и подключите источники.':
       preflight?sourceName:
-      !valid?(v==null?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть изменилась. Проверьте поиск ещё раз.'):
+      !valid?(v==null&&!_needsFreshSearch?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть или подключение изменились. Проверьте поиск ещё раз.'):
       success?'Проверен выбранный источник. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':
       switch(result){
         'empty'=>'Найдено: 0. Prowlarr вернул пустой ответ. Доступность источника не подтверждена. Попробуйте другой запрос.',
