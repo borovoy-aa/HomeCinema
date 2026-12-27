@@ -727,6 +727,30 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException unavailable){result.error("viewing","Проверка занята, повторите позже",null);}
                 return;
             }
+            case "afterUpdateSnapshot":{
+                String target=call.argument("id");
+                boolean capture=Boolean.TRUE.equals(call.argument("capture"));
+                final Object visit=searchVisit;
+                try{worker.execute(()->{
+                    Map<String,Object> value=visit==null||visit!=searchVisit?Collections.singletonMap("status","changed"):
+                        AfterUpdateSnapshot.read(getApplicationContext(),target,capture);
+                    ui.post(()->result.success(visit!=searchVisit?Collections.singletonMap("status","changed"):value));
+                });}catch(RejectedExecutionException closed){result.error("benchmark","Проверка занята",null);}
+                return;
+            }
+            case "afterUpdateRead":result.success(AfterUpdateSnapshot.storage(this).getString("samples",""));return;
+            case "afterUpdateSave":{
+                String data=call.argument("data");
+                if(data==null||data.length()>16384){result.error("benchmark","Недопустимый размер замеров",null);return;}
+                try{if(data.length()>0&&new JSONArray(data).length()>30)throw new IllegalArgumentException();}
+                catch(Exception invalid){result.error("benchmark","Недопустимые замеры",null);return;}
+                final Object visit=searchVisit;
+                try{worker.execute(()->{
+                    boolean saved=visit!=null&&searchVisit==visit&&AfterUpdateSnapshot.storage(getApplicationContext()).edit().putString("samples",data).commit();
+                    ui.post(()->result.success(saved));
+                });}catch(RejectedExecutionException closed){result.error("benchmark","Проверка занята",null);}
+                return;
+            }
             case "shareViewingReport":{
                 String report=call.argument("text");
                 if(report==null||report.length()>4096||!report.startsWith("NODE01 · проверка просмотра\n")){
@@ -1593,6 +1617,7 @@ public class MainActivity extends FlutterActivity {
         });
     }
     private void handleRemoteKey(MethodCall call,MethodChannel.Result result){
+        final long requestAt=SystemClock.elapsedRealtime();
         if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
         final String id=call.argument("id"),token=call.argument("session");
         final TvToolbox.Key key=TvToolbox.key(call.argument("key"));
@@ -1607,10 +1632,12 @@ public class MainActivity extends FlutterActivity {
         j.stage="Отправляем кнопку пульта";
         adbJob=j;lastAdbStage=j.stage;lastAdbResult="Выполняется";
         try{remoteWorker.execute(()->{
+            final long workerAt=SystemClock.elapsedRealtime();
             j.thread=Thread.currentThread();
             ScheduledFuture<?> deadline=null;
             Map<String,Object> reply=null;String error=null;
             try(AdbOperationGate.Lease access=AdbOperationGate.enter()){
+                final long readyAt=SystemClock.elapsedRealtime();
                 deadline=timers.schedule(()->{
                     j.interrupt("ТВ не подтвердил кнопку вовремя; повтор не отправлен");
                     j.disconnect();
@@ -1640,6 +1667,8 @@ public class MainActivity extends FlutterActivity {
                         }
                     };
                 },()->j.stop.get()==null&&target.same(Hub.toolboxTarget(getApplicationContext(),id)));
+                reply.put("workerQueueMs",Math.max(0,workerAt-requestAt));
+                reply.put("nativeDispatchMs",Math.max(0,readyAt-requestAt));
             }catch(Exception ex){
                 String message=ex.getMessage();
                 error=message!=null&&message.matches("[А-ЯЁ].*")?message:

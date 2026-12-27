@@ -13,6 +13,7 @@ import 'ui/station.dart';
 import 'ui/cinema_status.dart';
 import 'viewing_check.dart';
 import 'ui/viewing_check.dart';
+import 'ui/after_update.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
@@ -3720,6 +3721,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         Icons.system_update_alt,
         () => run('Проверяем обновление…', updateApp),
       ),
+      ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.analytics_outlined,color:accent),
+        title:const Text('После обновления'),subtitle:const Text('Сравнить контрольные замеры'),
+        trailing:const Icon(Icons.chevron_right),
+        onTap:operation.isNotEmpty?null:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>
+          AfterUpdateScreen(native:native,tvId:selectedTv?['id'] as String?,tvName:selectedTv?['name']?.toString())))),
     ], focus: true),
     nodeCard([
       nodeSection(Icons.hub_outlined, 'Станция'),

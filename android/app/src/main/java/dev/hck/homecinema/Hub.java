@@ -1580,13 +1580,22 @@ public class Hub extends Service {
                     if(diagnosticMedia==null||!req.getParms().isEmpty()||!key.equals(p.getString("key."+id,"")))return deny();
                     String value=req.getHeaders().getOrDefault("x-result","");
                     if(req.getUri().equals("/diagnostic-playback/start")){
-                        if(!value.matches("360|1080|2160"))return deny();
-                        String token=presence.startPlayback(id,key,Integer.parseInt(value),diagnosticRevision(),diagnosticEpoch.getAsInt());
+                        if(!value.matches("360|1080|2160|360:benchmark1"))return deny();
+                        boolean benchmark=value.equals("360:benchmark1");
+                        String token=presence.startPlayback(id,key,benchmark?360:Integer.parseInt(value),diagnosticRevision(),diagnosticEpoch.getAsInt(),benchmark);
                         PlaybackEvidence started=presence.playbackAttempt(id);
                         if(token!=null&&started!=null&&token.equals(started.token))PhoneTrace.log("phone.diag_attempt",started.attemptId,1,0);
                         return token==null?deny():json(new JSONObject().put("attempt",token).toString());
                     }
                     if(req.getUri().equals("/diagnostic-playback/result")){
+                        if(value.matches("[0-9a-f]{32}:b1:[0-9]{1,5}:[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,5}:(-1|[0-9]{1,8})")){
+                            String[] m=value.split(":");PlaybackEvidence attempt=presence.playbackAttempt(id);
+                            if(attempt==null||!attempt.context(diagnosticRevision(),diagnosticEpoch.getAsInt())||
+                                !attempt.finishBenchmark(key,m[0],Integer.parseInt(m[2]),Integer.parseInt(m[3]),
+                                    Integer.parseInt(m[4]),Integer.parseInt(m[5]),Integer.parseInt(m[6]),Presence.now()))return deny();
+                            PhoneTrace.log("phone.diag_playback",360,1,Integer.parseInt(m[2]));
+                            return json("{}");
+                        }
                         if(!value.matches("[0-9a-f]{32}:[1-5]:[0-9]{1,5}"))return deny();
                         String[] parts=value.split(":");
                         PlaybackEvidence attempt=presence.playbackAttempt(id);

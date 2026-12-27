@@ -340,6 +340,19 @@ public class Protocol {
             deniedResult(cfg,finishPath,attempt+":3:0"); // previous attempt cannot overwrite
             assert "{}".equals(requestResult(cfg,finishPath,next+":3:0"));
             assert "failed".equals(api.presence.playbackResult(id,key,12,0).get("status"));
+            // Full opt-in local benchmark uses the same authenticated channel but
+            // does not allow quick reports, incomplete segments, or early completion.
+            String benchmark=new JSONObject(requestResult(cfg,"/diagnostic-playback/start","360:benchmark1")).getString("attempt");
+            deniedResult(cfg,finishPath,benchmark+":1:2");
+            diagnostic(cfg,"360.m3u8",benchmark);
+            for(int part=0;part<5;part++)diagnostic(cfg,"360_"+part+".ts",benchmark);
+            deniedResult(cfg,finishPath,benchmark+":b1:2:20:0:0:40000");
+            diagnostic(cfg,"360_5.ts",benchmark);
+            deniedResult(cfg,finishPath,benchmark+":b1:2:20:0:0:40000");
+            Thread.sleep(5500);
+            assert "{}".equals(requestResult(cfg,finishPath,benchmark+":b1:2:20:0:0:40000"));
+            assert api.presence.playbackResult(id,key,12,0).get("benchmarkVersion").equals(1);
+            deniedResult(cfg,finishPath,benchmark+":b1:2:20:0:0:40000");
             // Same gateway with changed network epoch or profile revision must not
             // accept a late result, even if a saved binding still exists.
             java.util.concurrent.atomic.AtomicInteger diagnosticEpoch=new java.util.concurrent.atomic.AtomicInteger(5);

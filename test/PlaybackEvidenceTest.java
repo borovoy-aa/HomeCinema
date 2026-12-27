@@ -54,6 +54,25 @@ public class PlaybackEvidenceTest {
     assert context.playbackResult(tv,key,4,8).get("elapsedMs") instanceof Long;
     context.forget(tv);
     assert context.playbackResult(tv,key)==null;
+    // Full benchmark is opt-in. Quick checks and decoded-only reports cannot
+    // become a complete observation. Require all six fixed segments and elapsed time.
+    PlaybackEvidence benchmark=new PlaybackEvidence(key,360,100,4,8,true);
+    benchmark.delivered(key,benchmark.token,"360.m3u8",101);
+    for(int i=0;i<5;i++)benchmark.delivered(key,benchmark.token,"360_"+i+".ts",102+i);
+    assert !benchmark.finish(key,benchmark.token,1,2,200);
+    assert !benchmark.finishBenchmark(key,benchmark.token,3,200,1,400,40960,7000);
+    benchmark.delivered(key,benchmark.token,"360_5.ts",110);
+    assert !benchmark.finishBenchmark(other,benchmark.token,3,200,1,400,40960,7000);
+    assert !benchmark.finishBenchmark(key,benchmark.token,3,200,1,400,40960,3000);
+    assert !benchmark.finishBenchmark(key,benchmark.token,3,200,0,400,40960,7000);
+    assert benchmark.finishBenchmark(key,benchmark.token,3,200,1,400,40960,7000);
+    assert benchmark.snapshot(key,7001).get("benchmarkVersion").equals(1);
+    assert benchmark.snapshot(key,7001).get("firstFrameMs").equals(200);
+    assert benchmark.snapshot(key,7001).get("stallCount").equals(1);
+    assert benchmark.snapshot(key,7001).get("stallMs").equals(400);
+    assert benchmark.snapshot(key,7001).get("tvPssKb").equals(40960);
+    assert !benchmark.finishBenchmark(key,benchmark.token,3,200,1,400,40960,7100);
+    assert !p.finishBenchmark(key,p.token,3,200,1,400,40960,7000);
     System.out.println("Local playback evidence: exact scope, manifest/segments, actual-frame count threshold, failure/expiry and new gateway passed");
   }
 }

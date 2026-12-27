@@ -156,9 +156,13 @@
       trial.callback=null;
       if(trial!==diagnosticTrial||trial.video!==v||Date.now()-trial.started>32000)return;
       if(genuineVideo(trial,v)&&Number.isFinite(meta.mediaTime)&&Number.isFinite(meta.presentedFrames)){
-        if(trial.frameTime===null){trial.frameTime=meta.mediaTime;trial.frames=meta.presentedFrames;}
-        else if(meta.mediaTime>trial.frameTime&&meta.presentedFrames>trial.frames){
-          diagnosticFinish(trial,1,Math.min(10000,meta.presentedFrames-trial.frames+1));return;
+        if(trial.frameTime===null){
+          trial.frameTime=meta.mediaTime;trial.frames=meta.presentedFrames;
+          if(trial.benchmark)trial.firstMs=Math.max(0,Math.round(performance.now()-trial.benchmarkStart));
+        }else if(meta.mediaTime>trial.frameTime&&meta.presentedFrames>trial.frames){
+          var count=Math.min(10000,meta.presentedFrames-trial.frames+1);
+          if(trial.benchmark){trial.proof=count;return;}
+          diagnosticFinish(trial,1,count);return;
         }
       }
       if(trial===diagnosticTrial)trial.callback=v.requestVideoFrameCallback(frame);
@@ -170,11 +174,34 @@
     if(!trial||!trial.armed)return;
     if(name==='error'&&v===Lampa.PlayerVideo.video()){diagnosticFinish(trial,3,0);return;}
     if(name==='seeking'&&trial.video===v){diagnosticFinish(trial,4,0);return;}
+    if(trial.benchmark&&trial.video&&trial.video!==v&&name==='playing'){diagnosticFinish(trial,4,0);return;}
+    if(trial.benchmark&&trial.video===v){
+      // A full clip observation is not the ordinary two-frame proof.
+      // No timer or repeated outbound requests. User seeks/pauses invalidate it.
+      if(v.playbackRate!==1||name==='loadstart'||name==='pause'&&!v.ended){diagnosticFinish(trial,4,0);return;}
+      if(name==='waiting'&&trial.firstMs>=0&&!v.paused&&trial.waitSince===null&&v.currentTime<5.8){
+        trial.waitSince=performance.now();trial.stalls++;
+      }
+      if(name==='playing'&&trial.waitSince!==null){
+        trial.waitMs+=performance.now()-trial.waitSince;trial.waitSince=null;
+      }
+      if(name==='ended'){
+        if(trial.proof<2||trial.waitSince!==null||!v.ended||v.currentTime<5.8||v.duration<5.9||v.duration>6.2||v.videoHeight!==360){
+          diagnosticFinish(trial,4,0);return;
+        }
+        diagnosticTrial=null;
+        try{window.Node01Diagnostics.benchmarkVideoResult(trial.sequence,trial.proof,trial.firstMs,trial.stalls,Math.round(trial.waitMs));}catch(e){}
+        return;
+      }
+    }
     if(!genuineVideo(trial,v))return;
     if(trial.video&&trial.video!==v){diagnosticFinish(trial,4,0);return;}
     if(name==='playing'||name==='timeupdate'){
       if(!trial.video){
         trial.video=v;trial.baseTime=v.currentTime;trial.baseFrames=decodedFrames(v);
+        if(trial.benchmark&&(typeof v.requestVideoFrameCallback!=='function'||typeof performance==='undefined'||v.currentTime>0.5||v.playbackRate!==1)){
+          diagnosticFinish(trial,4,0);return;
+        }
         if(typeof v.requestVideoFrameCallback==='function'){
           try{frameCallback(trial,v);}catch(e){diagnosticFinish(trial,4,0);}
         }
@@ -584,10 +611,13 @@
     timer=setTimeout(function(){done(3);},Math.max(1,Math.min(4000,addonDeadline-Date.now())));
     document.body.appendChild(node);
   }
-  window.hcStartDiagnosticVideo=function(height,sequence){
+  window.hcStartDiagnosticVideo=function(height,sequence,benchmark){
     if(!c.diagnosticMedia||[360,1080,2160].indexOf(height)<0||!Number.isInteger(sequence)||sequence<0)return;
     if(diagnosticTrial)diagnosticFinish(diagnosticTrial,5,0);
-    if(sequence>0)diagnosticTrial={sequence:sequence,height:height,started:Date.now(),armed:false,video:null,callback:null,frameTime:null,frames:0};
+    if(benchmark===true&&(height!==360||sequence<=0||typeof performance==='undefined'||!window.Node01Diagnostics||
+      typeof window.Node01Diagnostics.benchmarkVideoResult!=='function'))return;
+    if(sequence>0)diagnosticTrial={sequence:sequence,height:height,started:Date.now(),armed:false,video:null,callback:null,frameTime:null,frames:0,
+      benchmark:benchmark===true,benchmarkStart:benchmark===true?performance.now():null,firstMs:-1,proof:0,stalls:0,waitMs:0,waitSince:null};
     var q={360:location.origin+'/hc-diag/360.m3u8',1080:location.origin+'/hc-diag/1080.m3u8',2160:location.origin+'/hc-diag/2160.m3u8'};
     // Each native test chooses one format. Do not let the default user quality
     // override it. Ordinary legacy diagnostic can retain quality switching.

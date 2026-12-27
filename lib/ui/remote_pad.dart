@@ -15,11 +15,12 @@ class _Press {
 /// lock while a key is awaiting its ADB completion frame.
 class RemotePad extends StatefulWidget {
   const RemotePad({super.key,required this.native,required this.id,
-    required this.enabled,required this.openStorage,required this.openApps});
+    required this.enabled,required this.openStorage,required this.openApps,this.onMeasured});
   final MethodChannel native;
   final String id;
   final bool enabled;
   final VoidCallback? openStorage,openApps;
+  final void Function(Map<String,int>)? onMeasured;
   @override State<RemotePad> createState()=>_RemotePadState();
 }
 class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
@@ -108,6 +109,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
           if(press.watch.elapsedMilliseconds>_maxAgeMs){_discarded++;_changed();continue;}
         }
         if(!_current(generation))return;
+        final dispatchMs=press.watch.elapsedMilliseconds;
         final answer=await widget.native.invokeMapMethod<String,dynamic>('tvKey',
           {'id':widget.id,'key':press.key,'session':_session}).timeout(const Duration(seconds:10));
         if(!_current(generation))return;
@@ -116,6 +118,14 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
         final command=raw is num&&raw>=0?raw.toInt():null;
         final connection=open is num&&open>=0?open.toInt():null;
         final warm=answer?['warm']==true;
+        final totalMs=press.watch.elapsedMilliseconds, sessionMs=answer?['elapsedMs'];
+        final workerMs=answer?['workerQueueMs'],nativeDispatch=answer?['nativeDispatchMs'];
+        // Explicit benchmark opt-in; exclude cold connect, hold/repeats and
+        // different keys. ADB completion is not proof of visible TV action.
+        if(warm&&press.key=='DOWN'&&press.hold==0&&command!=null&&sessionMs is int&&sessionMs>=command&&workerMs is int&&nativeDispatch is int&&nativeDispatch>=workerMs&&widget.onMeasured!=null){
+          widget.onMeasured!({'clientMs':totalMs,'queueMs':dispatchMs,
+            'invokeMs':totalMs-dispatchMs,'workerQueueMs':workerMs,'nativeDispatchMs':nativeDispatch,'sessionMs':sessionMs,'adbMs':command});
+        }
         _status='Ответ ADB · ${press.watch.elapsedMilliseconds} мс'
             '${warm?' · связь повторно':connection!=null?' · подключение $connection мс':''}'
             '${command!=null?' · команда $command мс':''}';
@@ -217,7 +227,12 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
     ),
   );
 
-  @override Widget build(BuildContext context)=>LayoutBuilder(
+  @override Widget build(BuildContext context)=>widget.onMeasured!=null?Center(child:Padding(
+    padding:const EdgeInsets.all(16),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      _statusView(),const SizedBox(height:16),
+      FilledButton.icon(key:const ValueKey("remote-key:DOWN"),onPressed:widget.enabled&&_foreground?()=>_enqueue("DOWN"):null,
+        icon:const Icon(Icons.keyboard_arrow_down),label:const Text("Вниз")),
+    ]))):LayoutBuilder(
     builder:(context,layout){
       // Bounded remote route: no scrolling or layout changes on a key press.
       // Use side-by-side groups on wide/short screens and keep 48dp targets.

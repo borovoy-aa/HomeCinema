@@ -52,8 +52,11 @@ final class Presence {
     private final ConcurrentHashMap<String,PlaybackEvidence> playback=new ConcurrentHashMap<>();
     String startPlayback(String id,String key,int height){return startPlayback(id,key,height,0,0);}
     String startPlayback(String id,String key,int height,int revision,int epoch){
-        if(!PlaybackEvidence.validHeight(height))return null;
-        PlaybackEvidence sample=new PlaybackEvidence(key,height,now(),revision,epoch);playback.put(id,sample);return sample.token;
+        return startPlayback(id,key,height,revision,epoch,false);
+    }
+    String startPlayback(String id,String key,int height,int revision,int epoch,boolean benchmark){
+        if(!PlaybackEvidence.validHeight(height)||benchmark&&height!=360)return null;
+        PlaybackEvidence sample=new PlaybackEvidence(key,height,now(),revision,epoch,benchmark);playback.put(id,sample);return sample.token;
     }
     PlaybackEvidence playbackAttempt(String id){return playback.get(id);}
     Map<String,Object> playbackResult(String id,String key){return playbackResult(id,key,0,0);}

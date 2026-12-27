@@ -174,13 +174,18 @@ final class Link {
     byte[] diagnostic(String name)throws Exception{return diagnostic(home(),name,"");}
     static final class DiagnosticPlayback{
         final JSONObject cfg;final String token;final int height;
-        DiagnosticPlayback(JSONObject cfg,String token,int height){this.cfg=cfg;this.token=token;this.height=height;}
+        final boolean benchmark;
+        DiagnosticPlayback(JSONObject cfg,String token,int height,boolean benchmark){this.cfg=cfg;this.token=token;this.height=height;this.benchmark=benchmark;}
     }
     DiagnosticPlayback startPlayback(int height)throws Exception{
+        return startPlayback(height,false);
+    }
+    DiagnosticPlayback startPlayback(int height,boolean benchmark)throws Exception{
         JSONObject cfg=home();if(!cfg.has("key"))throw new IOException();
-        String token=new JSONObject(get(cfg,"/diagnostic-playback/start",-1,Integer.toString(height))).optString("attempt");
+        if(benchmark&&height!=360)throw new IOException();
+        String token=new JSONObject(get(cfg,"/diagnostic-playback/start",-1,benchmark?"360:benchmark1":Integer.toString(height))).optString("attempt");
         if(!token.matches("[0-9a-f]{32}"))throw new IOException();
-        return new DiagnosticPlayback(cfg,token,height);
+        return new DiagnosticPlayback(cfg,token,height,benchmark);
     }
     byte[] diagnostic(String name,DiagnosticPlayback trial)throws Exception{
         return diagnostic(trial.cfg,name,trial.token);
@@ -191,6 +196,16 @@ final class Link {
             if(!sameIdentity(cfg,trial.cfg)||!cfg.optString("key").equals(trial.cfg.optString("key"))||
                 !cfg.optString("host").equals(trial.cfg.optString("host")))return false;
             return "{}".equals(get(trial.cfg,"/diagnostic-playback/result",-1,trial.token+":"+outcome+":"+frames));
+        }catch(Exception e){return false;}
+    }
+    boolean finishBenchmark(DiagnosticPlayback trial,int frames,int first,int stalls,int wait,int pss){
+        if(!trial.benchmark)return false;
+        try{
+            JSONObject cfg=home();
+            if(!sameIdentity(cfg,trial.cfg)||!cfg.optString("key").equals(trial.cfg.optString("key"))||
+                !cfg.optString("host").equals(trial.cfg.optString("host")))return false;
+            return "{}".equals(get(trial.cfg,"/diagnostic-playback/result",-1,
+                trial.token+":b1:"+frames+":"+first+":"+stalls+":"+wait+":"+pss));
         }catch(Exception e){return false;}
     }
     static final class ContentPlayback {

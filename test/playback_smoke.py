@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
     with sync_playwright() as pw:
         with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox","--autoplay-policy=no-user-gesture-required"]) as browser:
             page=browser.new_page()
-            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.lanRequests=0;window.profileRequests=0;window.videoProof=[];window.videoStarts=0;window.ownerProof=[];window.ownerControlProof=[];window.ownerTimingEvents=[];window.Node01Diagnostics={ownerOnlineTiming:function(){ownerTimingEvents.push(Array.from(arguments));},ownerOnlineControlResult:function(){ownerControlProof.push(Array.from(arguments));},contentStart:function(){return true;},contentResult:function(){},ownerOnlineResult:function(){ownerProof.push(Array.from(arguments));},videoCheck:function(){videoStarts++;hcStartDiagnosticVideo(360,7);},videoResult:function(){videoProof.push(Array.from(arguments));},lanTest:function(){lanRequests++;},profileStatus:function(){profileRequests++;}};")
+            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.lanRequests=0;window.profileRequests=0;window.videoProof=[];window.videoStarts=0;window.benchmarkProof=[];window.ownerProof=[];window.ownerControlProof=[];window.ownerTimingEvents=[];window.Node01Diagnostics={ownerOnlineTiming:function(){ownerTimingEvents.push(Array.from(arguments));},ownerOnlineControlResult:function(){ownerControlProof.push(Array.from(arguments));},contentStart:function(){return true;},contentResult:function(){},ownerOnlineResult:function(){ownerProof.push(Array.from(arguments));},videoCheck:function(){videoStarts++;hcStartDiagnosticVideo(360,7);},videoResult:function(){videoProof.push(Array.from(arguments));},benchmarkVideoResult:function(){benchmarkProof.push(Array.from(arguments));},lanTest:function(){lanRequests++;},profileStatus:function(){profileRequests++;}};")
             page.on("pageerror",lambda e:print("Page error",str(e)[:150]))
             page.on("console",lambda m:print("Player",m.text[:180]) if "hls error" in m.text.lower() else None)
             page.route("**/*",intercept)
@@ -143,6 +143,13 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             check_video(1080)
             page.wait_for_function("qualityNotices.some(s=>s.includes('1920×1080')&&s.includes('2160p'))",timeout=8000)
             print("Mislabeled 2160p selection: decoded 1080p and displayed actual resolution")
+            # Separate full 6s benchmark: actual media events, not synthetic
+            # callback or success inferred from the initial two frames.
+            assert page.evaluate("benchmarkProof.length")==0
+            page.evaluate("()=>hcStartDiagnosticVideo(360,8,true)")
+            page.wait_for_function("benchmarkProof.some(v=>v[0]===8&&v[1]>=2&&v[2]>=0&&v[3]>=0&&v[4]>=0)",timeout=32000)
+            assert page.evaluate("benchmarkProof.length")==1
+            print("Full explicit six-second 360p benchmark completed; first presented frame and stalls reported")
             # Exercise the same Lampa entry point used by an authenticated
             # online owner command, with local synthesized silent HLS only.
             token="d"*32

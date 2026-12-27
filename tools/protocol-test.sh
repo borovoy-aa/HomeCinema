@@ -67,6 +67,7 @@ node test/addon_status_test.js
 node test/hls_policy_test.js
 node test/local_playback_client_test.js
 node test/content_playback_client_test.js
+node test/after_update_bridge_test.js
 node test/panel_lan_client_test.js
 
 

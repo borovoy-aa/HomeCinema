@@ -465,6 +465,11 @@ public class Cinema extends Activity {
             if(outcome<1||outcome>5||frames<0||frames>10000||outcome<=2&&frames<2||outcome>=3&&frames!=0)return;
             ui.post(()->{if(owner==web&&owner==videoOwner&&sequence==videoSequence&&visible)finishVideoCheck(outcome,frames);});
         }
+        @JavascriptInterface public void benchmarkVideoResult(int sequence,int frames,int first,int stalls,int wait){
+            if(frames<2||frames>10000||first<0||first>32000||stalls<0||stalls>100||wait<0||wait>32000)return;
+            ui.post(()->{if(owner==web&&owner==videoOwner&&sequence==videoSequence&&visible&&videoTrial!=null&&videoTrial.benchmark)
+                finishVideoCheck(1,frames,new int[]{first,stalls,wait});});
+        }
         @JavascriptInterface public boolean contentStart(int sequence,int engine,int format){
             JSONObject profile=active;
             if(owner!=web||!visible||profile==null||!profile.optBoolean("contentEvidence")||sequence<=0||!dev.hck.diag.ContentPlaybackReport.route(engine,format))return false;
@@ -572,16 +577,17 @@ public class Cinema extends Activity {
         if(searchDialog||profileDialog||lanPrompt)return;
         videoPrompt=true;
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("NODE01 · Проверка видео")
-            .setItems(new String[]{"360p · быстрый тест","1080p · Full HD","2160p · 4K"},(d,w)->startVideoCheck(owner,new int[]{360,1080,2160}[w]))
+            .setItems(new String[]{"360p · быстрый тест","1080p · Full HD","2160p · 4K","Замер после обновления · 360p / 6 с"},
+                (d,w)->startVideoCheck(owner,new int[]{360,1080,2160,360}[w],w==3))
             .setNegativeButton("Отмена",null).create();
         dialog.setOnDismissListener(d->videoPrompt=false);dialog.show();
     }
-    private void startVideoCheck(WebView owner,int height){
+    private void startVideoCheck(WebView owner,int height,boolean benchmark){
         if(!visible||owner!=web||videoStarting||videoTrial!=null||isFinishing()||isDestroyed())return;
         videoStarting=true;videoOwner=owner;final int sequence=++videoSequence;
         try{worker.execute(()->{
             Link.DiagnosticPlayback trial=null;
-            try{trial=link.startPlayback(height);}catch(Exception unavailable){}
+            try{trial=link.startPlayback(height,benchmark);}catch(Exception unavailable){}
             final Link.DiagnosticPlayback started=trial;
             ui.post(()->{
                 videoStarting=false;
@@ -594,11 +600,12 @@ public class Cinema extends Activity {
                     Toast.makeText(this,"Не удалось начать тест. Проверьте связь и обновите NODE01 на телефоне.",Toast.LENGTH_LONG).show();return;
                 }
                 videoTrial=started;ui.postDelayed(videoTimeout,32000);
-                owner.evaluateJavascript("window.hcStartDiagnosticVideo&&window.hcStartDiagnosticVideo("+height+","+sequence+")",null);
+                owner.evaluateJavascript("window.hcStartDiagnosticVideo&&window.hcStartDiagnosticVideo("+height+","+sequence+","+benchmark+")",null);
             });
         });}catch(RejectedExecutionException closed){videoOwner=null;videoStarting=false;}
     }
-    private void finishVideoCheck(int outcome,int frames){
+    private void finishVideoCheck(int outcome,int frames){finishVideoCheck(outcome,frames,null);}
+    private void finishVideoCheck(int outcome,int frames,int[] benchmark){
         Link.DiagnosticPlayback trial=videoTrial;
         videoTrial=null;videoOwner=null;ui.removeCallbacks(videoTimeout);
         if(trial==null)return;
@@ -609,11 +616,17 @@ public class Cinema extends Activity {
             web.evaluateJavascript("window.hcStopDiagnosticVideo&&window.hcStopDiagnosticVideo("+videoSequence+")",null);
         }catch(RuntimeException ignored){}
         try{logWorker.execute(()->{
-            boolean delivered=link.finishPlayback(trial,outcome,frames);
+            int pss=-1;
+            if(benchmark!=null)try{
+                Debug.MemoryInfo mem=new Debug.MemoryInfo();Debug.getMemoryInfo(mem);pss=mem.getTotalPss();
+            }catch(RuntimeException ignored){}
+            boolean delivered=benchmark!=null?link.finishBenchmark(trial,frames,benchmark[0],benchmark[1],benchmark[2],pss)
+                :link.finishPlayback(trial,outcome,frames);
             log("tv.diag_playback",trial.height,outcome,frames);
             if(outcome!=5)ui.post(()->{
                 if(!visible||isDestroyed()||isFinishing())return;
                 String message=!delivered?"Телефон не подтвердил результат теста. Повторите проверку.":
+                    benchmark!=null?"Контрольный ролик завершён. Откройте «После обновления» на телефоне.":
                     outcome==1?"Тестовый ролик: кадры выведены "+trial.height+"p":
                     outcome==2?"Тестовый ролик: декодирование подтверждено "+trial.height+"p":
                     outcome==3?"Тестовый ролик: ошибка плеера":"Тестовый ролик: результат не подтверждён";
