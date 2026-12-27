@@ -73,26 +73,29 @@ with ThreadingHTTPServer(("127.0.0.1",0),App) as server:
             page.evaluate("""()=>{Lampa.Storage.set('parser_use','true');Lampa.Storage.set('parser_torrent_type','prowlarr');Lampa.Storage.set('parser_use_link','one');Lampa.Storage.set('prowlarr_url',location.origin);Lampa.Storage.set('prowlarr_key','');Lampa.Storage.set('parse_timeout','30');
             Lampa.Activity.push({url:'',title:'Fixture search',component:'torrents',search:'Fixture',movie:{id:12345,title:'Fixture',original_title:'Fixture',genres:[],original_language:'en',release_date:'2026-01-01',runtime:100,source:'tmdb'},page:1});}""")
             try:
-                page.wait_for_selector(".node01-more.selector:visible",timeout=15000)
-                assert page.locator(".torrent-item").count()==1
+                page.wait_for_selector(".activity--active .node01-more.selector:visible",timeout=15000)
+                assert page.locator(".activity--active .torrent-item").count()==1
                 assert calls=={"search":1,"more":0,"clear":0},calls
                 # Use the pinned component's actual D-pad enter event.
-                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
-                page.wait_for_function("Array.from(document.querySelectorAll('.torrent-item')).filter(x=>x.getClientRects().length).length===2",timeout=10000)
+                page.locator(".activity--active .node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("Array.from(document.querySelectorAll('.activity--active .torrent-item')).filter(x=>x.getClientRects().length).length===2",timeout=10000)
                 assert calls["search"]==1 and calls["more"]==1,calls
-                assert page.locator(".node01-more.selector").count()==0
-                assert page.locator(".node01-more").inner_text().strip()=="Новых готовых ссылок: 1"
+                assert page.locator(".activity--active .node01-more.selector").count()==0
+                assert page.locator(".activity--active .node01-more").inner_text().strip()=="Новых готовых ссылок: 1"
                 print("Actual pinned Lampa component: one search, explicit continue, 1→2 unique rows, original retained, no repeated search")
+                # Pinned Lampa keeps prior activity slides attached and CSS-transforms
+                # them offscreen; Playwright :visible alone includes those slides.
                 def open_search(name,original,ident):
                     page.evaluate("""p=>Lampa.Activity.push({url:'',title:'Fixture '+p[0],component:'torrents',search:p[1],movie:{id:p[2],title:p[0],original_title:p[1],genres:[],original_language:'en',release_date:'2026-01-01',runtime:100,source:'tmdb'},page:1})""",[name,original,ident])
-                    page.wait_for_selector(".node01-more.selector:visible",timeout=15000)
+                    page.wait_for_selector(".activity--active .node01-more.selector:visible",timeout=15000)
                 # No initial playable rows must not hide continuation behind the
                 # normal empty component or replace its start callback.
                 open_search("Zero","Zero",12346)
-                assert page.locator(".torrent-item:visible").count()==0
+                assert page.locator(".activity--active .torrent-item:visible").count()==0
+                assert page.locator(".activity:not(.activity--active) .torrent-item").count()>=2
                 assert calls["search"]==2
-                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
-                page.wait_for_function("Array.from(document.querySelectorAll('.torrent-item')).filter(x=>x.getClientRects().length).length===2",timeout=10000)
+                page.locator(".activity--active .node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("Array.from(document.querySelectorAll('.activity--active .torrent-item')).filter(x=>x.getClientRects().length).length===2",timeout=10000)
                 assert calls["search"]==2 and calls["more"]==2,calls
                 # Real starter-pack wrapper, primary and alternate names, one
                 # component/group. The two continuations remain independent.
@@ -101,14 +104,14 @@ with ThreadingHTTPServer(("127.0.0.1",0),App) as server:
                 page.evaluate(script)
                 open_search("Дубль","Fixture",12347)
                 assert calls["search"]==4,calls
-                assert page.locator(".torrent-item:visible").count()==2
-                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
-                page.wait_for_function("Array.from(document.querySelectorAll('.torrent-item')).filter(x=>x.getClientRects().length).length===3",timeout=10000)
+                assert page.locator(".activity--active .torrent-item:visible").count()==2
+                page.locator(".activity--active .node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("Array.from(document.querySelectorAll('.activity--active .torrent-item')).filter(x=>x.getClientRects().length).length===3",timeout=10000)
                 assert calls["more"]==3 and calls["search"]==4
-                page.wait_for_selector(".node01-more.selector:visible",timeout=5000)
-                page.locator(".node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
-                page.wait_for_function("!document.querySelector('.node01-more.selector')",timeout=10000)
-                assert calls["search"]==4 and calls["more"]==4 and page.locator(".torrent-item:visible").count()==3,calls
+                page.wait_for_selector(".activity--active .node01-more.selector:visible",timeout=5000)
+                page.locator(".activity--active .node01-more.selector:visible").evaluate("(el)=>$(el).trigger('hover:enter')")
+                page.wait_for_function("!document.querySelector('.activity--active .node01-more.selector')",timeout=10000)
+                assert calls["search"]==4 and calls["more"]==4 and page.locator(".activity--active .torrent-item:visible").count()==3,calls
                 print("Actual pinned Lampa: zero initial rows, two name variants, two one-shot continuations, deduplication, no automatic search")
             except Exception:
                 print("browser fixture failure counts",calls,"visible text",page.locator("body").inner_text()[-2000:],flush=True);raise
