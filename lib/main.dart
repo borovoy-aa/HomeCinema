@@ -3101,6 +3101,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> serverOverview() => [
+
     if(stateFresh && running)...[
       Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,children:[
         const Text('Сервер работает',style:TextStyle(color:cyan,fontWeight:FontWeight.w600)),
@@ -3140,6 +3141,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           title: const Text('Не все ТВ ответили'),
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
           trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
+    ]),
+    nodeCard([
+      nodeSection(Icons.video_library_outlined,'Личные видео'),
+      nodeNote(selectedTv==null?'Выберите ТВ для просмотра или откройте файл на телефоне.':'Смотреть на ${selectedTv?['name']} без полной копии.'),
+      nodeButton('Открыть медиапапку',Icons.folder_open,operation.isEmpty?openPersonalMedia:null),
     ]),
     if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
       nodeCard([
@@ -3568,6 +3574,16 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]);
   }
 
+  Future<void> openPersonalMedia() async {
+    if(operation.isNotEmpty)return;
+    await persistDeviceScope();
+    if(!mounted)return;
+    final tv=selectedTv;
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>PersonalMediaScreen(
+      native:native,tvId:tv?['id'] as String?,tvName:tv?['name'] as String?,
+    )));
+  }
+
   List<Widget> filesPage() => [
     if (stateFresh && state['dropState'] is String) dropCard()
     else nodeCard([
@@ -3579,11 +3595,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     connectionShortcut(),
     nodeCard([
       nodeSection(Icons.video_library_outlined, 'Личные медиа'),
-      nodeNote('Локальная папка личных файлов: просмотр метаданных видео и открытие в приложениях телефона. Без передачи на ТВ и фоновой работы.'),
+      nodeNote('Личная папка: проверка формата, открытие на телефоне или выбранном ТВ без полной копии.'),
       TextButton.icon(
-        onPressed: operation.isEmpty ? () => Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => const PersonalMediaScreen(native: native)),
-        ) : null,
+        onPressed: operation.isEmpty ? openPersonalMedia : null,
         icon: const Icon(Icons.folder_open),
         label: const Text('Открыть личную медиапапку'),
       ),

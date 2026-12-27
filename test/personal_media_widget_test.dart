@@ -117,4 +117,52 @@ void main() {
     expect(find.text('Совместимость ТВ не проверена'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('Personal video requires exact selected TV and explicit replacement confirmation', (tester) async {
+    final messenger=tester.binding.defaultBinaryMessenger;
+    final calls=<String>[];
+    const tv='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const command='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const result='cccccccccccccccccccccccccccccccc';
+    const previous='dddddddddddddddddddddddddddddddd';
+    messenger.setMockMethodCallHandler(channel,(call) async {
+      calls.add(call.method);
+      switch(call.method){
+        case 'personalMediaStatus':return {'selected':true,'permission':true};
+        case 'personalMediaScan':return {'selected':true,'permission':true,'revision':'media','files':[
+          {'id':0,'name':'Local.mp4','mime':'video/mp4','bytes':2000}
+        ]};
+        case 'personalPlaybackPrepare':
+          expect(call.arguments,{'revision':'media','id':0,'tvId':tv});
+          return {'status':'ready','commandId':command,'resultId':result,'title':'Local.mp4','bytes':2000,
+            'active':{'status':'playing','sessionId':previous}};
+        case 'personalPlaybackOffer':
+          expect(call.arguments,{'id':tv,'commandId':command,'resultId':result,'replace':previous,'confirmed':true});
+          return {'status':'offered','title':'Local.mp4'};
+        case 'personalPlaybackStatus':
+          expect(call.arguments,{'id':tv,'commandId':command});
+          return {'status':'playing','title':'Local.mp4','actualHeight':1080,'positionMs':1000,'durationMs':10000};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:PersonalMediaScreen(native:channel,tvId:tv,tvName:'TCL')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Обновить список'));await tester.pumpAndSettle();
+    final play=find.byTooltip('Смотреть на ТВ');
+    await tester.ensureVisible(play);await tester.tap(play);await tester.pumpAndSettle();
+    expect(find.text('Заменить просмотр на TCL?'),findsOneWidget);
+    expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);
+    await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);
+    await tester.ensureVisible(play);await tester.tap(play);await tester.pumpAndSettle();
+    await tester.tap(find.text('Заменить просмотр'));await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalPlaybackOffer').length,1);
+    expect(find.text('Команда отправлена'),findsOneWidget);
+    await tester.pump(const Duration(seconds:2));await tester.pumpAndSettle();
+    expect(find.text('Идёт просмотр'),findsOneWidget);
+    expect(find.text('Фактическая высота: 1080p'),findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    messenger.setMockMethodCallHandler(channel,null);
+    expect(tester.takeException(),isNull);
+  });
+
 }
