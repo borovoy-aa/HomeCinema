@@ -75,13 +75,16 @@ route(2,hls,'hls',ownerData,true);
 const rateEvents={};context.hcHlsObserve({media:video,on(name,fn){(rateEvents[name]??=[]).push(fn);}},hls,false);
 for(const fn of rateEvents.manifest)fn(0,{});for(const fn of rateEvents.level)fn(0,{});
 clock=10000;
-function sample(sn,start,end,bytes,type='main',part=null){
-  for(const fn of rateEvents.frag)fn(0,{frag:{sn,level:0,type,stats:{loaded:bytes,total:sn===4?0:bytes,loading:{start,end}}},part,payload:{byteLength:bytes}});
+function sample(sn,start,end,bytes,type='main',part=null,detached=false){
+  let payload={byteLength:bytes};
+  if(detached){payload=new ArrayBuffer(bytes);structuredClone(payload,{transfer:[payload]});assert.equal(payload.byteLength,0);}
+  for(const fn of rateEvents.frag)fn(0,{frag:{sn,level:0,type,stats:{loaded:bytes,total:sn===4?0:bytes,loading:{start,end}}},part,payload});
 }
 sample(1,1000,2500,1500000);sample(1,2500,4000,1500000); // duplicate
 sample(2,4000,5500,2000000,'audio'); // not program video
 for(const fn of rateEvents.frag)fn(0,{frag:{sn:9,level:0,type:'main',stats:{loaded:123,total:123,loading:{start:4500,end:6000}}},part:null,payload:{byteLength:122}}); // incomplete payload
-sample(3,3000,4500,2100000);sample(4,5000,6500,1800000);
+sample(3,3000,4500,2100000,'main',null,true);sample(4,5000,6500,1800000);
+for(const fn of rateEvents.frag)fn(0,{frag:{sn:99,level:0,type:'main',stats:{loaded:123,total:123,loading:{start:6500,end:8000}}},part:null,payload:new ArrayBuffer(0)}); // empty, not detached
 send('loadstart');send('playing');firstFrames();
 const rateReport=ownerReports.at(-1);assert.equal(rateReport[0],rateToken);
 assert.equal(rateReport[1],'playing');

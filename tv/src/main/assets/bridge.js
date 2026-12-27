@@ -198,10 +198,18 @@
   function ownerRate(owner,data){
     if(!owner||owner!==ownerOnline||!data||data.part||!data.frag)return;
     // In the pinned hls.js FRAG_LOADED callback, loader stats are on
-    // the fragment itself, not on the event. The completed payload is
-    // independent evidence of the exact byte count (no partial events).
-    var f=data.frag,stats=f.stats||data.stats;
-    if(!stats||!data.payload||data.payload.byteLength!==stats.loaded)return;
+    // the fragment itself, not on the event. Hls.js may transfer its
+    // completed ArrayBuffer to a demux worker before this listener runs.
+    // An actually detached buffer is safe only with exact positive
+    // completed loader counts; other empty or mismatched payloads aren't.
+    var f=data.frag,stats=f.stats||data.stats,payload=data.payload;
+    if(!stats||!payload)return;
+    if(payload.byteLength!==stats.loaded){
+      if(payload.byteLength!==0||stats.total!==stats.loaded||stats.loaded<=0)return;
+      try{ArrayBuffer.prototype.slice.call(payload,0,0);return;}catch(e){
+        if(Object.prototype.toString.call(payload)!=='[object ArrayBuffer]')return;
+      }
+    }
     var loading=stats.loading||{};
     // Only completed main program fragments; exclude init, audio, LL-HLS
     // partials, bitrate tests, retries already counted and incomplete reads.

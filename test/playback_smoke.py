@@ -144,6 +144,18 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             # online owner command, with local synthesized silent HLS only.
             token="d"*32
             owner_throttle["active"]=True
+            # Observe the pinned library's actual numeric fragment event. This
+            # does not change or synthesize any production result.
+            page.evaluate("""()=>{window.rawOwnerFragments=[];const original=window.hcHlsObserve;
+              window.hcHlsObserve=function(hls,src,parser){
+                if(!parser&&window.Hls&&Hls.Events.FRAG_LOADED)hls.on(Hls.Events.FRAG_LOADED,(_,data)=>{
+                  const f=data.frag||{},s=f.stats||data.stats||{},l=s.loading||{};
+                  rawOwnerFragments.push({sn:f.sn,level:f.level,type:f.type,part:!!data.part,
+                    bitrateTest:!!f.bitrateTest,aborted:!!s.aborted,loaded:s.loaded,total:s.total,
+                    payload:data.payload&&data.payload.byteLength,start:l.start,end:l.end,now:performance.now()});
+                });
+                return original.apply(this,arguments);
+              };}""")
             assert page.evaluate("""token=>window.hcStartOwnerOnline(token,{
                 title:'Synthetic online owner',method:'play',isonline:true,
                 node01_media_format:'hls',url:'http://localhost/hc-diag/360.m3u8',
@@ -163,6 +175,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
                 page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&v[7].split(',').length===3)""",arg=token,timeout=25000)
             except Exception:
                 print("Owner numeric rate evidence:",page.evaluate("ownerProof.map(v=>[v[1],v[2],v[4],v[7]])"))
+                print("Pinned HLS raw numeric events:",page.evaluate("rawOwnerFragments"))
                 print("Synthetic fragment requests:",{k:v for k,v in requests.items() if k.startswith("360_")})
                 raise
             print("Owner online source leg: three measured non-overlapping complete HLS fragment windows")
