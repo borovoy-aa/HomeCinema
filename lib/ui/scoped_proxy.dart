@@ -704,12 +704,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
        observed['status']!='backoff'||cooldownCleared)return;
     final direct=status=='off', scope=direct?'direct':report['mode']?.toString()??'';
     final id=direct?chosen:report['sourceId'];
-    final token=direct?chosenRow?['selection']:report['searchSelection'];
+    final token = direct ? (chosenRow?['selection']) : report['searchSelection'];
     if(id is! int||token is! String||stamp<=0)return;
     final visit=window.visit,before=stamp;
-    bool valid()=>mounted&&window.accepts(visit)&&
-      (direct?status=='off'&&chosen==id&&chosenRow?['selection']==token:
-        active&&report['sourceId']==id&&report['searchSelection']==token);
+    bool valid() {
+      if (!mounted || !window.accepts(visit)) return false;
+      if (direct) return status=='off' && chosen==id && chosenRow?['selection']==token;
+      return active && report['sourceId']==id && report['searchSelection']==token;
+    }
     setState(()=>checking=true);
     Map<String,dynamic>? result;
     try {
@@ -853,12 +855,12 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         final last=checks['direct'];
         final newer=last!=null&&fresh(last)&&last['status']=='backoff'&&
           last['_checkedAt'] is DateTime&&!(last['_checkedAt'] as DateTime).isBefore(statusReadAt);
-        return {'status':'backoff','_stamp':stamp,'_checkedAt':newer?last!['_checkedAt']:statusReadAt,
+        return {'status':'backoff','_stamp':stamp,'_checkedAt':newer?last['_checkedAt']:statusReadAt,
           if(newer)...{
-            if(last?['searchDispatched'] is bool)'searchDispatched':last?['searchDispatched'],
-            'failureCategory':last?['failureCategory'],'failureEvidence':last?['failureEvidence'],
-            'failureAction':last?['failureAction'],
-            if(last?['retryAfterSeconds'] is num)'retryAfterSeconds':last?['retryAfterSeconds'],
+            if(last['searchDispatched'] is bool)'searchDispatched':last['searchDispatched'],
+            'failureCategory':last['failureCategory'],'failureEvidence':last['failureEvidence'],
+            'failureAction':last['failureAction'],
+            if(last['retryAfterSeconds'] is num)'retryAfterSeconds':last['retryAfterSeconds'],
           }else if(pause>0)'retryAfterSeconds':pause};
       }
       return checks['direct'];
