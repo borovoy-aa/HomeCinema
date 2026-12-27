@@ -1118,7 +1118,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         'empty'=>'В выдаче нет результатов',
         'backoff'=>pauseCleared?'Пауза закончилась':'Поиск временно приостановлен',
         'timeout'||'transport_error'=>localFailure(v)?'Локальный поиск не завершён':'Поиск не работает',
-        'local_auth'||'local_access_denied'||'local_rate_limit'||'local_service_unavailable'||'local_http_rejected'=>checkLabel(v!),
+        'local_auth'||'local_access_denied'||'local_rate_limit'||'local_service_unavailable'||'local_http_rejected'=>checkLabel(v),
         _=>'Результат поиска не подтверждён',
       };
     final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ждём результат.':
