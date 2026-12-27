@@ -71,7 +71,9 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(native, null));
       await tester.pumpWidget(const HomeCinema());
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('omni:files')));
+      await tester.tap(find.byKey(const ValueKey('omni:streams')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile,'Файлы'));
       await tester.pumpAndSettle();
 
       final show = find.text('Показать QR-код');

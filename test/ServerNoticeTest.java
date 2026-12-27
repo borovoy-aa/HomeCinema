@@ -55,6 +55,13 @@ public final class ServerNoticeTest {
         assert offline.title.equals("Ожидаем домашнюю сеть")&&!offline.rows.toString().contains("API готов");
         ServerNotice guarded=ServerNotice.project(READY,DEFERRED,OFF,-1,OFF,OFF,0,1,true);
         assert guarded.title.equals("Запуски приостановлены")&&guarded.footer.contains("отложены");
+        ServerNotice chosen=ServerNotice.project(READY,READY,READY,3,OFF,OFF,1,1,false)
+            .withSelected("TCL\nгостиная",100,null,true);
+        assert chosen.collapsed.equals("TCL гостиная на связи · поиск на паузе")&&chosen.route.equals("sources");
+        ServerNotice stale=ready.withSelected("TCL",151000,"21:15",false);
+        assert stale.collapsed.contains("ответ в 21:15")&&stale.route.equals("televisions");
+        assert noSources.route.equals("sources")&&offline.route.equals("station");
+        assert !chosen.signature("").equals(stale.signature(""));
         String signature=failure.signature("");
         assert !signature.contains("example.invalid")&&!signature.contains("18090")&&!signature.contains("Lampac");
         assert signature.equals(failure.signature(""))&&!signature.equals(failure.signature("CPU NODE01: 1%"));

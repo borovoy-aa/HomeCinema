@@ -14,8 +14,16 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 Future<void> selectOmniTab(WidgetTester tester, String tab) async {
-  await tester.tap(find.byKey(ValueKey('omni:$tab')));
+  final key=tab=='files'?'streams':tab;
+  // A repeated tap returns to the root of a restored nested tab.
+  await tester.tap(find.byKey(ValueKey('omni:$key')));
   await tester.pumpAndSettle();
+  await tester.tap(find.byKey(ValueKey('omni:$key')));
+  await tester.pumpAndSettle();
+  if(tab=='files'){
+    final item=find.widgetWithText(ListTile,'Файлы');
+    await tester.ensureVisible(item);await tester.tap(item);await tester.pumpAndSettle();
+  }
 }
 
 Future<void> goServerSection(WidgetTester tester, String title) async {
@@ -38,7 +46,7 @@ Future<void> goServerSection(WidgetTester tester, String title) async {
 }
 
 Future<void> openShot(WidgetTester tester, String screen) async {
-  const tabs = {'Телевизоры':'television', 'Кино':'cinema', 'Файлы':'files',
+  const tabs = {'Главная':'home','Телевизоры':'television', 'Кино':'cinema', 'Файлы':'files',
     'Трансляции':'streams', 'Настройки':'settings'};
   if (screen == 'Расширения') { await goServerSection(tester, screen); return; }
   await selectOmniTab(tester, tabs[screen]!);
@@ -379,8 +387,8 @@ void main() {
     }
     await tester.pumpWidget(RepaintBoundary(key: boundary, child: app));
     await tester.pumpAndSettle();
-    expect(find.text('Найти телевизор'), findsOneWidget);
-    for (final screen in ['Телевизоры', 'Кино', 'Файлы', 'Трансляции', 'Настройки', 'Расширения']) {
+    expect(find.text('Добавить телевизор'), findsOneWidget);
+    for (final screen in ['Главная','Телевизоры', 'Кино', 'Файлы', 'Трансляции', 'Настройки', 'Расширения']) {
       await openShot(tester, screen);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -416,7 +424,7 @@ void main() {
       storage['config'] = jsonEncode({...current,'managedParser':true});
       await tester.pumpWidget(RepaintBoundary(key: boundary, child: app));
       await tester.pumpAndSettle();
-      for (final screen in ['Телевизоры', 'Кино', 'Файлы', 'Трансляции', 'Настройки', 'Расширения']) {
+      for (final screen in ['Главная','Телевизоры', 'Кино', 'Файлы', 'Трансляции', 'Настройки', 'Расширения']) {
         await openShot(tester, screen);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
@@ -814,7 +822,7 @@ void main() {
       }
     });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    final title=find.byWidgetPredicate((w)=>w is Text&&w.data=='Телевизоры'&&w.style?.fontSize==31);
+    final title=find.byWidgetPredicate((w)=>w is Text&&w.data=='Главная'&&w.style?.fontSize==31);
     expect(title,findsOneWidget);
     final Widget first= tester.widget(title);
     final before=states;
@@ -890,6 +898,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await selectOmniTab(tester,'television');
     final quickRemote=find.byKey(const ValueKey('tv-remote-entry'));
     await tester.scrollUntilVisible(quickRemote,180,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(quickRemote);await tester.pumpAndSettle();
@@ -989,6 +998,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await selectOmniTab(tester,'television');
     final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
@@ -1049,6 +1059,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
+    await selectOmniTab(tester,'television');
     final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
@@ -1158,7 +1169,7 @@ void main() {
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
     await goServerSection(tester,'Нагрузка');expect(find.text('3.0 %'),findsOneWidget);
     pending=Completer<Map<String,dynamic>>();cpu=9.0;
-    await tester.tap(find.byKey(const ValueKey('omni:files')));await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('omni:streams')));await tester.pump();
     await tester.tap(find.byKey(const ValueKey('station-monitor-entry')));await tester.pump();
     expect(find.text('3.0 %'),findsNothing);
     expect(find.textContaining('Нет свежего замера'),findsWidgets);
@@ -1284,7 +1295,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    for (final key in ['cinema','television','files','streams']) {
+    for (final key in ['home','cinema','television','streams']) {
       expect(find.byKey(ValueKey('omni:$key')).hitTestable(), findsOneWidget);
       await selectOmniTab(tester,key);
       await selectOmniTab(tester,'settings');
@@ -1309,7 +1320,7 @@ void main() {
     await tester.tap(shortcut); await tester.pumpAndSettle();
     expect(find.text('Назад к файлам').hitTestable(), findsOneWidget);
     await tester.binding.handlePopRoute(); await tester.pumpAndSettle();
-    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 2);
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 3);
     await goServerSection(tester,'Расширения');
     await tester.tap(find.text('Открыть каталог').hitTestable());
     await tester.pumpAndSettle();
@@ -1407,6 +1418,7 @@ void main() {
     final plugin = builtin(catalog.first);
     final storage = <String, String>{
       'config': jsonEncode(amended(defaults(), {'plugins': [plugin]})),
+      'deviceScope': jsonEncode({'id':first,'global':true}),
       'tvs': jsonEncode([
         {'name': 'TCL', 'host': '192.168.0.7', 'port': 5555, 'id': first},
         {'name': 'Xiaomi', 'host': '192.168.0.8', 'port': 5555, 'id': second},
@@ -1425,6 +1437,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
+    await selectOmniTab(tester,'television');
     final target = find.text('Расширения для этого ТВ').first;
     await tester.scrollUntilVisible(target, 350, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(target);
@@ -1552,6 +1565,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
+    await selectOmniTab(tester,'television');
     final diagnostics = find.text('Связь и диагностика');
     await tester.scrollUntilVisible(diagnostics, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(diagnostics);
@@ -1621,6 +1635,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
+    await selectOmniTab(tester,'television');
     Future<void> tapClient(String text) async {
       final target = find.text(text);
       if (target.evaluate().isEmpty) {
@@ -1809,6 +1824,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
+    await selectOmniTab(tester,'television');
     final check=find.text('Проверить состояние клиента');
     await tester.scrollUntilVisible(check,180,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(check);await tester.pumpAndSettle();

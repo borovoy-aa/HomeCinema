@@ -1,54 +1,57 @@
-/// The station is a collection of tools. Navigation is independent of
-/// server/TV state, so opening a tab never starts work or changes a profile.
-enum OmniTab { cinema, television, files, streams, settings }
+/// Stable semantic routes; tab indices are presentation only. Navigation never
+/// starts a server, changes a profile or sends a TV command.
+enum OmniTab { home, cinema, television, streams, settings }
 
 enum OmniPage {
+  // Preserve historical diagnostic detail IDs by appending new pages.
   cinema, sources, extensions, catalog,
   televisions, files, streams,
   settings, browser, phoneResources, resourceCharts, resourceModules, diagnostics, appearance, recovery,
   backup, advanced,
+  home, station,
 }
 
 extension OmniTabInfo on OmniTab {
   OmniPage get root => switch (this) {
+    OmniTab.home => OmniPage.home,
     OmniTab.cinema => OmniPage.cinema,
     OmniTab.television => OmniPage.televisions,
-    OmniTab.files => OmniPage.files,
     OmniTab.streams => OmniPage.streams,
     OmniTab.settings => OmniPage.settings,
   };
 
-  // Keep the historical TV=0 and server=1 identifiers; remaining codes
-  // represent the new top-level groups from this app version onward.
   int get traceCode => switch (this) {
     OmniTab.television => 0,
     OmniTab.cinema => 1,
-    OmniTab.files => 2,
     OmniTab.streams => 3,
     OmniTab.settings => 4,
+    OmniTab.home => 5,
   };
 }
 
 extension OmniPageInfo on OmniPage {
   OmniTab get tab => switch (this) {
-    OmniPage.cinema || OmniPage.sources || OmniPage.extensions || OmniPage.catalog ||
-    OmniPage.phoneResources || OmniPage.resourceCharts || OmniPage.resourceModules
-        => OmniTab.cinema,
+    OmniPage.home => OmniTab.home,
+    OmniPage.cinema || OmniPage.sources || OmniPage.extensions || OmniPage.catalog => OmniTab.cinema,
     OmniPage.televisions => OmniTab.television,
-    OmniPage.files => OmniTab.files,
-    OmniPage.streams => OmniTab.streams,
+    OmniPage.files || OmniPage.streams => OmniTab.streams,
     _ => OmniTab.settings,
   };
 
+  String get stableKey => name;
+  int get traceCode => this==OmniPage.files?2:tab.traceCode;
+
   String get title => switch (this) {
+    OmniPage.home => 'Главная',
     OmniPage.cinema => 'Кино',
     OmniPage.sources => 'Источники',
     OmniPage.extensions => 'Расширения',
     OmniPage.catalog => 'Каталог',
-    OmniPage.televisions => 'Телевизоры',
+    OmniPage.televisions => 'Устройства',
     OmniPage.files => 'Файлы',
     OmniPage.streams => 'Трансляции',
     OmniPage.settings => 'Настройки',
+    OmniPage.station => 'Сервер',
     OmniPage.browser => 'Подключение браузера',
     OmniPage.phoneResources => 'Монитор станции',
     OmniPage.resourceCharts => 'Графики нагрузки',
@@ -61,10 +64,11 @@ extension OmniPageInfo on OmniPage {
   };
 
   OmniPage? get parent => switch (this) {
-    OmniPage.sources || OmniPage.extensions || OmniPage.phoneResources => OmniPage.cinema,
+    OmniPage.sources || OmniPage.extensions => OmniPage.cinema,
+    OmniPage.files => OmniPage.streams,
     OmniPage.resourceCharts || OmniPage.resourceModules => OmniPage.phoneResources,
     OmniPage.catalog => OmniPage.extensions,
-    OmniPage.browser || OmniPage.diagnostics ||
+    OmniPage.station || OmniPage.phoneResources || OmniPage.browser || OmniPage.diagnostics ||
     OmniPage.appearance || OmniPage.recovery || OmniPage.backup ||
     OmniPage.advanced => OmniPage.settings,
     _ => null,
@@ -75,17 +79,45 @@ extension OmniPageInfo on OmniPage {
       this == OmniPage.resourceModules || this == OmniPage.advanced;
 }
 
+/// Older installations/links use semantic labels, not an old tab index.
+OmniPage? omniPageForKey(Object? raw) {
+  if(raw is! String)return null;
+  final key=raw.startsWith('omni:')?raw.substring(5):raw;
+  final migrated=switch(key){
+    'television'||'tv'||'devices'=>'televisions',
+    'server'||'overview'=>'cinema',
+    'resources'||'monitor'=>'phoneResources',
+    'options'=>'settings',
+    'flow'||'cast'=>'streams',
+    _=>key,
+  };
+  for(final page in OmniPage.values){
+    if(page.stableKey==migrated)return page;
+  }
+  return null;
+}
+
 class OmniNavigation {
-  // Retain the existing first-run television setup on launch.
-  OmniPage current = OmniPage.televisions;
-  // A shortcut may itself open another shortcut (Files → browser →
-  // monitor → charts). Keep the path bounded by distinct destinations.
+  OmniPage current = OmniPage.home;
   final List<OmniPage> _path = [];
+  final Map<OmniTab,List<OmniPage>> _parked={};
+  final Map<OmniPage,double> _offsets={};
+  double scrollFor(OmniPage page)=>_offsets[page]??0;
+  bool recordScroll(OmniPage page,double value){
+    if(!value.isFinite||value<0||value>100000||((value-scrollFor(page)).abs()<2))return false;
+    _offsets[page]=value;return true;
+  }
   OmniPage? get backTarget => _path.isEmpty ? current.parent : _path.last;
 
   void select(OmniTab tab) {
-    current = tab.root;
+    if(current.tab==tab){
+      current=tab.root;_path.clear();_parked.remove(tab);return;
+    }
+    _parked[current.tab]=[..._path,current];
     _path.clear();
+    final saved=_parked.remove(tab);
+    if(saved==null||saved.isEmpty){current=tab.root;return;}
+    current=saved.last;_path.addAll(saved.take(saved.length-1));
   }
 
   void open(OmniPage page, {bool rememberOrigin = false}) {
@@ -107,5 +139,31 @@ class OmniNavigation {
     if (_path.isNotEmpty) _path.removeLast();
     current = target;
     return true;
+  }
+
+  Map<String,Object> snapshot()=>{'page':current.stableKey,'path':_path.map((p)=>p.stableKey).toList(),
+    'offsets':{for(final e in _offsets.entries)e.key.stableKey:e.value}};
+  void restore(Object? saved){
+    _path.clear();_parked.clear();_offsets.clear();
+    final target=omniPageForKey(saved is Map?saved['page']:saved);
+    current=target??OmniPage.home;
+    if(saved is! Map)return;
+    final offsets=saved['offsets'];
+    if(offsets is Map&&offsets.length<=OmniPage.values.length){
+      for(final e in offsets.entries){
+        final page=omniPageForKey(e.key),value=e.value;
+        if(page!=null&&value is num&&value.isFinite&&value>=0&&value<=100000)_offsets[page]=value.toDouble();
+      }
+    }
+    if(saved['path'] is! List)return;
+    final raw=saved['path'] as List;
+    if(raw.length>OmniPage.values.length)return;
+    final path=<OmniPage>[];
+    for(final key in raw){
+      final page=omniPageForKey(key);
+      if(page==null||page==current||path.contains(page))return;
+      path.add(page);
+    }
+    _path.addAll(path);
   }
 }

@@ -120,8 +120,14 @@ class Dashboard extends StatefulWidget {
 
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final OmniNavigation navigation = OmniNavigation();
+  final PageStorageBucket navigationStorage=PageStorageBucket();
+  final Map<OmniPage,ScrollController> navigationScroll={};
+  ScrollController scrollForPage(OmniPage page)=>navigationScroll.putIfAbsent(page,
+    ()=>ScrollController(initialScrollOffset:navigation.scrollFor(page)));
+  void saveNavigation(){native.invokeMethod('saveNavigation',navigation.snapshot()).catchError((_)=>null);}
   OmniPage get currentPage => navigation.current;
   bool get catalogOpen => currentPage == OmniPage.catalog;
+  String? pendingNoticeRoute;
   bool loading = true, mask = true, stateFresh = false, metricsFresh = false;
   String operation = '';
   bool adbInstalling = false, cancelBatch = false;
@@ -143,7 +149,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     for (final tv in tvs) {
       if (tv['id'] == selectedTvId) return tv;
     }
-    return tvs.isEmpty ? null : tvs.first;
+    return tvs.length==1 ? tvs.single : null;
   }
   String? get extensionTvId => allTvDefaults ? null : selectedTv?['id'] as String?;
   Future<void> persistDeviceScope() async {
@@ -210,6 +216,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
     if (!mounted || pick == null) return;
     if (pick == '__add__') {
+      openPage(OmniPage.televisions);
       await run('Ищем ТВ…', discover);
       return;
     }
@@ -279,6 +286,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    native.setMethodCallHandler((call) async {
+      if(call.method!='notificationRoute'||call.arguments is! String||!mounted)return false;
+      if(loading){pendingNoticeRoute=call.arguments as String;return true;}
+      return openNoticeRoute(call.arguments);
+    });
     init();
   }
 
@@ -316,19 +328,41 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       } catch (_) {
         // A malformed old UI preference must not prevent application startup.
       }
+      try{
+        final route=await load('navigationRoute');
+        if(route.isNotEmpty)navigation.restore(jsonDecode(route));
+      }catch(_){navigation.restore(null);}
+      await readNoticeRoute();
       await refresh();
       scheduleRefresh();
     } catch (_) {
       message('Не удалось прочитать данные приложения');
     }
     loading = false;
+    if(pendingNoticeRoute!=null){openNoticeRoute(pendingNoticeRoute);pendingNoticeRoute=null;}
     render();
+  }
+
+  bool openNoticeRoute(Object? raw){
+    final page=omniPageForKey(raw);
+    if(page==null||![OmniPage.home,OmniPage.station,OmniPage.sources,OmniPage.televisions,OmniPage.browser].contains(page))return false;
+    // A notification navigates only; it never starts a module or issues a TV command.
+    openPage(page);return true;
+  }
+
+  Future<void> readNoticeRoute()async{
+    try{
+      final route=await native.invokeMethod<String>('consumeNotificationRoute');
+      if(!mounted||route==null)return;
+      if(loading){pendingNoticeRoute=route;}else{openNoticeRoute(route);}
+    }catch(_){}
   }
 
   void afterNavigation(OmniPage previous) {
     if (previous == currentPage) return;
-    native.invokeMethod('tracePage', {'page': currentPage.tab.traceCode, 'detail': currentPage.index + 1})
+    native.invokeMethod('tracePage', {'page': currentPage.traceCode, 'detail': currentPage.index + 1})
         .catchError((_) => null);
+    saveNavigation();
     // One trailing sample when a monitor entry races an in-flight state call.
     // No additional recurring timer; old values are never presented as fresh.
     if(currentPage.needsMetrics&&!previous.needsMetrics){
@@ -392,6 +426,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       render(); // do not briefly present the old snapshot as current
       if(oledMonitorOpen)unawaited(setOledAwake(false));
       unawaited(refresh());
+      unawaited(readNoticeRoute());
       // Native gate consumes a real successful external Prowlarr launch.
       // Normal resume performs no Prowlarr API call and no second state read.
       unawaited(refreshSources(onlyIfReturned:true));
@@ -680,6 +715,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void dispose() {
     timer?.cancel();
+    native.setMethodCallHandler(null);
+    for(final scroll in navigationScroll.values){scroll.dispose();}
     monitorRevision.dispose();
     sampleClock.stop();
     WidgetsBinding.instance.removeObserver(this);
@@ -2352,6 +2389,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   List<Widget> televisions() => [
     if (tvs.isEmpty) firstSetupCard(),
+    if(tvs.isNotEmpty&&selectedTv==null)nodeCard([
+      nodeSection(Icons.tv,'Выберите телевизор'),
+      nodeNote('Управление начнётся только после выбора конкретного устройства.'),
+      nodeButton('Выбрать телевизор',Icons.tv,operation.isEmpty?()=>chooseTelevision():null),
+    ]),
     if (selectedTv != null) ...[
       televisionCard(selectedTv!),
       if (tvs.length == 1)
@@ -2914,6 +2956,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   );
 
   String backLabel(OmniPage target) => switch (target) {
+    OmniPage.home => 'Назад на главную',
     OmniPage.cinema => 'Назад к кино',
     OmniPage.extensions => 'Назад к расширениям',
     OmniPage.televisions => 'Назад к телевизорам',
@@ -2935,7 +2978,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   );
 
   List<Widget> pageContent() => switch (currentPage) {
+    OmniPage.home => homePage(),
     OmniPage.cinema => serverOverview(),
+    OmniPage.station => stationSettings(),
     OmniPage.sources => serverSources(),
     OmniPage.extensions || OmniPage.catalog => storePage(),
     OmniPage.televisions => televisions(),
@@ -2952,6 +2997,84 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     OmniPage.backup => backupSettings(),
     OmniPage.advanced => advancedSettings(),
   };
+
+  List<Widget> homePage(){
+    final tv=selectedTv;
+    if(tv==null)return [
+      nodeCard([
+        nodeSection(Icons.tv,tvs.isEmpty?'Подключите телевизор':'Выберите телевизор'),
+        nodeNote(tvs.isEmpty?'Выберите домашний телевизор. NODE01 поможет проверить доступ, установить клиент и настроить просмотр.':
+          'Выберите устройство, которым хотите управлять. Остальные телевизоры не получат команды.'),
+        if(tvs.isEmpty)nodeButton('Добавить телевизор',Icons.add,operation.isEmpty?(){openPage(OmniPage.televisions);run('Ищем ТВ…',discover);}:null)
+        else nodeButton('Выбрать телевизор',Icons.tv,operation.isEmpty?()=>chooseTelevision():null),
+      ],focus:true),
+    ];
+    final id=tv['id'] as String, name=tv['name']?.toString()??'Телевизор';
+    final recent=tvRecentlyConnected(id),package=tvClientChecks[id]?['status'];
+    final profile=state['ack.$id']?.toString()??'';
+    final accepted=recent&&profile=='${config['rev']}:ok';
+    final oldRev=profile.split(':').first;
+    final video=stateFresh&&recent&&state['playback.$id'] is Map?state['playback.$id'] as Map:const {};
+    String title='$name · связь не подтверждена';
+    DashboardAction action=tvAction(tv);
+    if(!stateFresh)title='Состояние $name устарело';
+    else if(!running)title=serverActive?'Станция запускается':'Станция остановлена';
+    else if(adbInstalling){title=operation;}
+    else if(package=='absent'){title='$name найден. Клиент не установлен';}
+    else if(recent&&int.tryParse(oldRev)!=null&&!accepted&&oldRev!=config['rev'].toString()){
+      title='На $name профиль $oldRev. Доступен профиль ${config['rev']}';
+      action=actionSpec('Синхронизировать',Icons.sync,()=>promptOpenLampa(tv));
+    }else if(accepted){
+      title='$name на связи';
+      if(video['status']=='presented')title='$name · локальный тест ${video['height']}p пройден';
+      // Readiness and a local test frame are not an active movie session.
+      // Do not block a usable online module on optional torrent search.
+      action=state['onlineReady']==true? actionSpec('Найти фильм',Icons.search,()=>openPage(OmniPage.cinema)):
+        actionSpec('Проверить поиск',Icons.search,openViewingCheck);
+    }
+    return [
+      nodeCard([
+        InkWell(key:const ValueKey('home-tv-picker'),onTap:operation.isEmpty?chooseTelevision:null,
+          child:StationHeading(name,tvReplyTitle(tv),color:recent?cyan:dim)),
+        if(tvs.length>1)TextButton.icon(onPressed:operation.isEmpty?()=>chooseTelevision():null,
+          icon:const Icon(Icons.swap_horiz),label:const Text('Выбрать телевизор')),
+        const Divider(height:24),
+        nodeTitle(title),
+        if(accepted)nodeNote('Профиль принят. Поиск и текущий просмотр подтверждаются отдельно.')
+        else nodeNote(tvProfileNote(tv)),
+        if(adbInstalling)nodeNote('Прогресс и отмена установки доступны вверху экрана.')
+        else nodeButton(action.label,action.icon,operation.isEmpty?action.press:null),
+      ],focus:true),
+      nodeCard([
+        nodeSection(Icons.bolt_outlined,'Быстрые действия'),
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.gamepad_outlined,color:accent),
+          title:const Text('Пульт'),subtitle:Text('Управление • $name'),trailing:const Icon(Icons.chevron_right),
+          onTap:operation.isEmpty?()=>tvToolbox(tv,initialSection:3):null),
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.fact_check_outlined,color:accent),
+          title:const Text('Проверить просмотр'),subtitle:const Text('От поиска до кадра'),
+          trailing:const Icon(Icons.chevron_right),onTap:operation.isEmpty?openViewingCheck:null),
+        toolLink(Icons.folder_outlined,'Файлы','Передача и личная медиатека',OmniPage.files,rememberOrigin:true),
+      ]),
+      nodeCard([
+        nodeSection(Icons.dns_outlined,'Станция'),
+        CinemaStatusLine('Сервер',headline,tone:stateFresh&&running?CinemaTone.confirmed:CinemaTone.unknown),
+        toolLink(Icons.settings_outlined,'Управление сервером','Настройки и состояние служб',OmniPage.station,rememberOrigin:true),
+      ]),
+    ];
+  }
+
+  List<Widget> stationSettings()=>[
+    nodeCard([
+      nodeSection(Icons.dns_outlined,'Состояние станции'),
+      nodeNote(headline),
+      if(!stateFresh)button('Обновить состояние',Icons.refresh,refresh)
+      else if(!serverActive)button('Запустить сервер',Icons.play_arrow_rounded,()=>run('Запускаем сервер…',applyServerSettings))
+      else button('Остановить сервер',Icons.stop_circle_outlined,()=>run('Останавливаем сервисы…',stopServer)),
+      if(stateFresh)for(final row in serviceRows(state,config))serviceStatus(row),
+      toolLink(Icons.search,'Источники и службы кино','Настройка онлайн и поиска',OmniPage.sources,rememberOrigin:true),
+      toolLink(Icons.monitor_heart_outlined,'Нагрузка','Графики и OLED-монитор',OmniPage.phoneResources),
+    ],focus:true),
+  ];
 
   DashboardAction cinemaAction() {
     final tv=selectedTv;
@@ -3427,6 +3550,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   ];
 
   List<Widget> streamsPage() => [
+    nodeCard([nodeSection(Icons.folder_outlined,'Файлы и медиатека'),
+      toolLink(Icons.folder_outlined,'Файлы','Приём, передача, QR и личные медиа',OmniPage.files),
+    ]),
     if (stateFresh && state['castSupported'] == true) ...[
       nodeCard([
         nodeSection(Icons.cast, 'Видео с iPhone или ПК'),
@@ -3462,6 +3588,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ], focus: true),
     nodeCard([
       nodeSection(Icons.hub_outlined, 'Станция'),
+      toolLink(Icons.dns_outlined,'Сервер','Службы и управление запуском',OmniPage.station),
+      toolLink(Icons.monitor_heart_outlined,'Нагрузка','Графики и монитор OLED',OmniPage.phoneResources),
       toolLink(Icons.language_rounded, 'Подключение браузера',
         'QR-код и права устройств', OmniPage.browser),
       ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.network_check,color:accent),
@@ -3897,6 +4025,32 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ],
     ];
   }
+  Widget navigationList(){
+    final page=currentPage;
+    return PageStorage(key:ValueKey('page:${page.stableKey}'),bucket:navigationStorage,
+                          child:NotificationListener<ScrollEndNotification>(
+                          onNotification:(notice){
+                            if(notice.depth==0&&currentPage==page&&navigation.recordScroll(page,notice.metrics.pixels.clamp(0.0,100000.0).toDouble()))saveNavigation();
+                            return false;
+                          },child:ListView(
+                        controller:scrollForPage(page),key: PageStorageKey(page.stableKey),
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+                        children: [
+                          Text(
+                            page.title,
+                            style: const TextStyle(
+                              fontSize: 31,
+                              letterSpacing: -1.1,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          ...pageContent(),
+
+                        ],
+                      )));
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: navigation.backTarget == null,
@@ -4014,23 +4168,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         transitionBuilder: (child, animation) => FadeTransition(
                           opacity: animation, child: child,
                         ),
-                        child: ListView(
-                        key: ValueKey(currentPage),
-                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
-                        children: [
-                          Text(
-                            currentPage.title,
-                            style: const TextStyle(
-                              fontSize: 31,
-                              letterSpacing: -1.1,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 18),
-                          ...pageContent(),
-
-                        ],
-                      ),
+                        child: navigationList(),
                     ),
               ),
             ],
@@ -4055,15 +4193,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             height: 72,
             backgroundColor: Colors.transparent,
             selectedIndex: currentPage.tab.index,
+            labelBehavior:MediaQuery.textScalerOf(context).scale(14)>21?NavigationDestinationLabelBehavior.onlyShowSelected:NavigationDestinationLabelBehavior.alwaysShow,
             animationDuration: motion ? const Duration(milliseconds: 200) : Duration.zero,
             onDestinationSelected: selectPage,
             destinations: const [
+              NavigationDestination(key: ValueKey('omni:home'),icon:Icon(Icons.home_outlined),label:'Дом',tooltip:'Главная'),
               NavigationDestination(key: ValueKey('omni:cinema'),
-                icon: Icon(Icons.movie_outlined), label: 'Кино'),
+                icon: Icon(Icons.movie_outlined), label: 'Кино',tooltip:'Кино'),
               NavigationDestination(key: ValueKey('omni:television'),
-                icon: Icon(Icons.tv), label: 'ТВ'),
-              NavigationDestination(key: ValueKey('omni:files'),
-                icon: Icon(Icons.folder_outlined), label: 'Файлы'),
+                icon: Icon(Icons.tv), label: 'ТВ', tooltip:'Устройства'),
               NavigationDestination(key: ValueKey('omni:streams'),
                 icon: Icon(Icons.cast), label: 'Поток', tooltip: 'Трансляции'),
               NavigationDestination(key: ValueKey('omni:settings'),

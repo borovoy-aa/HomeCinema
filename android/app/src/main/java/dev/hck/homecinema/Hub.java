@@ -333,7 +333,8 @@ public class Hub extends Service {
      * low-priority channel remain stable. Only the approved public metrics are
      * exposed on a locked device; service/search/TV details remain private. */
     private Notification notification(ServerNotice notice,String publicSummary){
-        PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).putExtra("node01.noticeRoute",notice.route),
+            PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.InboxStyle expanded=new Notification.InboxStyle().setBigContentTitle(notice.title);
         for(String row:notice.rows)expanded.addLine(row);
         if(!notice.footer.isEmpty())expanded.setSummaryText(notice.footer);
@@ -365,6 +366,28 @@ public class Hub extends Service {
             ServerNotice.parser(parserRequested,network,parserReadyNow,enabledSources,parserBusy(),parserPending,guard,parserDiagnostic()),enabledSources,
             ServerNotice.online(p.getBoolean("wantedOnline",false),network,onlineReady(),onlineProbeBusy(),guard,onlineProbeStatus()),
             ServerNotice.panel(panelWanted,network,panelReadyNow,panelStatus),tv[0],tv[1],guard);
+        try{
+            Map<String,JSONObject> choices=new LinkedHashMap<>();
+            String raw=p.getString("tvs","[]");
+            if(raw.length()<=65536){
+                JSONArray rows=new JSONArray(raw);
+                for(int i=0;i<Math.min(rows.length(),16);i++){
+                    JSONObject row=rows.optJSONObject(i);
+                    if(row!=null&&row.optString("id").matches("[0-9a-f]{32}"))choices.putIfAbsent(row.optString("id"),row);
+                }
+            }
+            String preferred="";
+            try{preferred=new JSONObject(p.getString("deviceScope","{}")).optString("id");}catch(Exception ignored){}
+            String selected=PanelStatus.selectedId(choices.keySet(),preferred);
+            JSONObject device=choices.get(selected);
+            if(device!=null){
+                String key=p.getString("key."+selected,"");long age=seenAge(selected,key);
+                String last=age>Presence.TTL_MS?new java.text.SimpleDateFormat("HH:mm",Locale.getDefault()).format(new java.util.Date(System.currentTimeMillis()-age)):"";
+                ParserSearch.Sources sourceInfo=parserReadyNow?indexers():new ParserSearch.Sources(-1,-1);
+                notice=notice.withSelected(device.optString("name","Телевизор"),age,last,
+                    enabledSources>0&&sourceInfo.paused==enabledSources);
+            }
+        }catch(Exception ignored){}
         String summary=publicMetricSummary(),sig=notice.signature(summary);
         if(!sig.equals(notificationText)){
             notificationText=sig;

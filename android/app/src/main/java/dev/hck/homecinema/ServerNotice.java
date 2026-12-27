@@ -8,14 +8,14 @@ import java.util.List;
  * Never displays raw process output, searches, URLs, TV names or credentials. */
 final class ServerNotice {
     enum State { READY, STARTING, WAIT_NETWORK, FAILED, OFF, UNKNOWN, DEFERRED, NO_SOURCES, SOURCES_UNKNOWN }
-    final String title,collapsed,footer;
+    final String title,collapsed,footer,route;
     final List<String> rows;
-    private ServerNotice(String title,String collapsed,String footer,String... rows){
-        this.title=title;this.collapsed=collapsed;this.footer=footer;
+    private ServerNotice(String title,String collapsed,String footer,String route,String... rows){
+        this.title=title;this.collapsed=collapsed;this.footer=footer;this.route=route;
         this.rows=Collections.unmodifiableList(Arrays.asList(rows));
     }
     static ServerNotice startup(){
-        return new ServerNotice("Станция запускается","Проверяем сеть и настройки","",
+        return new ServerNotice("Станция запускается","Проверяем сеть и настройки","","station",
             "Подключение: проверяем домашнюю сеть","Модули: читаем настройки");
     }
     static State gateway(boolean ready,String status){
@@ -109,15 +109,34 @@ final class ServerNotice {
         String summary=tv+" · модули "+ready+"/"+expected;
         if(network==State.READY && parser==State.NO_SOURCES)summary="Кино → Выбрать источники поиска";
         if(network==State.READY && parser==State.SOURCES_UNKNOWN)summary="Откройте «Кино» и проверьте источники";
+        String route=network!=State.READY?"station":needsAttention(parser)?"sources":
+            needsAttention(torrent)||needsAttention(online)||guard?"station":
+            needsAttention(panel)?"browser":linked>fresh?"televisions":"home";
         return new ServerNotice(title,summary,
-            guard?"Защита ресурсов: новые запуски отложены":"Воспроизведение проверяется отдельно",
+            guard?"Защита ресурсов: новые запуски отложены":"Воспроизведение проверяется отдельно",route,
             connection+" · "+tv,
             "Торренты: "+describe(torrent),
             "Поиск: "+search,
             "Онлайн: "+describe(online),
             "Веб-панель: "+panelText);
     }
+    /** Selected display name is private notification content only. No raw
+     * network addresses or credentials are derived from the link. */
+    ServerNotice withSelected(String label,long ageMs,String lastTime,boolean allPaused){
+        if(label==null||label.trim().isEmpty())return this;
+        String name=label.replaceAll("[\\p{Cc}\\p{Cf}]"," ").trim();
+        if(name.length()>60)name=name.substring(0,60);
+        if(name.isEmpty())return this;
+        boolean recent=ageMs>=0&&ageMs<=150000;
+        String device=name+(recent?" на связи":lastTime!=null&&!lastTime.isEmpty()?" · ответ в "+lastTime:" · нет ответа");
+        String next=route;
+        String problem=route.equals("station")?"проверьте сервер":route.equals("sources")?"проверьте поиск":
+            route.equals("browser")?"проверьте веб-панель":!recent?"проверьте связь":"";
+        if(allPaused&&!route.equals("station")){problem="поиск на паузе";next="sources";}
+        else if(!recent&&"home".equals(next))next="televisions";
+        return new ServerNotice(title,problem.isEmpty()?device:device+" · "+problem,footer,next,rows.toArray(new String[0]));
+    }
     String signature(String publicMetrics){
-        return title+"|"+collapsed+"|"+footer+"|"+String.join("|",rows)+"|"+publicMetrics;
+        return title+"|"+collapsed+"|"+footer+"|"+route+"|"+String.join("|",rows)+"|"+publicMetrics;
     }
 }

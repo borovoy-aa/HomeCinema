@@ -10,7 +10,8 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   test('Nested shortcuts retain the originating tab', () {
     final nav = OmniNavigation()
-      ..select(OmniTab.files)
+      ..select(OmniTab.streams)
+      ..open(OmniPage.files)
       ..open(OmniPage.browser, rememberOrigin: true)
       ..open(OmniPage.phoneResources, rememberOrigin: true)
       ..open(OmniPage.resourceCharts);
@@ -18,11 +19,27 @@ void main() {
       OmniPage.phoneResources,
       OmniPage.browser,
       OmniPage.files,
+      OmniPage.streams,
     ]) {
       expect(nav.back(), isTrue);
       expect(nav.current, expected);
     }
     expect(nav.back(), isFalse);
+  });
+
+  test('Stable navigation migration restores nested page and survives tab switching',(){
+    final nav=OmniNavigation()..restore({'page':'omni:files','path':['streams']});
+    expect(nav.current,OmniPage.files);
+    expect(nav.current.tab,OmniTab.streams);
+    nav.select(OmniTab.home);expect(nav.current,OmniPage.home);
+    nav.select(OmniTab.streams);expect(nav.current,OmniPage.files);
+    expect(nav.recordScroll(OmniPage.files,225.0),isTrue);
+    final restored=OmniNavigation()..restore(nav.snapshot());
+    expect(restored.scrollFor(OmniPage.files),225.0);
+    expect(restored.back(),isTrue);expect(restored.current,OmniPage.streams);
+    expect(omniPageForKey('television'),OmniPage.televisions);
+    expect(omniPageForKey('server'),OmniPage.cinema);
+    expect(omniPageForKey(2),isNull);
   });
 
   testWidgets(
@@ -72,7 +89,7 @@ void main() {
       expect(find.text(title), findsOneWidget);
       for (final name in [
         'cinema',
-        'files',
+        'home',
         'streams',
         'settings',
         'television',

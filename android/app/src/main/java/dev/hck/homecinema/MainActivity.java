@@ -209,11 +209,27 @@ public class MainActivity extends FlutterActivity {
         }
         void disconnect(){Runnable remote=remoteDisconnect;if(remote!=null){remote.run();return;}Installer i=installer;if(i!=null)try{i.disconnect();}catch(Exception ignored){}}
     }
+    private MethodChannel navigationChannel;
+    private String notificationRoute(){
+        Intent intent=getIntent();String route=intent==null?null:intent.getStringExtra("node01.noticeRoute");
+        return Arrays.asList("home","station","sources","televisions","browser").contains(route)?route:null;
+    }
+    @Override public void onNewIntent(Intent intent){
+        super.onNewIntent(intent);setIntent(intent);
+        String route=notificationRoute();
+        if(route==null||navigationChannel==null)return;
+        navigationChannel.invokeMethod("notificationRoute",route,new MethodChannel.Result(){
+            public void success(Object value){if(Boolean.TRUE.equals(value)&&getIntent()==intent)intent.removeExtra("node01.noticeRoute");}
+            public void error(String code,String message,Object details){}
+            public void notImplemented(){}
+        });
+    }
     @Override public void configureFlutterEngine(FlutterEngine engine){
         super.configureFlutterEngine(engine);PhoneTrace.init(this);PhoneTrace.log("phone.lifecycle",1,0,0);
         EmbeddedRouteBridge.installEngine(getApplicationContext());
 
-        new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"homecinema/android").setMethodCallHandler(this::handle);
+        navigationChannel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"homecinema/android");
+        navigationChannel.setMethodCallHandler(this::handle);
     }
     private static long number(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
     Map<String,Object> state(){
@@ -326,8 +342,32 @@ public class MainActivity extends FlutterActivity {
                 Number n=call.argument("action");if(n!=null&&n.intValue()>=0&&n.intValue()<64)PhoneTrace.log("phone.action",n.intValue(),0,0);
                 result.success(true);return;
             }
+            case "consumeNotificationRoute":{
+                String route=notificationRoute();if(route!=null)getIntent().removeExtra("node01.noticeRoute");
+                result.success(route);return;
+            }
+            case "saveNavigation":{
+                Object page=call.argument("page"),path=call.argument("path");
+                if(!(page instanceof String)||!((String)page).matches("[a-zA-Z]{1,32}")||!(path instanceof List)||((List<?>)path).size()>20){result.success(false);return;}
+                try{
+                    JSONArray rows=new JSONArray();
+                    for(Object key:(List<?>)path){
+                        if(!(key instanceof String)||!((String)key).matches("[a-zA-Z]{1,32}"))throw new IOException();
+                        rows.put(key);
+                    }
+                    JSONObject offsets=new JSONObject();Object raw=call.argument("offsets");
+                    if(raw instanceof Map&&((Map<?,?>)raw).size()<=20)for(Map.Entry<?,?> entry:((Map<?,?>)raw).entrySet()){
+                        if(!(entry.getKey() instanceof String)||!((String)entry.getKey()).matches("[a-zA-Z]{1,32}")||!(entry.getValue() instanceof Number))continue;
+                        double offset=((Number)entry.getValue()).doubleValue();
+                        if(Double.isFinite(offset)&&offset>=0&&offset<=100000)offsets.put((String)entry.getKey(),offset);
+                    }
+                    p.edit().putString("navigationRoute",new JSONObject().put("page",page).put("path",rows).put("offsets",offsets).toString()).apply();
+                    result.success(true);
+                }catch(Exception invalid){result.success(false);}
+                return;
+            }
             case "tracePage":{
-                Number n=call.argument("page"),detail=call.argument("detail");if(n!=null&&n.intValue()>=0&&n.intValue()<5)PhoneTrace.log("phone.page",n.intValue(),detail!=null&&detail.intValue()>0&&detail.intValue()<64?detail.intValue():0,0);
+                Number n=call.argument("page"),detail=call.argument("detail");if(n!=null&&n.intValue()>=0&&n.intValue()<6)PhoneTrace.log("phone.page",n.intValue(),detail!=null&&detail.intValue()>0&&detail.intValue()<64?detail.intValue():0,0);
                 result.success(true);return;
             }
             case "personalMediaStatus":mediaTask(result,PersonalMediaLibrary::status);return;
