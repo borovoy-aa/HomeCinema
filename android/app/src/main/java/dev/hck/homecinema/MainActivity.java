@@ -52,6 +52,8 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService reportWorker=IdleSerialExecutor.create("node01-ui-report");
     // Manual network checks must not delay start/stop or other TV operations.
     private final ExecutorService networkDoctorWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
+    private final java.util.concurrent.atomic.AtomicReference<String> torrentOwner=new java.util.concurrent.atomic.AtomicReference<>();
+    private final ExecutorService torrentWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
     private final ExecutorService mediaWorker=new ThreadPoolExecutor(0,1,5,TimeUnit.SECONDS,new java.util.concurrent.LinkedBlockingQueue<>());
     private PersonalMediaLibrary personalMedia;
     private MethodChannel.Result mediaPicker;
@@ -386,6 +388,40 @@ public class MainActivity extends FlutterActivity {
                     result.error("media","Подтвердите очистку истории",null);return;
                 }
                 mediaTask(result,library->{if(!library.clearHistory(revision,index==null?null:index.intValue()))throw new IOException();return library.status();});return;
+            }
+            case "torrentOwnerSearch":case "torrentOwnerMetadata":case "torrentOwnerPrepare":{
+                String method=call.method,tv=call.argument("tvId"),client=call.argument("clientId"),
+                    query=call.argument("query"),search=call.argument("searchId"),selection=call.argument("resultId");
+                Number index=call.argument("index");
+                boolean isSearch=method.equals("torrentOwnerSearch"),isMeta=method.equals("torrentOwnerMetadata");
+                if(tv==null||!tv.matches("[0-9a-f]{32}")||
+                    (client==null||!client.matches("[0-9a-f]{32}"))||isSearch&&(query==null||query.length()>120)||
+                    !isSearch&&(search==null||!search.matches("[0-9a-f]{32}")||selection==null||!selection.matches("[0-9a-f]{32}"))||
+                    !isSearch&&!isMeta&&(index==null||index.longValue()<1||index.longValue()>100000||index.doubleValue()!=index.longValue())){
+                    result.success(Collections.singletonMap("status","invalid"));return;
+                }
+                boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                String owner=tv+client;
+                if(isSearch)torrentOwner.set(owner);
+                else if(!owner.equals(torrentOwner.get())){result.success(Collections.singletonMap("status","stale"));return;}
+                try{torrentWorker.execute(()->{
+                    Map<String,Object> response;
+                    try{response=!owner.equals(torrentOwner.get())?Collections.singletonMap("status","stale"):isSearch?Hub.ownerTorrentSearch(this,tv,client,query):
+                        isMeta?Hub.ownerTorrentMetadata(this,tv,search,selection,confirmed):
+                        Hub.ownerTorrentPrepare(this,tv,search,selection,index.intValue());}
+                    catch(Exception unavailable){response=Collections.singletonMap("status","unavailable");}
+                    if(!owner.equals(torrentOwner.get())){Hub.ownerTorrentCancel(tv,client);response=Collections.singletonMap("status","stale");}
+                    Map<String,Object> reply=response;ui.post(()->result.success(reply));
+                });}catch(RejectedExecutionException busy){if(isSearch)torrentOwner.compareAndSet(owner,null);result.success(Collections.singletonMap("status","busy"));}
+                return;
+            }
+            case "torrentOwnerCancel":{
+                String tv=call.argument("tvId"),client=call.argument("clientId");
+                if(tv!=null&&tv.matches("[0-9a-f]{32}")&&client!=null&&client.matches("[0-9a-f]{32}")){
+                    String current=torrentOwner.get();if((tv+client).equals(current))torrentOwner.compareAndSet(current,null);
+                    Hub.ownerTorrentCancel(tv,client);
+                }
+                result.success(true);return;
             }
             case "personalPlaybackPrepare":{
                 String revision=call.argument("revision"),tvId=call.argument("tvId");Number index=call.argument("id");
@@ -1610,5 +1646,5 @@ public class MainActivity extends FlutterActivity {
     }
     @Override protected void onResume(){searchVisit=new Object();super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
     @Override protected void onPause(){searchVisit=null;stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
-    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();torrentOwner.set(null);torrentWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }
