@@ -52,6 +52,7 @@ final class PlaybackCommandStore {
         final Scope scope;final String command,result,replace;final Media media;final int quality;
         final long created,startPosition;long updated,access,position,duration;int height;String session="",failure="";
         State state=State.OFFERED;
+        List<QualityAdvisor.Sample> usefulRates=Collections.emptyList();
         Command(Scope scope,String commandId,Result r,int quality,String replace,long startPosition,long now){
             this.scope=scope;command=commandId;result=r.id;media=r.media;this.quality=quality;this.replace=replace;this.startPosition=startPosition;created=updated=access=now;
         }
@@ -113,7 +114,7 @@ final class PlaybackCommandStore {
     private static boolean terminal(State s){return s==State.ENDED||s==State.FAILED||s==State.CANCELLED||s==State.EXPIRED||s==State.REPLACED;}
     private static Map<String,Object> answer(String reason){Map<String,Object> m=new LinkedHashMap<>();m.put("status",reason);return m;}
     /** Authorized summary contains no privateReference or binding secret. */
-    private static Map<String,Object> view(Command c,boolean claimed){
+    private Map<String,Object> view(Command c,boolean claimed){
         Map<String,Object> m=answer(c.state.name().toLowerCase(Locale.ROOT));
         m.put("commandId",c.command);m.put("resultId",c.result);m.put("tvId",c.scope.tv);
         m.put("title",c.media.title);m.put("kind",c.media.kind.name().toLowerCase(Locale.ROOT));m.put("quality",c.quality);
@@ -123,6 +124,20 @@ final class PlaybackCommandStore {
         if(c.height>0)m.put("actualHeight",c.height);
         if(!c.session.isEmpty())m.put("sessionId",c.session);
         if(!c.failure.isEmpty())m.put("reason",c.failure);
+        if(c.media.content!=null&&c.duration>0&&!terminal(c.state)){
+            double bitrate=QualityAdvisor.bitrate(c.media.content.size(),c.duration);
+            QualityAdvisor.Estimate estimate=QualityAdvisor.estimate(QualityAdvisor.Route.LOCAL_FILE,c.session,bitrate,c.usefulRates,last);
+            Map<String,Object> quality=new HashMap<>();
+            quality.put("status",estimate.status);quality.put("method","native_media_range");quality.put("direction","phone_to_tv");
+            if(bitrate>0)quality.put("bitrateMbps",bitrate);
+            if(estimate.limit>0)quality.put("recommendedMbps",estimate.limit);
+            Double rate=estimate.rates.get(QualityAdvisor.Leg.PHONE_TO_TV);
+            if(rate!=null)quality.put("measuredMbps",rate);
+            long latest=-1;int count=0;
+            for(QualityAdvisor.Sample sample:c.usefulRates)if(sample.valid(c.session,last)){latest=Math.max(latest,sample.last);count++;}
+            quality.put("samples",count);if(latest>=0)quality.put("ageMs",last-latest);
+            m.put("streamQuality",quality);
+        }
         if(claimed)m.put("firstClaim",true);
         return m;
     }
@@ -208,6 +223,13 @@ final class PlaybackCommandStore {
         c.position=position;c.duration=duration;c.height=height;c.set(state,now);
         if(terminal(state))active.remove(scope.tv);
         return view(c,false);
+    }
+    synchronized void usefulRanges(Scope scope,String session,String header,long now){
+        if(scope==null||!id(session)||!tick(now))return;
+        Command c=active.get(scope.tv);
+        if(c==null||!c.scope.same(scope)||!c.session.equals(session)||c.media.kind!=Kind.PERSONAL)return;
+        List<QualityAdvisor.Sample> parsed=QualityAdvisor.parseNativeRanges(session,header,now);
+        if(!parsed.isEmpty())c.usefulRates=parsed; // replace, never count re-reported windows twice
     }
     /** Desired playback state, not a toggle. A seek is a final absolute
      * position (no slider updates), and external/uncontrolled players must

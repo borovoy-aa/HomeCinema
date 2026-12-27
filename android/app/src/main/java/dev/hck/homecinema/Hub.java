@@ -1175,6 +1175,7 @@ public class Hub extends Service {
                             Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now);
                         if(f[0].equals(result.get("status"))){
                             presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);
+                            playback.usefulRanges(scope,sid,req.getHeaders().get("x-playback-rates"),now);
                             if(selected!=null)historyContent=selected.content;
                         }break;
                     }

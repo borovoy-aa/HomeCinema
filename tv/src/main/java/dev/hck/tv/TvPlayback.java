@@ -49,9 +49,12 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         Session(Link.PlaybackStart start){this.start=start;}
     }
     private static final class Report{
-        final Link.PlaybackStart start;final String state,reason;final long position,duration;final int height;final boolean frame,terminal;
+        final Link.PlaybackStart start;final String state,reason,rates;final long position,duration;final int height;final boolean frame,terminal;
         Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal){
-            this.start=start;this.state=state;this.reason=reason;this.position=position;this.duration=duration;this.height=height;this.frame=frame;this.terminal=terminal;
+            this(start,state,reason,position,duration,height,frame,terminal,"");
+        }
+        Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal,String rates){
+            this.start=start;this.state=state;this.reason=reason;this.position=position;this.duration=duration;this.height=height;this.frame=frame;this.terminal=terminal;this.rates=rates;
         }
     }
     private final AtomicReference<Report> lastReport=new AtomicReference<>();
@@ -208,7 +211,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             if(duration>0)position=Math.min(position,duration);
             int h=s.media.getVideoHeight();height=h>=64&&h<=4320?h:0;
         }catch(RuntimeException ignored){}
-        return new Report(s.start,state,reason,position,duration,height,s.frame,terminal);
+        return new Report(s.start,state,reason,position,duration,height,s.frame,terminal,s.data==null?"":s.data.rateSnapshot());
     }
     /** Receives only an opaque ID via a DUMP-protected receiver. Claiming via
      * the existing authenticated gateway is mandatory; no local toggle or
@@ -256,7 +259,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             try{
                 boolean verified=applied&&evidence!=null;
                 if(verified){
-                    try{Link.reportPlayback(evidence.start,evidence.state,evidence.position,evidence.duration,evidence.height,evidence.frame,evidence.reason);}
+                    try{Link.reportPlayback(evidence.start,evidence.state,evidence.position,evidence.duration,evidence.height,evidence.frame,evidence.reason,evidence.rates);}
                     catch(Exception lost){verified=false;}
                 }
                 Link.finishPlaybackControl(s.start,command.id,verified);
@@ -302,7 +305,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         });}catch(RejectedExecutionException stopped){draining.set(false);}
     }
     private static void safeReport(Report r){
-        try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason);}catch(Exception ignored){}
+        try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason,r.rates);}catch(Exception ignored){}
     }
     @Override protected void onStop(){
         visible=false;launchGeneration++;pendingCommand="";ui.removeCallbacks(hideControls);if(foreground.get()==this)foreground.clear();
