@@ -75,6 +75,12 @@ final class PanelHttp extends NanoHTTPD {
                 case "/panel/api/remote-open":operation=12;break;
                 case "/panel/api/remote-key":operation=13;break;
                 case "/panel/api/remote-close":operation=14;break;
+                case "/panel/api/queue-request":operation=15;break;
+                case "/panel/api/queue-prepare":operation=16;break;
+                case "/panel/api/queue-upload":operation=17;break;
+                case "/panel/api/queue-cancel":operation=18;break;
+                case "/panel/api/queue-cancel-item":operation=19;break;
+                case "/panel/api/queue-retry":operation=20;break;
                 default:return null;
             }
             if(!origin().equals(r.getHeaders().get("origin")))return null;
