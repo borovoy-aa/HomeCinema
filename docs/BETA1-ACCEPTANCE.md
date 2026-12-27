@@ -42,4 +42,8 @@ Tracking links: [integration CI](https://github.com/borovoy-aa/HomeCinema/commit
 
 ## Independent build 31 review
 
-Regression candidate branch `fix/node01-review31-integrated`. See [review evidence](REVIEW31-FOLLOWUP.md). New features do not belong to this regression stage. Physical F01–F08 remain NOT RUN.
+Regression candidate branch `fix/node01-review31-integrated`. See [review evidence](https://github.com/borovoy-aa/HomeCinema/blob/f1d44308b7bb02f35e1fcb57855f2b46d4e38985/docs/REVIEW31-FOLLOWUP.md). New features do not belong to this regression stage. Physical F01–F08 remain NOT RUN.
+
+## Stage 37 — verified bench candidate
+
+Exact 91d19436be857ca953798276325d65000c728faf; all four CI runs passed. Five enhancements and remote timing breakdown are described in [STAGE37-FINAL-REPORT.md](STAGE37-FINAL-REPORT.md). F01–F08 remain NOT RUN; physical before/after and visible remote effect not measured. Not published.
