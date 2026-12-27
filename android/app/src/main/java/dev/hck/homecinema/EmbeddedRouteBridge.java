@@ -25,6 +25,9 @@ final class EmbeddedRouteBridge {
             public ScopedProxyRoute.Lease current(String marker)throws Exception{
                 return convert(EmbeddedByeDpi.managedLease(marker));
             }
+            public ScopedProxyRoute.Lease peek(String marker)throws Exception{
+                return convert(EmbeddedByeDpi.managedPeek(marker));
+            }
             public ScopedProxyRoute.Lease usableForSearch(String marker)throws Exception{
                 return current(marker); // stable managed listener; pool enforces live child/epoch on connect
             }
@@ -76,6 +79,41 @@ final class EmbeddedRouteBridge {
     static boolean continuationDirect(Context context){
         try{return journal(context).getString("journal","").isEmpty();}
         catch(Exception ignored){return false;}
+    }
+    static ParserSearch.RoutePolicy continuationManaged(Context context,SharedPreferences config){
+        try{
+            SharedPreferences state=journal(context);
+            final String original=state.getString("journal",""),key=config.getString("managedParserKey","");
+            if(original.isEmpty())return null;
+            ScopedRouteSlots.Store store=new ScopedRouteSlots.Store(){
+                public String read()throws IOException{
+                    String value=state.getString("journal","");
+                    if(!original.equals(value))throw new IOException("Route changed");
+                    return value;
+                }
+                public void write(String value)throws IOException{throw new IOException("Read only");}
+            };
+            ScopedProxyRoute.EmbeddedEngine currentEngine=engine;
+            if(currentEngine==null)return null;
+            ScopedMultiRoute observer=new ScopedMultiRoute(new ScopedProxyRoute.HttpApi(ManagedRuntime.BASE,key),store,key,currentEngine);
+            ParserSearch.RoutePolicy policy=new ParserSearch.RoutePolicy(){
+                public boolean live(){
+                    try{return engine==currentEngine&&Hub.parserReady()&&original.equals(state.getString("journal",""))&&
+                        key.equals(config.getString("managedParserKey",""))&&observer.continuationListenersLive();}
+                    catch(Exception stopped){return false;}
+                }
+                public String snapshot(String base,String currentKey){
+                    if(!ManagedRuntime.BASE.equals(base)||!key.equals(currentKey)||!live())return null;
+                    try{
+                        ScopedMultiRoute snapshot=new ScopedMultiRoute(new ScopedProxyRoute.HttpApi(base,currentKey,
+                            dev.hck.diag.ReadBudget.deadline(1500)),store,currentKey,currentEngine);
+                        String proof=snapshot.continuationProof();
+                        return live()?proof:null;
+                    }catch(Exception uncertain){return null;}
+                }
+            };
+            return policy.live()?policy:null;
+        }catch(Exception uncertain){return null;}
     }
     static ScopedProxyRoute.SearchGuard beforeSearch(Context context,SharedPreferences config){
         synchronized(SourceSetup.MUTATION){

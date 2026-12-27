@@ -134,6 +134,36 @@ public final class SearchAccountingTest {
             proxyState.set(1);
             try{direct.continuation.resume(base,"fixture-secret",()->true);throw new AssertionError("proxy mutation");}catch(ParserSearch.ApiError expected){}
             assert attempted.equals(List.of(1,2,3,4));
+            // A verified app-owned route may retain candidates; a foreign
+            // inventory is still refused by default above. No extra search.
+            AtomicInteger proofVersion=new AtomicInteger(1),proofReads=new AtomicInteger();
+            java.util.concurrent.atomic.AtomicBoolean live=new java.util.concurrent.atomic.AtomicBoolean(true);
+            ParserSearch.RoutePolicy verified=new ParserSearch.RoutePolicy(){
+                public boolean live(){return live.get();}
+                public String snapshot(String endpoint,String key){
+                    proofReads.incrementAndGet();
+                    assert endpoint.equals(base)&&key.equals("fixture-secret");
+                    return live()?"fixture-owned-"+proofVersion.get():null;
+                }
+            };
+            attempted.clear();int searchBefore=searches.get();
+            ParserSearch.Result managed=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),0,verified);
+            assert managed.continuation!=null&&proofReads.get()==2;
+            assert managed.continuation.resume(base,"fixture-secret",()->true).rows.length()==5;
+            assert proofReads.get()==4&&searches.get()==searchBefore+1&&attempted.equals(List.of(1,2,3,4,5,6));
+            attempted.clear();
+            managed=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),0,verified);
+            proofVersion.incrementAndGet();
+            try{managed.continuation.resume(base,"fixture-secret",()->true);throw new AssertionError("Route proof changed");}catch(ParserSearch.ApiError expected){}
+            assert attempted.equals(List.of(1,2,3,4));
+            attempted.clear();
+            managed=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),0,verified);
+            live.set(false);
+            try{managed.continuation.resume(base,"fixture-secret",()->true);throw new AssertionError("Listener stopped");}catch(ParserSearch.ApiError expected){}
+            assert attempted.equals(List.of(1,2,3,4));
+            attempted.clear();
+            managed=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),0,verified);
+            assert managed.continuation==null&&managed.rows.length()==4&&attempted.equals(List.of(1,2,3,4));
             proxyState.set(0);
             paused.set(2);attempted.clear();
             ParserSearch.Result unknown=ParserSearch.searchRetained(base,"fixture-secret","local fixture","search",Collections.emptyList(),2000,0);

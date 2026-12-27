@@ -471,6 +471,30 @@ public class Protocol {
             assert continuationDownloads.get()==attemptsBeforeProxy;
             SearchPage fallback=linkSearchPage(cfg,12,otherGroup,null);
             assert fallback.status==200&&fallback.rows.length()==4&&fallback.token==null;
+            // Gateway keeps the original managed policy (inventory fixture
+            // tested independently against actual Prowlarr). Only an exact
+            // unchanged policy permits a continuation through HTTPS.
+            direct.set(false);
+            java.util.concurrent.atomic.AtomicInteger managedRevision=new java.util.concurrent.atomic.AtomicInteger(1);
+            java.util.concurrent.atomic.AtomicBoolean managedLive=new java.util.concurrent.atomic.AtomicBoolean(true);
+            api.continuationManaged=()->new ParserSearch.RoutePolicy(){
+                public boolean live(){return managedLive.get();}
+                public String snapshot(String b,String k){return live()?"fixture-managed-"+managedRevision.get():null;}
+            };
+            SearchPage owned=searchPage(cfg,path,12,otherGroup,null);
+            assert owned.token!=null&&owned.rows.length()==4;
+            int managedSearches=queries.get(),managedDownloads=continuationDownloads.get();
+            SearchPage ownedMore=linkSearchPage(cfg,12,null,owned.token);
+            assert ownedMore.status==200&&ownedMore.rows.length()==6&&queries.get()==managedSearches&&continuationDownloads.get()==managedDownloads+2;
+            owned=searchPage(cfg,path,12,otherGroup,null);
+            assert owned.token!=null;
+            managedRevision.incrementAndGet();managedDownloads=continuationDownloads.get();
+            assert searchPage(cfg,more,12,null,owned.token).status==503&&continuationDownloads.get()==managedDownloads;
+            owned=searchPage(cfg,path,12,otherGroup,null);
+            assert owned.token!=null;
+            managedLive.set(false);managedDownloads=continuationDownloads.get();
+            assert searchPage(cfg,more,12,null,owned.token).status==403&&continuationDownloads.get()==managedDownloads;
+            api.continuationManaged=()->null;
             externalProxy.set(false);
             continuationFixture.set(false);api.diagnosticEpoch=()->0;api.continuationDirect=()->false;
             System.out.println("Search continuation HTTPS: opt-in only, two isolated tokens, no repeated search, single-use, TV/revision/network/route/config rejection");

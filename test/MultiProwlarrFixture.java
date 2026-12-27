@@ -45,6 +45,7 @@ public final class MultiProwlarrFixture {
             Session state=pool.current(marker);return state==null?null:state.lease;
         }
         public ScopedProxyRoute.Lease usableForSearch(String marker)throws Exception{return current(marker);}
+        public ScopedProxyRoute.Lease peek(String marker)throws Exception{Session state=pool.peek(marker);return state==null?null:state.lease;}
         public void stop(String marker)throws Exception{pool.stop(marker);}
     }
     static void require(boolean ok,String message)throws IOException{if(!ok)throw new IOException(message);}
@@ -177,6 +178,13 @@ public final class MultiProwlarrFixture {
             // the matching source relay.
             multi=new ScopedMultiRoute(api,store,key,engine);
             int countA=sessionA.sourceHits.get(),countB=sessionB.sourceHits.get();
+            String durable=store.read();
+            ScopedMultiRoute proofObserver=new ScopedMultiRoute(new ScopedProxyRoute.HttpApi("http://127.0.0.1:9696",key,
+                dev.hck.diag.ReadBudget.deadline(1500)),store,key,engine);
+            String proof=proofObserver.continuationProof();
+            require(proof.matches("[a-f0-9]{64}")&&multi.continuationListenersLive()&&store.read().equals(durable)&&
+                sessionA.sourceHits.get()==countA&&sessionB.sourceHits.get()==countB,"Managed read-only proof");
+
             search(multi.source(a),a,"embedded",active(multi.source(a)));
             require(sessionA.sourceHits.get()>countA&&sessionB.sourceHits.get()==countB,"Source A leaked route");
             countA=sessionA.sourceHits.get();
@@ -186,6 +194,8 @@ public final class MultiProwlarrFixture {
             String revertA=String.valueOf(multi.source(a).status().get("revertSelection"));
             state(multi.revert(a,revertA,true),"off");
             require(!sessionA.live()&&sessionB.live()&&store.read().equals(two.journal)&&engine.starts==2,"Rollback crossed slots");
+            require(!proof.equals(multi.continuationProof()),"Changed managed ownership must invalidate continuation");
+            System.out.println("Real Prowlarr read-only exact managed inventory and rollback fingerprint PASS");
             countB=sessionB.sourceHits.get();
             ScopedProxyRoute direct=multi.source(a);search(direct,a,"direct",selection(direct,a,"selection"));
             require(sessionB.sourceHits.get()==countB,"Direct source used B");

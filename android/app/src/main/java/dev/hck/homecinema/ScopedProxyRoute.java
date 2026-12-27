@@ -49,6 +49,7 @@ final class ScopedProxyRoute {
         default Lease start(String marker,int profile,String host)throws Exception{return start(profile,host);}
         default Lease current(String marker)throws Exception{return current();}
         default Lease usableForSearch(String marker)throws Exception{return usableForSearch();}
+        default Lease peek(String marker)throws Exception{return null;} // no fallback to potentially mutating current()
         default void stop(String marker)throws Exception{stop();}
     }
     ScopedProxyRoute(Api api,Store store,String parserKey)throws Exception{this(api,store,parserKey,null);}
@@ -99,10 +100,12 @@ final class ScopedProxyRoute {
     /** Never accepts a caller-supplied proxy host or API destination. */
     static final class HttpApi implements Api {
         private final String base,key;
-        HttpApi(String base,String key)throws Exception{
+        private final long observationDeadline;
+        HttpApi(String base,String key)throws Exception{this(base,key,0);}
+        HttpApi(String base,String key,long observationDeadline)throws Exception{
             if(base==null||!base.matches("http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}")||
                 positive(new URI(base).getPort(),65535)==0||key==null||!key.matches("[0-9a-fA-F]{32}"))throw new IOException("Local API required");
-            this.base=base;this.key=key;
+            this.base=base;this.key=key;this.observationDeadline=observationDeadline;
         }
         @Override public String request(String method,String path,JSONObject body)throws Exception{
             boolean search=path.matches(V+"search\\?query=[A-Za-z0-9_.%*+\\-]{1,1800}&type=search&indexerIds=[1-9][0-9]{0,9}");
@@ -113,7 +116,14 @@ final class ScopedProxyRoute {
             if(!valid||(("POST".equals(method)||"PUT".equals(method))!=(body!=null)))throw new IOException("Invalid local request");
             HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(java.net.Proxy.NO_PROXY);
             boolean mutate=!"GET".equals(method);int timeout=mutate?25000:search?17000:5000;
-            c.setConnectTimeout(2000);c.setReadTimeout(timeout);c.setRequestMethod(method);
+            int connect=2000;
+            if(observationDeadline!=0){
+                if(mutate||search||path.equals(V+"indexerstatus"))throw new IOException("Read-only inventory required");
+                long remaining=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(observationDeadline-System.nanoTime());
+                if(remaining<1)throw new SocketTimeoutException("Inventory deadline");
+                timeout=(int)Math.min(remaining,600);connect=timeout;
+            }
+            c.setConnectTimeout(connect);c.setReadTimeout(timeout);c.setRequestMethod(method);
             c.setInstanceFollowRedirects(false);c.setRequestProperty("X-Api-Key",key);
             try{
                 if(body!=null){
@@ -125,7 +135,8 @@ final class ScopedProxyRoute {
                 int code=c.getResponseCode();
                 if(code<200||code>=300)throw new IOException("Local API refused");
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only
-                return ReadBudget.text(c.getInputStream(),search?4*1024*1024:8*1024*1024,ReadBudget.deadline(timeout));
+                return ReadBudget.text(c.getInputStream(),observationDeadline!=0?1024*1024:search?4*1024*1024:8*1024*1024,
+                    observationDeadline!=0?observationDeadline:ReadBudget.deadline(timeout));
             }finally{c.disconnect();}
         }
     }
@@ -365,6 +376,53 @@ final class ScopedProxyRoute {
         }
     }
 
+    /** A conservative read-only route proof. Unknown or non-owned proxy,
+     * stale listener, pending transaction, changed origin or ambiguous ownership
+     * yields no proof, with no recovery or mutation. Remote secret is masked;
+     * this certifies inventory and live local listener, not upstream success. */
+    String continuationProof()throws Exception{
+        if(inventory==null||engine==null)throw new Conflict();
+        Snapshot snapshot=new Snapshot();
+        List<String> shape=new ArrayList<>();
+        Set<Integer> owned=new HashSet<>();
+        for(Journal j:snapshot.knownJournals){
+            Owned o=new Owned(snapshot,j);
+            String host=o.source==null?null:embeddedHost(o.source);
+            if(!j.embedded()||!"active".equals(j.phase)||!o.complete()||!eligible(o.source)||
+                j.source<=0||j.tag!=o.tagId||j.proxy!=o.proxyId||snapshot.conflictingProxy(o.source,o.proxyId)||
+                host==null||!j.hostHash.equals(hash(host))||!j.matches(engine.peek(j.marker))||!owned.add(o.proxyId))
+                throw new Conflict();
+            // Selection includes the saved identity/name, journal binds the
+            // exact origin, tag, proxy and lease. ParserSearch independently
+            // checks all enabled indexer config fingerprints.
+            shape.add(j.encode()+"\n"+selection(o.source));
+        }
+        if(shape.isEmpty()||!owned.equals(snapshot.proxies.keySet()))throw new Conflict();
+        Collections.sort(shape);
+        String proof=hash(String.join("\n",shape));
+        // Verify no local slot changed while reading the remote snapshot.
+        List<String> after=new ArrayList<>();
+        for(String raw:inventory.readAll())after.add(Journal.parse(raw).encode());
+        Collections.sort(after);
+        List<String> expected=new ArrayList<>();
+        for(Journal j:snapshot.knownJournals)expected.add(j.encode());
+        Collections.sort(expected);
+        if(!after.equals(expected))throw new Conflict();
+        return proof;
+    }
+
+    /** Cheap per-candidate guard, no API read or cleanup. Caller pins raw
+     * durable storage too. Unknown or foreign listener is never adopted. */
+    boolean continuationListenersLive()throws Exception{
+        if(inventory==null||engine==null)return false;
+        List<String> records=inventory.readAll();
+        if(records==null||records.isEmpty()||records.size()>ScopedRouteSlots.MAX)return false;
+        for(String raw:records){
+            Journal j=Journal.parse(raw);verifyBinding(j);
+            if(!j.embedded()||!"active".equals(j.phase)||j.source<=0||j.tag<=0||j.proxy<=0||!j.matches(engine.peek(j.marker)))return false;
+        }
+        return true;
+    }
     /** Identify solely journal-owned objects, never by a user-editable name or
      * tag alone: verify the unique marker, persisted IDs, settings, and all use. */
     private static final class Owned {

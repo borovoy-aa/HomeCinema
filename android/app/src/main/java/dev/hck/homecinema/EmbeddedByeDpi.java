@@ -73,6 +73,7 @@ final class EmbeddedByeDpi {
             front=new Lease(null,relay.port(),profile,user,password,approved,Long.MAX_VALUE);
         }
         public boolean live(){return relay.running()&&pool.available();}
+        public boolean peekLive(){return relay.running()&&pool.passiveAvailable();}
         public void stop()throws IOException{relay.close();pool.close();}
     }
     private EmbeddedByeDpi(){}
@@ -184,6 +185,9 @@ final class EmbeddedByeDpi {
     }
     static synchronized Lease managedLease(String marker)throws IOException{
         ScopedState state=managed.current(marker);return state==null?null:state.front;
+    }
+    static Lease managedPeek(String marker)throws IOException{
+        ScopedState state=managed.peek(marker);return state==null?null:state.front;
     }
     static synchronized void stopManaged(String marker)throws IOException{managed.stop(marker);}
     /** Search can take up to ~25 seconds including local checks. Never

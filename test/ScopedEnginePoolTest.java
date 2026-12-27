@@ -45,6 +45,7 @@ final class ScopedEnginePoolTest {
         reject(()->pool.start(marker(4),4,epoch::get,factory));
         assert created.get()==3;
         a.fail=true;reject(()->pool.stop(marker(1)));assert pool.snapshot().size()==3&&pool.snapshot().get(0).stopping;
+        assert pool.peek(marker(1))==null&&a.stops==1&&pool.peek(marker(2))==b;
         reject(()->pool.current(marker(1)));assert pool.current(marker(2))==b&&pool.current(marker(3))==c;
         reject(()->pool.stopAll());assert pool.snapshot().size()==1&&b.stops==1&&c.stops==1;
         a.fail=false;pool.stop(marker(1));assert pool.snapshot().isEmpty();
@@ -53,6 +54,7 @@ final class ScopedEnginePoolTest {
         FakeSession previous=pool.start(marker(6),5,epoch::get,factory);
         epoch.incrementAndGet();
         reject(()->pool.start(marker(7),6,epoch::get,factory));
+        assert pool.peek(marker(6))==null&&previous.stops==0&&pool.snapshot().size()==1;
         assert pool.current(marker(6))==null&&previous.stops==1;
         assert pool.snapshot().isEmpty();
     }

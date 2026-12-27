@@ -12,7 +12,8 @@ final class ScopedEnginePool<T extends ScopedEnginePool.Session> {
     static final int MAX_SESSIONS = 3;
     static final int MAX_CONNECTIONS = 4;
     interface Session {
-        boolean live(); // current network and listener, no side effect
+        boolean live(); // current network and listener
+        default boolean peekLive(){return live();} // passive observation, no retirement
         void stop() throws IOException; // positive cleanup or exception
     }
     interface Factory<T> {
@@ -60,6 +61,13 @@ final class ScopedEnginePool<T extends ScopedEnginePool.Session> {
             stop(marker);throw new IOException("Network or listener changed");
         }
         return session;
+    }
+    /** Passive observation: never retires a stale or stopping listener. */
+    T peek(String marker)throws IOException{
+        valid(marker);
+        for(Entry<T> entry:snapshot)if(entry.marker.equals(marker))
+            return !entry.stopping&&entry.epoch==entry.currentEpoch.getAsInt()&&entry.session.peekLive()&&!entry.stopping?entry.session:null;
+        return null;
     }
     synchronized T current(String marker)throws IOException{
         valid(marker);Entry<T> entry=sessions.get(marker);

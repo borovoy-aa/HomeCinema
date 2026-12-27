@@ -29,7 +29,7 @@ final class ScopedChildPool implements ScopedRelay.Connector,AutoCloseable {
     private final long minimum;
     private final Set<Socket> active=Collections.newSetFromMap(new IdentityHashMap<>());
     private Child child;
-    private boolean closed,invalidated;
+    private volatile boolean closed,invalidated;
     ScopedChildPool(Factory factory,LongSupplier clock,BooleanSupplier sameNetwork,long minimum){
         if(factory==null||clock==null||sameNetwork==null||minimum<=0)throw new IllegalArgumentException("Pool configuration");
         this.factory=factory;this.clock=clock;this.sameNetwork=sameNetwork;this.minimum=minimum;
@@ -39,6 +39,7 @@ final class ScopedChildPool implements ScopedRelay.Connector,AutoCloseable {
         return !invalidated;
     }
     synchronized boolean available(){return !closed&&network();}
+    boolean passiveAvailable(){return !closed&&!invalidated&&sameNetwork.getAsBoolean();}
     synchronized boolean idle(){return active.isEmpty();}
     private boolean usable(Child c){
         return c!=null&&c.alive()&&c.deadline()>=clock.getAsLong()+minimum;

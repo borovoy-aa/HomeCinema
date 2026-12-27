@@ -312,6 +312,15 @@ public final class ScopedProxyRouteTest {
             assertState(route.status(),"off");assertState(apply(route,1,1080,true),"active");clean(mock,route);
             boolean denied=false;try{new ScopedProxyRoute.HttpApi("http://example.test:1080",KEY);}catch(IOException rejected){denied=true;}
             assert denied;
+            int writes=mock.mutations.size();
+            String local="http://127.0.0.1:"+server.getAddress().getPort();
+            ScopedProxyRoute.HttpApi observer=new ScopedProxyRoute.HttpApi(local,KEY,dev.hck.diag.ReadBudget.deadline(1500));
+            JSONArray observed=new JSONArray(observer.request("GET","/api/v1/indexerproxy",null));
+            assert observed.length()==1&&observed.getJSONObject(0).getInt("id")==20; // foreign proxy stays untouched
+            try{observer.request("POST","/api/v1/tag",new JSONObject().put("label","must-not-write"));throw new AssertionError("Observation mutation");}catch(IOException expected){}
+            try{observer.request("GET","/api/v1/search?query=fixture&type=search&indexerIds=1",null);throw new AssertionError("Observation search");}catch(IOException expected){}
+            try{new ScopedProxyRoute.HttpApi(local,KEY,System.nanoTime()-1).request("GET","/api/v1/indexerproxy",null);throw new AssertionError("Observation deadline");}catch(java.net.SocketTimeoutException expected){}
+            assert mock.mutations.size()==writes;
         }finally{server.stop(0);}
     }
     static void embedded()throws Exception{

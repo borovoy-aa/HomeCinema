@@ -115,24 +115,40 @@ final class ParserSearch {
         SearchError(int groups){this.groups=groups;}
     }
     static Result search(String base,String key,String query,String type,List<String> cats)throws Exception{
-        return search(base,key,query,type,cats,QUERY_MS,0,false);
+        return search(base,key,query,type,cats,QUERY_MS,0,null);
     }
     static Result searchTraced(String base,String key,String query,String type,List<String> cats,int trace)throws Exception{
-        return search(base,key,query,type,cats,QUERY_MS,trace,false);
+        return search(base,key,query,type,cats,QUERY_MS,trace,null);
     }
     // A shorter budget is injected only by the synthetic loopback tests.
     static Result search(String base,String key,String query,String type,List<String> cats,int queryMs)throws Exception{
-        return search(base,key,query,type,cats,queryMs,0,false);
+        return search(base,key,query,type,cats,queryMs,0,null);
     }
     static Result searchRetained(String base,String key,String query,String type,List<String> cats,int queryMs,int trace)throws Exception{
-        return search(base,key,query,type,cats,queryMs,trace,true);
+        return search(base,key,query,type,cats,queryMs,trace,directPolicy(()->true));
     }
     static Result searchRetained(String base,String key,String query,String type,List<String> cats,int trace)throws Exception{
         return searchRetained(base,key,query,type,cats,QUERY_MS,trace);
     }
-    /** For this increment only a demonstrably empty local proxy inventory
-     * qualifies. A masked or unknown external profile is not proof of direct
-     * connectivity. No writes or external network checks. */
+    interface RoutePolicy {
+        // Local read-only validation, opaque token; null is unavailable.
+        String snapshot(String base,String key);
+        // Cheap local context only: never perform network I/O under registry lock.
+        boolean live();
+    }
+    static RoutePolicy directPolicy(BooleanSupplier live){
+        return new RoutePolicy(){
+            public boolean live(){return live.getAsBoolean();}
+            public String snapshot(String base,String key){return live()&&directInventory(base,key)&&live()?"direct":null;}
+        };
+    }
+    static Result searchRetained(String base,String key,String query,String type,List<String> cats,int trace,RoutePolicy route)throws Exception{
+        return search(base,key,query,type,cats,QUERY_MS,trace,route);
+    }
+    private static String routeSnapshot(RoutePolicy route,String base,String key){
+        try{return route!=null&&route.live()?route.snapshot(base,key):null;}catch(Exception unavailable){return null;}
+    }
+    // Direct-only proof; any foreign or unknown proxy fails closed.
     private static boolean directInventory(String base,String key){
         HttpURLConnection c=null;
         try{
@@ -144,13 +160,14 @@ final class ParserSearch {
         }catch(Exception unavailable){return false;}
         finally{if(c!=null)c.disconnect();}
     }
-    private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace,boolean retain)throws Exception{
+    private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace,RoutePolicy route)throws Exception{
         if(!SEARCHES.tryAcquire())throw new Busy();
         final int correlation=trace>0&&trace<=999999999?trace:ThreadLocalRandom.current().nextInt(1,1000000000);
         try{
             // Unknown/proxied route falls back to the original search, not an
             // error or a second external search.
-            if(retain&&!directInventory(base,key))retain=false;
+            String proof=routeSnapshot(route,base,key);
+            boolean retain=proof!=null;
             Sources sources;
             try{sources=sources(base,key,retain);}
             catch(SocketTimeoutException e){throw new ApiTimeout();}
@@ -165,7 +182,7 @@ final class ParserSearch {
                 throw new SourceBackoff(sources.enabled,blocked.size());
             List<Integer> usable=new ArrayList<>(sources.ids);
             if(blocked!=null)usable.removeAll(blocked);
-            return perform(base,key,query,type,cats,sources,usable,blocked,queryMs,correlation,retain);
+            return perform(base,key,query,type,cats,sources,usable,blocked,queryMs,correlation,route,proof);
         }finally{SEARCHES.release();}
     }
     // Prowlarr v3.1.0.5799 GET /api/v1/indexerstatus returns blocked
@@ -230,7 +247,8 @@ final class ParserSearch {
         }
     }
     private static Result perform(String base,String key,String query,String type,List<String> cats,
-        Sources sources,List<Integer> ids,Set<Integer> before,int queryMs,int correlation,boolean retain)throws Exception{
+        Sources sources,List<Integer> ids,Set<Integer> before,int queryMs,int correlation,RoutePolicy route,String proof)throws Exception{
+        boolean retain=proof!=null;
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
         for(String group:cats)for(String cat:group.split(","))if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
@@ -308,15 +326,16 @@ final class ParserSearch {
         if(responded<n)status+=" · тайм-ауты "+timedOut+" · ошибки/занято "+(n-responded-timedOut);
         if(authFailures>0)status+=" · доступ отклонён в группах "+authFailures;
         if(malformed>0)status+=" · неверный формат в группах "+malformed;
-        if(accounting.remaining()>0&&!directInventory(base,key))accounting.discardPending();
-        Continuation continuation=accounting.remaining()>0?new Continuation(base,key,sources,accounting,correlation,n,responded,timedOut,authFailures,malformed):null;
+        if(accounting.remaining()>0&&!Objects.equals(proof,routeSnapshot(route,base,key)))accounting.discardPending();
+        Continuation continuation=accounting.remaining()>0?new Continuation(base,key,sources,accounting,correlation,n,responded,timedOut,authFailures,malformed,route,proof):null;
         return new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation);
     }
     /** A single bounded in-memory projection. Never serialise it, persist it
      * or offer it to a different request owner. The gateway will own that
      * binding when the user-visible continuation is integrated. */
     static final class Continuation {
-        private final String base,keyFingerprint;
+        private final String base,keyFingerprint,routeProof;
+        private final RoutePolicy route;
         private final Sources original;
         private final SearchResults.Projection projection;
         private final int correlation,groups,responded,timedOut,authFailures,malformed;
@@ -324,20 +343,21 @@ final class ParserSearch {
         private static final long TTL=TimeUnit.SECONDS.toNanos(45);
         private boolean closed;
         Continuation(String base,String key,Sources original,SearchResults.Projection projection,int correlation,
-                     int groups,int responded,int timedOut,int authFailures,int malformed)throws Exception{
+                     int groups,int responded,int timedOut,int authFailures,int malformed,RoutePolicy route,String routeProof)throws Exception{
+            this.route=route;this.routeProof=routeProof;
             this.base=base;this.keyFingerprint=fingerprint(key);this.original=original;this.projection=projection;this.correlation=correlation;
             this.groups=groups;this.responded=responded;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;
         }
         synchronized int remaining(){return closed?0:projection.remaining();}
         synchronized void discard(){closed=true;projection.discardPending();}
-        private boolean current(BooleanSupplier allowed){return !closed&&System.nanoTime()-created<TTL&&allowed.getAsBoolean();}
+        private boolean current(BooleanSupplier allowed){return !closed&&System.nanoTime()-created<TTL&&allowed.getAsBoolean()&&route.live();}
         synchronized Result resume(String currentBase,String currentKey,BooleanSupplier allowed)throws Exception{
             if(!base.equals(currentBase)||!keyFingerprint.equals(fingerprint(currentKey))||!current(allowed)||remaining()==0){discard();throw new ApiError();}
             if(!SEARCHES.tryAcquire())throw new Busy();
             try{
                 // Only the local configuration and cooldown API may be read.
                 // Unknown health or source mutation is not permission to retry.
-                if(!directInventory(base,currentKey)){discard();throw new ApiError();}
+                if(!Objects.equals(routeProof,routeSnapshot(route,base,currentKey))){discard();throw new ApiError();}
                 Sources now=sources(base,currentKey,true);
                 Set<Integer> blocked=blocked(base,currentKey,now,2);
                 Set<Integer> candidates=projection.pendingSources();
@@ -347,7 +367,7 @@ final class ParserSearch {
                 }
                 int processed=SearchResults.resume(projection,currentKey,link->eligibleDownload(base,link),
                     (link,end)->resolve(base,currentKey,link,end),4,ReadBudget.deadline(4000),System::nanoTime,()->current(allowed));
-                if(!current(allowed)||!directInventory(base,currentKey)){discard();throw new ApiError();}
+                if(!current(allowed)||!Objects.equals(routeProof,routeSnapshot(route,base,currentKey))){discard();throw new ApiError();}
                 if(processed==0)throw new ApiTimeout();
                 // Log only numeric aggregate, using the original correlation.
                 int[] counts={projection.input,projection.inline,projection.converted,projection.duplicates(),

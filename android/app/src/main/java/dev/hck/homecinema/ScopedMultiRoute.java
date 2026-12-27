@@ -60,6 +60,12 @@ final class ScopedMultiRoute {
         return new ScopedProxyRoute(api,new SlotStore(marker,source,legacy),key,engine,this::readAll);
     }
 
+    String continuationProof()throws Exception{
+        // Read-only snapshot, deliberately not beforeSearch (which may restore).
+        return view(null,0).continuationProof();
+    }
+    boolean continuationListenersLive()throws Exception{return view(null,0).continuationListenersLive();}
+
     /** Existing UI must never silently pick one of multiple assignments. */
     ScopedProxyRoute legacyRoute()throws Exception{
         synchronized(SourceSetup.MUTATION){

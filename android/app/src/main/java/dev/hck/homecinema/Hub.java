@@ -712,6 +712,7 @@ public class Hub extends Service {
         candidate.accepting=()->active&&!destroyed&&current==this;
         candidate.searchGuard=()->EmbeddedRouteBridge.beforeSearch(getApplicationContext(),prefs(this));
         candidate.continuationDirect=()->EmbeddedRouteBridge.continuationDirect(getApplicationContext());
+        candidate.continuationManaged=()->EmbeddedRouteBridge.continuationManaged(getApplicationContext(),prefs(this));
         candidate.diagnosticEpoch=()->NetworkDoctor.stamp(getApplicationContext());
         candidate.diagnosticMedia=name->getAssets().open("diagnostic-media/"+name);
         try{
@@ -858,9 +859,9 @@ public class Hub extends Service {
         final Presence presence=new Presence();
         final TvFileShare tvFiles=new TvFileShare();
         private final SearchContinuationRegistry searchContinuations=new SearchContinuationRegistry();
-        // Initially support only the unmodified direct route; managed route
-        // leases need separate read-only validation before opting in.
+        // Only exact direct or read-only verified app-owned managed inventory.
         volatile java.util.function.BooleanSupplier continuationDirect=()->false;
+        volatile java.util.function.Supplier<ParserSearch.RoutePolicy> continuationManaged=()->null;
         @Override public void stop(){searchContinuations.close();super.stop();}
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
@@ -1153,22 +1154,27 @@ public class Hub extends Service {
                         "ROUTE_RESTORED":"ROUTE_PENDING");
                 }
                 int epoch=diagnosticEpoch.getAsInt();
+                ParserSearch.RoutePolicy route=null;
                 if(!id.isEmpty()&&group.matches("[0-9a-f]{32}")&&rev>0&&epoch>0&&
-                    Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&tvKey.equals(p.getString("key."+id,""))&&continuationDirect.getAsBoolean()){
+                    Integer.toString(rev).equals(req.getHeaders().get("x-rev"))&&tvKey.equals(p.getString("key."+id,""))){
+                    route=continuationDirect.getAsBoolean()?ParserSearch.directPolicy(continuationDirect):continuationManaged.get();
+                }
+                if(route!=null){
+                    final ParserSearch.RoutePolicy pinnedRoute=route;
                     final String profileFingerprint=ParserSearch.fingerprint(profileRaw),tvFingerprint=ParserSearch.fingerprint(tvKey),
                         parserFingerprint=ParserSearch.fingerprint(key);
                     lease=searchContinuations.begin(id,group,()->{
                         try{return accepting.getAsBoolean()&&parserAvailable.getAsBoolean()&&diagnosticEpoch.getAsInt()==epoch&&
                             profileFingerprint.equals(ParserSearch.fingerprint(p.getString("config","{}")))&&
                             tvFingerprint.equals(ParserSearch.fingerprint(p.getString("key."+id,"")))&&
-                            parserFingerprint.equals(ParserSearch.fingerprint(p.getString("managedParserKey","")))&&continuationDirect.getAsBoolean();}
+                            parserFingerprint.equals(ParserSearch.fingerprint(p.getString("managedParserKey","")))&&pinnedRoute.live();}
                         catch(Exception unavailable){return false;}
                     });
                 }else if(!id.isEmpty())searchContinuations.cancelDevice(id);
                 ParserSearch.Result result=lease==null?ParserSearch.searchTraced(base,key,q,req.getParms().get("type"),
                     req.getParameters().getOrDefault("categories",Collections.emptyList()),trace):
                     ParserSearch.searchRetained(base,key,q,req.getParms().get("type"),
-                        req.getParameters().getOrDefault("categories",Collections.emptyList()),trace);
+                        req.getParameters().getOrDefault("categories",Collections.emptyList()),trace,route);
                 lastSearch=result.status;
                 PhoneTrace.log("phone.search_result",result.partial()?6:0,result.rows.length(),(System.nanoTime()-started)/1000000);
                 PhoneTrace.log("phone.search_groups",result.groups,result.responded,result.timedOut);

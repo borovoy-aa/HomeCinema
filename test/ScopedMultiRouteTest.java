@@ -27,6 +27,7 @@ final class ScopedMultiRouteTest {
             live.put(marker,value);return value;
         }
         public ScopedProxyRoute.Lease current(String marker){return live.get(marker);}
+        public ScopedProxyRoute.Lease peek(String marker){return live.get(marker);}
         public ScopedProxyRoute.Lease usableForSearch(String marker){return live.get(marker);}
         public void stop(String marker)throws Exception{
             if(failStop.equals(marker))throw new IOException("Synthetic failed stop");
@@ -194,6 +195,21 @@ final class ScopedMultiRouteTest {
         assert !marker1.equals(marker2)&&engine.live.size()==2&&m.value.startsWith("NODE01-ROUTES/1\n");
         assert entry(m,1).journal.equals(first)&&multi.assigned().size()==2;
         int mutationsBeforeInventory=api.mutations,searchesBeforeInventory=api.searches;
+        String proof=multi.continuationProof();
+        assert proof.matches("[a-f0-9]{64}")&&proof.equals(multi.continuationProof())&&multi.continuationListenersLive();
+        String durable=m.value;
+        ScopedProxyRoute.Lease old=engine.live.remove(marker1);
+        assert !multi.continuationListenersLive();
+        try{multi.continuationProof();throw new AssertionError("Missing listener accepted");}catch(IOException expected){}
+        engine.live.put(marker1,old);
+        api.proxies.put(777,new JSONObject().put("id",777).put("name","Unrelated").put("tags",new JSONArray()));
+        try{multi.continuationProof();throw new AssertionError("Unknown proxy accepted");}catch(IOException expected){}
+        api.proxies.remove(777);
+        api.indexers.get(1).put("name","Changed");
+        assert !proof.equals(multi.continuationProof());
+        api.indexers.get(1).put("name","Source 1");
+        assert proof.equals(multi.continuationProof());
+        assert durable.equals(m.value)&&api.mutations==mutationsBeforeInventory&&api.searches==searchesBeforeInventory&&engine.live.size()==2;
         Map<String,Object> inventory=multi.sourceInventory();
         assert "ready".equals(inventory.get("status"))&&Boolean.TRUE.equals(inventory.get("capacityAvailable"));
         assert ((List<?>)inventory.get("routes")).size()==2;
