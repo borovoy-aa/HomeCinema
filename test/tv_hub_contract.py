@@ -26,6 +26,12 @@ for name,activity in activities.items():
         assert activity.attrib[ns+"taskAffinity"]=="dev.hck.tv.playback"
         assert activity.attrib[ns+"excludeFromRecents"]=="true"
         assert not cats(activity)
+    elif name==".OnlinePlaybackLaunch":
+        assert activity.attrib[ns+"exported"]=="true"
+        assert activity.attrib[ns+"permission"]=="android.permission.DUMP"
+        assert activity.attrib[ns+"noHistory"]=="true"
+        assert activity.attrib[ns+"excludeFromRecents"]=="true"
+        assert not cats(activity)
     else:
         assert activity.attrib.get(ns+"exported","false")=="false"
         assert not cats(activity)
@@ -51,7 +57,8 @@ assert "new android.content.Intent(this,TvHome.class)" in cinema
 assert "hubNavigation.exitTarget()==TvHubNavigation.ExitTarget.HUB" in cinema
 assert "home.addCategory(android.content.Intent.CATEGORY_HOME)" in cinema
 assert "finishClick(ActionTrace.UNOBSERVED);flushTrace()" in cinema
-assert "acceptOrigin(intent);refresh(true)" in cinema and "hubNavigation.restore" in cinema
+assert "acceptOrigin(intent);acceptOnline(intent);refresh(true)" in cinema and "hubNavigation.restore" in cinema
+assert "OnlinePlaybackLaunch.consume()" in cinema
 assert (root/"tv/src/main/assets/onest.ttf").read_bytes()==(root/"android/app/src/main/assets/panel/onest.ttf").read_bytes()
 assert "SIL Open Font License" in (root/"tv/src/main/assets/OFL-Onest.txt").read_text()
 apk=root/"tv/build/outputs/apk/release/tv-release.apk"
@@ -63,4 +70,5 @@ assert "package: name='dev.hck.tv'" in badging
 assert "launchable-activity: name='dev.hck.tv.TvHome'" in badging
 assert "launchable-activity: name='dev.hck.tv.Cinema'" not in badging
 assert "launchable-activity: name='dev.hck.tv.TvPlayback'" not in badging
+assert "launchable-activity: name='dev.hck.tv.OnlinePlaybackLaunch'" not in badging
 print("TV hub source + packaged launcher, direct Cinema route, task isolation, D-pad and logs OK")

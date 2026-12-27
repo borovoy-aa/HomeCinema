@@ -203,7 +203,7 @@
     var h=frame&&v?Math.round(v.videoHeight||0):0;if(h<64||h>4320)h=0;
     try{window.Node01Diagnostics.ownerOnlineResult(owner.token,state,pos,dur,h,frame?1:0,reason||'');}catch(e){}
     owner.last=nowMs();
-    if(state==='ended'||state==='failed'){clearTimeout(owner.timer);ownerOnline=null;}
+    if(state==='ended'||state==='failed'){clearTimeout(owner.timer);if(owner.control){clearTimeout(owner.control.timer);owner.control=null;}ownerOnline=null;}
   }
   function ownerMatch(owner,v){
     var trial=owner&&owner.trial;
@@ -214,10 +214,41 @@
         trial.hls!==null&&trial.hls.media===v&&/^blob:/.test(v.currentSrc||'');
     }catch(e){return false;}
   }
+  function ownerControlDone(owner,applied,v){
+    if(!owner||owner!==ownerOnline||!owner.control)return;
+    var c=owner.control;owner.control=null;clearTimeout(c.timer);
+    if(applied&&ownerMatch(owner,v))ownerReport(owner,v.paused?'paused':'playing',v,true,'');
+    else applied=false;
+    try{window.Node01Diagnostics.ownerOnlineControlResult(owner.token,c.id,applied?1:0);}catch(e){}
+  }
+  window.hcOwnerOnlineControl=function(token,id,operation,position){
+    var owner=ownerOnline,v=owner&&owner.trial&&owner.trial.video;
+    if(!owner||!owner.proven||owner.token!==token||owner.control||!ownerMatch(owner,v)||
+       !/^[0-9a-f]{32}$/.test(id)||!['play','pause','seek'].includes(operation)||
+       !Number.isInteger(position)||position<0||position>86400000)return false;
+    if(operation!=='seek'&&position!==0)return false;
+    if(operation==='seek'&&(!isFinite(v.duration)||v.duration<=0||position>v.duration*1000))return false;
+    var c={id:id,operation:operation,target:position,timer:null};owner.control=c;
+    c.timer=setTimeout(function(){if(owner.control===c)ownerControlDone(owner,false,v);},6500);
+    try{
+      if(operation==='pause'){if(!v.paused)v.pause();if(v.paused)ownerControlDone(owner,true,v);}
+      else if(operation==='play'){
+        if(!v.paused)ownerControlDone(owner,true,v);
+        else{var promise=v.play();if(promise&&promise.catch)promise.catch(function(){if(owner.control===c)ownerControlDone(owner,false,v);});}
+      }else v.currentTime=position/1000;
+      return true;
+    }catch(e){ownerControlDone(owner,false,v);return false;}
+  };
   function ownerMediaEvent(name,v){
     var owner=ownerOnline;if(!owner||!owner.proven||!ownerMatch(owner,v))return;
-    if(name==='ended')ownerReport(owner,'ended',v,true,'');
-    else if(name==='error')ownerReport(owner,'failed',v,false,'player');
+    var c=owner.control;
+    if(c&&((c.operation==='pause'&&name==='pause'&&v.paused)||
+        (c.operation==='play'&&name==='playing'&&!v.paused)||
+        (c.operation==='seek'&&name==='seeked'&&Math.abs(v.currentTime*1000-c.target)<=5000))){
+      ownerControlDone(owner,true,v);return;
+    }
+    if(name==='ended'){if(c)ownerControlDone(owner,false,v);ownerReport(owner,'ended',v,true,'');}
+    else if(name==='error'){if(c)ownerControlDone(owner,false,v);ownerReport(owner,'failed',v,false,'player');}
     else if(name==='pause')ownerReport(owner,'paused',v,true,'');
     else if(name==='playing'||name==='timeupdate'&&nowMs()-owner.last>=15000&&!v.paused)ownerReport(owner,'playing',v,true,'');
   }

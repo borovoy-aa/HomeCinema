@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
     with sync_playwright() as pw:
         with pw.chromium.launch(executable_path=os.environ.get("CHROME"),args=["--no-sandbox","--autoplay-policy=no-user-gesture-required"]) as browser:
             page=browser.new_page()
-            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.lanRequests=0;window.profileRequests=0;window.videoProof=[];window.videoStarts=0;window.Node01Diagnostics={videoCheck:function(){videoStarts++;hcStartDiagnosticVideo(360,7);},videoResult:function(){videoProof.push(Array.from(arguments));},lanTest:function(){lanRequests++;},profileStatus:function(){profileRequests++;}};")
+            page.add_init_script("window.traceEvents=[];window.Node01Trace={event:function(){traceEvents.push(Array.from(arguments));}};window.lanRequests=0;window.profileRequests=0;window.videoProof=[];window.videoStarts=0;window.ownerProof=[];window.ownerControlProof=[];window.Node01Diagnostics={ownerOnlineControlResult:function(){ownerControlProof.push(Array.from(arguments));},contentStart:function(){return true;},contentResult:function(){},ownerOnlineResult:function(){ownerProof.push(Array.from(arguments));},videoCheck:function(){videoStarts++;hcStartDiagnosticVideo(360,7);},videoResult:function(){videoProof.push(Array.from(arguments));},lanTest:function(){lanRequests++;},profileStatus:function(){profileRequests++;}};")
             page.on("pageerror",lambda e:print("Page error",str(e)[:150]))
             page.on("console",lambda m:print("Player",m.text[:180]) if "hls error" in m.text.lower() else None)
             page.route("**/*",intercept)
@@ -135,4 +135,23 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             check_video(1080)
             page.wait_for_function("qualityNotices.some(s=>s.includes('1920×1080')&&s.includes('2160p'))",timeout=8000)
             print("Mislabeled 2160p selection: decoded 1080p and displayed actual resolution")
+            # Exercise the same Lampa entry point used by an authenticated
+            # online owner command, with local synthesized silent HLS only.
+            token="d"*32
+            assert page.evaluate("""token=>window.hcStartOwnerOnline(token,{
+                title:'Synthetic online owner',method:'play',isonline:true,
+                node01_media_format:'hls',url:'http://localhost/hc-diag/360.m3u8',
+                quality:{360:'http://localhost/hc-diag/360.m3u8'},hls_type:'hlsjs'
+            })""",token)
+            check_video(360)
+            page.wait_for_function("token=>ownerProof.some(v=>v[0]===token&&v[1]==='playing'&&v[4]===360&&v[5]===1)",arg=token,timeout=15000)
+            control="e"*32
+            assert page.evaluate("a=>window.hcOwnerOnlineControl(a[0],a[1],'pause',0)",[token,control])
+            page.wait_for_function("id=>ownerControlProof.some(v=>v[1]===id&&v[2]===1)",arg=control,timeout=7000)
+            assert page.evaluate("Lampa.PlayerVideo.video().paused")
+            control="f"*32
+            assert page.evaluate("a=>window.hcOwnerOnlineControl(a[0],a[1],'play',0)",[token,control])
+            page.wait_for_function("id=>ownerControlProof.some(v=>v[1]===id&&v[2]===1)",arg=control,timeout=7000)
+            assert not page.evaluate("Lampa.PlayerVideo.video().paused")
+            print("Owner online command: real bundled Lampa decoded 360p program, exact token, no external network")
             print("Real bundled Lampa quality callbacks, HLS and playback telemetry passed; no external media")

@@ -13,6 +13,6 @@ public final class PlaybackControlReceiver extends BroadcastReceiver {
         if(intent==null||!ACTION.equals(intent.getAction())||id==null||!id.matches("[0-9a-f]{32}")){
             setResultCode(0);return;
         }
-        setResultCode(TvPlayback.deliverControl(id)?1:0);
+        setResultCode(Cinema.deliverOnlineControl(id)||TvPlayback.deliverControl(id)?1:0);
     }
 }

@@ -20,6 +20,36 @@ public class Cinema extends Activity {
     private Link.PlaybackStart ownerOnlineSession;
     private WebView ownerOnlineView;
     private boolean ownerOnlineProven;
+    private String ownerControlId;
+    private final Runnable ownerControlTimeout=()->finishOwnerControl(false);
+    static boolean deliverOnlineControl(String id){
+        Cinema c=resumed.get();return c!=null&&c.queueOwnerControl(id);
+    }
+    private boolean queueOwnerControl(String id){
+        Link.PlaybackStart start=ownerOnlineSession;WebView view=ownerOnlineView;
+        if(!visible||start==null||!ownerOnlineProven||view!=web||ownerControlId!=null||id==null||!id.matches("[0-9a-f]{32}"))return false;
+        ownerControlId=id;
+        try{worker.execute(()->{
+            Link.PlaybackControl claimed=null;
+            try{claimed=Link.claimPlaybackControl(start,id);}catch(Exception ignored){}
+            final Link.PlaybackControl control=claimed;
+            ui.post(()->{
+                if(!id.equals(ownerControlId)||start!=ownerOnlineSession||!visible||view!=web){if(control!=null)worker.execute(()->{try{Link.finishPlaybackControl(start,id,false);}catch(Exception ignored){}});return;}
+                if(control==null){ownerControlId=null;return;}
+                ui.removeCallbacks(ownerControlTimeout);ui.postDelayed(ownerControlTimeout,8000);
+                try{
+                    view.evaluateJavascript("window.hcOwnerOnlineControl&&window.hcOwnerOnlineControl("+JSONObject.quote(start.session)+","+JSONObject.quote(id)+","+JSONObject.quote(control.operation)+","+control.position+")",answer->{
+                        if(id.equals(ownerControlId)&&!"true".equals(answer))finishOwnerControl(false);
+                    });
+                }catch(RuntimeException unavailable){finishOwnerControl(false);}
+            });
+        });return true;}catch(RejectedExecutionException unavailable){ownerControlId=null;return false;}
+    }
+    private void finishOwnerControl(boolean applied){
+        Link.PlaybackStart start=ownerOnlineSession;String id=ownerControlId;ownerControlId=null;
+        ui.removeCallbacks(ownerControlTimeout);
+        if(start!=null&&id!=null&&!worker.isShutdown())worker.execute(()->{try{Link.finishPlaybackControl(start,id,applied);}catch(Exception ignored){}});
+    }
     private final Runnable onlineTimeout=()->{
         if(ownerOnlineSession!=null&&!ownerOnlineProven)finishOwnerOnline("failed","timeout");
     };
@@ -56,7 +86,7 @@ public class Cinema extends Activity {
                 }
                 pendingOnline=null;
                 if(ready==null||descriptor==null){Toast.makeText(this,"Не удалось принять онлайн-видео.",Toast.LENGTH_LONG).show();return;}
-                ownerOnlineSession=ready;ownerOnlineView=view;ownerOnlineProven=false;
+                finishOwnerControl(false);ownerOnlineSession=ready;ownerOnlineView=view;ownerOnlineProven=false;
                 ui.removeCallbacks(onlineTimeout);ui.postDelayed(onlineTimeout,45000);
                 try{
                     view.evaluateJavascript("window.hcStartOwnerOnline&&window.hcStartOwnerOnline("+JSONObject.quote(ready.session)+","+descriptor.toString()+")",response->{
@@ -67,7 +97,7 @@ public class Cinema extends Activity {
         });
     }
     private void finishOwnerOnline(String state,String reason){
-        Link.PlaybackStart start=ownerOnlineSession;ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;
+        finishOwnerControl(false);Link.PlaybackStart start=ownerOnlineSession;ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;
         ui.removeCallbacks(onlineTimeout);
         if(start!=null&&!worker.isShutdown())worker.execute(()->{try{Link.reportPlayback(start,state,0,0,0,false,reason);}catch(Exception ignored){}});
     }
@@ -257,7 +287,7 @@ public class Cinema extends Activity {
         super.onSaveInstanceState(state);
     }
     @Override protected void onPause(){
-        pendingOnline=null;finishOwnerOnline(ownerOnlineProven?"ended":"failed",ownerOnlineProven?"":"player");
+        pendingOnline=null;finishOwnerOnline("failed","player");
         connectionVisit++;if(connectionDialog!=null){connectionDialog.dismiss();connectionDialog=null;}
         finishVideoCheck(5,0);contentTrial=null;if(resumed.get()==this)resumed.clear();visible=false;searchMoreWindow.clear();finishClick(ActionTrace.UNOBSERVED);log("tv.screen",0,0,0);flushTrace();
         ui.removeCallbacks(tick);ui.removeCallbacks(initialOpen);ui.removeCallbacks(profileTick);checkingView=null;checkSequence++;super.onPause();
@@ -445,6 +475,13 @@ public class Cinema extends Activity {
                 finishContentIfReady(t);
             });
         }
+        @JavascriptInterface public void ownerOnlineControlResult(String token,String id,int applied){
+            if(token==null||id==null||!token.matches("[0-9a-f]{32}")||!id.matches("[0-9a-f]{32}")||applied<0||applied>1)return;
+            ui.post(()->{
+                Link.PlaybackStart start=ownerOnlineSession;
+                if(start!=null&&visible&&owner==web&&owner==ownerOnlineView&&token.equals(start.session)&&id.equals(ownerControlId))finishOwnerControl(applied==1);
+            });
+        }
         @JavascriptInterface public void ownerOnlineResult(String token,String state,long position,long duration,int height,int frame,String reason){
             if(token==null||!token.matches("[0-9a-f]{32}")||state==null||!state.matches("playing|paused|ended|failed")||
                 position<0||position>86400000L||duration<0||duration>86400000L||height<0||height>4320||
@@ -454,7 +491,7 @@ public class Cinema extends Activity {
                 if(start==null||owner!=web||owner!=ownerOnlineView||!visible||!token.equals(start.session))return;
                 if("playing".equals(state)&&frame==1&&height>0){ownerOnlineProven=true;ui.removeCallbacks(onlineTimeout);}
                 else if("playing".equals(state)||"paused".equals(state)&&!ownerOnlineProven)return;
-                if("failed".equals(state)||"ended".equals(state)){ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ui.removeCallbacks(onlineTimeout);}
+                if("failed".equals(state)||"ended".equals(state)){finishOwnerControl(false);ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ui.removeCallbacks(onlineTimeout);}
                 worker.execute(()->{try{Link.reportPlayback(start,state,position,duration,height,frame==1,reason);}catch(Exception ignored){}});
             });
         }

@@ -55,6 +55,15 @@ make(direct);route(1,direct,'direct',ownerData,true);send('loadstart');send('pla
 assert.equal(ownerReports.length,1);
 assert.deepEqual(ownerReports[0].slice(0,2),[ownerToken,'playing']);
 assert.equal(ownerReports[0][4],1080);
-send('pause');assert.equal(ownerReports.at(-1)[1],'paused');
+const controls=[];context.Node01Diagnostics.ownerOnlineControlResult=(...args)=>controls.push(args);
+video.duration=120;video.pause=function(){this.paused=true;};video.play=function(){this.paused=false;return Promise.resolve();};
+assert.equal(context.hcOwnerOnlineControl('b'.repeat(32),'1'.repeat(32),'pause',0),false);
+assert.equal(context.hcOwnerOnlineControl(ownerToken,'1'.repeat(32),'pause',0),true);
+assert.equal(ownerReports.at(-1)[1],'paused');assert.deepEqual(controls.at(-1),[ownerToken,'1'.repeat(32),1]);
+assert.equal(context.hcOwnerOnlineControl(ownerToken,'2'.repeat(32),'play',0),true);
+assert.equal(controls.length,1);send('playing');assert.equal(controls.at(-1)[1],'2'.repeat(32));
+assert.equal(context.hcOwnerOnlineControl(ownerToken,'3'.repeat(32),'seek',20000),true);
+assert.equal(controls.length,2);send('seeked');assert.equal(controls.at(-1)[1],'3'.repeat(32));
+assert.equal(ownerReports.at(-1)[2],20000);
 send('ended');assert.equal(ownerReports.at(-1)[1],'ended');
 assert(!JSON.stringify(ownerReports).includes('secret'));console.log('Owner online bridge: ad not counted, wrong token refused, exact decoded frames, pause/end, private URL omitted PASS');
