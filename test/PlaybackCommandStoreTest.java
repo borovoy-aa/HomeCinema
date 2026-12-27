@@ -27,9 +27,10 @@ public final class PlaybackCommandStoreTest {
         expect(store.begin(a,id(11),session,108),"loading");
         expect(store.report(a,session,PAUSED,1,1000,1080,0,"",109),"invalid");
         expect(store.report(a,session,PLAYING,1,1000,1080,0,"",109),"unconfirmed_frame");
-        expect(store.report(a,session,PLAYING,2,1000,1080,2,"",110,"150:0:0:0:0:0"),"playing");
+        expect(store.report(a,session,PLAYING,2,1000,1080,2,"",110,"150:0:0:0:0:0",1),"playing");
         assert ((Map<?,?>)store.active(a,110).get("playbackTiming")).get("firstFrameMs").equals(150L);
         assert store.source(a,session,60110)==media&&store.source(b,session,60110)==null;
+        expect(store.report(a,session,PLAYING,2,1000,1080,2,"",60110,null,2),"playing");
         expect(store.control(a,id(100),session,PLAY,0,true,60110),"applied");
         expect(store.control(a,id(101),session,PAUSE,0,false,60110),"refused");
         assert store.control(a,id(101),session,PAUSE,0,true,60110).get("firstOffer").equals(true);
@@ -39,7 +40,7 @@ public final class PlaybackCommandStoreTest {
         assert store.claimControl(a,id(101),60110).containsKey("firstClaim");
         assert !store.claimControl(a,id(101),60110).containsKey("firstClaim");
         expect(store.controlResult(a,id(101),true,60110),"awaiting_player");
-        expect(store.report(a,session,PAUSED,2,1000,1080,0,"",60111),"paused");
+        expect(store.report(a,session,PAUSED,2,1000,1080,0,"",60111,null,3),"paused");
         expect(store.controlResult(a,id(101),true,60111),"applied");
         expect(store.controlStatus(a,id(101),60111),"applied");
         expect(store.control(a,id(101),session,PAUSE,0,true,60111),"applied");
@@ -76,6 +77,35 @@ public final class PlaybackCommandStoreTest {
         expect(store.status(a,id(13),120123),"cancelled");
         assert store.register(a,media,5)==null; // monotonic reset fails closed
         expect(store.status(a,id(11),6),"unknown");
+        // Independent review reproduction: monotonic sequence (not media position),
+        // actual player freshness separate from transport lease, and long pauses.
+        var review=new PlaybackCommandStore();var tv=scope(9,1);
+        var online=PlaybackCommandStore.Media.online("Synthetic",Set.of(720),"{}");
+        String r=review.register(tv,online,10), cmd=id(909);
+        review.offer(tv,cmd,r,0,"",true,20);
+        String sid=(String)review.claim(tv,cmd,30).get("sessionId");
+        review.begin(tv,cmd,sid,40);
+        expect(review.report(tv,sid,PLAYING,12000,30000,720,1,"",50,null,1),"playing");
+        expect(review.report(tv,sid,PAUSED,12000,30000,720,1,"",60,null,2),"paused");
+        expect(review.report(tv,sid,PLAYING,8000,30000,720,1,"",70,null,1),"stale_event");
+        expect(review.report(tv,sid,PLAYING,8000,30000,720,1,"",75),"stale_event");
+        assert review.active(tv,75).get("positionMs").equals(12000L);
+        expect(review.report(tv,sid,PAUSED,5000,30000,720,1,"",80,null,3),"paused"); // backwards seek valid
+        assert review.active(tv,80).get("positionMs").equals(5000L);
+        var stale=review.active(tv,90080);
+        assert stale.get("playerFresh").equals(false)&&stale.get("playerAgeMs").equals(90000L);
+        expect(review.control(tv,id(910),sid,PAUSE,0,true,90081),"pending"); // stale, no synthetic applied
+        long event=4, time=90090;
+        for(int minute=1;minute<=20;minute++){
+            time+=60000;expect(review.report(tv,sid,PAUSED,5000,30000,720,1,"",time,null,event++),"paused");
+            if(minute==9||minute==11||minute==20)assert review.active(tv,time).get("playerFresh").equals(true);
+        }
+        expect(review.report(tv,sid,PLAYING,5001,30000,720,1,"",time+1,null,event++),"playing");
+        assert review.active(tv,time+1).get("sessionId").equals(sid);
+        // No heartbeat means normal expiry, not an indefinite extension.
+        expect(review.status(tv,cmd,time+600001),"expired");
+        expect(review.report(tv,sid,PLAYING,6000,30000,720,1,"",time+600002,null,event),"unknown");
+        System.out.println("Review 31: 9/11/20min pause heartbeat, delayed report, backwards seek, stale control, expiry PASS");
         System.out.println("Playback commands: exact TV and configuration, one-shot claim, duplicate/lost ACK, expiry, replacement, revoke, no private refs PASS");
     }
 }

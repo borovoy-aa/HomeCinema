@@ -50,12 +50,12 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         Session(Link.PlaybackStart start){this.start=start;}
     }
     private static final class Report{
-        final Link.PlaybackStart start;final String state,reason,rates,timing;final long position,duration;final int height;final boolean frame,terminal;
+        final Link.PlaybackStart start;final String state,reason,rates,timing;final long position,duration,sequence;final int height;final boolean frame,terminal;
         Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal){
             this(start,state,reason,position,duration,height,frame,terminal,"","");
         }
         Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal,String rates,String timing){
-            this.start=start;this.state=state;this.reason=reason;this.position=position;this.duration=duration;this.height=height;this.frame=frame;this.terminal=terminal;this.rates=rates;this.timing=timing;
+            this.start=start;this.sequence=start.reportSequence.incrementAndGet();this.state=state;this.reason=reason;this.position=position;this.duration=duration;this.height=height;this.frame=frame;this.terminal=terminal;this.rates=rates;this.timing=timing;
         }
     }
     private final AtomicReference<Report> lastReport=new AtomicReference<>();
@@ -263,7 +263,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             try{
                 boolean verified=applied&&evidence!=null;
                 if(verified){
-                    try{Link.reportPlayback(evidence.start,evidence.state,evidence.position,evidence.duration,evidence.height,evidence.frame,evidence.reason,evidence.rates,evidence.timing);}
+                    try{Link.reportPlayback(evidence.start,evidence.state,evidence.position,evidence.duration,evidence.height,evidence.frame,evidence.reason,evidence.rates,evidence.timing,evidence.sequence);}
                     catch(Exception lost){verified=false;}
                 }
                 Link.finishPlaybackControl(s.start,command.id,verified);
@@ -309,7 +309,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         });}catch(RejectedExecutionException stopped){draining.set(false);}
     }
     private static void safeReport(Report r){
-        try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason,r.rates,r.timing);}catch(Exception ignored){}
+        try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason,r.rates,r.timing,r.sequence);}catch(Exception ignored){}
     }
     @Override protected void onStop(){
         visible=false;launchGeneration++;pendingCommand="";ui.removeCallbacks(hideControls);if(foreground.get()==this)foreground.clear();

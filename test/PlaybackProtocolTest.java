@@ -73,6 +73,7 @@ public final class PlaybackProtocolTest {
             assert json(cfgOther,"/playback/claim",cmd,null,null).getString("status").equals("unknown");
             JSONObject claim=json(cfg,"/playback/claim",cmd,null,null);String sid=claim.getString("sessionId");
             assert claim.getBoolean("firstClaim")&&!claim.toString().contains("private-fixture");
+            assert claim.getInt("reportSequenceVersion")==1;
             assert !json(cfg,"/playback/claim",cmd,null,null).has("firstClaim");
             code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);
             assert json(cfg,"/playback/begin",cmd,sid,null).getString("status").equals("loading");
@@ -88,7 +89,7 @@ public final class PlaybackProtocolTest {
                 assert Arrays.equals(range.getInputStream().readAllBytes(),Arrays.copyOfRange(bytes,100,10000));
             }finally{range.disconnect();}
             assert json(cfg,"/playback/report",null,sid,"playing:1:1000:1080:0:").getString("status").equals("unconfirmed_frame");
-            assert json(cfg,"/playback/report",null,sid,"playing:1:1000:1080:1:").getString("status").equals("playing");
+            assert json(cfg,"/playback/report",null,sid,"playing:1:1000:1080:1::1").getString("status").equals("playing");
             assert api.presence.recentPlayback(tv,key,12,5);
             assert !api.presence.recentPlayback(tv,key,11,5);
             String control=id();
@@ -104,7 +105,9 @@ public final class PlaybackProtocolTest {
             early.setRequestProperty("X-Result","applied");
             try{assert new JSONObject(new String(early.getInputStream().readAllBytes())).getString("status").equals("awaiting_player");}
             finally{early.disconnect();}
-            assert json(cfg,"/playback/report",null,sid,"paused:1:1000:1080:1:").getString("status").equals("paused");
+            assert json(cfg,"/playback/report",null,sid,"paused:1:1000:1080:1::2").getString("status").equals("paused");
+            assert json(cfg,"/playback/report",null,sid,"playing:1:1000:1080:1::1").getString("status").equals("stale_event");
+            assert json(cfg,"/playback/report",null,sid,"playing:1:1000:1080:1:").getString("status").equals("stale_event");
             HttpsURLConnection finished=request(cfg,"/playback/control-result",12,control,null,null,null);
             finished.setRequestProperty("X-Result","applied");
             try{assert new JSONObject(new String(finished.getInputStream().readAllBytes())).getString("status").equals("applied");}

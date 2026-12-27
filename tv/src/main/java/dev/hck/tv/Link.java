@@ -282,10 +282,12 @@ final class Link {
             }
         }finally{transfer.clear(con);con.disconnect();}
     }
+    static final class PlaybackSessionGone extends IOException {}
     static final class PlaybackStart {
-        final JSONObject binding;final int revision,quality;final String command,session,title,mime,kind;final long bytes,startPosition;
+        final JSONObject binding;final int revision,quality;final boolean reportSequenced;final java.util.concurrent.atomic.AtomicLong reportSequence=new java.util.concurrent.atomic.AtomicLong();final String command,session,title,mime,kind;final long bytes,startPosition;
         PlaybackStart(JSONObject binding,int revision,String command,JSONObject claim)throws Exception{
             this.binding=new JSONObject(binding.toString());this.revision=revision;this.command=command;
+            reportSequenced=claim.optInt("reportSequenceVersion",0)==1;
             session=claim.getString("sessionId");title=claim.getString("title");kind=claim.optString("kind");quality=claim.optInt("quality",0);
             mime=claim.optString("mime");bytes=claim.optLong("bytes",0);startPosition=claim.optLong("startPositionMs",0);
             if(!command.equals(claim.getString("commandId"))||!binding.getString("id").equals(claim.getString("tvId"))||
@@ -310,7 +312,9 @@ final class Link {
         if(rates!=null&&!rates.isEmpty()&&rates.length()<=256&&"report".equals(operation))c.setRequestProperty("X-Playback-Rates",rates);
         if(timing!=null&&timing.length()<=96&&"report".equals(operation))c.setRequestProperty("X-Playback-Timing",timing);
         try{
-            if(c.getResponseCode()!=200)throw new IOException("Playback session unavailable");
+            int code=c.getResponseCode();
+            if(code==403&&"report".equals(operation))throw new PlaybackSessionGone();
+            if(code!=200)throw new IOException("Playback session unavailable");
             return new JSONObject(ReadBudget.text(c.getInputStream(),8192,ReadBudget.deadline(5000)));
         }finally{c.disconnect();}
     }
@@ -365,13 +369,18 @@ final class Link {
         reportPlayback(start,state,position,duration,height,frame,reason,null,null);
     }
     static void reportPlayback(PlaybackStart start,String state,long position,long duration,int height,boolean frame,String reason,String rates,String timing)throws Exception{
-        if(!state.matches("playing|paused|ended|failed")||position<0||duration<0||height<0||reason==null||
+        reportPlayback(start,state,position,duration,height,frame,reason,rates,timing,start.reportSequence.incrementAndGet());
+    }
+    static void reportPlayback(PlaybackStart start,String state,long position,long duration,int height,boolean frame,String reason,String rates,String timing,long sequence)throws Exception{
+        if(sequence<=0||!state.matches("playing|paused|ended|failed")||position<0||duration<0||height<0||reason==null||
             !reason.matches("|network|decode|access|unsupported|player|timeout"))throw new IOException();
         // The server independently gates session scope and accepts PLAYING only
         // after this native player's actual first-frame event.
-        String report=state+":"+position+":"+duration+":"+height+":"+(frame?1:0)+":"+reason;
+        String report=state+":"+position+":"+duration+":"+height+":"+(frame?1:0)+":"+reason+(start.reportSequenced?":"+sequence:"");
         JSONObject reply=playbackRequest(start.binding,start.revision,"report",null,start.session,report,rates,timing);
-        if(!state.equals(reply.optString("status")))throw new IOException("Playback confirmation unavailable");
+        String status=reply.optString("status");
+        if(status.matches("unknown|expired|refused|cancelled|replaced"))throw new PlaybackSessionGone();
+        if(!state.equals(status))throw new IOException("Playback confirmation unavailable");
     }
     static final class PlaybackControl {
         final String id,session,operation;final long position;

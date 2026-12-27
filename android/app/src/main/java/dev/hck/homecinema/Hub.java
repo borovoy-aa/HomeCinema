@@ -1339,7 +1339,7 @@ public class Hub extends Service {
             synchronized(playback){
                 long now=Presence.now();
                 switch(path){
-                    case "/playback/claim":result=playback.claim(scope,command,now);break;
+                    case "/playback/claim":result=playback.claim(scope,command,now);result.put("reportSequenceVersion",1);break;
                     case "/playback/begin":{
                         Object previous=playback.active(scope,now).get("sessionId");
                         result=playback.begin(scope,command,sid,now);
@@ -1350,13 +1350,14 @@ public class Hub extends Service {
                     case "/playback/status":result=playback.status(scope,command,now);break;
                     case "/playback/report":{
                         String[] f=req.getHeaders().getOrDefault("x-playback-report","").split(":",-1);
-                        if(f.length!=6||!f[0].matches("playing|paused|ended|failed")||
+                        if((f.length!=6&&f.length!=7)||!f[0].matches("playing|paused|ended|failed")||
                             !f[1].matches("[0-9]{1,9}")||!f[2].matches("[0-9]{1,9}")||
                             !f[3].matches("[0-9]{1,4}")||!f[4].matches("[0-9]{1,8}")||
-                            !f[5].matches("|network|decode|access|unsupported|player|timeout"))return deny();
-                        PlaybackCommandStore.Media selected=playback.source(scope,sid,now);
+                            !f[5].matches("|network|decode|access|unsupported|player|timeout")||
+                            f.length==7&&!f[6].matches("[1-9][0-9]{0,17}"))return deny();
+                        PlaybackCommandStore.Media selected=playback.reportSource(scope,sid,now);
                         result=playback.report(scope,sid,PlaybackCommandStore.State.valueOf(f[0].toUpperCase(Locale.ROOT)),
-                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now,req.getHeaders().get("x-playback-timing"));
+                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now,req.getHeaders().get("x-playback-timing"),f.length==7?Long.parseLong(f[6]):0);
                         if(f[0].equals(result.get("status"))){
                             presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);
                             playback.usefulRanges(scope,sid,req.getHeaders().get("x-playback-rates"),now);

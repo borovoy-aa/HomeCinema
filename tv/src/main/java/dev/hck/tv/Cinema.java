@@ -97,8 +97,13 @@ public class Cinema extends Activity {
             });
         });
     }
+    private void stopOwnerHeartbeat(Link.PlaybackStart start,WebView view){
+        if(start!=null&&view!=null&&view==web)try{
+            view.evaluateJavascript("window.hcStopOwnerOnline&&window.hcStopOwnerOnline("+JSONObject.quote(start.session)+")",null);
+        }catch(RuntimeException ignored){}
+    }
     private void finishOwnerOnline(String state,String reason){
-        finishOwnerControl(false);Link.PlaybackStart start=ownerOnlineSession;ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ownerOnlineTiming=null;
+        finishOwnerControl(false);Link.PlaybackStart start=ownerOnlineSession;stopOwnerHeartbeat(start,ownerOnlineView);ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ownerOnlineTiming=null;
         ui.removeCallbacks(onlineTimeout);
         if(start!=null&&!worker.isShutdown())worker.execute(()->{try{Link.reportPlayback(start,state,0,0,0,false,reason);}catch(Exception ignored){}});
     }
@@ -511,7 +516,12 @@ public class Cinema extends Activity {
                 if(terminal&&ownerOnlineTiming!=null)ownerOnlineTiming.pause(SystemClock.elapsedRealtime());
                 String timing=ownerOnlineTiming==null?"":ownerOnlineTiming.snapshot(SystemClock.elapsedRealtime()).wire();
                 if(terminal){finishOwnerControl(false);ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ownerOnlineTiming=null;ui.removeCallbacks(onlineTimeout);}
-                worker.execute(()->{try{Link.reportPlayback(start,state,position,duration,height,frame==1,reason,rates,timing);}catch(Exception ignored){}});
+                long sequence=start.reportSequence.incrementAndGet();
+                worker.execute(()->{try{Link.reportPlayback(start,state,position,duration,height,frame==1,reason,rates,timing,sequence);}
+                    catch(Link.PlaybackSessionGone retired){ui.post(()->{
+                        if(ownerOnlineSession==start){finishOwnerControl(false);stopOwnerHeartbeat(start,ownerOnlineView);
+                            ownerOnlineSession=null;ownerOnlineView=null;ownerOnlineProven=false;ownerOnlineTiming=null;ui.removeCallbacks(onlineTimeout);}
+                    });}catch(Exception ignored){}});
             });
         }
         @JavascriptInterface public void profileStatus(String status){
@@ -691,6 +701,13 @@ public class Cinema extends Activity {
                 return;
             }catch(RuntimeException ignored){/* established Android Home exit remains the fallback */}
         }
+        // Direct launch returns to the previous Android task, rather than
+        // unconditionally stealing focus for the launcher. Never remove an
+        // unrelated caller's task. HOME remains only the failure fallback.
+        try{
+            if(isTaskRoot())finishAndRemoveTask();else finish();
+            return;
+        }catch(RuntimeException ignored){}
         try{
             android.content.Intent home=new android.content.Intent(android.content.Intent.ACTION_MAIN);
             home.addCategory(android.content.Intent.CATEGORY_HOME);
