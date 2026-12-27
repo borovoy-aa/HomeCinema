@@ -59,7 +59,7 @@ public class MainActivity extends FlutterActivity {
     private volatile CancellationSignal mediaCancel;
     private static final int MEDIA_TREE=4203;
     private PersonalMediaLibrary mediaLibrary(){
-        if(personalMedia==null)personalMedia=new PersonalMediaLibrary(this);
+        if(personalMedia==null)personalMedia=PersonalMediaLibrary.get(this);
         return personalMedia;
     }
     interface MediaTask {Object run(PersonalMediaLibrary library)throws Exception;}
@@ -163,7 +163,7 @@ public class MainActivity extends FlutterActivity {
             if(outcome!=RESULT_OK||data==null||data.getData()==null){pending.success(null);return;}
             final android.net.Uri folder=data.getData();final int flags=data.getFlags();
             if(!PersonalMediaLibrary.localTree(folder)){pending.error("media","Выберите обычную локальную папку на телефоне/карте памяти, не облачное хранилище.",null);return;}
-            mediaTask(pending,library->{library.select(folder,flags);return library.status();});
+            mediaTask(pending,library->{library.select(folder,flags);Hub.forgetPersonalPlayback();return library.status();});
             return;
         }
         BackupJob job=backupJob;
@@ -373,7 +373,7 @@ public class MainActivity extends FlutterActivity {
             case "personalMediaStatus":mediaTask(result,PersonalMediaLibrary::status);return;
             case "personalMediaChoose":chooseMedia(result);return;
             case "personalMediaScan":mediaTask(result,this::scanMedia);return;
-            case "personalMediaForget":mediaTask(result,library->{library.forget();return library.status();});return;
+            case "personalMediaForget":mediaTask(result,library->{library.forget();Hub.forgetPersonalPlayback();return library.status();});return;
             case "personalMediaOpen":case "personalMediaInspect":{
                 String revision=call.argument("revision");Number id=call.argument("id");
                 if(revision==null||id==null||id.longValue()<0||id.longValue()>=PersonalMediaIndex.MAX_SCAN||

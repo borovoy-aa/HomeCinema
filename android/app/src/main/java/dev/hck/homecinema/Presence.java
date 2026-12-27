@@ -123,5 +123,19 @@ final class Presence {
         if(freshProfile)out.put("profileAge",Math.max(0,now-p.at)/1000);
         return out;
     }
-    void forget(String id){seen.remove(id);lan.remove(id);playback.remove(id);contentPlayback.remove(id);profiles.remove(id);acks.remove(id);}
+    private static final class PlaybackCapability {
+        final String key;final int revision,epoch;
+        PlaybackCapability(String key,int revision,int epoch){this.key=key;this.revision=revision;this.epoch=epoch;}
+    }
+    private final Map<String,PlaybackCapability> playbackCapabilities=new HashMap<>();
+    synchronized void playbackCapability(String id,String key,int revision,int epoch,boolean supported){
+        if(!supported||revision<=0||epoch<=0){playbackCapabilities.remove(id);return;}
+        if(playbackCapabilities.size()<16||playbackCapabilities.containsKey(id))
+            playbackCapabilities.put(id,new PlaybackCapability(key,revision,epoch));
+    }
+    synchronized boolean playbackCapable(String id,String key,int revision,int epoch){
+        PlaybackCapability c=playbackCapabilities.get(id);
+        return c!=null&&c.key.equals(key)&&c.revision==revision&&c.epoch==epoch;
+    }
+    synchronized void forget(String id){playbackCapabilities.remove(id);seen.remove(id);lan.remove(id);playback.remove(id);contentPlayback.remove(id);profiles.remove(id);acks.remove(id);}
 }

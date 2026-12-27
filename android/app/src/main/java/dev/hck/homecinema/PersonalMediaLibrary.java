@@ -5,7 +5,10 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.CancellationSignal;
 import android.provider.DocumentsContract;
-import java.io.IOException;
+import java.io.*;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import java.util.function.BooleanSupplier;
 import java.util.*;
 
 /** User-selected local Android external-storage tree only. No raw path access,
@@ -13,7 +16,13 @@ import java.util.*;
  * inspection may read bounded local container metadata only. */
 final class PersonalMediaLibrary {
     private static final String LOCAL="com.android.externalstorage.documents", KEY="folder";
+    private static PersonalMediaLibrary shared;
+    static synchronized PersonalMediaLibrary get(Context context){
+        if(shared==null)shared=new PersonalMediaLibrary(context.getApplicationContext());
+        return shared;
+    }
     private final ContentResolver resolver;
+    private volatile long grantGeneration;
     private final SharedPreferences prefs;
     private Uri indexedTree;
     private String revision="";
@@ -48,7 +57,7 @@ final class PersonalMediaLibrary {
         resolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try{
             if(!granted(tree))throw new IOException();
-            invalidate();
+            grantGeneration++;invalidate();
             if(before!=null&&!before.equals(tree)&&granted(before)){
                 // Revoke previous grant before committing a different folder.
                 // A failed switch cannot knowingly retain an untracked old grant.
@@ -61,7 +70,7 @@ final class PersonalMediaLibrary {
         }
     }
     synchronized void forget()throws IOException{
-        invalidate();Uri tree=selected();
+        grantGeneration++;invalidate();Uri tree=selected();
         if(granted(tree))resolver.releasePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if(!prefs.edit().remove(KEY).commit())throw new IOException();
     }
@@ -121,6 +130,69 @@ final class PersonalMediaLibrary {
             invalidate();throw new IOException();
         }
         return result;
+    }
+    /** Native-only immutable capability for a single chosen video. Index
+     * refresh does not retire a currently authorized stream; changing or
+     * forgetting the folder always does. Never serialize a URI or document ID. */
+    final class PlaybackFile implements PlaybackContent {
+        final String name,mime;
+        final long size;
+        private final Uri tree,uri;
+        private final long generation;
+        PlaybackFile(Uri tree,Uri uri,PersonalMediaIndex.Entry entry,long size){
+            this.tree=tree;this.uri=uri;this.name=entry.name;this.mime=entry.mime;this.size=size;
+            generation=grantGeneration;
+        }
+        public long size(){return size;}
+        public String mime(){return mime;}
+        public boolean permitted(){
+            try{return grantGeneration==generation&&tree.equals(selected())&&granted(tree)&&
+                mime.equals(resolver.getType(uri));}
+            catch(RuntimeException revoked){return false;}
+        }
+        /** Only seekable, fixed-length Android SAF files; no provider URLs or
+         * path traversal. The guard rechecks the session on every chunk and
+         * revocation on every chunk for application actions / 250ms for OS
+         * grants (the latter is an Android binder call, not a tight loop). */
+        public InputStream open(MediaRange range,BooleanSupplier sessionAllowed)throws IOException{
+            if(range==null||range.total!=size||!sessionAllowed.getAsBoolean()||!permitted())throw new IOException();
+            ParcelFileDescriptor fd=null;
+            ParcelFileDescriptor.AutoCloseInputStream stream=null;
+            try{
+                fd=resolver.openFileDescriptor(uri,"r");
+                if(fd==null||fd.getStatSize()!=size)throw new IOException();
+                stream=new ParcelFileDescriptor.AutoCloseInputStream(fd);
+                fd=null; // AutoCloseInputStream now owns the descriptor
+                stream.getChannel().position(range.start);
+                if(!sessionAllowed.getAsBoolean()||!permitted())throw new IOException();
+                final long[] checked={SystemClock.elapsedRealtime()};
+                BooleanSupplier alive=()->{
+                    if(grantGeneration!=generation||!sessionAllowed.getAsBoolean())return false;
+                    long now=SystemClock.elapsedRealtime();
+                    if(now<checked[0]||now-checked[0]>=250){
+                        if(!permitted())return false;
+                        checked[0]=now;
+                    }
+                    return true;
+                };
+                InputStream body=range.guard(stream,alive);
+                stream=null;
+                return body;
+            }catch(RuntimeException problem){throw new IOException("Local media unavailable",problem);}
+            finally{
+                if(stream!=null)try{stream.close();}catch(IOException ignored){}
+                if(fd!=null)try{fd.close();}catch(IOException ignored){}
+            }
+        }
+    }
+    synchronized PlaybackFile playbackFile(String expected,int id)throws IOException{
+        Uri uri=indexedFile(expected,id);
+        PersonalMediaIndex.Entry entry=entries.get(id);
+        if(!entry.mime.startsWith("video/")||entry.bytes<=0)throw new IOException("Unsupported local media");
+        try(ParcelFileDescriptor check=resolver.openFileDescriptor(uri,"r")){
+            if(check==null||check.getStatSize()!=entry.bytes||!granted(indexedTree))throw new IOException("Media changed");
+            return new PlaybackFile(indexedTree,uri,entry,entry.bytes);
+        }catch(SecurityException revoked){throw new IOException("Folder access revoked",revoked);}
     }
     synchronized Intent viewer(String expected,int id)throws IOException{
         Uri uri=indexedFile(expected,id);

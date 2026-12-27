@@ -28,12 +28,15 @@ final class PlaybackCommandStore {
         boolean same(Scope s){return s!=null&&tv.equals(s.tv)&&binding.equals(s.binding)&&gateway==s.gateway&&network==s.network&&revision==s.revision;}
     }
     static final class Media {
-        final Kind kind;final String privateReference,title;final Set<Integer> qualities;
+        final Kind kind;final String privateReference,title;final Set<Integer> qualities;final PlaybackContent content;
         Media(Kind kind,String privateReference,String title,Set<Integer> qualities){
+            this(kind,privateReference,title,qualities,null);
+        }
+        Media(Kind kind,String privateReference,String title,Set<Integer> qualities,PlaybackContent content){
             if(kind==null||privateReference==null||privateReference.isEmpty()||privateReference.length()>8192||
                 title==null||title.isEmpty()||title.length()>256||title.codePoints().anyMatch(cp->Character.isISOControl(cp)||Character.getType(cp)==Character.FORMAT)||
                 qualities==null||qualities.size()>8||qualities.stream().anyMatch(q->q==null||!quality(q)))throw new IllegalArgumentException("Invalid result");
-            this.kind=kind;this.privateReference=privateReference;this.title=title;
+            this.kind=kind;this.privateReference=privateReference;this.title=title;this.content=content;
             this.qualities=Collections.unmodifiableSet(new HashSet<>(qualities));
         }
     }
@@ -235,6 +238,17 @@ final class PlaybackCommandStore {
             c.operation==Operation.SEEK&&Math.abs(session.position-c.target)>5000))return answer("awaiting_player");
         c.outcome=applied?"applied":"failed";c.updated=now;return c.view(false);
     }
+    synchronized Map<String,Object> active(Scope scope,long now){
+        if(scope==null||!tick(now))return answer("refused");
+        Command c=active.get(scope.tv);
+        return c!=null&&c.scope.same(scope)?view(c,false):answer("idle");
+    }
+    /** A failed launch must not remain available on a future remote retry. */
+    synchronized void cancelOffer(Scope scope,String commandId,long now){
+        if(scope==null||!id(commandId)||!tick(now))return;
+        Command c=commands.get(commandId);
+        if(c!=null&&c.scope.same(scope)&&(c.state==State.OFFERED||c.state==State.ACCEPTED))c.set(State.CANCELLED,now);
+    }
     synchronized Map<String,Object> status(Scope scope,String commandId,long now){
         if(scope==null||!id(commandId)||!tick(now))return answer("refused");
         Command c=commands.get(commandId);return c!=null&&c.scope.same(scope)?view(c,false):answer("unknown");
@@ -242,6 +256,11 @@ final class PlaybackCommandStore {
     synchronized void cancelUnconfirmed(String tv,long now){
         if(!id(tv)||!tick(now))return;
         for(Command c:commands.values())if(c.scope.tv.equals(tv)&&(c.state==State.OFFERED||c.state==State.ACCEPTED))c.set(State.CANCELLED,now);
+    }
+    synchronized void invalidateAll(long now){
+        if(!tick(now))return;
+        for(Command c:commands.values())if(!terminal(c.state))c.set(State.CANCELLED,now);
+        results.clear();active.clear();
     }
     /** Revocation or gateway/network transition retires all access for that TV. */
     synchronized void invalidate(String tv,long now){

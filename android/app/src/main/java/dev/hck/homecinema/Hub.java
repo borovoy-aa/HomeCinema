@@ -299,7 +299,16 @@ public class Hub extends Service {
             return h==current&&h.ready&&h.session==session?sample:null;
         }catch(Exception unavailable){return null;}
     }
-    static void forgetSeen(String id){Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);if(h!=null)h.toolboxCache.remove(id);}
+    static void forgetSeen(String id){
+        Hub h=current;Presence p=h==null?null:h.session;if(p!=null)p.forget(id);if(h!=null)h.toolboxCache.remove(id);
+        API gateway=fileGateway();
+        if(gateway!=null){gateway.playbackStreams.invalidate(id);synchronized(gateway.playback){gateway.playback.invalidate(id,Presence.now());}}
+    }
+    static void forgetPersonalPlayback(){
+        API gateway=fileGateway();if(gateway==null)return;
+        synchronized(gateway.playback){gateway.playback.invalidateAll(Presence.now());}
+        gateway.playbackStreams.abortAll();
+    }
     static final class ToolboxTarget {
         final String host,key;final int port;
         ToolboxTarget(String host,int port,String key){this.host=host;this.port=port;this.key=key;}
@@ -942,11 +951,13 @@ public class Hub extends Service {
         final SharedPreferences p;
         final Presence presence=new Presence();
         final TvFileShare tvFiles=new TvFileShare();
+        final PlaybackCommandStore playback=new PlaybackCommandStore();
+        final PlaybackStreams playbackStreams=new PlaybackStreams();
         private final SearchContinuationRegistry searchContinuations=new SearchContinuationRegistry();
         // Only exact direct or read-only verified app-owned managed inventory.
         volatile java.util.function.BooleanSupplier continuationDirect=()->false;
         volatile java.util.function.Supplier<ParserSearch.RoutePolicy> continuationManaged=()->null;
-        @Override public void stop(){searchContinuations.close();super.stop();}
+        @Override public void stop(){playbackStreams.close();searchContinuations.close();super.stop();}
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
@@ -981,6 +992,112 @@ public class Hub extends Service {
             String key=Enrollment.redeem(p,id,ticket,System.currentTimeMillis());
             return key==null?deny():json(new JSONObject().put("key",key).toString());
         }
+        PlaybackCommandStore.Scope playbackScope(String id,String key,boolean requireRecent){
+            try{
+                if(!accepting.getAsBoolean()||id==null||!id.matches("[0-9a-f]{32}")||key==null||
+                    !key.matches("[0-9a-f]{64}")||!key.equals(p.getString("key."+id,"")))return null;
+                int revision=diagnosticRevision(),epoch=diagnosticEpoch.getAsInt();
+                if(revision<=0||epoch<=0||!presence.playbackCapable(id,key,revision,epoch))return null;
+                if(requireRecent&&!"confirmed".equals(presence.panelEvidence(id,key,revision,true,Presence.now()).profileState()))return null;
+                String hash=Identity.hex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(key.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+                return new PlaybackCommandStore.Scope(id,hash,presence.generation,epoch,revision);
+            }catch(Exception invalid){return null;}
+        }
+        private boolean playbackAccess(String id,String key,PlaybackCommandStore.Scope scope,String sessionId,PlaybackCommandStore.Media media,long[] checked){
+            try{
+                if(!accepting.getAsBoolean()||!key.equals(p.getString("key."+id,""))||
+                    diagnosticRevision()!=scope.revision||!presence.playbackCapable(id,key,scope.revision,scope.network))return false;
+                long now=Presence.now();
+                // NetworkSnapshot uses Android connectivity binder calls. Do
+                // not query system networking or hash binding on each 32KiB.
+                // Gateway closure already aborts all sockets on network change.
+                if(now<checked[0]||now-checked[0]>=250){
+                    if(diagnosticEpoch.getAsInt()!=scope.network)return false;checked[0]=now;
+                }
+                synchronized(playback){return playback.source(scope,sessionId,Presence.now())==media;}
+            }catch(Exception closed){return false;}
+        }
+        // Owner-only local entry point (not exposed over HTTP). UI must prepare
+        // an exact selected file/TV and then explicitly confirm the offer.
+        Map<String,Object> preparePersonal(String id,String key,PersonalMediaLibrary.PlaybackFile file){
+            PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
+            if(scope==null)return Collections.singletonMap("status","tv_unready");
+            if(file==null||!file.permitted())return Collections.singletonMap("status","media_unavailable");
+            synchronized(playback){
+                long now=Presence.now();
+                String result=playback.register(scope,new PlaybackCommandStore.Media(PlaybackCommandStore.Kind.PERSONAL,
+                    "personal",file.name,Collections.emptySet(),file),now);
+                if(result==null)return Collections.singletonMap("status","busy");
+                Map<String,Object> row=new HashMap<>();row.put("status","ready");row.put("resultId",result);
+                row.put("title",file.name);row.put("mime",file.mime);row.put("bytes",file.size);
+                row.put("active",playback.active(scope,now));return row;
+            }
+        }
+        Map<String,Object> offerPersonal(String id,String key,String command,String result,String replacement,boolean confirmed){
+            PlaybackCommandStore.Scope scope=playbackScope(id,key,true);
+            if(scope==null)return Collections.singletonMap("status","tv_unready");
+            synchronized(playback){return playback.offer(scope,command,result,0,replacement,confirmed,Presence.now());}
+        }
+        private Response playbackRequest(IHTTPSession req,String id,String key)throws Exception{
+            if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||
+                req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())return deny();
+            PlaybackCommandStore.Scope scope=playbackScope(id,key,false);
+            if(scope==null||!Integer.toString(scope.revision).equals(req.getHeaders().get("x-rev")))return deny();
+            String command=req.getHeaders().getOrDefault("x-playback-command","");
+            String sid=req.getHeaders().getOrDefault("x-playback-session","");
+            String path=req.getUri();
+            if(path.equals("/playback/media")){
+                PlaybackCommandStore.Media media;
+                synchronized(playback){media=playback.source(scope,sid,Presence.now());}
+                if(media==null||media.content==null||!media.content.permitted())return deny();
+                MediaRange range=MediaRange.parse(req.getHeaders().get("range"),media.content.size());
+                if(range==null){
+                    Response invalid=newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE,"text/plain","Range unavailable");
+                    invalid.addHeader("Content-Range","bytes */"+media.content.size());return invalid;
+                }
+                Runnable abort=BoundedHttpRunner.currentSocketAbort();
+                if(abort==null)return deny();
+                PlaybackStreams.Lease lease=playbackStreams.acquire(id,sid,abort);
+                if(lease==null)return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Media busy");
+                try{
+                    long[] checked={Presence.now()};
+                    InputStream body=media.content.open(range,()->lease.live()&&playbackAccess(id,key,scope,sid,media,checked));
+                    Response response=newFixedLengthResponse(range.partial?PARTIAL_CONTENT:OK,media.content.mime(),lease.wrap(body),range.length);
+                    response.addHeader("Accept-Ranges","bytes");response.addHeader("Content-Encoding","identity");
+                    response.addHeader("Cache-Control","no-store");
+                    if(range.partial)response.addHeader("Content-Range",range.contentRange());
+                    return response;
+                }catch(Exception unavailable){lease.close();return deny();}
+            }
+            if(req.getHeaders().containsKey("range"))return deny();
+            Map<String,Object> result;
+            synchronized(playback){
+                long now=Presence.now();
+                switch(path){
+                    case "/playback/claim":result=playback.claim(scope,command,now);break;
+                    case "/playback/begin":result=playback.begin(scope,command,sid,now);break;
+                    case "/playback/status":result=playback.status(scope,command,now);break;
+                    case "/playback/report":{
+                        String[] f=req.getHeaders().getOrDefault("x-playback-report","").split(":",-1);
+                        if(f.length!=6||!f[0].matches("playing|paused|ended|failed")||
+                            !f[1].matches("[0-9]{1,9}")||!f[2].matches("[0-9]{1,9}")||
+                            !f[3].matches("[0-9]{1,4}")||!f[4].matches("[0-9]{1,8}")||
+                            !f[5].matches("|network|decode|access|unsupported|player|timeout"))return deny();
+                        result=playback.report(scope,sid,PlaybackCommandStore.State.valueOf(f[0].toUpperCase(Locale.ROOT)),
+                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now);break;
+                    }
+                    case "/playback/control":result=playback.claimControl(scope,command,now);break;
+                    case "/playback/control-result":{
+                        String outcome=req.getHeaders().getOrDefault("x-result","");
+                        if(!outcome.equals("applied")&&!outcome.equals("failed"))return deny();
+                        result=playback.controlResult(scope,command,outcome.equals("applied"),now);break;
+                    }
+                    default:return deny();
+                }
+            }
+            return json(new JSONObject(result).toString());
+        }
         public Response serve(IHTTPSession req){
             // The connection limit must not be occupied by idle keep-alive
             // sockets from old TV clients (which create one TLS context/request).
@@ -1003,7 +1120,8 @@ public class Hub extends Service {
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
                 if(authority==0)return deny();
-                if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);}
+                if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);playbackStreams.invalidate(id);synchronized(playback){playback.invalidate(id,Presence.now());}}
+                if(req.getUri().startsWith("/playback/"))return playbackRequest(req,id,key);
                 if(req.getUri().startsWith("/tv-file/")){
                     if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||(req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())||!key.equals(p.getString("key."+id,"")))return deny();
                     switch(req.getUri()){
@@ -1177,6 +1295,8 @@ public class Hub extends Service {
                 }
                 if(!req.getUri().equals("/profile"))return deny();
                 presence.profile(id,key,req.getRemoteIpAddress());
+                presence.playbackCapability(id,key,header.revision,diagnosticEpoch.getAsInt(),
+                    "1".equals(req.getHeaders().get("x-node01-playback-capability")));
                 boolean torr=torrAvailable.getAsBoolean();
                 String last=req.getHeaders().getOrDefault("x-result","");
                 boolean hadOnline=last.equals("online")||last.startsWith("online.");

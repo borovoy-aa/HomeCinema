@@ -98,7 +98,9 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/IdleSerialExecutor.ja
 java -ea -cp "$d" dev.hck.homecinema.IdleSerialExecutorTest
 
 # Stage 34 transport-independent bounded playback command and desired-state registry.
-javac -d "$d" android/app/src/main/java/dev/hck/homecinema/PlaybackCommandStore.java test/PlaybackCommandStoreTest.java
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaRange.java android/app/src/main/java/dev/hck/homecinema/PlaybackContent.java android/app/src/main/java/dev/hck/homecinema/PlaybackCommandStore.java test/PlaybackCommandStoreTest.java
 java -ea -cp "$d" dev.hck.homecinema.PlaybackCommandStoreTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaRange.java test/MediaRangeTest.java
 java -ea -cp "$d" dev.hck.homecinema.MediaRangeTest
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/PlaybackStreams.java test/PlaybackStreamsTest.java
+java -ea -cp "$d" dev.hck.homecinema.PlaybackStreamsTest

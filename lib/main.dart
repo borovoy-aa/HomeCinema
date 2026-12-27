@@ -121,6 +121,10 @@ class Dashboard extends StatefulWidget {
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final OmniNavigation navigation = OmniNavigation();
   final PageStorageBucket navigationStorage=PageStorageBucket();
+  // ExpansionTile stores a bool in its closest PageStorage; the ListView
+  // stores a double under its PageStorageKey. Separate descendant storage so
+  // an unkeyed tile cannot read the scroll offset as its expanded state.
+  final Map<OmniPage,PageStorageBucket> navigationContentStorage={};
   final Map<OmniPage,ScrollController> navigationScroll={};
   ScrollController scrollForPage(OmniPage page)=>navigationScroll.putIfAbsent(page,
     ()=>ScrollController(initialScrollOffset:navigation.scrollFor(page)));
@@ -4082,7 +4086,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                             ),
                           ),
                           const SizedBox(height: 18),
-                          ...pageContent(),
+                          ...pageContent().map((child)=>PageStorage(
+                            bucket:navigationContentStorage.putIfAbsent(page,PageStorageBucket.new),
+                            child:child)),
 
                         ],
                       )));
