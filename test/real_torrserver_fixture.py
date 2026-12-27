@@ -29,7 +29,10 @@ def benc(v):
 
 INFO = benc({b"length":len(PAYLOAD), b"name":b"fixture.mp4", b"piece length":PIECE,
              b"pieces":b"".join(hashlib.sha1(PAYLOAD[i:i+PIECE]).digest()
-                               for i in range(0, len(PAYLOAD), PIECE)), b"private":1})
+                               for i in range(0, len(PAYLOAD), PIECE))})
+# libtorrent v2.0.12 src/ut_metadata.cpp disables BEP9 for private metainfo.
+# This synthetic swarm is instead isolated by namespace, DHT/PEX disabled and
+# one fixture tracker. No external connectivity or public peer advertising.
 HASH = hashlib.sha1(INFO).digest()
 COUNT = len(PAYLOAD)//PIECE
 events = {"tracker":0,"announce":0}
@@ -103,17 +106,6 @@ def main():
                             if response.status==200:break
                     except OSError:time.sleep(.25)
                 else:raise RuntimeError("daemon did not start")
-                # In addition to tracker announce, let the synthetic seeder initiate
-                # a single direct connection to the known test daemon after its
-                # exact tracker request; this is only a local test peer.
-                def connect_test_peer():
-                    for _ in range(50):
-                        if events["tracker"]>0:
-                            time.sleep(1)
-                            handle.connect_peer((DAEMON_IP,18091))
-                            return
-                        time.sleep(.2)
-                threading.Thread(target=connect_test_peer,daemon=True).start()
                 subprocess.run(["java","-ea","-cp",sys.argv[2],"dev.hck.homecinema.RealTorrServerFixture",magnet,str(port),str(d/"payload.bin")],check=True,timeout=60)
                 assert events["tracker"]>0,events
                 uploaded=handle.status().total_payload_upload
