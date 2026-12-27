@@ -195,6 +195,26 @@
   // Exact command token travels only in the locally invoked player data;
   // proof uses the existing post-preroll route and decoded-frame observer.
   var ownerOnline=null;
+  function resetOwnerRate(owner){
+    owner.rateEpoch++;owner.rateFrom=Math.round(nowMs());owner.rateSeen.clear();owner.rateWindow=null;owner.rateDone=[];
+  }
+  function declaredBps(attrs,name){
+    var raw=attrs&&attrs[name];
+    if(typeof raw!=='number'&&typeof raw!=='string')return 0;
+    if(!/^[0-9]{1,9}$/.test(String(raw)))return 0;
+    var n=Number(raw);return Number.isSafeInteger(n)&&n>0&&n<=500000000?n:0;
+  }
+  function ownerRendition(owner,hls,level){
+    if(!Number.isInteger(level)||level<0||level>127)return;
+    var rendition=hls.levels&&hls.levels[level],attrs=rendition&&rendition.attrs;
+    var average=declaredBps(attrs,'AVERAGE-BANDWIDTH'),peak=declaredBps(attrs,'BANDWIDTH');
+    if(average&&peak&&average>peak){average=0;peak=0;}
+    if(owner.rateLevel===level&&owner.rateAverage===average&&owner.ratePeak===peak)return;
+    owner.rateLevel=level;owner.rateAverage=average;owner.ratePeak=peak;resetOwnerRate(owner);
+    // Update immediately after a switch, even before three new windows exist.
+    var v=owner.trial&&owner.trial.video;
+    if(owner.proven&&ownerMatch(owner,v))ownerReport(owner,v.paused?'paused':'playing',v,true,'');
+  }
   function ownerRate(owner,data){
     if(!owner||owner!==ownerOnline||!data||data.part||!data.frag)return;
     // In the pinned hls.js FRAG_LOADED callback, loader stats are on
@@ -213,12 +233,12 @@
     var loading=stats.loading||{};
     // Only completed main program fragments; exclude init, audio, LL-HLS
     // partials, bitrate tests, retries already counted and incomplete reads.
-    if(f.type!=='main'||!Number.isInteger(f.sn)||!Number.isInteger(f.level)||f.bitrateTest||stats.aborted||
+    if(f.type!=='main'||!Number.isInteger(f.sn)||f.level!==owner.rateLevel||f.bitrateTest||stats.aborted||
        !Number.isInteger(stats.loaded)||stats.loaded<=0||stats.loaded>134217728||
        !Number.isInteger(stats.total)||stats.total<0||(stats.total!==0&&stats.total!==stats.loaded)||
        !Number.isFinite(loading.start)||!Number.isFinite(loading.end))return;
     var start=Math.round(loading.start),end=Math.round(loading.end);
-    if(start<0||end<=start||end-start>10000||end>nowMs()+10)return;
+    if(start<owner.rateFrom||end<=start||end-start>10000||end>nowMs()+10)return;
     var id=f.level+':'+f.sn;
     if(owner.rateSeen.has(id))return;
     if(owner.rateSeen.size>=128)owner.rateSeen.delete(owner.rateSeen.keys().next().value);
@@ -234,7 +254,9 @@
   function ownerRateSnapshot(owner){
     var now=Math.round(nowMs());
     owner.rateDone=owner.rateDone.filter(r=>now>=r.last&&now-r.last<=60000&&now-r.first<=70000);
-    return owner.rateDone.map(r=>[r.bytes,r.active,now-r.first,now-r.last].join(':')).join(',');
+    var windows=owner.rateDone.map(r=>[r.bytes,r.active,now-r.first,now-r.last].join(':')).join(',');
+    if(owner.rateEpoch>0)return ['v1',owner.rateEpoch,owner.rateAverage,owner.ratePeak].join(':')+';'+windows;
+    return windows;
   }
   function ownerReport(owner,state,v,frame,reason){
     if(!owner||ownerOnline!==owner)return;
@@ -291,6 +313,7 @@
   };
   function ownerMediaEvent(name,v){
     var owner=ownerOnline;if(!owner||!owner.proven||!ownerMatch(owner,v))return;
+    if(name==='seeking'){resetOwnerRate(owner);ownerReport(owner,v.paused?'paused':'playing',v,true,'');}
     if(['waiting','stalled','playing','pause','seeking','seeked'].includes(name)){
       try{window.Node01Diagnostics.ownerOnlineTiming(owner.token,name,v.paused?1:0);}catch(e){}
     }
@@ -315,7 +338,7 @@
     if(!/^[0-9a-f]{32}$/.test(token)||!data||data.isonline!==true||typeof data.url!=='string'||
        !window.Node01Diagnostics||!window.Lampa||!Lampa.Player)return false;
     if(ownerOnline)ownerReport(ownerOnline,'ended',null,false,'');
-    var owner={token:token,trial:null,proven:false,last:0,timer:null,heartbeat:null,rateSeen:new Set(),rateWindow:null,rateDone:[]};ownerOnline=owner;
+    var owner={token:token,trial:null,proven:false,last:0,timer:null,heartbeat:null,rateSeen:new Set(),rateWindow:null,rateDone:[],rateLevel:-1,rateEpoch:0,rateFrom:0,rateAverage:0,ratePeak:0};ownerOnline=owner;
     owner.timer=setTimeout(function(){ownerReport(owner,'failed',null,false,'timeout');},42000);
     data.node01_owner_online=token;
     try{Lampa.Player.play(data);return true;}catch(e){ownerReport(owner,'failed',null,false,'player');return false;}
@@ -369,6 +392,9 @@
     trial.hls=hls;
     [[events.MANIFEST_LOADED,1],[events.LEVEL_LOADED,2],[events.FRAG_LOADED,4]].forEach(function(item){
       if(item[0])hls.on(item[0],function(){if(trial===actualTrial)trial.mask|=item[1];});
+    });
+    if(events.LEVEL_SWITCHED&&trial.owner)hls.on(events.LEVEL_SWITCHED,function(_,data){
+      if(ownerOnline===trial.owner&&trial.owner.trial===trial&&trial.hls===hls&&data)ownerRendition(trial.owner,hls,data.level);
     });
     if(events.FRAG_LOADED&&trial.owner)hls.on(events.FRAG_LOADED,function(_,data){
       if(ownerOnline===trial.owner&&trial.owner.trial===trial&&trial.hls===hls)ownerRate(trial.owner,data);

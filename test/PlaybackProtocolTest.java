@@ -73,7 +73,7 @@ public final class PlaybackProtocolTest {
             assert json(cfgOther,"/playback/claim",cmd,null,null).getString("status").equals("unknown");
             JSONObject claim=json(cfg,"/playback/claim",cmd,null,null);String sid=claim.getString("sessionId");
             assert claim.getBoolean("firstClaim")&&!claim.toString().contains("private-fixture");
-            assert claim.getInt("reportSequenceVersion")==1;
+            assert claim.getInt("reportSequenceVersion")==1&&claim.getInt("renditionEvidenceVersion")==1;
             assert !json(cfg,"/playback/claim",cmd,null,null).has("firstClaim");
             code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);
             assert json(cfg,"/playback/begin",cmd,sid,null).getString("status").equals("loading");
@@ -133,6 +133,26 @@ public final class PlaybackProtocolTest {
             assert json(cfg,"/playback/online",null,onlineSession,null).getString("url").equals("https://fixture.invalid/private");
             assert json(cfg,"/playback/report",null,onlineSession,"playing:1:1000:1080:0:").getString("status").equals("unconfirmed_frame");
             assert json(cfg,"/playback/report",null,onlineSession,"playing:1:1000:1080:1:").getString("status").equals("playing");
+            String rates="v1:1:4000000:10000000;1500000:1500:10000:8500,2100000:1500:8000:6500,1800000:1500:6000:4500";
+            HttpsURLConnection evidence=request(cfg,"/playback/report",12,null,onlineSession,null,"playing:2:1000:1080:1::1");
+            evidence.setRequestProperty("X-Playback-Rates",rates);
+            try{
+                JSONObject q=new JSONObject(new String(evidence.getInputStream().readAllBytes())).getJSONObject("streamQuality");
+                assert q.getDouble("bitrateMbps")==4&&q.getDouble("declaredPeakMbps")==10&&q.getBoolean("peakRisk");
+                assert Math.abs(q.getDouble("recommendedMbps")-5.6)<0.0001;
+            }finally{evidence.disconnect();}
+            HttpsURLConnection switched=request(cfg,"/playback/report",12,null,onlineSession,null,"playing:3:1000:720:1::2");
+            switched.setRequestProperty("X-Playback-Rates","v1:2:2000000:3000000;");
+            try{
+                JSONObject q=new JSONObject(new String(switched.getInputStream().readAllBytes())).getJSONObject("streamQuality");
+                assert q.getInt("samples")==0&&!q.has("recommendedMbps");
+            }finally{switched.disconnect();}
+            HttpsURLConnection late=request(cfg,"/playback/report",12,null,onlineSession,null,"playing:2:1000:1080:1::1");
+            late.setRequestProperty("X-Playback-Rates",rates);
+            try{assert new JSONObject(new String(late.getInputStream().readAllBytes())).getString("status").equals("stale_event");}
+            finally{late.disconnect();}
+            JSONObject after=json(cfg,"/playback/status",onlineCommand,null,null).getJSONObject("streamQuality");
+            assert after.getInt("samples")==0&&after.getDouble("bitrateMbps")==2&&!after.has("recommendedMbps");
             epoch.set(6);code(cfg,"/playback/online",12,null,onlineSession,null,403);epoch.set(5);
             allowed.set(false);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);allowed.set(true);
             epoch.set(6);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);

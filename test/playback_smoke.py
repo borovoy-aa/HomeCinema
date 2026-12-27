@@ -44,6 +44,9 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
         path=parsed.path.lstrip("/")
         if path=="profile.js":
             return route.fulfill(body="window.hcProfile="+json.dumps(profile)+";",content_type="application/javascript")
+        if path=="hc-diag/owner-master.m3u8":
+            return route.fulfill(body="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=10000000,AVERAGE-BANDWIDTH=4000000,RESOLUTION=640x360\n360.m3u8\n",
+                                 content_type="application/vnd.apple.mpegurl")
         if path.startswith("hc-diag/"):
             name=path.removeprefix("hc-diag/")
             if "/" in name or name.startswith("."):
@@ -158,8 +161,8 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
               };}""")
             assert page.evaluate("""token=>window.hcStartOwnerOnline(token,{
                 title:'Synthetic online owner',method:'play',isonline:true,
-                node01_media_format:'hls',url:'http://localhost/hc-diag/360.m3u8',
-                quality:{360:'http://localhost/hc-diag/360.m3u8'},hls_type:'hlsjs'
+                node01_media_format:'hls',url:'http://localhost/hc-diag/owner-master.m3u8',
+                quality:{360:'http://localhost/hc-diag/owner-master.m3u8'},hls_type:'hlsjs'
             })""",token)
             check_video(360)
             page.wait_for_function("token=>ownerProof.some(v=>v[0]===token&&v[1]==='playing'&&v[4]===360&&v[5]===1)",arg=token,timeout=15000)
@@ -172,7 +175,7 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             page.wait_for_function("id=>ownerControlProof.some(v=>v[1]===id&&v[2]===1)",arg=control,timeout=7000)
             assert not page.evaluate("Lampa.PlayerVideo.video().paused")
             try:
-                page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&v[7].split(',').length===3)""",arg=token,timeout=25000)
+                page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&/^v1:\\d+:4000000:10000000;/.test(v[7])&&v[7].split(';')[1].split(',').length===3)""",arg=token,timeout=25000)
             except Exception:
                 print("Owner numeric rate evidence:",page.evaluate("ownerProof.map(v=>[v[1],v[2],v[4],v[7]])"))
                 print("Pinned HLS raw numeric events:",page.evaluate("rawOwnerFragments"))

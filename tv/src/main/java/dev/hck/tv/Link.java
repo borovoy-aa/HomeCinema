@@ -284,10 +284,11 @@ final class Link {
     }
     static final class PlaybackSessionGone extends IOException {}
     static final class PlaybackStart {
-        final JSONObject binding;final int revision,quality;final boolean reportSequenced;final java.util.concurrent.atomic.AtomicLong reportSequence=new java.util.concurrent.atomic.AtomicLong();final String command,session,title,mime,kind;final long bytes,startPosition;
+        final JSONObject binding;final int revision,quality;final boolean reportSequenced,renditionEvidence;final java.util.concurrent.atomic.AtomicLong reportSequence=new java.util.concurrent.atomic.AtomicLong();final String command,session,title,mime,kind;final long bytes,startPosition;
         PlaybackStart(JSONObject binding,int revision,String command,JSONObject claim)throws Exception{
             this.binding=new JSONObject(binding.toString());this.revision=revision;this.command=command;
             reportSequenced=claim.optInt("reportSequenceVersion",0)==1;
+            renditionEvidence=reportSequenced&&claim.optInt("renditionEvidenceVersion",0)==1;
             session=claim.getString("sessionId");title=claim.getString("title");kind=claim.optString("kind");quality=claim.optInt("quality",0);
             mime=claim.optString("mime");bytes=claim.optLong("bytes",0);startPosition=claim.optLong("startPositionMs",0);
             if(!command.equals(claim.getString("commandId"))||!binding.getString("id").equals(claim.getString("tvId"))||
@@ -377,6 +378,8 @@ final class Link {
         // The server independently gates session scope and accepts PLAYING only
         // after this native player's actual first-frame event.
         String report=state+":"+position+":"+duration+":"+height+":"+(frame?1:0)+":"+reason+(start.reportSequenced?":"+sequence:"");
+        // Legacy phone understands only a raw list of windows.
+        if(rates!=null&&rates.startsWith("v1:")&&!start.renditionEvidence){int separator=rates.indexOf(';');rates=separator<0?"":rates.substring(separator+1);}
         JSONObject reply=playbackRequest(start.binding,start.revision,"report",null,start.session,report,rates,timing);
         String status=reply.optString("status");
         if(status.matches("unknown|expired|refused|cancelled|replaced"))throw new PlaybackSessionGone();

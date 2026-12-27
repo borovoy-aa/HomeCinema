@@ -16,10 +16,15 @@ class StreamQuality extends StatelessWidget {
     final enough=samples>=3&&report['measuredMbps'] is num;
     final status=report['status'];
     final risk=status=='risk'||status=='partial_risk';
+    final online=report['direction']=='source_to_tv';
+    final declared=report['bitrateBasis']=='declared_hls_average';
+    final peakRisk=report['peakRisk']==true;
+    final estimate=report['bufferEstimateBytes'];
     return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Divider(height:24),
       const Text('Качество потока',style:TextStyle(fontWeight:FontWeight.w600)),
-      Text('${report["direction"]=="source_to_tv"?"Битрейт варианта":"Средний битрейт файла"}: ${rate("bitrateMbps")}'),
+      Text('${online?(declared?"Средний битрейт HLS (заявлен)":"Битрейт варианта"):"Средний битрейт файла"}: ${rate("bitrateMbps")}'),
+      if(report['declaredPeakMbps'] is num)Text('Пиковый битрейт HLS (заявлен): ${rate("declaredPeakMbps")}'),
       Text('${report["direction"]=="source_to_tv"?"Источник → ТВ":"Телефон → ТВ"}, полезные байты видео: ${enough?rate("measuredMbps"):"$samples из 3 измерений"}'),
       if(report['sourceLegUnknown']==true)const Text('Источник → телефон: точных измерений нет.'),
       if(age is num&&enough)Text('Последний интервал: ${(age/1000).round()} с назад · ${report["method"]=="player_payload"?"полные HLS-фрагменты":"HTTPS, включая установление связи"}'),
@@ -27,7 +32,11 @@ class StreamQuality extends StatelessWidget {
       if(!enough)const Text('Пока недостаточно сопоставимых измерений этого сеанса.'),
       if(risk)Text('Средний битрейт выше ориентира. Возможна буферизация; просмотр не блокируется.',
         style:TextStyle(color:Theme.of(context).colorScheme.error)),
-      if(status=='within_estimate')const Text('По среднему битрейту есть запас. Пики и возможности декодера могут отличаться.'),
+      if(peakRisk)Text('Заявленный пиковый битрейт выше ориентира. Возможны остановки; попробуйте более низкое качество.',
+        style:TextStyle(color:Theme.of(context).colorScheme.error)),
+      if(status=='within_estimate'&&!peakRisk)const Text('По среднему битрейту есть запас. Пики и возможности декодера могут отличаться.'),
+      if(estimate is num&&estimate>0&&report['bufferApplied']==false)
+        Text('Расчёт для ${report["bufferEstimateSeconds"]} с видео: ${(estimate/1000000).toStringAsFixed(1)} МБ. Не выделено плеером.'),
       if(status=='partial'||status=='partial_risk')const Text('Оценка частичная: не все участки пути измерены.'),
     ]);
   }
@@ -48,7 +57,9 @@ class PlaybackTimingCard extends StatelessWidget {
     if(timing['stallCount'] is num)
       Text('Остановки: ${timing["stallCount"]} · ${seconds(timing["stallMs"])}'),
     if(timing['buffering']==true)const Text('Плеер сообщает о буферизации'),
-    if(timing['advice']=='lower')const Text('Две или более остановки за минуту. Попробуйте другой файл с меньшим битрейтом.'),
+    if(timing['advice']=='lower')Text(online
+      ?'Две или более остановки за минуту. Попробуйте более низкое качество.'
+      :'Две или более остановки за минуту. Попробуйте другой файл с меньшим битрейтом.'),
     if(timing['advice']=='stable')Text(online&&automatic?'Последние две минуты без остановок. Можно проверить более высокое качество.':'Последние две минуты без остановок.'),
     const Text('Размер буфера не сообщается плеером.'),
   ]);

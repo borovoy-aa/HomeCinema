@@ -1400,7 +1400,7 @@ public class Hub extends Service {
             synchronized(playback){
                 long now=Presence.now();
                 switch(path){
-                    case "/playback/claim":result=playback.claim(scope,command,now);result.put("reportSequenceVersion",1);break;
+                    case "/playback/claim":result=playback.claim(scope,command,now);result.put("reportSequenceVersion",1);result.put("renditionEvidenceVersion",1);break;
                     case "/playback/begin":{
                         Object previous=playback.active(scope,now).get("sessionId");
                         result=playback.begin(scope,command,sid,now);
@@ -1418,10 +1418,9 @@ public class Hub extends Service {
                             f.length==7&&!f[6].matches("[1-9][0-9]{0,17}"))return deny();
                         PlaybackCommandStore.Media selected=playback.reportSource(scope,sid,now);
                         result=playback.report(scope,sid,PlaybackCommandStore.State.valueOf(f[0].toUpperCase(Locale.ROOT)),
-                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now,req.getHeaders().get("x-playback-timing"),f.length==7?Long.parseLong(f[6]):0);
+                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now,req.getHeaders().get("x-playback-timing"),f.length==7?Long.parseLong(f[6]):0,req.getHeaders().get("x-playback-rates"));
                         if(f[0].equals(result.get("status"))){
                             presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);
-                            playback.usefulRanges(scope,sid,req.getHeaders().get("x-playback-rates"),now);
                             if(selected!=null)historyContent=selected.content;
                         }break;
                     }
