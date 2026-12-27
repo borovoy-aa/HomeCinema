@@ -23,9 +23,18 @@ final class DeviceMetrics {
         }
         return groups;
     }
-    Map<String,Object> sample(Context c){
+    Map<String,Object> sample(Context c){return sample(c,false);}
+    Map<String,Object> sample(Context c,boolean visibleMonitor){
         Map<String,Object> data=new HashMap<>();
         data.put("sampleMs",SystemClock.elapsedRealtime());
+        // PSS is the Android process only, not the visible UID process sum.
+        // Avoid Debug's extra work on the service/background sampler.
+        if(visibleMonitor)try{
+            Debug.MemoryInfo m=new Debug.MemoryInfo();
+            Debug.getMemoryInfo(m);
+            int pss=m.getTotalPss();
+            if(pss>0)data.put("appPssMb",pss/1024.0);
+        }catch(Exception ignored){}
         try{
             ActivityManager.MemoryInfo m=new ActivityManager.MemoryInfo();
             c.getSystemService(ActivityManager.class).getMemoryInfo(m);

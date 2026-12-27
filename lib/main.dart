@@ -273,7 +273,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final Map<String, Map> tvClientChecks = {};
   int get recentTvs => tvs.where((tv) => tvRecentlyConnected(tv['id'])).length;
   bool managedParser = false;
-  Timer? timer;
+  Timer? timer, metricsTimer;
+  bool metricsCollecting=false;
+  int metricsViewEpoch=0;
+  DateTime? lastMonitorSample;
   bool foreground = true, refreshing = false, refreshPending = false;
   int visibilityEpoch=0;
   List get plugins => config['plugins'];
@@ -367,6 +370,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     native.invokeMethod('tracePage', {'page': currentPage.traceCode, 'detail': currentPage.index + 1})
         .catchError((_) => null);
     saveNavigation();
+    metricsViewEpoch++;
+    scheduleMetrics();
     // One trailing sample when a monitor entry races an in-flight state call.
     // No additional recurring timer; old values are never presented as fresh.
     if(currentPage.needsMetrics&&!previous.needsMetrics){
@@ -401,11 +406,42 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   void scheduleRefresh() {
     timer?.cancel();
+    scheduleMetrics();
     if (!mounted || !foreground) return;
     timer = Timer.periodic(
       Duration(seconds: adbInstalling ? 1 : 15),
       (_) => refresh(queueIfBusy:false),
     );
+  }
+
+  void scheduleMetrics() {
+    metricsTimer?.cancel();
+    if (!mounted || !foreground || !currentPage.needsMetrics) return;
+    final interval=oledMonitorOpen?15:3;
+    metricsTimer=Timer.periodic(Duration(seconds:interval),
+      (_) => unawaited(collectMonitorMetrics()));
+  }
+
+  Future<void> collectMonitorMetrics() async {
+    if(!mounted||!foreground||!currentPage.needsMetrics||metricsCollecting)return;
+    metricsCollecting=true;
+    final epoch=visibilityEpoch,viewEpoch=metricsViewEpoch;
+    bool current()=>mounted&&foreground&&currentPage.needsMetrics
+      &&epoch==visibilityEpoch&&viewEpoch==metricsViewEpoch;
+    try {
+      final raw=await native.invokeMethod('metrics');
+      if(!current())return;
+      if(raw is! Map||raw.isEmpty)throw const FormatException('Показатели недоступны');
+      final sample=Map.of(raw);
+      final ts=sample['sampleMs'];
+      final appended=loadHistory.add(ts is int?ts:sampleClock.elapsedMilliseconds,sample);
+      if(!metricsFresh||!dashboardDataEqual(metrics,sample)||appended){
+        metrics=sample;metricsFresh=true;lastMonitorSample=DateTime.now();
+        monitorRevision.value++;render();
+      }
+    }catch(_){
+      if(current()&&metricsFresh){metricsFresh=false;monitorRevision.value++;render();}
+    }finally{metricsCollecting=false;}
   }
 
   @override
@@ -664,30 +700,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final next=normalizeDashboardState(raw);
       final recovered=!stateFresh;
       bool changed=recovered;
-      if(currentPage.needsMetrics){
-        try{
-          final rawMetrics=await native.invokeMethod('metrics');
-          if(!current())return;
-          // The user may have left the monitor while its worker was busy.
-          if(currentPage.needsMetrics){
-            if(rawMetrics is! Map||rawMetrics.isEmpty)throw const FormatException('Показатели недоступны');
-            final sample=Map.of(rawMetrics);
-            final ts=sample['sampleMs'];
-            final appended=loadHistory.add(ts is int?ts:sampleClock.elapsedMilliseconds,sample);
-            if(!metricsFresh||!dashboardDataEqual(metrics,sample)||appended){
-              metrics=sample;
-              metricsFresh=true;
-              changed=true;
-            }
-          }
-        }catch(_){
-          if(!current())return;
-          if(currentPage.needsMetrics&&metricsFresh){
-            metricsFresh=false;
-            changed=true;
-          }
-        }
-      }
+      if(currentPage.needsMetrics&&!metricsFresh)await collectMonitorMetrics();
+      if(!current())return;
       stateFresh=true;
       if(recovered||!dashboardVisibleEqual(state,next,
           showHealth:currentPage==OmniPage.phoneResources||currentPage==OmniPage.advanced,
@@ -719,6 +733,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void dispose() {
     timer?.cancel();
+    metricsTimer?.cancel();
     native.setMethodCallHandler(null);
     for(final scroll in navigationScroll.values){scroll.dispose();}
     monitorRevision.dispose();
@@ -2537,6 +2552,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   Future<void> openOledMonitor() async {
     if (operation.isNotEmpty || oledMonitorOpen) return;
     oledMonitorOpen = true;
+    scheduleMetrics();
     try {
       await setOledAwake(false);
       if (!mounted || !foreground) return;
@@ -2560,6 +2576,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ));
     } finally {
       oledMonitorOpen = false;
+      scheduleMetrics();
       await setOledAwake(false);
     }
   }
@@ -2621,7 +2638,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return nodeCard([
       nodeSection(Icons.monitor_heart_outlined, 'Нагрузка сейчас'),
       nodeNote(metricsFresh
-        ? 'Телефон · замеры обновляются на этом экране.'
+        ? 'Телефон · каждые 3 с · последний замер: '+(lastMonitorSample?.toLocal().toString().substring(11,19)??'—')
         : 'Нет свежего замера. Неизвестные значения отмечены «—».'),
       const SizedBox(height:6),
       Row(children:[
@@ -2650,6 +2667,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             fraction:used(ramFree,ramTotal))),
           SizedBox(width:width,child:resourceTile('RAM NODE01',
             measure('appRssMb','МБ'),'RSS видимых процессов',Icons.memory)),
+          SizedBox(width:width,child:resourceTile('PSS процесса NODE01',
+            measure('appPssMb','МБ'),'Процесс интерфейса; не сумма серверов',Icons.memory)),
+          SizedBox(width:width,child:resourceTile('CPU устройства',
+            '—','Общая загрузка недоступна',Icons.speed)),
           SizedBox(width:width,child:resourceTile('Батарея',
             measure('batteryTemp','°C',digits:1),
             '${measure('batteryPercent','%')}${currentMetrics['charging']==true?' · зарядка':''}',Icons.thermostat)),
@@ -2667,7 +2688,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         const Padding(padding:EdgeInsets.only(top:6),child:Text('Повышенная температура батареи',style:TextStyle(color:Colors.amber))),
       if((currentMetrics['thermal'] as int? ?? 0)>=3)
         const Padding(padding:EdgeInsets.only(top:6),child:Text('Android сообщает о повышенной тепловой нагрузке',style:TextStyle(color:Colors.amber))),
-      TextButton.icon(onPressed:operation.isEmpty?refresh:null,icon:const Icon(Icons.refresh),
+      TextButton.icon(onPressed:operation.isEmpty?() async {await collectMonitorMetrics();await refresh();}:null,icon:const Icon(Icons.refresh),
         label:const Text('Обновить показатели')),
     ]);
   }
