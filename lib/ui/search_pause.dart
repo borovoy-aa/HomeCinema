@@ -38,9 +38,9 @@ String? batchPauseNotice(Iterable<Map> results, int expected) {
 String? pauseFailureReason(Map? row) {
   if (row?['failureEvidence'] != 'local_log') return null;
   return switch (row?['failureCategory']) {
-    'dns' => 'DNS не определил адрес источника.',
-    'connect' => 'Не удалось установить соединение с источником.',
-    'timeout' => 'Источник не ответил вовремя.',
+    'dns' => 'Prowlarr сообщил об ошибке DNS.',
+    'connect' => 'Prowlarr сообщил об ошибке соединения.',
+    'timeout' => 'Prowlarr сообщил о тайм-ауте.',
     'tls' => 'Ошибка защищённого соединения.',
     'auth' => 'Не подтверждена авторизация в источнике.',
     'rate_limit' => 'Источник ограничил частоту запросов.',

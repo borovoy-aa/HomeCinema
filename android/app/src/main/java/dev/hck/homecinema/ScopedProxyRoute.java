@@ -19,7 +19,12 @@ final class ScopedProxyRoute {
     private static final String V="/api/v1/";
     private static final String TAG=V+"tag",DETAIL=TAG+"/detail",INDEX=V+"indexer",PROXY=V+"indexerproxy";
     private static final String MARKER=PREFIX+"[0-9a-f]{32}";
-    interface Api {String request(String method,String path,JSONObject body)throws Exception;}
+    interface Api {
+        String request(String method,String path,JSONObject body)throws Exception;
+        // A host configuration snapshot is separate from indexer tags. Only
+        // this three-state observation may leave the local API adapter.
+        default String globalProxyState(){return "unknown";}
+    }
     interface Store {String read()throws Exception;void write(String value)throws Exception;}
     interface Inventory {List<String> readAll()throws Exception;}
     private final Inventory inventory;
@@ -106,6 +111,24 @@ final class ScopedProxyRoute {
             if(base==null||!base.matches("http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}")||
                 positive(new URI(base).getPort(),65535)==0||key==null||!key.matches("[0-9a-fA-F]{32}"))throw new IOException("Local API required");
             this.base=base;this.key=key;this.observationDeadline=observationDeadline;
+        }
+        @Override public String globalProxyState(){
+            // Explicit inventory only. The official host config contains
+            // secrets, so parse in-memory, return only the boolean category,
+            // never pass the body through request() or a journal.
+            if(observationDeadline!=0)return "unknown";
+            HttpURLConnection c=null;
+            try{
+                c=(HttpURLConnection)new URL(base+V+"config/host/1").openConnection(Proxy.NO_PROXY);
+                c.setConnectTimeout(700);c.setReadTimeout(1200);c.setInstanceFollowRedirects(false);
+                c.setRequestMethod("GET");c.setRequestProperty("X-Api-Key",key);
+                long deadline=ReadBudget.deadline(1200);
+                if(c.getResponseCode()!=200)return "unknown";
+                JSONObject config=new JSONObject(ReadBudget.text(c.getInputStream(),16*1024,deadline));
+                Object enabled=config.opt("proxyEnabled");
+                return Boolean.TRUE.equals(enabled)?"enabled":Boolean.FALSE.equals(enabled)?"disabled":"unknown";
+            }catch(Exception ignored){return "unknown";}
+            finally{if(c!=null)c.disconnect();}
         }
         @Override public String request(String method,String path,JSONObject body)throws Exception{
             boolean search=path.matches(V+"search\\?query=[A-Za-z0-9_.%*+\\-]{1,1800}&type=search&indexerIds=[1-9][0-9]{0,9}");
@@ -666,6 +689,9 @@ final class ScopedProxyRoute {
     private static Map<String,Object> searchResult(String state,String detail,String scope,int source,int profile,int count,long start){
         Map<String,Object> result=new LinkedHashMap<>();
         result.put("status",state);result.put("detail",detail);result.put("mode",scope);result.put("sourceId",source);
+        // API rows and a route assignment are not a packet observation.
+        // Cached responses, redirects and global proxy remain possible.
+        result.put("externalRequestEvidence","unknown");
         if(profile>=0)result.put("profile",profile);
         if(count>=0)result.put("count",count);
         result.put("elapsedMs",java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start));
@@ -926,6 +952,19 @@ final class ScopedProxyRoute {
         }
     }
     Map<String,Object> status(){synchronized(SourceSetup.MUTATION){return statusLocked();}}
+    Map<String,Object> explicitStatus(){
+        synchronized(SourceSetup.MUTATION){
+            Map<String,Object> result=statusLocked();
+            result.put("globalProxyState",globalProxyState(api));
+            return result;
+        }
+    }
+    static String globalProxyState(Api api){
+        try{
+            String state=api.globalProxyState();
+            return "enabled".equals(state)||"disabled".equals(state)?state:"unknown";
+        }catch(Exception ignored){return "unknown";}
+    }
     private Map<String,Object> failed(boolean rollback){
         Map<String,Object> out=statusLocked();
         String status=String.valueOf(out.get("status"));

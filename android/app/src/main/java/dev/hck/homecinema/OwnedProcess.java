@@ -26,7 +26,10 @@ final class OwnedProcess {
         List<String> args=new ArrayList<>(Arrays.asList("/system/bin/setsid"));
         if(waitFlag())args.add("-w");
         args.addAll(cmd);
-        ProcessBuilder pb=new ProcessBuilder(args).directory(dir).redirectErrorStream(true).redirectOutput(output);
+        ProcessBuilder pb=new ProcessBuilder(args).directory(dir).redirectErrorStream(true);
+        // A null output is a bounded diagnostic pipe; existing service callers
+        // continue to redirect to their private log/file. Caller owns the pipe.
+        if(output!=null)pb.redirectOutput(output);
         pb.environment().putAll(env);
         process=pb.start();
         try{process.getOutputStream().close();}catch(IOException ignored){}

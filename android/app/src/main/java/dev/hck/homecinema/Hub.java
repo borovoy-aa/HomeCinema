@@ -79,6 +79,10 @@ public class Hub extends Service {
     static String parserStatus(){ManagedRuntime r=currentRuntime();return r==null?"Выключен":r.status();}
     static String guestDnsWarning(){ManagedRuntime r=currentRuntime();return r==null?"":r.dnsWarning();}
     static Map<String,Object> networkDoctor(Context c){return NetworkDoctor.run(c,currentRuntime());}
+    static Map<String,Object> sourceDns(Context c,String verifiedHost,java.util.function.BooleanSupplier valid){
+        ManagedRuntime runtime=currentRuntime();
+        return NetworkDoctor.sourceDns(c,runtime,verifiedHost,()->runtime!=null&&runtime==currentRuntime()&&valid.getAsBoolean());
+    }
     static Map<String,Object> localProxyDoctor(Context c,int port){return NetworkDoctor.proxy(c,currentRuntime(),port);}
     private static boolean live(Hub h){return h!=null&&h.active&&!h.destroyed;}
     private static boolean waitingNetwork(Hub h){return live(h)&&"Ожидаем домашнюю сеть".equals(h.status);}

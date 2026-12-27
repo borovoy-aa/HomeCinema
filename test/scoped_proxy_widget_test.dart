@@ -113,7 +113,7 @@ void main(){
       switch(call.method){
         case 'networkRouteStamp':return 1;
         case 'networkReadiness':return ready();
-        case 'scopedProxyInventory':return {'status':'ready','routes':[sourceA,if(!removed)sourceB],
+        case 'scopedProxyInventory':return {'status':'ready','globalProxyState':'enabled','routes':[sourceA,if(!removed)sourceB],
           'sources':[{'id':3,'name':'Источник C','eligible':true,'selection':'direct-c'}]};
         case 'scopedProxyStatus':
           expect(call.arguments['sourceSpecific'],true);
@@ -139,7 +139,8 @@ void main(){
     });
     await tester.pumpWidget(const MaterialApp(home:SourceConnectionsScreen(native:native)));
     await tester.pumpAndSettle();
-    expect(find.text('Назначено: 2 из 3'),findsOneWidget);
+    expect(find.text('Профили NODE01: 2 (до 3 одновременно)'),findsOneWidget);
+    expect(find.text('Общий прокси Prowlarr включён. Фактический маршрут запроса не подтверждён.'),findsOneWidget);
     expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
     await tap(tester,find.text('Источник B'));
     await tap(tester,find.text('Вернуть обычное подключение'));
@@ -149,7 +150,7 @@ void main(){
     expect(calls.where((c)=>c.method=='scopedProxyExactRevert').length,1);
     expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
     await tester.pageBack();await tester.pumpAndSettle();
-    expect(find.text('Назначено: 1 из 3'),findsOneWidget);
+    expect(find.text('Профили NODE01: 1 (до 3 одновременно)'),findsOneWidget);
     expect(find.text('Источник A'),findsOneWidget);
     expect(find.text('Источник B'),findsNothing);
     await tap(tester,find.text('Источник C'));
@@ -710,6 +711,10 @@ void main(){
         case 'autoSelectConnection':return {...route,'preflightSourceId':1,
           'connectionState':'TCP','connectionPhase':'TCP','connectionAttempts':1,
           'searchDispatched':false,'failureCategory':'connect','failureEvidence':'connection_probe'};
+        case 'compareSourceDns':
+          expect(call.arguments,{'sourceId':1,'selection':'embedded-token','networkEpoch':1,'confirmed':true});
+          return {'valid':true,'summary':'Android и Linux: разные наблюдения','note':'Не проверка поиска.',
+            'rows':[{'name':'Android · DNS источника','detail':'IPv4: 1'},{'name':'Linux · BusyBox DNS источника','detail':'Нет ответа'}]};
       }
       return null;
     });
@@ -723,6 +728,13 @@ void main(){
     expect(find.textContaining('Профили ByeDPI не проверялись'),findsOneWidget);
     expect(find.text('Повторить проверку подключения'),findsNothing);
     expect(find.text('Повторить после изменения подключения'),findsOneWidget);
+    await tap(tester,find.text('Сравнить DNS Android и Linux'));
+    expect(calls.where((c)=>c.method=='compareSourceDns'),isEmpty);
+    await tester.tap(find.text('Сравнить').last);await tester.pumpAndSettle();
+    expect(find.text('Android и Linux: разные наблюдения'),findsOneWidget);
+    expect(find.text('Не проверка поиска.'),findsOneWidget);
+    await tester.tap(find.text('Закрыть').last);await tester.pumpAndSettle();
+    expect(calls.where((c)=>c.method=='compareSourceDns').length,1);
     await tap(tester,find.text('Посмотреть другие источники'));
     expect(find.widgetWithText(AppBar,'Подключения'),findsOneWidget);
     expect(calls.where((c)=>c.method=='autoSelectConnection').length,1);

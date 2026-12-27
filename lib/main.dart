@@ -16,6 +16,7 @@ import 'ui/viewing_check.dart';
 import 'ui/after_update.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
+import 'ui/source_dns.dart';
 import 'ui/pulse.dart';
 import 'ui/dot_card.dart';
 import 'ui/oled_monitor.dart';
@@ -573,13 +574,39 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (!mounted || !foreground || action==null) return;
       if(action=='test'){
         final visit=visibilityEpoch;
+        operation='Проверяем источник…';
+        render();
         try{
           final result=await native.invokeMapMethod<String,dynamic>('testSourceDraft',{'id':selected,'selection':selection,'confirmed':true});
           if(!mounted||!foreground||visit!=visibilityEpoch)return;
           final tested=result?['tested']==true;
           final detail=result?['message']?.toString()??'Результат не подтверждён. Источник не сохранён.';
-          final advanced=await confirm(tested?'Источник прошёл проверку':'Источник не прошёл проверку',detail,'Открыть Prowlarr');
-          if(advanced&&mounted&&foreground)await openSources();
+          if(tested){
+            final advanced=await confirm('Источник прошёл проверку',detail,'Открыть Prowlarr');
+            if(advanced&&mounted&&foreground)await openSources();
+          }else{
+            final action=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+              title:const Text('Источник не прошёл проверку'),
+              content:SingleChildScrollView(child:Text('$detail\n\nСравнение DNS проверит только адресные ответы Android и Linux. Поиска и изменения настроек не будет.')),
+              actions:[
+                TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Закрыть')),
+                TextButton(onPressed:()=>Navigator.pop(ctx,'prowlarr'),child:const Text('Открыть Prowlarr')),
+                if(result?['testDispatched']==true&&result?['draftFailureCategory']!='stale')FilledButton(onPressed:()=>Navigator.pop(ctx,'dns'),child:const Text('Сравнить DNS')),
+              ],
+            ));
+            if(!mounted||!foreground||visibilityEpoch!=visit)return;
+            if(action=='prowlarr')await openSources();
+            if(action=='dns'){
+              final epoch=await native.invokeMethod<int>('networkRouteStamp')??0;
+              if(!mounted||!foreground||visibilityEpoch!=visit||epoch==0)return;
+              operation='Сравниваем DNS…';render();
+              final report=await native.invokeMapMethod<String,dynamic>('compareSourceDns',{
+                'id':selected,'selection':selection,'networkEpoch':epoch,'confirmed':true});
+              final after=await native.invokeMethod<int>('networkRouteStamp')??0;
+              if(mounted&&foreground&&visibilityEpoch==visit&&epoch==after)
+                await showSourceDnsReport(context,report??{'valid':false,'summary':'Результат не подтверждён.'});
+            }
+          }
         }on PlatformException catch(e){
           if(mounted)message(e.message??'Не удалось проверить черновик. Источник не сохранён.');
         }

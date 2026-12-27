@@ -532,6 +532,7 @@ void main() {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
     final storage={'config':jsonEncode({...defaults(),'managedParser':true})};
     final sourceCalls=<String>[];
+    bool draftFailure=false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async{
       switch(call.method){
         case 'load':return storage[call.arguments['key']]??'';
@@ -541,7 +542,12 @@ void main() {
         case 'testSourceDraft':
           sourceCalls.add(call.method);
           expect(call.arguments,{'id':'fixture','selection':'fixture-token','confirmed':true});
-          return {'tested':true,'saved':false,'testDispatched':true,'message':'Источник не сохранён, поиск не проверен.'};
+          return {'tested':!draftFailure,'saved':false,'testDispatched':true,'message':draftFailure?'Prowlarr сообщил об ошибке DNS.':'Источник не сохранён, поиск не проверен.'};
+        case 'networkRouteStamp':return 1;
+        case 'compareSourceDns':
+          sourceCalls.add(call.method);
+          expect(call.arguments,{'id':'fixture','selection':'fixture-token','networkEpoch':1,'confirmed':true});
+          return {'valid':true,'summary':'DNS различается','rows':[]};
         case 'autoAddSource':
           sourceCalls.add(call.method);
           expect(call.arguments,{'id':'fixture','selection':'fixture-token','confirmed':true});
@@ -571,9 +577,18 @@ void main() {
     expect(find.text('Источник не сохранён, поиск не проверен.'),findsOneWidget);
     await tester.tap(find.text('Отмена').last);await tester.pumpAndSettle();
     expect(sourceCalls,['testSourceDraft']);
+    draftFailure=true;
+    await chooseDraft();
+    await tester.tap(find.text('Только проверить'));await tester.pumpAndSettle();
+    expect(sourceCalls,['testSourceDraft','testSourceDraft']);
+    expect(find.text('Источник не прошёл проверку'),findsOneWidget);
+    await tester.tap(find.text('Сравнить DNS'));await tester.pumpAndSettle();
+    expect(find.text('DNS различается'),findsOneWidget);
+    await tester.tap(find.text('Закрыть').last);await tester.pumpAndSettle();
+    expect(sourceCalls,['testSourceDraft','testSourceDraft','compareSourceDns']);
     await chooseDraft();
     await tester.tap(find.text('Проверить и добавить'));await tester.pumpAndSettle();
-    expect(sourceCalls,['testSourceDraft','autoAddSource']);
+    expect(sourceCalls,['testSourceDraft','testSourceDraft','compareSourceDns','autoAddSource']);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('Saved source reserve is read-only and requires explicit confirmation', (tester) async {

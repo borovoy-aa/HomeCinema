@@ -37,6 +37,8 @@ final class ScopedMultiRouteTest {
     static final class Api implements ScopedProxyRoute.Api{
         final Map<Integer,JSONObject> indexers=new LinkedHashMap<>(),tags=new LinkedHashMap<>(),proxies=new LinkedHashMap<>();
         int tagId=90,proxyId=190,indexerId=100,searches,mutations,tests,saves;boolean failAfterProxy,failTest;
+        String globalState="unknown";int globalReads;
+        public String globalProxyState(){globalReads++;return globalState;}
         Api()throws Exception{
             for(int i=1;i<=4;i++){
                 String origin="https://approved"+i+".example.org/";
@@ -180,10 +182,41 @@ final class ScopedMultiRouteTest {
         multi.stopManaged();assert m.value.isEmpty()&&engine.live.isEmpty();
         System.out.println("Candidate scope: no duplicate Test/Save, capacity and failed-add isolation PASS");
     }
+    static void globalProxyProof()throws Exception{
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        var body=new java.util.concurrent.atomic.AtomicReference<>("{\"proxyEnabled\":true,\"proxyPassword\":\"NEVER_EXPOSE\",\"apiKey\":\"SECRET\"}");
+        var status=new java.util.concurrent.atomic.AtomicInteger(200);
+        var count=new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/api/v1/config/host/1", exchange->{
+            count.incrementAndGet();
+            byte[] data=body.get().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            int code="GET".equals(exchange.getRequestMethod())&&KEY.equals(exchange.getRequestHeaders().getFirst("X-Api-Key"))?status.get():403;
+            exchange.sendResponseHeaders(code,data.length);
+            try(var out=exchange.getResponseBody()){out.write(data);}
+        });
+        server.start();
+        try{
+            var api=new ScopedProxyRoute.HttpApi("http://127.0.0.1:"+server.getAddress().getPort(),KEY);
+            assert "enabled".equals(api.globalProxyState());
+            body.set("{\"proxyEnabled\":false}");assert "disabled".equals(api.globalProxyState());
+            body.set("{\"proxyEnabled\":\"true\"}");assert "unknown".equals(api.globalProxyState());
+            body.set("malformed");assert "unknown".equals(api.globalProxyState());
+            body.set("{\"proxyEnabled\":true,\"padding\":\""+"x".repeat(17000)+"\"}");
+            assert "unknown".equals(api.globalProxyState());
+            status.set(503);assert "unknown".equals(api.globalProxyState());
+            assert count.get()==6;
+        }finally{server.stop(0);}
+    }
     public static void main(String[] args)throws Exception{
+        globalProxyProof();
         candidateProof();
         Memory m=new Memory();Api api=new Api();Engine engine=new Engine();
         ScopedMultiRoute multi=new ScopedMultiRoute(api,m,KEY,engine);
+        api.globalState="enabled";
+        Map<String,Object> noAssignment=multi.sourceInventory();
+        assert ((List<?>)noAssignment.get("routes")).isEmpty();
+        assert "enabled".equals(noAssignment.get("globalProxyState"))&&api.searches==0&&api.mutations==0;
+        api.globalState="disabled";
         ScopedProxyRoute staleLegacy=multi.legacyRoute(),legacy=multi.legacyRoute();
         state(legacy.applyEmbedded(1,1,select(legacy,1,"embeddedSelection"),true),"active");
         String first=entry(m,1).journal;String marker1=entry(m,1).identity.marker;
@@ -210,7 +243,15 @@ final class ScopedMultiRouteTest {
         api.indexers.get(1).put("name","Source 1");
         assert proof.equals(multi.continuationProof());
         assert durable.equals(m.value)&&api.mutations==mutationsBeforeInventory&&api.searches==searchesBeforeInventory&&engine.live.size()==2;
+        api.globalState="enabled";
+        int globalReads=api.globalReads;
         Map<String,Object> inventory=multi.sourceInventory();
+        assert "enabled".equals(inventory.get("globalProxyState"))&&api.globalReads==globalReads+1;
+        api.globalState="unexpected secret";
+        assert "unknown".equals(multi.sourceInventory().get("globalProxyState"));
+        api.globalState="disabled";
+        assert "disabled".equals(multi.sourceStatus(3).get("globalProxyState"));
+        assert api.mutations==mutationsBeforeInventory&&api.searches==searchesBeforeInventory;
         assert "ready".equals(inventory.get("status"))&&Boolean.TRUE.equals(inventory.get("capacityAvailable"));
         assert ((List<?>)inventory.get("routes")).size()==2;
         assert ((List<?>)inventory.get("sources")).stream().map(r->(Map<?,?>)r)

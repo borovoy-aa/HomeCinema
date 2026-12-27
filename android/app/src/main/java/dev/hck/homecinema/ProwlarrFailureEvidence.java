@@ -23,8 +23,8 @@ final class ProwlarrFailureEvidence {
     private static final long MATCH_MS=2000, MAX_AGE_MS=24*60*60*1000L;
     enum Category {
         UNKNOWN("unknown","Причина не подтверждена. Проверьте журнал ошибок источника в Prowlarr; дождитесь окончания паузы."),
-        DNS("dns","Не разрешилось доменное имя источника. Проверьте настройки DNS и доступность адреса; дождитесь окончания паузы."),
-        CONNECT("connect","Не установилось сетевое соединение с источником. Проверьте доступность адреса и сети; дождитесь окончания паузы."),
+        DNS("dns","В журнале Prowlarr отмечена ошибка DNS при проверке источника. Точный адресат не подтверждён; дождитесь окончания паузы."),
+        CONNECT("connect","В журнале Prowlarr отмечена ошибка соединения при проверке источника. Точный адресат не подтверждён; дождитесь окончания паузы."),
         TIMEOUT("timeout","Запрос к источнику истёк или был прерван. Проверьте стабильность соединения; дождитесь окончания паузы."),
         TLS("tls","Не прошло защищённое соединение с источником. Проверьте дату/время и сертификаты; не отключайте их проверку. Дождитесь окончания паузы."),
         AUTH("auth","Источник отклонил авторизацию. Проверьте учётные данные в Prowlarr и дождитесь окончания паузы."),
@@ -41,6 +41,9 @@ final class ProwlarrFailureEvidence {
             result.put("failureCategory",wire);
             result.put("failureEvidence",this==UNKNOWN?"unknown":"local_log");
             result.put("failureAction",action);
+            // The matching terminal record attributes the operation, not
+            // necessarily its actual socket endpoint (redirect or proxy).
+            result.put("failureRole","unknown");
         }
     }
     /** An absent timestamp is intentionally not guessed from log recency. */

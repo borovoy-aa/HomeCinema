@@ -127,7 +127,8 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
         nodeNote('Выберите источник, чтобы увидеть его подключение, паузу и проверку поиска. Открытие этого списка не запускает поиск.'),
         const SizedBox(height: 6),
         if(ready)Text('Источников: ${assigned.length+others.length}'),
-        Text('Назначено: ${assigned.length} из 3'),
+        Text('Профили NODE01: ${assigned.length} (до 3 одновременно)'),
+        if(ready)nodeNote(globalProxyLabel(report['globalProxyState'])),
         if (busy) const LinearProgressIndicator(),
         if (!busy && !ready) nodeNote('Нет подтверждённого списка. Проверьте, запущен ли сервис поиска, и обновите экран.'),
         if (pending) nodeNote('Сначала восстановите незавершённое подключение. Остальные настройки не будут изменены.'),
@@ -143,7 +144,8 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
           title: Text(row['sourceName']?.toString().isNotEmpty == true ? row['sourceName'].toString() : 'Незавершённая настройка'),
           subtitle: Text(row['status'] != 'active' ? 'Требуется проверка или возврат' :
             row['retryAfterSeconds'] is num?'Подключение назначено · пауза (${pauseWait(row['retryAfterSeconds'])})':
-            'Подключение назначено · поиск не подтверждён'),
+            row['pauseChecked']!=true?'Профиль назначен · пауза не проверена':
+            'Профиль назначен · поиск не подтверждён'),
           trailing: const Icon(Icons.chevron_right),
           enabled: !busy && ((row['sourceId'] is int && (row['sourceId'] as int)>0) || row['canRevert']==true),
           onTap: busy ? null : () => row['sourceId']==0 ? recover(row) : open(row,true),
@@ -171,7 +173,8 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
               title: Text(row['name']?.toString() ?? 'Источник'),
               subtitle: Text(row['eligible']!=true ? 'Подключение не подтверждено' :
                 row['retryAfterSeconds'] is num ? 'Поиск на паузе · ${pauseWait(row['retryAfterSeconds'])}' :
-                'Обычное подключение · поиск не проверен'),
+                row['pauseChecked']!=true?'Без профиля NODE01 · пауза не проверена':
+                'Без профиля NODE01 · поиск не проверен'),
               trailing: const Icon(Icons.chevron_right),
               enabled: selectable,
               onTap: selectable ? () => open(row,false) : null,

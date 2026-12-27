@@ -107,6 +107,7 @@ final class ScopedMultiRoute {
             Map<String,Object> result=new LinkedHashMap<>();
             result.put("status","off".equals(available.get("status"))?"ready":"unavailable");
             result.put("routes",routes);
+            result.put("globalProxyState",ScopedProxyRoute.globalProxyState(api));
             result.put("sources",available.getOrDefault("sources",Collections.emptyList()));
             result.put("capacityAvailable",routes.size()<ScopedRouteSlots.MAX&&routes.stream().allMatch(r->"active".equals(r.get("status")))&&
                 "off".equals(available.get("status")));
@@ -115,7 +116,7 @@ final class ScopedMultiRoute {
     }
     Map<String,Object> sourceStatus(int source)throws Exception{
         synchronized(SourceSetup.MUTATION){
-            Map<String,Object> result=source(source).status();
+            Map<String,Object> result=source(source).explicitStatus();
             List<Map<String,Object>> routes=assigned();
             boolean allReady=routes.stream().allMatch(r->"active".equals(r.get("status")));
             result.put("allRoutesReady",allReady);

@@ -50,6 +50,148 @@ final class SourceSetup {
             return ReadBudget.text(c.getInputStream(),16*1024*1024,deadline);
         }finally{c.disconnect();}
     }
+    // Test is a pinned Prowlarr API operation, not a direct HTTP observation of
+    // the selected origin. Keep local status and the server's reported reason
+    // distinct; response content is bounded and never included in the report.
+    private static final int DRAFT_BODY_LIMIT=16*1024;
+    private static final String DRAFT_SUFFIX=" Источник не сохранён; повторных запросов нет. Поиск не проверен.";
+    private static final class DraftOutcome {
+        final String category,evidence,message;
+        final int localStatus,reportedStatus;
+        DraftOutcome(String category,String evidence,String message,int localStatus,int reportedStatus){
+            this.category=category;this.evidence=evidence;this.message=message;
+            this.localStatus=localStatus;this.reportedStatus=reportedStatus;
+        }
+        void put(Map<String,Object> report){
+            report.put("draftFailureCategory",category);
+            report.put("draftFailureEvidence",evidence);
+            if(localStatus>0)report.put("draftLocalHttpStatus",localStatus);
+            if(reportedStatus>0)report.put("draftReportedUpstreamHttpStatus",reportedStatus);
+            report.put("message",message+(reportedStatus>0?" Роль внешнего узла не подтверждена.":"")+DRAFT_SUFFIX);
+        }
+        boolean ok(){return "none".equals(category);}
+    }
+    private static DraftOutcome localFailure(String category,String message,int code){
+        return new DraftOutcome(category,"local_api",message,code,0);
+    }
+    private static DraftOutcome validation(String category,String message,int reportedCode){
+        return new DraftOutcome(category,"validation_message",message,400,reportedCode);
+    }
+    // Prowlarr v3.1.0.5799 returns ValidationFailure[] for local HTTP 400.
+    // These are exact or anchored templates from HttpIndexerBase.TestConnection.
+    // In particular, its generic DNS/SSL advice is not proof of either error.
+    private static final String NO_QUERY="No rss feed query available. This may be an issue with the indexer or your indexer category settings.";
+    private static final String NO_RESULTS="Query successful, but no results were returned from your indexer. This may be an issue with the indexer, your indexer category settings, or other indexer settings such as search freeleech only etc. See the FAQ for details.";
+    private static final String UNSUPPORTED_QUERY="Indexer does not support the current query. Check if the categories and or searching for movies are supported. Check the log for more details.";
+    private static final String HTTP_REQUEST_FAILURE_PREFIX=
+        "Unable to connect to indexer. This is typically caused by DNS/SSL issues. Check DNS settings, ensure IPv6 is working or disabled, consider using different DNS servers, or try a VPN/proxy if needed. See: 'https://wiki.servarr.com/prowlarr/troubleshooting#dns-ssl-connection-issues' ";
+    private static boolean reportedDns(String message,JSONObject row){
+        // A broad troubleshooting hint is not evidence; require the pinned
+        // HttpRequestException wrapper plus a matching precise inner DNS
+        // reason. EAGAIN alone, generic SSL advice, and unknown text fail shut.
+        if(!message.startsWith(HTTP_REQUEST_FAILURE_PREFIX)||!(row.opt("detailedDescription") instanceof String))return false;
+        String reason=(String)row.opt("detailedDescription");
+        if(!Arrays.asList("name or service not known","no such host is known","temporary failure in name resolution",
+            "no address associated with hostname","nodename nor servname provided").contains(reason.toLowerCase(Locale.ROOT)))return false;
+        String outer=message.substring(HTTP_REQUEST_FAILURE_PREFIX.length());
+        return outer.equalsIgnoreCase(reason)||outer.length()<=2048&&outer.regionMatches(true,0,reason+" (",0,reason.length()+2)
+            &&outer.endsWith(")")&&!outer.contains("\r")&&!outer.contains("\n");
+    }
+    private static final java.util.regex.Pattern REPORTED_HTTP=java.util.regex.Pattern.compile(
+        "^Unable to connect to indexer, (?:indexer's server is unavailable\\. Try again later\\. |check the log above the ValidationFailure for more details\\. )"+
+        "HTTP request failed: \\[([1-5][0-9]{2}):[A-Za-z][A-Za-z0-9]*\\] \\[(?:GET|POST|HEAD)\\] at \\[[^\\r\\n]{1,2048}\\]$");
+    private static DraftOutcome classifyDraftRejection(String body){
+        DraftOutcome unknown=localFailure("test_rejected","Prowlarr отклонил проверку (локальный HTTP 400). Причина отказа и внешний узел не подтверждены.",400);
+        try{
+            if(body==null)return unknown;
+            JSONTokener tokener=new JSONTokener(body);
+            Object value=tokener.nextValue();
+            if(!(value instanceof JSONArray)||tokener.nextClean()!=0)return unknown;
+            JSONArray rows=(JSONArray)value;
+            // Do not guess which failure belongs to the provider Test if
+            // multiple validation problems occur, or if it is a field error.
+            if(rows.length()!=1)return unknown;
+            JSONObject row=rows.getJSONObject(0);
+            if(!"".equals(row.opt("propertyName"))||!(row.opt("errorMessage") instanceof String))return unknown;
+            String message=(String)row.opt("errorMessage");
+            if(reportedDns(message,row))
+                return validation("source_dns_reported","Prowlarr сообщает об ошибке разрешения имени. Роль внешнего узла не подтверждена.",0);
+            if(NO_QUERY.equals(message))
+                return validation("no_test_query","Prowlarr сообщает, что не нашёл запрос для теста. Проверьте категории источника.",0);
+            if(NO_RESULTS.equals(message))
+                return validation("no_results","Prowlarr сообщает, что тестовый запрос не вернул записей. Это не доказательство сетевого сбоя.",0);
+            if(UNSUPPORTED_QUERY.equals(message))
+                return validation("unsupported_query","Prowlarr сообщает, что источник не поддерживает тестовый запрос. Проверьте категории.",0);
+            if(message.startsWith("Indexer feed is not supported: "))
+                return validation("parser_rejected","Prowlarr сообщает, что формат выдачи не поддерживается.",0);
+            if(message.startsWith("Indexer returned result for RSS URL, Credentials appears to be invalid. Response: "))
+                return validation("source_auth","Prowlarr сообщает об ошибке авторизации источника.",0);
+            if(message.startsWith("Unable to connect to indexer, possibly due to a timeout. Try again or check your network settings. "))
+                return validation("source_timeout_reported","Prowlarr сообщает о возможном тайм-ауте. Конкретный сетевой этап не подтверждён.",0);
+            java.util.regex.Matcher m=REPORTED_HTTP.matcher(message);
+            if(m.matches()){
+                int code=Integer.parseInt(m.group(1));
+                // Reported by Prowlarr, not independently witnessed. The
+                // exact external host (source, redirect, intermediary) is
+                // unknown; never copy the URI or response content.
+                if(code==401)return validation("source_auth","Prowlarr сообщает об отказе авторизации (401).",code);
+                if(code==403||code==451)return validation("source_access_denied","Prowlarr сообщает об отказе доступа.",code);
+                if(code==429)return validation("source_rate_limit","Prowlarr сообщает об ограничении частоты запросов (429). Повторите позже.",code);
+                if(code>=500)return validation("source_http_error","Prowlarr сообщает об ошибке удалённого HTTP-сервиса.",code);
+                return validation("source_http_error","Prowlarr сообщает об отказе удалённого HTTP-запроса.",code);
+            }
+            return unknown;
+        }catch(Exception malformed){return unknown;}
+    }
+    private static String draftBody(HttpURLConnection c,InputStream in,long deadline)throws IOException{
+        int length=c.getContentLength();
+        if(length>DRAFT_BODY_LIMIT){if(in!=null)in.close();throw new IOException("Response too large");}
+        byte[] bytes=ReadBudget.read(in,DRAFT_BODY_LIMIT,deadline);
+        if(length>=0&&bytes.length!=length)throw new IOException("Incomplete response");
+        return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+    }
+    private DraftOutcome draftTestCall(JSONObject data){
+        HttpURLConnection c=null;
+        int code=0;
+        try{
+            c=(HttpURLConnection)new URL(base+"/api/v1/indexer/test").openConnection(Proxy.NO_PROXY);
+            long deadline=ReadBudget.deadline(25000);
+            c.setRequestMethod("POST");c.setConnectTimeout(3000);c.setReadTimeout(25000);
+            c.setInstanceFollowRedirects(false);c.setRequestProperty("X-Api-Key",key);
+            c.setRequestProperty("Accept-Encoding","identity");
+            byte[] bytes=data.toString().getBytes(StandardCharsets.UTF_8);
+            if(bytes.length>65536)return localFailure("local_transport","Локальный запрос проверки не подготовлен.",0);
+            c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
+            c.setFixedLengthStreamingMode(bytes.length);
+            try(OutputStream o=c.getOutputStream()){o.write(bytes);}
+            code=c.getResponseCode();
+            if(code==400){
+                // If truncated, malformed, missing or oversize, reject the
+                // entire body instead of classifying a partial message.
+                String body=null;
+                try{body=draftBody(c,c.getErrorStream(),deadline);}
+                catch(IOException ignored){}
+                return classifyDraftRejection(body);
+            }
+            if(code==401)return localFailure("local_auth","Локальный API Prowlarr отклонил авторизацию (401).",code);
+            if(code==403)return localFailure("local_access_denied","Локальный API Prowlarr отклонил доступ (403).",code);
+            if(code==429)return localFailure("local_rate_limit","Локальный API Prowlarr ограничил число запросов (429). Повторите позже.",code);
+            if(code>=500&&code<=599)return localFailure("local_service_unavailable","Локальный API Prowlarr сообщил об ошибке (5xx).",code);
+            if(code<200||code>=300)return localFailure("local_http_rejected","Локальный API Prowlarr не подтвердил проверку.",code);
+            // The pinned ProviderControllerBase.Test returns the string
+            // "{}". Depending on response formatting it may be raw or
+            // serialized as a JSON string; do not accept arbitrary 2xx.
+            String body=draftBody(c,c.getInputStream(),deadline).trim();
+            if(code!=200||!("{}".equals(body)||"\"{}\"".equals(body)))
+                return localFailure("local_response_invalid","Неподтверждённый ответ локального API Prowlarr.",code);
+            return new DraftOutcome("none","none","Prowlarr подтвердил тест обычного подключения.",code,0);
+        }catch(SocketTimeoutException timeout){
+            return localFailure("local_timeout","Истекло ожидание локального API Prowlarr; причина ответа источника неизвестна.",code);
+        }catch(Exception unavailable){
+            return localFailure(code>0?"local_response_invalid":"local_transport",
+                code>0?"Не удалось прочитать полный ответ локального API Prowlarr.":"Не удалось получить ответ локального API Prowlarr.",code);
+        }finally{if(c!=null)c.disconnect();}
+    }
     static String id(JSONObject item){
         return item.optString("implementation")+"|"+item.optString("definitionName");
     }
@@ -163,7 +305,7 @@ final class SourceSetup {
     }
     // A draft is selected from the fresh catalog; never accept URLs, fields,
     // credentials or a saved ID from Flutter. Refuse duplicate definitions.
-    private JSONObject draftCandidate(String requested,String token)throws Exception{
+    JSONObject draftCandidate(String requested,String token)throws Exception{
         if(requested==null||requested.length()>256||existing().containsKey(requested))throw new IOException("Source not available");
         JSONObject selected=null;JSONArray rows=schemas();
         for(int i=0;i<rows.length();i++){
@@ -186,6 +328,7 @@ final class SourceSetup {
         synchronized(MUTATION){
             Map<String,Object> report=new LinkedHashMap<>();
             report.put("tested",false);report.put("saved",false);report.put("testDispatched",false);
+            report.put("draftFailureCategory","not_dispatched");report.put("draftFailureEvidence","none");
             report.put("message","Источник, обычный маршрут или сеть не подтверждены. Обновите каталог; проверка не отправлена.");
             try{
                 if(!confirmed||token==null||!token.matches("[0-9a-f]{64}")||!current.getAsBoolean())return report;
@@ -193,18 +336,19 @@ final class SourceSetup {
                 gate.verify(candidate,token);
                 if(!current.getAsBoolean())return report;
                 report.put("testDispatched",true);
-                report.put("message","Prowlarr не подтвердил источник. Источник не сохранён; повторных запросов нет. Поиск не проверен.");
-                call("/api/v1/indexer/test","POST",candidate);
-                // A changed definition, source added externally, network or
-                // proxy configuration must not yield a stale success.
-                report.put("message","Источник, маршрут или сеть изменились во время проверки. Результат не подтверждён.");
-                if(!current.getAsBoolean())return report;
+                report.put("draftFailureCategory","stale");
+                report.put("message","Не удалось повторно подтвердить источник, маршрут или сеть. Результат не подтверждён.");
+                DraftOutcome outcome=draftTestCall(candidate);
+                // Recheck even rejected tests. A changed definition, source
+                // added externally, route or network invalidates the outcome,
+                // not only a claimed success. All post-Test operations are reads.
+                if(!current.getAsBoolean()||Thread.currentThread().isInterrupted())return report;
                 JSONObject fresh=draftCandidate(requested,token);
                 if(!fresh.toString().equals(candidate.toString()))return report;
                 gate.verify(fresh,token);
-                if(!current.getAsBoolean())return report;
-                report.put("tested",true);
-                report.put("message","Prowlarr подтвердил тест обычного подключения. Источник не сохранён, поиск не проверен.");
+                if(!current.getAsBoolean()||Thread.currentThread().isInterrupted())return report;
+                outcome.put(report);
+                report.put("tested",outcome.ok());
             }catch(Exception ignored){}
             return report;
         }

@@ -15,6 +15,60 @@ public final class GuestDnsPlanTest {
         String result=new String(p.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).trim();
         assert p.waitFor()==0&&result.equals(expected):result;
     }
+    static GuestDnsPlan.Observation sourceFilter(String raw)throws Exception{
+        Process p=new ProcessBuilder("awk",GuestDnsPlan.SOURCE_FILTER).start();
+        try(java.io.OutputStream out=p.getOutputStream()){
+            out.write(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        String filtered=new String(p.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).trim();
+        assert p.waitFor()==0:filtered;
+        assert !filtered.contains("control.invalid")&&!filtered.contains("192.0.2.53")&&!filtered.contains("PRIVATE_SECRET");
+        return GuestDnsPlan.Observation.guest(0,filtered);
+    }
+    static void sourceDnsTests(GuestDnsPlan plan)throws Exception{
+        // Bounded exact resolver-file match; no network calls.
+        java.nio.file.Path file=java.nio.file.Files.createTempFile("dns-plan-test-",".conf");
+        try{
+            java.nio.file.Files.writeString(file,plan.resolv());assert plan.matches(file.toFile());
+            java.nio.file.Files.writeString(file,plan.resolv()+"\n");assert !plan.matches(file.toFile());
+            java.nio.file.Files.writeString(file,"nameserver 10.1.1.1\n");assert !plan.matches(file.toFile());
+            java.nio.file.Files.write(file,new byte[65_536]);assert !plan.matches(file.toFile());
+        }finally{java.nio.file.Files.delete(file);}
+        assert !plan.matches(file.toFile());
+        assert GuestDnsPlan.sourceHost("archive.org")&&GuestDnsPlan.sourceHost("cdn.example.org");
+        for(String invalid:new String[]{"127.0.0.1","::1","localhost","test.local","test.invalid","a.example","example.org;id","https://archive.org","-test.org","test.org.","Test.org","test.org/path","example.org\n"})assert !GuestDnsPlan.sourceHost(invalid):invalid;
+        String base="Server: 192.0.2.53\nAddress: 192.0.2.53:53\n";
+        String both=base+"Name: control.invalid\nAddress: 192.0.2.10\nAddress: 192.0.2.10\nName: control.invalid\nAddress: 2001:0db8:0:0:0:0:0:1\nHC_EXIT:0\n";
+        GuestDnsPlan.Observation linux=sourceFilter(both),android=GuestDnsPlan.Observation.android(new InetAddress[]{
+            InetAddress.getByAddress(new byte[]{(byte)192,0,2,10}),InetAddress.getByName("2001:db8::1")});
+        assert linux.ipv4()==1&&linux.ipv6()==1&&"answer".equals(linux.state);
+        assert "same".equals(GuestDnsPlan.Observation.comparison(android,linux));
+        GuestDnsPlan.Observation other=sourceFilter(base+"Name: control.invalid\nAddress: 2001:db8::1\nHC_EXIT:0\n");
+        assert other.ipv4()==0&&other.ipv6()==1&&"answer".equals(other.state);
+        assert "different".equals(GuestDnsPlan.Observation.comparison(android,other));
+        GuestDnsPlan.Observation empty=GuestDnsPlan.Observation.android(new InetAddress[0]);
+        assert "unresolved".equals(empty.state)&&"unknown".equals(GuestDnsPlan.Observation.comparison(empty,linux));
+        for(String[] pair:new String[][]{{"NXDOMAIN","nxdomain"},{"SERVFAIL","servfail"},{"REFUSED","refused"},{"No answer","nodata"}}){
+            GuestDnsPlan.Observation bad=sourceFilter(base+"** server can't find control.invalid: "+pair[0]+"\nHC_EXIT:1\n");
+            assert pair[1].equals(bad.state):bad.state;
+            assert "unknown".equals(GuestDnsPlan.Observation.comparison(android,bad));
+        }
+        assert "timeout".equals(sourceFilter(base+";; connection timed out; no servers could be reached\nHC_EXIT:1\n").state);
+        assert "unknown".equals(sourceFilter(base+"HC_EXIT:0\n").state);
+        assert "unknown".equals(sourceFilter(base+"** server can't find control.invalid: NXDOMAIN\n** server can't find control.invalid: SERVFAIL\nHC_EXIT:1\n").state);
+        GuestDnsPlan.Observation partial=sourceFilter(base+"Name: control.invalid\nAddress: 192.0.2.10\n** server can't find control.invalid: SERVFAIL\nHC_EXIT:1\n");
+        assert "answer".equals(partial.state)&&"unknown".equals(GuestDnsPlan.Observation.comparison(android,partial));
+        assert "unknown".equals(GuestDnsPlan.Observation.guest(0,"A:PRIVATE_SECRET\nRESULT:0:0:0").state);
+        assert "unknown".equals(GuestDnsPlan.Observation.guest(0,"A:999.2.3.4\nRESULT:0:0:0").state);
+        assert "unknown".equals(GuestDnsPlan.Observation.guest(0,"A:192.0.2.10\nRESULT:0:0:1").state);
+        assert "unknown".equals(sourceFilter(base+"Name: control.invalid\nAddress: 192.0.2.10\n").state);
+        StringBuilder many=new StringBuilder(base+"Name: control.invalid\n");for(int i=1;i<=33;i++)many.append("Address: 192.0.2.").append(i).append('\n');
+        many.append("HC_EXIT:0\n");assert "unknown".equals(sourceFilter(many.toString()).state);
+        String report=linux.row("Linux",17).toString();
+        assert !report.contains("192.0.2.10")&&!report.contains("2001:")&&!report.contains("control.invalid")&&!report.contains("PRIVATE_SECRET");
+        assert linux.row("Linux",17).get("publicIpv4").equals(0);
+        assert "unknown".equals(GuestDnsPlan.Observation.unavailable("PRIVATE_SECRET").state);
+    }
     public static void main(String[] args)throws Exception{
         // Literal addresses only. No network calls, no public indexers.
         InetAddress v4=InetAddress.getByAddress(new byte[]{10,0,0,1});
@@ -81,6 +135,7 @@ public final class GuestDnsPlanTest {
         assert !new NetworkCheck(5,NetworkCheck.UNAVAILABLE,NetworkCheck.NO_FAMILY).description().contains("недоступ");
         assert !NetworkCheck.failure(2,new SSLHandshakeException("PRIVATE_SECRET")).description().contains("PRIVATE_SECRET");
         assert NetworkCheck.failure(2,new SSLHandshakeException("PRIVATE_SECRET")).result==NetworkCheck.TLS;
+        sourceDnsTests(plan);
         System.out.println("Guest DNS policy and bounded probe result categories: safe defaults, protected-network refusal, DNS families, TLS/HTTP distinctions");
     }
 }

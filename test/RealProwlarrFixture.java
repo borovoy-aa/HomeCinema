@@ -80,7 +80,8 @@ public final class RealProwlarrFixture {
             },key,engine);
         Map<String,Object> result;
         if(action.equals("check-no-sources")){
-            Map<String,Object> status=route.status();
+            Map<String,Object> status=route.explicitStatus();
+            if(!"disabled".equals(status.get("globalProxyState")))throw new IOException("Real Prowlarr host global proxy flag unavailable");
             if(!"no_sources".equals(status.get("searchState"))||!Objects.equals(0,status.get("sourcesTotal")))throw new IOException("Expected no configured sources");
             result=route.checkSearch(source,"direct","0".repeat(64),"NODE01 synthetic",true);
             if(!"no_sources".equals(result.get("status"))||result.containsKey("count"))throw new IOException("Unexpected no-source response");

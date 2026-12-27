@@ -37,6 +37,27 @@ public final class SourceSetupTest {
         assert SourceSetup.alternateCandidate(without,primary)==null;
         System.out.println("Declared alternate: exact fresh catalog URL, bounded choice, no mutation, invalid/legacy/private/saved source refused");
     }
+    private static String rejection(String message)throws Exception{
+        return new JSONArray().put(new JSONObject().put("propertyName","")
+            .put("errorMessage",message).put("attemptedValue","never-leak")).toString();
+    }
+    private static void draftCase(SourceSetup setup,String id,String token,SourceSetup.DraftGate gate,
+            AtomicInteger tests,AtomicInteger saves,AtomicInteger status,AtomicReference<String> response,
+            int code,String body,String category,String evidence,int reportedStatus)throws Exception{
+        int before=tests.get();status.set(code);response.set(body);
+        Map<String,Object> result=setup.testDraft(id,token,true,()->true,gate);
+        assert Boolean.valueOf(category.equals("none")).equals(result.get("tested")):result;
+        assert Boolean.TRUE.equals(result.get("testDispatched"))&&Boolean.FALSE.equals(result.get("saved"));
+        assert category.equals(result.get("draftFailureCategory")):result;
+        assert evidence.equals(result.get("draftFailureEvidence")):result;
+        assert Integer.valueOf(code).equals(result.get("draftLocalHttpStatus")):result;
+        assert reportedStatus==0?!result.containsKey("draftReportedUpstreamHttpStatus"):
+            Integer.valueOf(reportedStatus).equals(result.get("draftReportedUpstreamHttpStatus"));
+        assert !result.containsKey("draftExternalHttpStatus");
+        assert !result.toString().contains("never-leak")&&!result.toString().contains("fixture.example.org")
+            &&!result.toString().contains("fixture-local-key"):result;
+        assert tests.get()==before+1&&saves.get()==0;
+    }
     private static void draftOnly()throws Exception{
         HttpServer server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         JSONObject good=source("draft-fixture","Draft Fixture","public")
@@ -46,6 +67,7 @@ public final class SourceSetupTest {
         AtomicReference<JSONArray> installed=new AtomicReference<>(new JSONArray());
         AtomicReference<JSONObject> sent=new AtomicReference<>();
         AtomicReference<Runnable> onTest=new AtomicReference<>(()->{});
+        AtomicReference<String> response=new AtomicReference<>("{}");
         AtomicInteger tests=new AtomicInteger(),saves=new AtomicInteger(),gates=new AtomicInteger(),status=new AtomicInteger(200);
         server.createContext("/api/v1/indexer/schema",x->send(x,200,schema.get().toString()));
         server.createContext("/api/v1/appprofile",x->send(x,200,"[{\"id\":1}]"));
@@ -53,7 +75,7 @@ public final class SourceSetupTest {
             tests.incrementAndGet();
             try{
                 sent.set(new JSONObject(new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8)));
-                onTest.get().run();send(x,status.get(),"{}");
+                onTest.get().run();send(x,status.get(),response.get());
             }catch(Exception e){send(x,500,"{}");}
         });
         server.createContext("/api/v1/indexer",x->{
@@ -93,6 +115,65 @@ public final class SourceSetupTest {
             current.set(true);onTest.set(()->schema.set(new JSONArray().put(new JSONObject(good.toString()).put("priority",11))));
             result=setup.testDraft(id,token,true,current::get,gate);
             assert Boolean.FALSE.equals(result.get("tested"))&&Boolean.TRUE.equals(result.get("testDispatched"))&&tests.get()==4&&saves.get()==0;
+            // Pinned failure forms, bounded error extraction, local/API
+            // status separation and stale failure suppression.
+            schema.set(new JSONArray().put(good));onTest.set(()->{});
+            String empty="Query successful, but no results were returned from your indexer. This may be an issue with the indexer, your indexer category settings, or other indexer settings such as search freeleech only etc. See the FAQ for details.";
+            String noQuery="No rss feed query available. This may be an issue with the indexer or your indexer category settings.";
+            String unsupported="Indexer does not support the current query. Check if the categories and or searching for movies are supported. Check the log for more details.";
+            String[] unknown={"","{}","[]","invalid JSON",rejection(empty)+" invalid",
+                new JSONArray().put(new JSONObject().put("propertyName","key").put("errorMessage",empty)).toString(),
+                new JSONArray().put(new JSONObject().put("propertyName","").put("errorMessage",empty))
+                    .put(new JSONObject().put("propertyName","").put("errorMessage","never-leak")).toString(),
+                rejection("Unable to connect to indexer. This is typically caused by DNS/SSL issues. never-leak"),
+                rejection("Unrecognized never-leak"),
+                new JSONArray().put(new JSONObject().put("propertyName","").put("errorMessage",empty)
+                    .put("attemptedValue","x".repeat(16384)+"never-leak")).toString()};
+            for(String value:unknown)draftCase(setup,id,token,gate,tests,saves,status,response,
+                400,value,"test_rejected","local_api",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,rejection(empty),"no_results","validation_message",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,rejection(noQuery),"no_test_query","validation_message",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,rejection(unsupported),"unsupported_query","validation_message",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,rejection("Indexer feed is not supported: never-leak"),"parser_rejected","validation_message",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,rejection("Indexer returned result for RSS URL, Credentials appears to be invalid. Response: never-leak"),"source_auth","validation_message",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,rejection("Unable to connect to indexer, possibly due to a timeout. Try again or check your network settings. never-leak"),"source_timeout_reported","validation_message",0);
+            String dnsPrefix="Unable to connect to indexer. This is typically caused by DNS/SSL issues. Check DNS settings, ensure IPv6 is working or disabled, consider using different DNS servers, or try a VPN/proxy if needed. See: 'https://wiki.servarr.com/prowlarr/troubleshooting#dns-ssl-connection-issues' ";
+            String dns=new JSONArray().put(new JSONObject().put("propertyName","")
+                .put("errorMessage",dnsPrefix+"Name or service not known (fixture.example.org:443)")
+                .put("detailedDescription","Name or service not known")).toString();
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,dns,"source_dns_reported","validation_message",0);
+            String uncertain=new JSONArray().put(new JSONObject().put("propertyName","")
+                .put("errorMessage",dnsPrefix+"Resource temporarily unavailable (fixture.example.org:443)")
+                .put("detailedDescription","Resource temporarily unavailable")).toString();
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,uncertain,"test_rejected","local_api",0);
+            String unrelated=new JSONArray().put(new JSONObject().put("propertyName","")
+                .put("errorMessage","Different failure. never-leak")
+                .put("detailedDescription","Name or service not known")).toString();
+            draftCase(setup,id,token,gate,tests,saves,status,response,400,unrelated,"test_rejected","local_api",0);
+            int[] codes={401,403,429,503};
+            String[] statusNames={"Unauthorized","Forbidden","TooManyRequests","ServiceUnavailable"};
+            String[] localCategories={"local_auth","local_access_denied","local_rate_limit","local_service_unavailable"};
+            String[] reportedCategories={"source_auth","source_access_denied","source_rate_limit","source_http_error"};
+            for(int i=0;i<codes.length;i++){
+                String prefix=i==3?"Unable to connect to indexer, indexer's server is unavailable. Try again later. ":
+                    "Unable to connect to indexer, check the log above the ValidationFailure for more details. ";
+                String reported=rejection(prefix+"HTTP request failed: ["+codes[i]+":"+statusNames[i]+"] [GET] at [https://fixture.example.org/never-leak]");
+                draftCase(setup,id,token,gate,tests,saves,status,response,codes[i],reported,localCategories[i],"local_api",0);
+                draftCase(setup,id,token,gate,tests,saves,status,response,400,reported,reportedCategories[i],"validation_message",codes[i]);
+            }
+            for(String bad:new String[]{"","[]","invalid JSON","{\"never-leak\":1}","x".repeat(16385)})
+                draftCase(setup,id,token,gate,tests,saves,status,response,200,bad,"local_response_invalid","local_api",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,200,"{}","none","none",0);
+            draftCase(setup,id,token,gate,tests,saves,status,response,200,"\"{}\"" ,"none","none",0);
+            status.set(400);response.set(rejection(empty));onTest.set(()->current.set(false));
+            int before=tests.get();result=setup.testDraft(id,token,true,current::get,gate);
+            assert "stale".equals(result.get("draftFailureCategory"))&&!result.containsKey("draftLocalHttpStatus")
+                &&!result.containsKey("draftReportedUpstreamHttpStatus")&&tests.get()==before+1&&saves.get()==0:result;
+            current.set(true);onTest.set(()->schema.set(new JSONArray().put(new JSONObject(good.toString()).put("priority",12))));
+            before=tests.get();result=setup.testDraft(id,token,true,current::get,gate);
+            assert "stale".equals(result.get("draftFailureCategory"))&&!result.containsKey("draftLocalHttpStatus")
+                &&tests.get()==before+1&&saves.get()==0:result;
+            System.out.println("Draft diagnostics: distinct local and reported upstream statuses, bounded/invalid bodies, known rejection reasons, no secrets, stale failures discarded, no Save");
             System.out.println("Unsaved draft: ordinary Test once, no Save; cancel/stale/saved/duplicate/conflict blocked; failed Test and changed network/schema not accepted");
         }finally{server.stop(0);}
     }

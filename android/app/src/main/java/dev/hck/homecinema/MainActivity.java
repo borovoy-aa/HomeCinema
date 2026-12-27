@@ -1308,7 +1308,7 @@ public class MainActivity extends FlutterActivity {
                         ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(this,p,source,exact);
                         report="scopedProxyApply".equals(method)?route.apply(source,port,selection,confirmed,allowed):
                             "scopedProxyEmbeddedApply".equals(method)?route.applyEmbedded(source,profile,selection,confirmed,allowed):
-                            "scopedProxyRevert".equals(method)?route.revert(confirmed):exact?EmbeddedRouteBridge.sourceStatus(this,p,source):route.status();
+                            "scopedProxyRevert".equals(method)?route.revert(confirmed):exact?EmbeddedRouteBridge.sourceStatus(this,p,source):route.explicitStatus();
                      }catch(Exception e){report=EmbeddedRouteBridge.unavailable(this);}
                     PhoneTrace.scopedRoute(report);
                     final Map<String,Object> value=report;ui.post(()->result.success(value));
@@ -1335,6 +1335,57 @@ public class MainActivity extends FlutterActivity {
                     }catch(Exception e){p.edit().putString("managedStarterStatus","Настройка основных источников не завершена").apply();
                         ui.post(()->result.error("source","Не удалось проверить набор. Повторите позже или откройте каталог.",null));}
                 });return;
+            // Only a freshly selected catalog origin can be resolved.
+            // No search, proxy changes, HTTP to the source, or arbitrary host.
+            case "compareSourceDns":{
+                final Object idValue=call.argument("id"),tokenValue=call.argument("selection");
+                final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final boolean draft=idValue instanceof String&&((String)idValue).length()<=256;
+                final boolean exact=Boolean.TRUE.equals(call.argument("sourceSpecific"));
+                final int epoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
+                if(!Boolean.TRUE.equals(call.argument("confirmed"))||!(tokenValue instanceof String)||
+                    !((String)tokenValue).matches("[0-9a-f]{64}")||epoch==0||(draft==(source>0))){
+                    result.error("source","Подтвердите выбранный источник и текущую сеть.",null);return;
+                }
+                final String token=(String)tokenValue;
+                final Context app=getApplicationContext();
+                final java.util.function.BooleanSupplier allowed=searchAllowed(epoch);
+                try{worker.execute(()->{
+                    Map<String,Object> report=new LinkedHashMap<>();
+                    synchronized(SourceSetup.MUTATION){
+                        try{
+                            if(!allowed.getAsBoolean())throw new IOException("Stale");
+                            if(draft){
+                                SourceSetup setup=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""));
+                                ScopedProxyRoute route=EmbeddedRouteBridge.candidateRoute(app,p);
+                                JSONObject candidate=setup.draftCandidate((String)idValue,token);
+                                route.verifyDirectCandidate(candidate,token,allowed);
+                                String host=ScopedProxyRoute.candidateOrigin(candidate,token);
+                                if(host==null||!allowed.getAsBoolean())throw new IOException("Stale");
+                                report=Hub.sourceDns(app,host,allowed);
+                                JSONObject fresh=setup.draftCandidate((String)idValue,token);
+                                if(!candidate.toString().equals(fresh.toString())||!host.equals(ScopedProxyRoute.candidateOrigin(fresh,token)))
+                                    throw new IOException("Stale");
+                                route.verifyDirectCandidate(fresh,token,allowed);
+                            }else{
+                                ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(app,p,source,exact);
+                                String host=route.existingOrigin(source,token);
+                                if(!allowed.getAsBoolean())throw new IOException("Stale");
+                                report=Hub.sourceDns(app,host,allowed);
+                                if(!host.equals(route.existingOrigin(source,token)))throw new IOException("Stale");
+                            }
+                            if(!allowed.getAsBoolean())throw new IOException("Stale");
+                        }catch(Exception ignored){
+                            report=new LinkedHashMap<>();
+                            report.put("valid",false);
+                            report.put("summary","Сеть, источник или состояние поиска не подтверждены. Обновите состояние. При паузе дождитесь её окончания.");
+                            report.put("rows",Collections.emptyList());
+                        }
+                    }
+                    final Map<String,Object> done=report;ui.post(()->result.success(done));
+                });}catch(RejectedExecutionException e){result.error("source","Проверка DNS недоступна.",null);}
+                return;
+            }
             case "testSourceDraft":{
                 final Object idValue=call.argument("id"),selectionValue=call.argument("selection");
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));

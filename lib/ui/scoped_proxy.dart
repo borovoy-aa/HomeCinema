@@ -8,6 +8,13 @@ import 'cinema_status.dart';
 import 'byedpi_profiles.dart';
 import 'source_connections.dart';
 import 'search_pause.dart';
+import 'source_dns.dart';
+
+String globalProxyLabel(Object? state)=>switch(state){
+  'enabled'=>'Общий прокси Prowlarr включён. Фактический маршрут запроса не подтверждён.',
+  'disabled'=>'Общий прокси Prowlarr выключен.',
+  _=>'Общая настройка прокси Prowlarr не проверена.',
+};
 
 /// A single, explicit search workflow. The selected option is not the active
 /// route. All native changes retain the exact source token and user consent.
@@ -463,6 +470,30 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   bool get canInitialGuided=>widget.cinemaEntry&&!widget.returnToViewing&&parserReady&&status=='off'&&canEmbedded&&
       chosenRow?['retryAfterSeconds']==null&&currentCheck==null&&lastGuided==null&&stamp>0;
+  bool get canCompareDns=>parserReady&&status=='off'&&stamp>0&&chosen!=null&&
+      chosenRow?['embeddedSelection'] is String&&pauseRow?['pauseChecked']==true&&
+      pauseRow?['retryAfterSeconds']==null;
+  Future<void> compareDns()async{
+    if(locked||!canCompareDns)return;
+    final id=chosen,token=chosenRow?['embeddedSelection'],before=stamp,visit=window.visit;
+    if(!await confirm('Сравнить DNS источника?',
+      'Проверим, как Android и Linux определяют адрес одного выбранного источника в текущей сети. Поиска, загрузки и изменения настроек не будет.',
+      'Сравнить'))return;
+    if(!mounted||locked||!window.accepts(visit)||!canCompareDns||stamp!=before||chosen!=id||chosenRow?['embeddedSelection']!=token)return;
+    setState(()=>checking=true);
+    Map<String,dynamic> result={'valid':false,'summary':'Результат DNS не подтверждён.'};
+    try{
+      result=await widget.native.invokeMapMethod<String,dynamic>('compareSourceDns',sourceArgs({
+        'sourceId':id,'selection':token,'networkEpoch':before,'confirmed':true}))??result;
+    }catch(_){}
+    final after=await currentStamp();
+    if(!mounted)return;
+    setState(()=>checking=false);
+    if(!window.accepts(visit)||before!=after||chosen!=id||chosenRow?['embeddedSelection']!=token){
+      await refresh();return;
+    }
+    await showSourceDnsReport(context,result);
+  }
   Future<void> autoSelect({bool initial=false}) async {
     if(locked||!(initial?canInitialGuided:(alternativesSuggested||guidedRetryAllowed))||!canEmbedded||status!='off')return;
     final id=chosen;
@@ -1216,10 +1247,12 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         if(guidedRetryAllowed)
           nodeButton('Повторить проверку подключения',Icons.refresh,locked?null:()=>autoSelect())
         else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
+      if(widget.networkEntry&&canCompareDns&&(guidedFailed||guidedNoResult||cooldownCleared||observed!=null&&observed['status']!='ok'))
+        nodeButton('Сравнить DNS Android и Linux',Icons.network_check,locked?null:compareDns),
       if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...guidedActions(),
       const Divider(height:24),
       if(active)Text('$sourceName · $activeMethod'),
-      if(direct)...[nodeNote('Сейчас: обычное подключение'),const SizedBox(height:8)],
+      if(direct)...[nodeNote('Сейчас: без профиля NODE01'),nodeNote(globalProxyLabel(report['globalProxyState'])),const SizedBox(height:8)],
       if(direct&&widget.exactSourceId!=null)Text(sourceName),
       if(direct&&widget.exactSourceId==null)DropdownButtonFormField<int>(
         key:ValueKey('scoped-source-${chosen??0}'),initialValue:chosen,
@@ -1273,7 +1306,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
 
   String headline()=>switch(status){
-    'off'=>'Обычное подключение',
+    'off'=>'Без профиля NODE01',
     'active'=>'Последнее состояние: $activeMethod назначен',
     'pending'=>'Нужно вернуть подключение',
     'conflict'=>'Изменения заблокированы',

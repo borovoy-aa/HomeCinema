@@ -40,7 +40,7 @@ final class NetworkDoctor {
             long started=System.nanoTime();
             NetworkCheck dns=snapshot.network==null?new NetworkCheck(1,NetworkCheck.UNAVAILABLE,1):
                 checked(context,snapshot,1,4500,()->{
-                    int family=NetworkCheck.addressFamilies(InetAddress.getAllByName(HOST));
+                    int family=NetworkCheck.addressFamilies(snapshot.network.getAllByName(HOST));
                     return new NetworkCheck(1,family==0?NetworkCheck.DNS:NetworkCheck.OK,family);
                 });
             add(rows,dns,started);
@@ -77,6 +77,68 @@ final class NetworkDoctor {
             return report;
         }finally{RUNS.release();}
     }
+    /** One explicit, source-scoped DNS comparison. Host must come from a freshly
+     * verified catalog/indexer token, never the UI/query string. The caller must
+     * revalidate that source before delivering this report. Both observations
+     * use the ordinary current-network resolver; no alternate resolver or HTTP. */
+    static Map<String,Object> sourceDns(Context context,ManagedRuntime runtime,String verifiedHost,java.util.function.BooleanSupplier permitted){
+        Map<String,Object> report=new LinkedHashMap<>();List<Map<String,Object>> rows=new ArrayList<>();
+        report.put("rows",rows);report.put("valid",false);report.put("comparison","unknown");
+        report.put("note","Сравнение DNS выбранного подтверждённого источника: системный резолвер Android и вспомогательный BusyBox в Linux. Это не наблюдение .NET/Prowlarr, не проверка поиска или подключения к сайту. Адреса и имена не включаются в результат. Используется обычный DNS текущей сети.");
+        if(!GuestDnsPlan.sourceHost(verifiedHost)||permitted==null||!permitted.getAsBoolean()){
+            report.put("summary","Источник или разрешение проверки не подтверждены.");return report;
+        }
+        if(!RUNS.tryAcquire()){report.put("summary","Проверка сети уже выполняется.");return report;}
+        try{
+            NetworkSnapshot snapshot=NetworkSnapshot.read(context);
+            int epoch=stamp(context);
+            if(snapshot.network==null||!snapshot.dns.allowed()||epoch<=0||runtime==null){report.put("summary","Сеть, Linux или обычная DNS-политика не подтверждены.");return report;}
+            long revision=runtime.sourceDnsRevision(snapshot);
+            if(revision<=0){report.put("summary","DNS-файл Linux не подтверждён для текущей сети. Проверьте состояние Linux; DNS-запрос не выполнялся.");return report;}
+            java.util.function.BooleanSupplier current=()->!Thread.currentThread().isInterrupted()&&permitted.getAsBoolean()&&
+                stamp(context)==epoch&&snapshot.same(NetworkSnapshot.read(context))&&runtime.sourceDnsRevision(snapshot)==revision;
+            if(!current.getAsBoolean()){report.put("summary","Сеть или состояние изменились. Проверка не выполнялась.");return report;}
+            long started=System.nanoTime();GuestDnsPlan.Observation android=sourceAndroid(snapshot,verifiedHost,current);
+            long androidMs=elapsed(started);
+            if(!current.getAsBoolean()){report.put("summary","Сеть или состояние изменились. Результат не подтверждён.");return report;}
+            started=System.nanoTime();GuestDnsPlan.Observation guest=runtime.sourceDns(snapshot,revision,verifiedHost,current);
+            long guestMs=elapsed(started);
+            if(!current.getAsBoolean()||"changed".equals(guest.state)){
+                report.put("summary","Сеть или состояние изменились. Результат не подтверждён.");return report;
+            }
+            rows.add(android.row("Android · DNS источника",androidMs));
+            rows.add(guest.row("Linux · BusyBox DNS источника",guestMs));
+            report.put("valid",true);String comparison=GuestDnsPlan.Observation.comparison(android,guest);report.put("comparison",comparison);
+            if("answer".equals(android.state)&&"answer".equals(guest.state)){
+                report.put("summary","Обе среды вернули адресные записи. "+("same".equals(comparison)?"Наблюдавшиеся наборы совпали.":"different".equals(comparison)?"Наблюдавшиеся наборы различаются.":"Полное совпадение наборов не установлено.")+" Доступность сервиса поиска не проверена.");
+            }else if("answer".equals(android.state))report.put("summary","Android вернул адреса; Linux не подтвердил адресный ответ. Причина отказа Prowlarr пока не установлена.");
+            else if("answer".equals(guest.state))report.put("summary","Linux вернул адреса; Android не подтвердил адресный ответ. Причина отказа Prowlarr пока не установлена.");
+            else report.put("summary","Обе среды не подтвердили адресные записи. Смотрите категории; причина отказа Prowlarr пока не установлена.");
+            // Final check after formatting, including consent and freshness.
+            if(!current.getAsBoolean()){rows.clear();report.put("valid",false);report.put("comparison","unknown");report.put("summary","Сеть или состояние изменились. Результат не подтверждён.");}
+            return report;
+        }finally{RUNS.release();}
+    }
+    private static GuestDnsPlan.Observation sourceAndroid(NetworkSnapshot snapshot,String host,java.util.function.BooleanSupplier current){
+        Future<GuestDnsPlan.Observation> task=null;
+        java.util.concurrent.atomic.AtomicBoolean started=new java.util.concurrent.atomic.AtomicBoolean();
+        try{
+            if(!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("changed");
+            task=NATIVE.submit(()->{
+                started.set(true);
+                if(!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("changed");
+                try{return GuestDnsPlan.Observation.android(snapshot.network.getAllByName(host));}
+                catch(UnknownHostException e){return GuestDnsPlan.Observation.unavailable("unresolved");}
+                catch(RuntimeException e){return GuestDnsPlan.Observation.unavailable("unknown");}
+            });
+            GuestDnsPlan.Observation result=task.get(4500,TimeUnit.MILLISECONDS);
+            return current.getAsBoolean()?result:GuestDnsPlan.Observation.unavailable("changed");
+        }catch(TimeoutException e){return GuestDnsPlan.Observation.unavailable(started.get()?"timeout":"busy");}
+        catch(RejectedExecutionException e){return GuestDnsPlan.Observation.unavailable("busy");}
+        catch(InterruptedException e){Thread.currentThread().interrupt();return GuestDnsPlan.Observation.unavailable("changed");}
+        catch(ExecutionException e){return GuestDnsPlan.Observation.unavailable("unknown");}
+        finally{if(task!=null&&!task.isDone()){task.cancel(true);NATIVE.remove((Runnable)task);}}
+    }
     static Map<String,Object> doh(Context context,int provider){
         List<Map<String,Object>> rows=new ArrayList<>();Map<String,Object> report=new LinkedHashMap<>();report.put("rows",rows);
         if(DohProbe.provider(provider)==0){report.put("summary","Выберите доверенный DoH-сервис");return report;}
@@ -86,7 +148,7 @@ final class NetworkDoctor {
             long started=System.nanoTime();
             NetworkCheck system=snapshot.network==null?new NetworkCheck(1,NetworkCheck.UNAVAILABLE,1):
                 checked(context,snapshot,1,4500,()->{
-                    int family=NetworkCheck.addressFamilies(InetAddress.getAllByName(HOST));
+                    int family=NetworkCheck.addressFamilies(snapshot.network.getAllByName(HOST));
                     return new NetworkCheck(1,family==0?NetworkCheck.DNS:NetworkCheck.OK,family);
                 });
             add(rows,system,started);

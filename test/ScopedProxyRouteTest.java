@@ -583,6 +583,7 @@ public final class ScopedProxyRouteTest {
         assert route.checkSearch(1,"direct",token,"",false,()->true,null,true).get("status").equals("refused")&&f.logReads==0;
         Map<String,Object> r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
         assert r.get("status").equals("backoff")&&Boolean.FALSE.equals(r.get("searchDispatched"))&&r.get("failureCategory").equals("rate_limit");
+        assert "unknown".equals(r.get("failureRole"))&&"unknown".equals(r.get("externalRequestEvidence"));
         assert r.get("failureEvidence").equals("local_log")&&!r.toString().contains("secret-private-value")&&!r.toString().contains("private-fixture");
         assert f.logReads==1&&f.searchCalls==0&&f.mutations.isEmpty();
         String pauseId=(String)r.get("pauseIdentity");

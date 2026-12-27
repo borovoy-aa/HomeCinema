@@ -325,7 +325,9 @@ final class ManagedRuntime {
         }finally{archive.delete();GuestTar.remove(stage.toPath());}
     }
     private volatile NetworkSnapshot guestDns;
+    private volatile long dnsRevision;
     private void writeDns()throws Exception{
+        guestDns=null;dnsRevision++;
         NetworkSnapshot active=NetworkSnapshot.read(ctx);
         if(!active.dns.allowed())throw new IOException("DNS Linux: "+active.dns.label());
         File resolv=new File(root,"etc/resolv.conf"),part=new File(root,"etc/.hc-resolv");
@@ -333,17 +335,18 @@ final class ManagedRuntime {
             Files.deleteIfExists(part.toPath());write(part,active.dns.resolv());
             if(!active.same(NetworkSnapshot.read(ctx)))throw new IOException("DNS Linux: сеть изменилась");
             Files.move(part.toPath(),resolv.toPath(),StandardCopyOption.REPLACE_EXISTING);
+            if(!active.same(NetworkSnapshot.read(ctx))||!active.dns.matches(resolv))throw new IOException("DNS Linux: сеть или файл изменились");
             guestDns=active;
         }finally{Files.deleteIfExists(part.toPath());}
     }
-    synchronized void refreshDns(){
-        if(!new File(root,".hc-alpine-3.25.0").isFile())return;
-        try{writeDns();}catch(Exception ignored){guestDns=null;}
+    synchronized boolean refreshDns(){
+        if(!new File(root,".hc-alpine-3.25.0").isFile()){guestDns=null;dnsRevision++;return false;}
+        try{writeDns();return true;}catch(Exception ignored){guestDns=null;return false;}
     }
     private synchronized void requireGuestDns()throws Exception{
         NetworkSnapshot current=NetworkSnapshot.read(ctx);
         if(!current.dns.allowed())throw new IOException("DNS Linux: "+current.dns.label());
-        if(!current.same(guestDns))writeDns();
+        if(!probeDnsMatches(current))writeDns();
     }
     String dnsWarning(){
         if(!new File(root,".hc-alpine-3.25.0").isFile())return "";
@@ -351,12 +354,57 @@ final class ManagedRuntime {
         boolean running=ready()||onlineReady()||busy()||onlineProbeBusy();
         String suffix=running?". Уже запущенные службы не остановлены; их соответствие DNS-политике не гарантируется. При необходимости остановите Linux-службы.":". Новый запуск Linux требует совместимой DNS-политики.";
         if(!current.dns.allowed())return "DNS Linux: "+current.dns.label()+suffix;
-        return current.same(guestDns)?"":"DNS Linux: текущая сеть ещё не подтверждена для среды"+suffix;
+        try{if(probeDnsMatches(current))return "";}catch(IOException ignored){}
+        return "DNS Linux: текущая сеть или файл DNS ещё не подтверждены для среды"+suffix;
     }
     private boolean probeDnsMatches(NetworkSnapshot expected)throws IOException{
-        if(stopping||!expected.dns.allowed()||!expected.same(NetworkSnapshot.read(ctx)))return false;
-        File f=new File(root,"etc/resolv.conf");
-        return f.isFile()&&f.length()<=4096&&expected.dns.resolv().equals(new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8));
+        if(stopping||!expected.dns.allowed()||!expected.same(guestDns)||!expected.same(NetworkSnapshot.read(ctx)))return false;
+        long revision=dnsRevision;
+        return expected.dns.matches(new File(root,"etc/resolv.conf"))&&revision==dnsRevision&&expected.same(guestDns)&&expected.same(NetworkSnapshot.read(ctx));
+    }
+    /** Returns a freshness token, not resolver contents. A failed refresh or
+     * changed file invalidates an in-flight comparison, including ABA policy. */
+    long sourceDnsRevision(NetworkSnapshot expected){
+        long revision=dnsRevision;
+        try{return revision>0&&probeDnsMatches(expected)&&revision==dnsRevision?revision:0;}
+        catch(IOException e){return 0;}
+    }
+    GuestDnsPlan.Observation sourceDns(NetworkSnapshot expected,long revision,String verifiedHost,java.util.function.BooleanSupplier current){
+        if(!GuestDnsPlan.sourceHost(verifiedHost)||revision<=0||!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("changed");
+        if(!OwnedTempCleanup.PROBE_LOCK.tryLock())return GuestDnsPlan.Observation.unavailable("busy");
+        OwnedProcess owned=null;
+        try{
+            if(!guestInstalled(root)||!new File(root,"bin/busybox").isFile())return GuestDnsPlan.Observation.unavailable("unavailable");
+            if(sourceDnsRevision(expected)!=revision||!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("changed");
+            // The approved host is passed as a positional shell argument, not
+            // interpolated into the command. No HTTP, public resolver override,
+            // route change, file write or indexer request. The awk filter keeps
+            // at most 32 numeric records in a pipe, with no names or error text.
+            String script="{ /bin/busybox nslookup \"$1\" 2>&1; printf '\\nHC_EXIT:%s\\n' \"$?\"; } | /bin/busybox awk '"+GuestDnsPlan.SOURCE_FILTER+"'";
+            owned=new OwnedProcess(command("/bin/sh","-c",script,"node01-source-dns",verifiedHost),environment(),home,null);
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while(!owned.process.waitFor(200,TimeUnit.MILLISECONDS)){
+                // Check policy and file throughout this short operation. Stop if
+                // another runtime changes the resolver or the selection expires.
+                if(sourceDnsRevision(expected)!=revision||!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("changed");
+                if(System.nanoTime()>=deadline)return GuestDnsPlan.Observation.unavailable("timeout");
+            }
+            if(sourceDnsRevision(expected)!=revision||!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("changed");
+            // Child has exited; never wait for an inherited pipe writer. The
+            // bounded filter cannot fill the pipe. Unexpected output is unknown.
+            ByteArrayOutputStream data=new ByteArrayOutputStream();InputStream input=owned.process.getInputStream();
+            byte[] buffer=new byte[512];int available;
+            while((available=input.available())>0){
+                int n=input.read(buffer,0,Math.min(buffer.length,available));
+                if(n<0)break;
+                if(n==0||data.size()+n>4096||System.nanoTime()>=deadline||!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("unknown");
+                data.write(buffer,0,n);
+            }
+            if(sourceDnsRevision(expected)!=revision||!current.getAsBoolean())return GuestDnsPlan.Observation.unavailable("changed");
+            return GuestDnsPlan.Observation.guest(owned.process.exitValue(),new String(data.toByteArray(),StandardCharsets.UTF_8));
+        }catch(InterruptedException e){Thread.currentThread().interrupt();return GuestDnsPlan.Observation.unavailable("changed");}
+        catch(Exception e){return GuestDnsPlan.Observation.unavailable("unknown");}
+        finally{if(owned!=null){owned.stop();try{owned.process.getInputStream().close();}catch(IOException ignored){}}OwnedTempCleanup.PROBE_LOCK.unlock();}
     }
     // Manual diagnostic processes do not occupy or modify either service slot.
     NetworkCheck networkProbe(NetworkSnapshot expected,int stage){
