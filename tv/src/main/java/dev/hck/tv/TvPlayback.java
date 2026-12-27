@@ -1,0 +1,232 @@
+package dev.hck.tv;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.media.MediaPlayer;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Native personal-video screen. Only an explicit, scoped command may launch
+ * it; no arbitrary URI, shell arguments, embedded browser or public port. */
+public final class TvPlayback extends Activity implements SurfaceHolder.Callback {
+    static final String ACTION="dev.hck.tv.PLAY_PERSONAL";
+    private static final long HEARTBEAT=15000L;
+    private static final int BG=0xff101523,TEXT=0xffeff2fa,DIM=0xffa3afca,ACCENT=0xffb0b9ff;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private final HandlerThread playerThread=new HandlerThread("node01-native-player");
+    private Handler player;
+    private final ThreadPoolExecutor wire=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4),r->{
+        Thread t=new Thread(r,"node01-playback-wire");t.setDaemon(true);return t;
+    });
+    private Link link;
+    private SurfaceView surfaceView;
+    private TextView heading,status;
+    private LinearLayout controlsPanel;
+    private Button toggle,back;
+    private volatile Surface surface;
+    private volatile boolean visible,closed;
+    private final Runnable hideControls=()->{if(controlsPanel!=null&&visible&&!closed)controlsPanel.setVisibility(View.GONE);};
+    private volatile int launchGeneration;
+    private String pendingCommand="",lastCommand="";
+    // Player state is owned exclusively by playerThread.
+    private volatile Session active;
+    private static final class Session {
+        final Link.PlaybackStart start;
+        MediaPlayer media;
+        TvPlaybackDataSource data;
+        boolean prepared,frame,playing,retired;
+        Runnable firstFrameDeadline;
+        Session(Link.PlaybackStart start){this.start=start;}
+    }
+    private static final class Report{
+        final Link.PlaybackStart start;final String state,reason;final long position,duration;final int height;final boolean frame,terminal;
+        Report(Link.PlaybackStart start,String state,String reason,long position,long duration,int height,boolean frame,boolean terminal){
+            this.start=start;this.state=state;this.reason=reason;this.position=position;this.duration=duration;this.height=height;this.frame=frame;this.terminal=terminal;
+        }
+    }
+    private final AtomicReference<Report> lastReport=new AtomicReference<>();
+    private final java.util.concurrent.atomic.AtomicBoolean draining=new java.util.concurrent.atomic.AtomicBoolean();
+    private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
+    @Override protected void onCreate(Bundle saved){
+        super.onCreate(saved);link=new Link(this);playerThread.start();player=new Handler(playerThread.getLooper());
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
+        surfaceView=new SurfaceView(this);root.addView(surfaceView,new FrameLayout.LayoutParams(-1,-1));surfaceView.getHolder().addCallback(this);
+        LinearLayout panel=new LinearLayout(this);controlsPanel=panel;panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(24),dp(16),dp(24),dp(16));panel.setBackgroundColor(0xdb101523);
+        TextView brand=new TextView(this);brand.setText("NODE01  /  ЛИЧНОЕ ВИДЕО");brand.setTextColor(ACCENT);brand.setTextSize(13);panel.addView(brand);
+        heading=new TextView(this);heading.setTextColor(TEXT);heading.setTextSize(24);heading.setMaxLines(1);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);panel.addView(heading);
+        status=new TextView(this);status.setTextColor(DIM);status.setTextSize(17);panel.addView(status);
+        LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+        toggle=button("Пауза");toggle.setEnabled(false);toggle.setOnClickListener(v->player.post(this::toggle));row.addView(toggle);
+        back=button("Закрыть");back.setOnClickListener(v->finish());row.addView(back);panel.addView(row);
+        FrameLayout.LayoutParams overlay=new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM);
+        root.addView(panel,overlay);setContentView(root);back.requestFocus();
+        if(saved!=null){paint("Просмотр не восстановлен","Откройте видео с телефона ещё раз.",false,false);}
+        else acceptIntent(getIntent());
+    }
+    private Button button(String title){
+        Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setTextSize(16);b.setTextColor(TEXT);
+        android.graphics.drawable.GradientDrawable normal=new android.graphics.drawable.GradientDrawable();normal.setColor(0xff253049);normal.setCornerRadius(dp(10));
+        android.graphics.drawable.GradientDrawable focus=new android.graphics.drawable.GradientDrawable();focus.setColor(0xff46527f);focus.setCornerRadius(dp(10));focus.setStroke(dp(2),ACCENT);
+        android.graphics.drawable.StateListDrawable bg=new android.graphics.drawable.StateListDrawable();bg.addState(new int[]{android.R.attr.state_focused},focus);bg.addState(new int[]{},normal);b.setBackground(bg);
+        b.setPadding(dp(22),0,dp(22),0);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(50));lp.setMargins(0,dp(10),dp(12),0);b.setLayoutParams(lp);return b;
+    }
+    private void paint(String title,String text,boolean usable,boolean playing){
+        if(closed)return;
+        heading.setText(title);status.setText(text);toggle.setText(playing?"Пауза":"Воспроизвести");toggle.setEnabled(usable);
+        controlsPanel.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideControls);
+        if(usable&&!toggle.hasFocus()&&!back.hasFocus())toggle.requestFocus();
+        if(usable&&playing)ui.postDelayed(hideControls,4500);
+    }
+    private void render(Session s,String text){
+        boolean playing=s.playing,usable=s.frame&&!s.retired;
+        ui.post(()->{if(!closed&&visible&&active==s)paint(s.start.title,text,usable,playing);});
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getKeyCode()!=KeyEvent.KEYCODE_BACK&&
+            controlsPanel!=null&&controlsPanel.getVisibility()!=View.VISIBLE){
+            controlsPanel.setVisibility(View.VISIBLE);toggle.requestFocus();
+            ui.removeCallbacks(hideControls);ui.postDelayed(hideControls,4500);
+            return true; // first press reveals controls, never toggles blindly
+        }
+        return super.dispatchKeyEvent(event);
+    }
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);acceptIntent(intent);}
+    private void acceptIntent(Intent intent){
+        String command=intent==null?null:intent.getStringExtra("commandId");
+        if(intent==null||!ACTION.equals(intent.getAction())||command==null||!command.matches("[0-9a-f]{32}")){
+            if(lastCommand.isEmpty())paint("Нет команды","Откройте личное видео на телефоне.",false,false);return;
+        }
+        if(command.equals(lastCommand)||command.equals(pendingCommand))return;
+        pendingCommand=command;launchIfReady();
+    }
+    @Override protected void onStart(){super.onStart();visible=true;launchIfReady();}
+    @Override public void surfaceCreated(SurfaceHolder holder){surface=holder.getSurface();launchIfReady();}
+    @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height){}
+    @Override public void surfaceDestroyed(SurfaceHolder holder){
+        surface=null;launchGeneration++;if(player!=null)player.post(()->retireActive("player"));
+    }
+    private void launchIfReady(){
+        Surface target=surface;
+        if(closed||!visible||target==null||!target.isValid()||pendingCommand.isEmpty())return;
+        String command=pendingCommand;pendingCommand="";lastCommand=command;
+        int generation=++launchGeneration;
+        if(active==null)paint("Открываем видео","Проверяем подтверждённую команду…",false,false);
+        try{wire.execute(()->{
+            Link.PlaybackStart start;
+            try{start=link.beginPlayback(command,()->alive(generation,target));}
+            catch(Exception denied){ui.post(()->{if(alive(generation,target)&&active==null)paint("Не удалось открыть","Команда устарела или связь потеряна. Повторите на телефоне.",false,false);});return;}
+            if(!alive(generation,target)){safeReport(new Report(start,"failed","player",0,0,0,false,true));return;}
+            player.post(()->{
+                if(!alive(generation,target)){enqueueReport(new Report(start,"failed","player",0,0,0,false,true));return;}
+                // The old session is retired only after the exact new begin was acknowledged.
+                retireActive("replaced");open(start,target);
+            });
+        });}catch(RejectedExecutionException busy){paint("Команда занята","Повторите после завершения текущей операции.",false,false);}
+    }
+    private boolean alive(int generation,Surface target){
+        return !closed&&visible&&launchGeneration==generation&&surface==target&&target.isValid();
+    }
+    private void open(Link.PlaybackStart start,Surface target){
+        Session s=new Session(start);active=s;render(s,"Загрузка видео…");
+        try{
+            s.data=new TvPlaybackDataSource(link,start.binding,start.revision,start.session,start.bytes);
+            MediaPlayer m=new MediaPlayer();s.media=m;
+            m.setSurface(target);
+            m.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build());
+            m.setOnPreparedListener(p->{if(active!=s||s.retired)return;s.prepared=true;
+                try{p.start();s.playing=true;render(s,"Ожидаем первый кадр…");}catch(RuntimeException e){fail(s,"player");}});
+            m.setOnInfoListener((p,what,extra)->{
+                if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START){
+                    if(!s.frame){
+                        s.frame=true;if(s.firstFrameDeadline!=null)player.removeCallbacks(s.firstFrameDeadline);render(s,"Воспроизведение");
+                        enqueueReport(sample(s,"playing","",false));player.removeCallbacks(beat);player.postDelayed(beat,HEARTBEAT);
+                    }
+                    return true;
+                }
+                if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_BUFFERING_START)render(s,"Буферизация…");
+                if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_BUFFERING_END)render(s,s.playing?"Воспроизведение":"Пауза");
+                return false;
+            });
+            m.setOnCompletionListener(p->{if(active==s&&!s.retired){
+                Report finished=sample(s,s.frame?"ended":"failed",s.frame?"":"decode",true);release(s);enqueueReport(finished);
+                ui.post(()->{if(!closed&&visible)paint(start.title,"Просмотр завершён",false,false);});
+            }});
+            m.setOnErrorListener((p,what,extra)->{if(active==s&&!s.retired)fail(s,extra==MediaPlayer.MEDIA_ERROR_IO?"network":"decode");return true;});
+            s.firstFrameDeadline=()->{if(active==s&&!s.retired&&!s.frame)fail(s,"timeout");};
+            player.postDelayed(s.firstFrameDeadline,35000);
+            m.setDataSource(s.data);m.prepareAsync();
+        }catch(Exception failure){fail(s,"player");}
+    }
+    private final Runnable beat=new Runnable(){public void run(){
+        Session s=active;if(s==null||s.retired||!s.frame)return;
+        enqueueReport(sample(s,s.playing?"playing":"paused","",false));
+        if(visible&&!closed)player.postDelayed(this,HEARTBEAT);
+    }};
+    private Report sample(Session s,String state,String reason,boolean terminal){
+        long position=0,duration=0;int height=0;
+        if(s.media!=null&&s.prepared)try{
+            duration=Math.max(0,Math.min(86400000L,s.media.getDuration()));
+            position=Math.max(0,Math.min(86400000L,s.media.getCurrentPosition()));
+            if(duration>0)position=Math.min(position,duration);
+            int h=s.media.getVideoHeight();height=h>=64&&h<=4320?h:0;
+        }catch(RuntimeException ignored){}
+        return new Report(s.start,state,reason,position,duration,height,s.frame,terminal);
+    }
+    private void toggle(){
+        Session s=active;if(s==null||s.retired||!s.frame)return;
+        try{
+            if(s.playing){s.media.pause();s.playing=false;render(s,"Пауза");enqueueReport(sample(s,"paused","",false));}
+            else{s.media.start();s.playing=true;render(s,"Воспроизведение");enqueueReport(sample(s,"playing","",false));}
+        }catch(RuntimeException failure){fail(s,"player");}
+    }
+    private void fail(Session s,String reason){
+        Report report=sample(s,"failed",reason,true);release(s);enqueueReport(report);
+        ui.post(()->{if(!closed&&visible&&active==null)paint(s.start.title,"Видео не запустилось. Проверьте связь и формат файла.",false,false);});
+    }
+    private void retireActive(String reason){
+        Session s=active;if(s==null)return;
+        Report report=sample(s,s.frame?"ended":"failed",s.frame?"":"player",true);
+        release(s);if(!"replaced".equals(reason))enqueueReport(report);
+    }
+    private void release(Session s){
+        if(s.retired)return;s.retired=true;if(active==s)active=null;player.removeCallbacks(beat);if(s.firstFrameDeadline!=null)player.removeCallbacks(s.firstFrameDeadline);
+        // Abort a blocked range before releasing the native decoder.
+        if(s.data!=null)try{s.data.close();}catch(Exception ignored){}
+        if(s.media!=null)try{s.media.release();}catch(RuntimeException ignored){}
+        s.data=null;s.media=null;
+    }
+    /** Coalesce ordinary telemetry: no queue growing with playback time. An
+     * explicit terminal event is not overwritten by an older heartbeat. */
+    private void enqueueReport(Report report){
+        lastReport.updateAndGet(old->old!=null&&old.terminal&&!report.terminal&&old.start==report.start?old:report);
+        drain();
+    }
+    private void drain(){
+        if(!draining.compareAndSet(false,true))return;
+        try{wire.execute(()->{
+            try{Report r;while((r=lastReport.getAndSet(null))!=null)safeReport(r);}
+            finally{draining.set(false);if(lastReport.get()!=null)drain();}
+        });}catch(RejectedExecutionException stopped){draining.set(false);}
+    }
+    private static void safeReport(Report r){
+        try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason);}catch(Exception ignored){}
+    }
+    @Override protected void onStop(){
+        visible=false;launchGeneration++;pendingCommand="";ui.removeCallbacks(hideControls);
+        if(player!=null)player.post(()->retireActive("player"));
+        super.onStop();
+    }
+    @Override protected void onDestroy(){
+        closed=true;visible=false;launchGeneration++;
+        if(player!=null)player.post(()->{retireActive("player");wire.shutdown();playerThread.quitSafely();});
+        super.onDestroy();
+    }
+}

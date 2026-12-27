@@ -18,6 +18,14 @@ for name,activity in activities.items():
     if name in {".Cinema",".TvHome"}:
         assert activity.attrib[ns+"exported"]=="true"
         assert activity.attrib[ns+"launchMode"]=="singleTask"
+    elif name==".TvPlayback":
+        # Shell/ADB-only exact command launch, not available to other apps.
+        assert activity.attrib[ns+"exported"]=="true"
+        assert activity.attrib[ns+"permission"]=="android.permission.DUMP"
+        assert activity.attrib[ns+"launchMode"]=="singleTask"
+        assert activity.attrib[ns+"taskAffinity"]=="dev.hck.tv.playback"
+        assert activity.attrib[ns+"excludeFromRecents"]=="true"
+        assert not cats(activity)
     else:
         assert activity.attrib.get(ns+"exported","false")=="false"
         assert not cats(activity)
@@ -54,4 +62,5 @@ badging=subprocess.check_output([str(aapt),"dump","badging",str(apk)], text=True
 assert "package: name='dev.hck.tv'" in badging
 assert "launchable-activity: name='dev.hck.tv.TvHome'" in badging
 assert "launchable-activity: name='dev.hck.tv.Cinema'" not in badging
+assert "launchable-activity: name='dev.hck.tv.TvPlayback'" not in badging
 print("TV hub source + packaged launcher, direct Cinema route, task isolation, D-pad and logs OK")

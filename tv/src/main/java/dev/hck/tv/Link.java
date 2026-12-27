@@ -67,6 +67,7 @@ final class Link {
         if(!clientCode.isEmpty()&&(path.equals("/profile")||path.equals("/ack")||path.startsWith("/search?")))con.setRequestProperty("X-Node01-Client-Code",clientCode);
         if(path.equals("/profile")){
             con.setRequestProperty("X-Node01-Content-Capability","1");
+            con.setRequestProperty("X-Node01-Playback-Capability","1");
             con.setRequestProperty("X-Node01-Search-Capability","1");
         }
         return con;
@@ -278,6 +279,63 @@ final class Link {
                 },()->transfer.alive()&&authorized.getAsBoolean(),progress);
             }
         }finally{transfer.clear(con);con.disconnect();}
+    }
+    static final class PlaybackStart {
+        final JSONObject binding;final int revision;final String command,session,title,mime;final long bytes;
+        PlaybackStart(JSONObject binding,int revision,String command,JSONObject claim)throws Exception{
+            this.binding=new JSONObject(binding.toString());this.revision=revision;this.command=command;
+            session=claim.getString("sessionId");title=claim.getString("title");mime=claim.getString("mime");bytes=claim.getLong("bytes");
+            if(!command.equals(claim.getString("commandId"))||!binding.getString("id").equals(claim.getString("tvId"))||
+                !session.matches("[0-9a-f]{32}")||!"personal".equals(claim.optString("kind"))||
+                !mime.startsWith("video/")||mime.length()>80||bytes<=0||title.isEmpty()||title.length()>256)throw new IOException("Invalid playback offer");
+        }
+    }
+    private static JSONObject playbackRequest(JSONObject binding,int revision,String operation,String command,String session,String report)throws Exception{
+        if(revision<=0||binding.has("ticket")||!binding.getString("id").matches("[0-9a-f]{32}")||
+            !binding.getString("key").matches("[0-9a-f]{64}")||
+            !operation.matches("claim|begin|status|report|control|control-result")||
+            command!=null&&!command.matches("[0-9a-f]{32}")||session!=null&&!session.matches("[0-9a-f]{32}"))throw new IOException();
+        HttpsURLConnection c=connect(binding,"/playback/"+operation,revision,"",5000);
+        if(command!=null)c.setRequestProperty("X-Playback-Command",command);
+        if(session!=null)c.setRequestProperty("X-Playback-Session",session);
+        if(report!=null)c.setRequestProperty("X-Playback-Report",report);
+        try{
+            if(c.getResponseCode()!=200)throw new IOException("Playback session unavailable");
+            return new JSONObject(ReadBudget.text(c.getInputStream(),8192,ReadBudget.deadline(5000)));
+        }finally{c.disconnect();}
+    }
+    /** One explicit native launch. A repeated claim without firstClaim must
+     * never start again. Only a known first claim may recover a lost begin ACK
+     * by looking up that exact command and session. */
+    PlaybackStart beginPlayback(String command,java.util.function.BooleanSupplier alive)throws Exception{
+        String rawHome=p.getString("home","{}");
+        JSONObject binding=new JSONObject(rawHome);int revision=current().optInt("rev",0);
+        if(!alive.getAsBoolean())throw new IOException();
+        JSONObject claim=playbackRequest(binding,revision,"claim",command,null,null);
+        if(!claim.optBoolean("firstClaim")||!"accepted".equals(claim.optString("status")))throw new IOException("Offer expired or already accepted");
+        PlaybackStart start=new PlaybackStart(binding,revision,command,claim);
+        if(!alive.getAsBoolean()||!rawHome.equals(p.getString("home","{}"))||revision!=current().optInt("rev",0))throw new IOException();
+        JSONObject begin;
+        try{begin=playbackRequest(binding,revision,"begin",command,start.session,null);}
+        catch(Exception lost){
+            if(!alive.getAsBoolean())throw lost;
+            begin=playbackRequest(binding,revision,"status",command,null,null);
+        }
+        if(!"loading".equals(begin.optString("status"))||!start.session.equals(begin.optString("sessionId")))throw new IOException("Playback not started");
+        if(!alive.getAsBoolean()||!rawHome.equals(p.getString("home","{}"))||revision!=current().optInt("rev",0)){
+            try{reportPlayback(start,"failed",0,0,0,false,"player");}catch(Exception ignored){}
+            throw new IOException("Playback cancelled");
+        }
+        return start;
+    }
+    static void reportPlayback(PlaybackStart start,String state,long position,long duration,int height,boolean frame,String reason)throws Exception{
+        if(!state.matches("playing|paused|ended|failed")||position<0||duration<0||height<0||reason==null||
+            !reason.matches("|network|decode|access|unsupported|player|timeout"))throw new IOException();
+        // The server independently gates session scope and accepts PLAYING only
+        // after this native player's actual first-frame event.
+        String report=state+":"+position+":"+duration+":"+height+":"+(frame?1:0)+":"+reason;
+        JSONObject reply=playbackRequest(start.binding,start.revision,"report",null,start.session,report);
+        if(!state.equals(reply.optString("status")))throw new IOException("Playback confirmation unavailable");
     }
     /** Captures the exact authenticated binding and profile; no arbitrary
      * host or source URI is accepted via playback commands. */

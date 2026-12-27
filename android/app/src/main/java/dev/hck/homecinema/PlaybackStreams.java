@@ -18,6 +18,15 @@ final class PlaybackStreams {
         synchronized(this){old=active.remove(tv);}
         if(old!=null)old.abort();
     }
+    void invalidateSession(String tv,String session){
+        Lease old;
+        synchronized(this){
+            old=active.get(tv);
+            if(old==null||!old.session.equals(session))return;
+            active.remove(tv);
+        }
+        old.abort();
+    }
     void abortAll(){retire(false);}
     void close(){retire(true);}
     private void retire(boolean permanently){

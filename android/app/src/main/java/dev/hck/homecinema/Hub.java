@@ -1076,7 +1076,13 @@ public class Hub extends Service {
                 long now=Presence.now();
                 switch(path){
                     case "/playback/claim":result=playback.claim(scope,command,now);break;
-                    case "/playback/begin":result=playback.begin(scope,command,sid,now);break;
+                    case "/playback/begin":{
+                        Object previous=playback.active(scope,now).get("sessionId");
+                        result=playback.begin(scope,command,sid,now);
+                        if("loading".equals(result.get("status"))&&previous instanceof String&&!sid.equals(previous))
+                            playbackStreams.invalidateSession(id,(String)previous);
+                        break;
+                    }
                     case "/playback/status":result=playback.status(scope,command,now);break;
                     case "/playback/report":{
                         String[] f=req.getHeaders().getOrDefault("x-playback-report","").split(":",-1);
