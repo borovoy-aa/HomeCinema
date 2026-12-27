@@ -74,7 +74,9 @@ def main():
         session=lt.session({"listen_interfaces":PEER_IP+":18092","outgoing_interfaces":PEER_IP,
             "enable_dht":False,"enable_lsd":False,"enable_upnp":False,"enable_natpmp":False,
             "enable_incoming_utp":False,"enable_outgoing_utp":False})
-        info=lt.torrent_info(lt.bdecode(benc({b"info":INFO})))
+        meta=d/"fixture.torrent"
+        meta.write_bytes(b"d4:info"+INFO+b"e")
+        info=lt.torrent_info(str(meta))
         handle=session.add_torrent({"ti":info,"save_path":tmp,"flags":lt.torrent_flags.seed_mode})
         for _ in range(40):
             if handle.status().is_seeding:break
