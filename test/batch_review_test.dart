@@ -14,10 +14,12 @@ const targets = [
 void main() {
   late List<int> calls;
   late String status;
+  String? failureEvidence;
   Completer<void>? waiting;
   setUp(() {
     calls = [];
     status = 'ok';
+    failureEvidence = null;
     waiting = null;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -41,6 +43,7 @@ void main() {
         'sourceId': id,
         'mode': 'direct',
         'status': id == 1 ? status : 'ok',
+        if (id == 1 && failureEvidence != null) 'failureEvidence': failureEvidence,
         'count': 3,
         'inlineCount': 2,
       };
@@ -135,6 +138,20 @@ void main() {
     expect(find.textContaining('Найдено:'), findsOneWidget);
     await t.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final failure in ['timeout', 'transport_error', 'local_auth', 'local_rate_limit', 'local_service_unavailable']) {
+    testWidgets('Stop when the local API fails ($failure)', (t) async {
+      status = failure;
+      failureEvidence = 'local_api';
+      await start(t);
+      await approve(t);
+      await t.pumpAndSettle();
+      expect(calls, [1]);
+      expect(find.textContaining('Остальные источники не проверялись'), findsOneWidget);
+      expect(find.textContaining('Найдено:'), findsNothing);
+      await t.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('Old counts expire once, without an automatic retry', (t) async {
     await start(t);

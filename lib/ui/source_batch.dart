@@ -235,8 +235,12 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
       'local_rate_limit' => 'Локальный сервис ограничил запросы · повторите позже',
       'local_service_unavailable' || 'local_http_rejected' => 'Локальный сервис не подтвердил запрос',
 
-      'timeout' => 'Истекло ожидание локального сервиса · причина неизвестна',
-      'transport_error' => 'Нет ответа · проверьте подключение отдельно',
+      'timeout' => result['failureEvidence'] == 'local_api'
+          ? 'Истекло ожидание локального сервиса · причина неизвестна'
+          : 'Нет ответа · причина неизвестна',
+      'transport_error' => result['failureEvidence'] == 'local_api'
+          ? 'Нет ответа от локального сервиса'
+          : 'Нет ответа · проверьте подключение отдельно',
       'source_disabled' => 'Источник выключен',
       'source_missing' => 'Источник удалён',
       'no_sources' => 'Нет настроенных источников',
