@@ -1,0 +1,31 @@
+// Research-only dependency audit. Report public component coordinates and
+// artifact SHA-256, never environment variables, credentials or file paths.
+import java.security.MessageDigest
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.findProject(':app')
+    if (app == null) throw new GradleException("missing app")
+    app.tasks.register('node01RuntimeAudit') {
+        doLast {
+            def config = app.configurations.getByName('debugRuntimeClasspath')
+            def rows = []
+            config.incoming.artifacts.artifacts.each { artifact ->
+                File file = artifact.file
+                if (!file.isFile()) throw new GradleException("not a runtime artifact")
+                def md = MessageDigest.getInstance('SHA-256')
+                file.withInputStream { input ->
+                    byte[] buffer = new byte[8192]
+                    int n
+                    while ((n=input.read(buffer))!=-1) md.update(buffer,0,n)
+                }
+                String component = artifact.id.componentIdentifier.displayName
+                // Coordinates must not contain an absolute local path.
+                if(component.contains('/') || component.contains('\\') || component.contains('\n') || component.contains('\t'))
+                    throw new GradleException('unexpected local dependency component')
+                rows.add(component+'\t'+file.name+'\t'+md.digest().encodeHex().toString())
+            }
+            if(rows.isEmpty())throw new GradleException("empty runtime inventory")
+            File out = new File(app.rootProject.projectDir,'node01-runtime-audit.tsv')
+            out.text='component\tartifact\tsha256\n'+rows.sort().join('\n')+'\n'
+        }
+    }
+}

@@ -34,7 +34,9 @@ jobs:
           git checkout --detach FETCH_HEAD
           git -c protocol.file.allow=never submodule update --init --recursive --depth=1
           python3 "$SRC/harden.py" "$RUNNER_TEMP/airplayer"
-          git submodule status --recursive
+          git submodule status --recursive > "$RUNNER_TEMP/airplay-gitlinks.txt"
+          test -s "$RUNNER_TEMP/airplay-gitlinks.txt"
+          if grep -v "^ " "$RUNNER_TEMP/airplay-gitlinks.txt"; then exit 1; fi
           LIB="$RUNNER_TEMP/airplayer/app/src/main/cpp/third_party/UxPlay/lib"
           cc -std=gnu17 -D_GNU_SOURCE -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -I "$LIB" "$SRC/NativeLanGuardTest.c" "$LIB/netutils.c" "$LIB/compat.c" -pthread -o "$RUNNER_TEMP/native-lan-test"
           "$RUNNER_TEMP/native-lan-test"
@@ -62,5 +64,15 @@ jobs:
           "$SDK/cmdline-tools/latest/bin/apkanalyzer" manifest print "$APK" > "$RUNNER_TEMP/companion-manifest.xml"
           python3 "$GITHUB_WORKSPACE/research/airplay-proof/verify_companion.py" "$RUNNER_TEMP/companion-manifest.xml" "$APK"
           bash gradlew --no-daemon :app:dependencies --configuration debugRuntimeClasspath > "$RUNNER_TEMP/android-dependencies.txt"
+          bash gradlew --no-daemon -I "$GITHUB_WORKSPACE/research/airplay-proof/audit.gradle" :app:node01RuntimeAudit
+          test -s node01-runtime-audit.tsv
+          mkdir -p "$RUNNER_TEMP/node01-airplay-audit"
+          cp node01-runtime-audit.tsv "$RUNNER_TEMP/android-dependencies.txt" "$RUNNER_TEMP/airplay-gitlinks.txt" "$RUNNER_TEMP/companion-manifest.xml" "$RUNNER_TEMP/node01-airplay-audit/"
+          cp "$GITHUB_WORKSPACE/research/airplay-proof/SOURCE-MANIFEST.json" "$GITHUB_WORKSPACE/research/airplay-proof/COMPANION-NOTICE.md" "$RUNNER_TEMP/node01-airplay-audit/"
           sha256sum "$APK" "$RUNNER_TEMP/android-dependencies.txt"
           rm "$APK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NODE01-AirPlay-source-audit
+          path: ${{ runner.temp }}/node01-airplay-audit/
+          if-no-files-found: error

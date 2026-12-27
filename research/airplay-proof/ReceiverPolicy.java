@@ -4,7 +4,7 @@ import java.security.SecureRandom;
 
 /** Research receiver: visible, explicit start; media-only inactivity lease. */
 public final class ReceiverPolicy {
-    public static final long IDLE_MS = 300_000L, PIN_MS=60_000L, RECENT_MEDIA_MS=3_000L;
+    public static final long WAIT_MS=120_000L, IDLE_MS=300_000L, PIN_MS=60_000L, RECENT_MEDIA_MS=3_000L;
     private long last=-1,mediaAt=-1,pinAt=-1;
     private boolean pinUsed;
     public synchronized void begin(long now) {
@@ -39,7 +39,7 @@ public final class ReceiverPolicy {
         return !expired(now)&&mediaAt>=0&&now>=mediaAt&&now-mediaAt<RECENT_MEDIA_MS;
     }
     public synchronized boolean expired(long now){
-        return last<0||now<last||now-last>=IDLE_MS||
+        return last<0||now<last||now-last>=(mediaAt<0?WAIT_MS:IDLE_MS)||
             pinAt>=0&&(now<pinAt||now-pinAt>=PIN_MS);
     }
     public synchronized void stop(){last=-1;mediaAt=-1;pinAt=-1;pinUsed=false;}

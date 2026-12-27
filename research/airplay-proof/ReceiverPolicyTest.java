@@ -7,8 +7,9 @@ public final class ReceiverPolicyTest {
         ReceiverPolicy p=new ReceiverPolicy();
         require(p.expired(1)); require(!p.media(1));
         p.begin(100);
-        require(!p.expired(299999)); require(p.media(299999));
-        require(!p.expired(599998)); require(p.expired(599999)); require(!p.media(599999));
+        require(!p.expired(120099)); require(p.expired(120100)); require(!p.media(120100));
+        p.begin(100);require(p.media(120099));
+        require(!p.expired(420098)); require(p.expired(420099)); require(!p.media(420099));
         p.stop(); require(!p.media(600000)); p.begin(600000); require(p.media(600001));
         require(p.expired(599999)); p.stop();
         p.begin(1000);require(!p.recentMedia(1000));require(!p.canRegister(1000));require(p.pin(1001));require(p.canRegister(1001));
@@ -26,6 +27,6 @@ public final class ReceiverPolicyTest {
         require(ReceiverPolicy.decodeIdentity("020000")==null);
         try { ReceiverPolicy.newIdentity(new SecureRandom(){@Override public void nextBytes(byte[] b){throw new IllegalStateException("rng");}}); throw new AssertionError(); }
         catch(IllegalStateException expected) {}
-        System.out.println("ReceiverPolicy: idle, non-refreshing 60s PIN, no second challenge, actual media-observed state, stop/restart, identity bounds, RNG fail-closed OK");
+        System.out.println("ReceiverPolicy: two-minute initial wait, idle, non-refreshing 60s PIN, no second challenge, actual media-observed state, stop/restart, identity bounds, RNG fail-closed OK");
     }
 }

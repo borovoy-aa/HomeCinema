@@ -53,6 +53,6 @@
     "cmake": "3.22.1",
     "jdk": "21"
   },
-  "androidDependencies": "Pinned upstream Gradle version catalog; review full resolved transitive components, notices and checksums before production distribution.",
+  "androidDependencies": "Pinned upstream Gradle version catalog; source-only CI emits resolved debug runtime component inventory and SHA-256 per artifact. Full license classification, corresponding sources, notices and relink verification remain distribution gates.",
   "licenseGate": "No APK release until corresponding patched sources, build dependencies, notices, LGPL relink/source obligations and full third-party audit verified; test-only package, no DRM access or protected-media support."
 }
