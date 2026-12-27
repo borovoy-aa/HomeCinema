@@ -94,4 +94,43 @@ void main(){
     await tester.pumpWidget(const SizedBox());await tester.pumpAndSettle();
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null);
   });
+
+  testWidgets('Comparison uses manual arm/read, shows first gateway divergence and unknown TV display',(tester)async{
+    const native=MethodChannel('torrent-comparison-fixture');
+    final calls=<MethodCall>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call);
+      switch(call.method){
+        case 'torrentOwnerSearch': return {'status':'empty','searchId':'fixture','input':3,'items':[],'compareAvailable':true};
+        case 'torrentOwnerCompare':
+          if(call.arguments['arm']==true)return {'status':'waiting','phone':{'outcome':'answered','ageSeconds':2,'input':3,'returned':0}};
+          return {'status':'complete','firstDifference':'projection','phone':{'outcome':'answered','ageSeconds':5,'input':3,'returned':0},
+            'tvGateway':{'outcome':'answered','ageSeconds':1,'input':3,'returned':2},'tvDisplay':'unknown'};
+        default:return true;
+      }
+    });
+    await tester.pumpWidget(const MaterialApp(home:TorrentCinemaScreen(native:native,tvId:'tv',tvName:'Fixture TV')));
+    await tester.enterText(find.byType(TextField),'Synthetic fixture');
+    await tester.tap(find.text('Найти'));await tester.pumpAndSettle();
+    expect(calls.where((x)=>x.method=='torrentOwnerCompare'),isEmpty);
+    await tester.ensureVisible(find.text('Сравнить с ТВ'));await tester.tap(find.text('Сравнить с ТВ'));await tester.pumpAndSettle();
+    expect(calls.last.arguments['arm'],true);
+    expect(find.textContaining('Теперь выполните на ТВ поиск'),findsOneWidget);
+    // No timer/poll/hidden additional source request.
+    await tester.pump(const Duration(seconds:20));
+    expect(calls.where((x)=>x.method=='torrentOwnerCompare').length,1);
+    await tester.ensureVisible(find.text('Посмотреть результат'));await tester.tap(find.text('Посмотреть результат'));await tester.pumpAndSettle();
+    expect(calls.last.arguments['arm'],false);
+    expect(calls.where((x)=>x.method=='torrentOwnerSearch').length,1);
+    expect(find.textContaining('Первое расхождение: Подготовка ссылок'),findsOneWidget);
+    expect(find.textContaining('Список на экране ТВ: неизвестно'),findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pumpAndSettle();
+    expect(calls.last.method,'torrentOwnerCancel');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Сравнение с ТВ'),findsNothing);
+    await tester.pumpWidget(const SizedBox());await tester.pumpAndSettle();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null);
+  });
 }

@@ -432,6 +432,18 @@ public class MainActivity extends FlutterActivity {
                 }
                 result.success(true);return;
             }
+            case "torrentOwnerCompareCancel":{
+                String tv=call.argument("tvId"),client=call.argument("clientId");
+                if(tv!=null&&tv.matches("[0-9a-f]{32}")&&client!=null&&client.matches("[0-9a-f]{32}")&&(tv+client).equals(torrentOwner.get()))
+                    Hub.ownerTorrentCompareCancel(tv,client);
+                result.success(true);return;
+            }
+            case "torrentOwnerCompare":{
+                String tv=call.argument("tvId"),client=call.argument("clientId");
+                if(tv==null||!tv.matches("[0-9a-f]{32}")||client==null||!client.matches("[0-9a-f]{32}")||
+                    !(tv+client).equals(torrentOwner.get())){result.success(Collections.singletonMap("status","stale"));return;}
+                result.success(Hub.ownerTorrentCompare(this,tv,client,Boolean.TRUE.equals(call.argument("arm"))));return;
+            }
             case "torrentOwnerSearch":case "torrentOwnerMore":case "torrentOwnerMetadata":case "torrentOwnerPrepare":{
                 String method=call.method,tv=call.argument("tvId"),client=call.argument("clientId"),
                     query=call.argument("query"),search=call.argument("searchId"),selection=call.argument("resultId");

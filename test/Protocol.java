@@ -515,6 +515,28 @@ public class Protocol {
             externalProxy.set(false);
             continuationFixture.set(false);api.diagnosticEpoch=()->0;api.continuationDirect=()->false;
             System.out.println("Search continuation HTTPS: opt-in only, two isolated tokens, no repeated search, single-use, TV/revision/network/route/config rejection");
+            // Actual phone owner search and authenticated TV HTTPS request, not
+            // just two fabricated counters. Arm/read itself must not query a source.
+            api.diagnosticEpoch=()->30;
+            values.put("deviceScope",new JSONObject().put("id",id).toString());
+            api.presence.playbackCapability(id,key,12,30,true,true);
+            api.presence.record(id,key,"127.0.0.1","30");api.presence.ack(id,key,12,"ok");
+            String comparisonOwner=Identity.token().substring(0,32);
+            int compareStart=queries.get();
+            assert Boolean.TRUE.equals(api.torrentSearch(id,key,comparisonOwner,"fixture").get("compareAvailable"));
+            String compareScope=api.comparisonScope(id,key);assert compareScope!=null;
+            assert api.searchComparison.view(id,comparisonOwner,compareScope,true).get("status").equals("waiting");
+            assert queries.get()==compareStart+1;
+            assert request(cfg,"/search?query=fixture&type=search",12).startsWith("[");
+            Map<String,Object> paired=api.searchComparison.view(id,comparisonOwner,compareScope,false);
+            assert paired.get("status").equals("complete"):paired;
+            assert paired.get("firstDifference").equals("none"):paired;
+            assert paired.get("tvDisplay").equals("unknown")&&!paired.toString().contains("magnet")&&!paired.toString().contains(secret);
+            assert queries.get()==compareStart+2;
+            api.searchComparison.cancel(id,comparisonOwner);
+            assert api.searchComparison.view(id,comparisonOwner,compareScope,false).get("status").equals("stale");
+            values.remove("deviceScope");api.diagnosticEpoch=()->0;
+            System.out.println("Search comparison protocol: real phone and authenticated TV fixture requests, read-only explicit pairing, no query on arm/read, gateway counters and unknown TV display");
             denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-lan");
             denied(cfg,"/diagnostic-lan?size=1");
             dev.hck.diag.LanProbe.Result sample=lan(cfg);

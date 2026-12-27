@@ -18,6 +18,8 @@ class TorrentCinemaScreen extends StatefulWidget {
 class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsBindingObserver {
   final query=TextEditingController();
   String moreToken='',searchNote='';
+  bool compareAvailable=false,compareBusy=false;
+  Map<String,dynamic> comparison={};
   String client='',searchId='',resultId='',selectedTitle='',note='Введите название доступного вам материала.';
   List<Map<String,dynamic>> results=[],files=[];
   Map<String,dynamic> playback={};
@@ -43,13 +45,21 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   void didChangeAppLifecycleState(AppLifecycleState s){
     final next=s==AppLifecycleState.resumed;
     if(visible==next)return;visible=next;watch.setVisible(visible);
-    if(!visible&&!launching&&(searchBusy||confirming||client.isNotEmpty&&searchId.isNotEmpty)){
+    if(!visible&&!launching&&(searchBusy||confirming||client.isNotEmpty&&(searchId.isNotEmpty||compareAvailable||compareBusy))){
       generation++;cancelSearch();client='';
-      if(mounted)setState((){searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';note='Поиск остановлен. При необходимости повторите.';});
+      if(mounted)setState((){searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';compareAvailable=false;compareBusy=false;comparison={};note='Поиск остановлен. При необходимости повторите.';});
     }
   }
   void cancelSearch(){
     if(client.isNotEmpty)unawaited(widget.native.invokeMethod<void>('torrentOwnerCancel',{'tvId':widget.tvId,'clientId':client}).catchError((_){}));
+  }
+  @override
+  void didUpdateWidget(covariant TorrentCinemaScreen oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.tvId!=widget.tvId){
+      if(client.isNotEmpty)unawaited(oldWidget.native.invokeMethod<void>('torrentOwnerCancel',{'tvId':oldWidget.tvId,'clientId':client}).catchError((_){}));
+      generation++;client='';searchBusy=false;busy=false;confirming=false;launching=false;compareBusy=false;compareAvailable=false;comparison={};searchId='';resultId='';moreToken='';searchNote='';results=[];files=[];commandId=null;playback={};watch.clearSelection();note='Выбран другой телевизор. Выполните новый поиск.';
+    }
   }
   @override
   void dispose(){generation++;if(!launching)cancelSearch();watch.dispose();scroll.dispose();query.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
@@ -91,14 +101,14 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   Future<Map<String,dynamic>> call(String method,Map<String,dynamic> args)async=>
     await widget.native.invokeMapMethod<String,dynamic>(method,{'tvId':widget.tvId,'clientId':client,...args})??{'status':'unknown'};
   Future<void> search()async{
-    if(!visible||busy||confirming||query.text.trim().isEmpty)return;
+    if(!visible||busy||compareBusy||confirming||query.text.trim().isEmpty)return;
     cancelSearch();final gen=++generation;client=token();
-    setState((){busy=true;searchBusy=true;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';note='Ищем в подключённых источниках…';});
+    setState((){busy=true;searchBusy=true;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';compareAvailable=false;compareBusy=false;comparison={};note='Ищем в подключённых источниках…';});
     try{
       final found=await call('torrentOwnerSearch',{'clientId':client,'query':query.text.trim()});
       if(!mounted||generation!=gen||!visible)return;
       setState((){
-        applySearchResult(found);
+        applySearchResult(found);compareAvailable=found['compareAvailable']==true;
       });
     }catch(_){if(mounted&&generation==gen)setState(()=>note='Не удалось выполнить поиск.');}
     finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
@@ -123,8 +133,73 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     }
     searchNote=note;
   }
+  void closeComparison(){
+    if(compareAvailable&&client.isNotEmpty)unawaited(widget.native.invokeMethod<void>('torrentOwnerCompareCancel',{'tvId':widget.tvId,'clientId':client}).catchError((_){}));
+    compareAvailable=false;comparison={};
+  }
+  Future<void> compareWithTv()async{
+    if(!visible||busy||confirming||!compareAvailable||compareBusy)return;
+    final gen=generation,arm=comparison.isEmpty;
+    setState(()=>compareBusy=true);
+    try{
+      final found=await call('torrentOwnerCompare',{'arm':arm});
+      if(!mounted||!visible||generation!=gen)return;
+      setState(()=>comparison=found);
+    }catch(_){
+      if(mounted&&visible&&generation==gen)setState(()=>comparison={'status':'unknown'});
+    }finally{
+      if(mounted&&generation==gen)setState(()=>compareBusy=false);
+    }
+  }
+  String comparisonStage(Object? stage)=>switch(stage){
+    'readiness'=>'Готовность поиска',
+    'sources'=>'Состояние источников',
+    'response'=>'Ответ групп источников',
+    'records'=>'Полученные записи',
+    'projection'=>'Подготовка ссылок',
+    'none'=>'На проверенных этапах отличий нет',
+    'request'=>'Параметры запросов отличаются',
+    _=>'Не удалось определить',
+  };
+  Widget comparisonSample(String title,Object? value){
+    final row=value is Map?value:const {};
+    String count(String key)=>row[key] is num?'${row[key]}':'неизвестно';
+    final outcome=switch(row['outcome']){
+      'answered'=>'Ответ получен','partial'=>'Частичный ответ',
+      'unknown'=> 'Не подтверждён',
+      null=>'Не подтверждён',_=>status(row['outcome']),
+    };
+    return Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text(title,style:Theme.of(context).textTheme.titleSmall),
+      Text('$outcome · Возраст на момент проверки: ${count('ageSeconds')} с'),
+      Text('Источников включено: ${count('enabledSources')} · Групп ответило: ${count('responded')} из ${count('groups')}'),
+      Text('Записей получено: ${count('input')} · Ссылок подготовлено: ${count('returned')}'),
+      if(row['selectable'] is num)Text('Доступно для выбора на телефоне: ${count('selectable')}'),
+    ]));
+  }
+  Widget comparisonCard(){
+    final state=comparison['status'];
+    final waiting=state=='waiting'||state=='pending';
+    if(comparison.isEmpty)return OutlinedButton.icon(onPressed:busy||confirming||compareBusy?null:compareWithTv,icon:const Icon(Icons.compare_arrows),label:const Text('Сравнить с ТВ'));
+    return Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('Сравнение с ТВ',style:Theme.of(context).textTheme.titleMedium),
+      const Text('Сравнивается первый запрос поиска телефона и отдельный запрос выбранного ТВ. Продолжение поиска не учитывается.'),
+      if(state=='waiting')const Text('Теперь выполните на ТВ поиск того же названия доступного вам материала. Затем нажмите «Посмотреть результат». Запрос с другим названием не сопоставится.'),
+      if(state=='pending')const Text('Запрос ТВ принят шлюзом. Ответ ещё не получен.'),
+      if(state=='stale')const Text('Срок сравнения истёк или подключение изменилось. Выполните новый поиск на телефоне.'),
+      if(state=='unknown')const Text('Сравнение не подтверждено. Выполните новый поиск на телефоне.'),
+      if(comparison['phone'] is Map)comparisonSample('Запрос телефона',comparison['phone']),
+      if(comparison['tvGateway'] is Map)comparisonSample('Запрос ТВ: шлюз NODE01',comparison['tvGateway']),
+      if(state=='complete'||state=='different_request')...[
+        Text(state=='different_request'?'Запросы с разными параметрами сравнивать нельзя.':'Первое расхождение: ${comparisonStage(comparison['firstDifference'])}'),
+        const Text('Список на экране ТВ: неизвестно. Шлюз не подтверждает, что ТВ отобразил результаты.'),
+      ],
+      if(waiting||state=='complete'||state=='different_request')OutlinedButton.icon(onPressed:busy||confirming||compareBusy?null:compareWithTv,
+        icon:const Icon(Icons.refresh),label:Text(waiting?'Посмотреть результат':'Обновить сведения')),
+    ])));
+  }
   Future<void> checkMore()async{
-    if(!visible||busy||confirming||moreToken.isEmpty||searchId.isEmpty||resultId.isNotEmpty)return;
+    if(!visible||busy||compareBusy||confirming||moreToken.isEmpty||searchId.isEmpty||resultId.isNotEmpty)return;
     final gen=generation,token=moreToken;setState((){busy=true;searchBusy=true;moreToken='';note='Проверяем оставшиеся ссылки…';});
     try{
       final found=await call('torrentOwnerMore',{'searchId':searchId,'moreToken':token});
@@ -146,10 +221,10 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(mounted)setState(()=>confirming=false);return ok==true&&mounted&&visible;
   }
   Future<void> metadata(Map<String,dynamic> row)async{
-    if(busy||confirming||searchId.isEmpty)return;
+    if(busy||confirming||compareBusy||searchId.isEmpty)return;
     final intent=generation;
     if(!await ask('Получить список файлов?','${row["title"]}\nПодключимся к выбранной доступной вам раздаче, чтобы получить метаданные. Просмотр на ТВ пока не начнётся.','Получить файлы')||intent!=generation||searchId.isEmpty)return;
-    if(!mounted)return;setState((){resultId=row['id'] as String;selectedTitle='${row["title"]}';files=[];});
+    if(!mounted)return;setState((){closeComparison();resultId=row['id'] as String;selectedTitle='${row["title"]}';files=[];});
     await loadMetadata(true);
   }
   Future<void> loadMetadata(bool start)async{
@@ -192,16 +267,17 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     final issue=PlaybackIssue.from(playback);
     return Scaffold(appBar:AppBar(title:const Text('Торренты')),body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
-    TextField(controller:query,maxLength:120,enabled:!busy&&!confirming,textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
-    FilledButton.icon(onPressed:busy||confirming?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
-    if(busy)const LinearProgressIndicator(),
+    TextField(controller:query,maxLength:120,enabled:!busy&&!confirming&&!compareBusy,onChanged:(_){if(compareAvailable)setState(closeComparison);},textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
+    FilledButton.icon(onPressed:busy||confirming||compareBusy?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
+    if(busy||compareBusy)const LinearProgressIndicator(),
     const SizedBox(height:8),Text(note),
-    if(resultId.isEmpty&&moreToken.isNotEmpty)OutlinedButton.icon(onPressed:busy||confirming?null:checkMore,icon:const Icon(Icons.refresh),label:const Text('Проверить ещё')),
+    if(resultId.isEmpty&&moreToken.isNotEmpty)OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:checkMore,icon:const Icon(Icons.refresh),label:const Text('Проверить ещё')),
+    if(resultId.isEmpty&&compareAvailable)comparisonCard(),
     if(resultId.isEmpty&&results.isNotEmpty)...[
       Divider(key:choicesAnchor),Text('Результаты',style:Theme.of(context).textTheme.titleMedium),
       for(final row in results)ListTile(contentPadding:EdgeInsets.zero,title:Text('${row["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
         subtitle:Text('${row["source"]}${row["bytes"] is num?" · "+size(row["bytes"]):""}${row["seeders"] is num?" · Сиды: ${row["seeders"]}":""}'),
-        trailing:const Icon(Icons.chevron_right),selected:row['id']==resultId,onTap:busy||confirming?null:()=>metadata(row)),
+        trailing:const Icon(Icons.chevron_right),selected:row['id']==resultId,onTap:busy||compareBusy||confirming?null:()=>metadata(row)),
     ],
     if(resultId.isNotEmpty)...[
       Divider(key:choicesAnchor),Text('Файлы выбранной раздачи',style:Theme.of(context).textTheme.titleMedium),

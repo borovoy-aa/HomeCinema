@@ -45,6 +45,17 @@ void main(){
     poll.select('two');await poll.refresh();expect(shown.last.containsKey('lastStage'),false);
     poll.dispose();
   });
+  testWidgets('Clearing a TV selection invalidates old outstanding reads',(tester)async{
+    final old=Completer<Map<String,dynamic>?>(),shown=<Map<String,dynamic>>[];
+    final calls=<String>[];
+    final poll=PlaybackStatusPoll(fetch:(id){calls.add(id);return old.future;},onStatus:shown.add);
+    poll.select('old');unawaited(poll.refresh());
+    poll.clearSelection();await poll.refresh();
+    old.complete({'status':'playing'});await tester.pump();
+    expect(calls,['old']);expect(shown,isEmpty);
+    await tester.pump(const Duration(seconds:95));expect(calls,['old']);
+    poll.dispose();
+  });
   test('Status messages are safe and stale player state not asserted',(){
     expect(playbackStatusText({'status':'playing','playerFresh':false,'playerAgeMs':91000},'Идёт просмотр'),contains('устарел'));
     expect(playbackStatusText({'status':'failed','reason':'decode'},'Ошибка'),contains('декодировать'));

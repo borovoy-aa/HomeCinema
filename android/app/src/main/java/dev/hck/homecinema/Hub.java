@@ -503,6 +503,13 @@ public class Hub extends Service {
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentSearch(id,target.key,client,query);
     }
+    static void ownerTorrentCompareCancel(String tv,String client){
+        API gateway=fileGateway();if(gateway!=null)gateway.searchComparison.cancel(tv,client);
+    }
+    static Map<String,Object> ownerTorrentCompare(Context c,String id,String client,boolean arm){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        return gateway==null||target==null?Collections.singletonMap("status","stale"):gateway.searchComparison.view(id,client,gateway.comparisonScope(id,target.key),arm);
+    }
     static Map<String,Object> ownerTorrentMore(Context c,String id,String client,String search,String token){
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentMore(id,target.key,client,search,token);
@@ -521,6 +528,7 @@ public class Hub extends Service {
     static void ownerTorrentCancel(String tv,String client){
         API gateway=fileGateway();if(gateway!=null){
             gateway.phoneSearchContinuations.cancelGroup(tv,client);
+            gateway.searchComparison.cancel(tv,client);
             if(gateway.torrentCandidates.clear(tv,client))gateway.torrentSelection=null;
         }
     }
@@ -1056,6 +1064,7 @@ public class Hub extends Service {
         final PlaybackCommandStore playback=new PlaybackCommandStore();
         final TorrentCandidates torrentCandidates=new TorrentCandidates(Presence::now);
         final SearchContinuationRegistry phoneSearchContinuations=new SearchContinuationRegistry();
+        final SearchComparison searchComparison=new SearchComparison(()->System.nanoTime()/1000000);
         final OnlineCandidates onlineCandidates=new OnlineCandidates(Presence::now);
         private volatile TorrentSelection torrentSelection;
         private static final class TorrentSelection{
@@ -1073,7 +1082,7 @@ public class Hub extends Service {
         // Only exact direct or read-only verified app-owned managed inventory.
         volatile java.util.function.BooleanSupplier continuationDirect=()->false;
         volatile java.util.function.Supplier<ParserSearch.RoutePolicy> continuationManaged=()->null;
-        @Override public void stop(){playbackStreams.close();searchContinuations.close();phoneSearchContinuations.close();torrentCandidates.clear();torrentSelection=null;onlineCandidates.begin(null,null);super.stop();}
+        @Override public void stop(){playbackStreams.close();searchContinuations.close();phoneSearchContinuations.close();searchComparison.clear();torrentCandidates.clear();torrentSelection=null;onlineCandidates.begin(null,null);super.stop();}
         private final dev.hck.diag.LanProbe.Gate lanProbe=dev.hck.diag.LanProbe.sharedGate();
         volatile java.util.function.BooleanSupplier accepting=()->true;
         volatile java.util.function.Supplier<ScopedProxyRoute.SearchGuard> searchGuard=()->ScopedProxyRoute.SearchGuard.READY;
@@ -1163,7 +1172,26 @@ public class Hub extends Service {
                 }
             }catch(Exception unsupported){return OnlineOwnerSearch.status("unsupported_source");}
         }
+        String comparisonScope(String id,String key){
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);
+            if(scope==null)return null;
+            try{return ParserSearch.fingerprint(scope.tv+"\n"+scope.binding+"\n"+scope.gateway+"\n"+scope.network+"\n"+scope.revision
+                +"\n"+p.getString("managedParserKey","")+"\n"+p.getString("config","{}"));}
+            catch(Exception unavailable){return null;}
+        }
         Map<String,Object> torrentSearch(String id,String key,String client,String query){
+            String scope=comparisonScope(id,key);
+            SearchComparison.Window comparison=searchComparison.startPhone(id,client,scope,query==null?null:query.trim());
+            Map<String,Object> result=torrentSearchRun(id,key,client,query);
+            if(comparison!=null){
+                Map<String,Object> observed=new HashMap<>(result);
+                Object rows=result.get("items");
+                if(rows instanceof List)observed.put("selectable",((List<?>)rows).size());
+                if(searchComparison.finishPhone(comparison,comparisonScope(id,key),observed))result.put("compareAvailable",true);
+            }
+            return result;
+        }
+        private Map<String,Object> torrentSearchRun(String id,String key,String client,String query){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
             if(query==null||query.trim().isEmpty()||query.length()>120||query.codePoints().anyMatch(Character::isISOControl))return torrentStatus("invalid_query");
             if(!parserAvailable.getAsBoolean())return torrentStatus("parser_unready");
@@ -1193,7 +1221,7 @@ public class Hub extends Service {
                     if(!token.isEmpty()){out.put("moreToken",token);offered=true;}
                 }
                 return out;
-            }catch(ParserSearch.NoSources e){return torrentStatus(e.sources.total==0?"no_sources":"sources_disabled");}
+            }catch(ParserSearch.NoSources e){Map<String,Object> m=torrentStatus(e.sources.total==0?"no_sources":"sources_disabled");m.put("enabledSources",e.sources.enabled);return m;}
             catch(ParserSearch.SourceBackoff e){Map<String,Object> m=torrentStatus("source_backoff");m.put("enabledSources",e.enabled);m.put("pausedSources",e.blocked);return m;}
             catch(ParserSearch.Busy e){return torrentStatus("busy");}
             catch(ParserSearch.ApiAuthorization e){return torrentStatus("parser_auth");}
@@ -1235,13 +1263,18 @@ public class Hub extends Service {
             if(selected==null)return torrentStatus("stale");
             Map<String,Object> out=torrentStatus(found.partial()?"partial":selected.items.isEmpty()?"empty":"ready");
             out.put("searchId",lease.id);out.put("items",selected.items);
+            out.putAll(searchCounters(found));
+            out.put("finalRejected",selected.rejected);out.put("finalDuplicates",selected.duplicates);
+            out.put("truncated",selected.truncated+found.rows.length()-input.size());
+            return out;
+        }
+        private Map<String,Object> searchCounters(ParserSearch.Result found){
+            Map<String,Object> out=new LinkedHashMap<>();
             SearchResults.Projection a=found.accounting;
             out.put("input",a.input);out.put("torrentRows",a.torrents);out.put("returned",found.rows.length());
             out.put("invalid",a.invalid);out.put("conversionFailed",a.failed);out.put("skipped",a.skipped);
-            out.put("duplicates",a.duplicates());out.put("finalRejected",selected.rejected);
-            out.put("finalDuplicates",selected.duplicates);out.put("truncated",selected.truncated+found.rows.length()-input.size());
-            out.put("groups",found.groups);out.put("responded",found.responded);out.put("timedOut",found.timedOut);
-            out.put("enabledSources",found.enabledSources);out.put("pausedSources",found.pausedSources);
+            out.put("duplicates",a.duplicates());out.put("groups",found.groups);out.put("responded",found.responded);
+            out.put("timedOut",found.timedOut);out.put("enabledSources",found.enabledSources);out.put("pausedSources",found.pausedSources);
             return out;
         }
         Map<String,Object> torrentMetadata(String id,String key,String search,String result,boolean start){
@@ -1460,7 +1493,7 @@ public class Hub extends Service {
                 if(req.getUri().equals("/enroll"))return enroll(key,id);
                 int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
                 if(authority==0)return deny();
-                if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);phoneSearchContinuations.cancelDevice(id);playbackStreams.invalidate(id);synchronized(playback){playback.invalidate(id,Presence.now());}}
+                if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);phoneSearchContinuations.cancelDevice(id);searchComparison.cancelTv(id);playbackStreams.invalidate(id);synchronized(playback){playback.invalidate(id,Presence.now());}}
                 if(req.getUri().startsWith("/playback/"))return playbackRequest(req,id,key);
                 if(req.getUri().startsWith("/tv-file/")){
                     if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||(req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())||!key.equals(p.getString("key."+id,"")))return deny();
@@ -1681,7 +1714,12 @@ public class Hub extends Service {
             if(!id.isEmpty())searchContinuations.supersede(id,group.matches("[0-9a-f]{32}")?group:"");
             if(!managedParser||q==null||q.length()>256||q.isEmpty())return deny();
             long started=System.nanoTime();
+            SearchComparison.Window comparison=searchComparison.armed()?searchComparison.beginTv(id,comparisonScope(id,tvKey),q,
+                req.getParms().get("type"),req.getParameters().getOrDefault("categories",Collections.emptyList())):null;
+            Map<String,Object> comparisonResult=new HashMap<>();
             if(key.isEmpty()||!parserAvailable.getAsBoolean()){
+                comparisonResult.put("status","parser_unready");
+                if(comparison!=null)searchComparison.finishTv(comparison,comparisonScope(id,tvKey),comparisonResult);
                 lastSearch="Локальный Prowlarr не готов";
                 PhoneTrace.log("phone.search_result",1,-1,0);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","Parser unavailable");
@@ -1691,6 +1729,7 @@ public class Hub extends Service {
             try{
                 ScopedProxyRoute.SearchGuard guard=searchGuard.get();
                 if(guard!=ScopedProxyRoute.SearchGuard.READY){
+                    comparisonResult.put("status","route_pending");
                     if(!id.isEmpty())searchContinuations.cancelDevice(id);
                     lastSearch=guard==ScopedProxyRoute.SearchGuard.RESTORED?
                         "Старое подключение восстановлено. Повторите поиск.":"Подключение не подтверждено. Откройте проверку поиска в NODE01.";
@@ -1721,6 +1760,10 @@ public class Hub extends Service {
                     ParserSearch.searchRetained(base,key,q,req.getParms().get("type"),
                         req.getParameters().getOrDefault("categories",Collections.emptyList()),trace,route);
                 lastSearch=result.status;
+                if(comparison!=null){
+                    comparisonResult.putAll(searchCounters(result));
+                    comparisonResult.put("status",result.partial()?"partial":result.rows.length()==0?"empty":"ready");
+                }
                 PhoneTrace.log("phone.search_result",result.partial()?6:0,result.rows.length(),(System.nanoTime()-started)/1000000);
                 PhoneTrace.log("phone.search_groups",result.groups,result.responded,result.timedOut);
                 Response response=searchResponse(result);
@@ -1730,44 +1773,57 @@ public class Hub extends Service {
                 }
                 return response;
             }catch(ParserSearch.NoSources e){
+                comparisonResult.put("status",e.sources.total==0?"no_sources":"sources_disabled");
+                comparisonResult.put("enabledSources",e.sources.enabled);
                 lastSearch=e.sources.label();
                 PhoneTrace.log("phone.search_result",2,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","NO_SOURCES");
             }catch(ParserSearch.SourceBackoff e){
+                comparisonResult.put("status","source_backoff");comparisonResult.put("enabledSources",e.enabled);comparisonResult.put("pausedSources",e.blocked);
                 lastSearch=e.label();
                 PhoneTrace.log("phone.search_result",9,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SOURCE_BACKOFF");
             }catch(ParserSearch.Busy e){
+                comparisonResult.put("status","busy");
                 lastSearch="Поиск занят другими запросами · повторите позже";
                 PhoneTrace.log("phone.search_result",3,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_BUSY");
             }catch(ParserSearch.ApiTimeout e){
+                comparisonResult.put("status","timeout");
                 lastSearch="Локальный API Prowlarr не ответил на проверку источников";
                 PhoneTrace.log("phone.search_result",7,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_TIMEOUT");
             }catch(ParserSearch.ApiAuthorization e){
+                comparisonResult.put("status","parser_auth");
                 lastSearch="Локальный Prowlarr отклонил доступ. Проверьте настройки службы.";
                 PhoneTrace.log("phone.search_result",12,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_AUTH");
             }catch(ParserSearch.ApiMalformed e){
+                comparisonResult.put("status","parser_malformed");
                 lastSearch="Prowlarr вернул непонятный формат ответа. Повторите проверку позже.";
                 PhoneTrace.log("phone.search_result",13,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_FORMAT");
             }catch(ParserSearch.ApiError e){
+                comparisonResult.put("status","search_error");
                 lastSearch="Локальный API Prowlarr не вернул корректный список источников";
                 PhoneTrace.log("phone.search_result",8,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_API_ERROR");
             }catch(ParserSearch.SourcesTimeout e){
+                comparisonResult.put("status","timeout");comparisonResult.put("groups",e.groups);comparisonResult.put("responded",0);comparisonResult.put("timedOut",e.timedOut);
                 lastSearch="Поисковый API не вернул ни одной группы результатов вовремя";
                 PhoneTrace.log("phone.search_result",4,-1,(System.nanoTime()-started)/1000000);
                 PhoneTrace.log("phone.search_groups",e.groups,0,e.timedOut);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_TIMEOUT");
             }catch(Exception e){
+                comparisonResult.put("status","search_error");
                 if(e instanceof ParserSearch.SearchError)PhoneTrace.log("phone.search_groups",((ParserSearch.SearchError)e).groups,0,0);
                 lastSearch="Ошибка поискового API Prowlarr";
                 PhoneTrace.log("phone.search_result",5,-1,(System.nanoTime()-started)/1000000);
                 return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","SEARCH_ERROR");
-            }finally{if(!offered)searchContinuations.remove(lease);}
+            }finally{
+                if(!offered)searchContinuations.remove(lease);
+                if(comparison!=null)searchComparison.finishTv(comparison,comparisonScope(id,tvKey),comparisonResult);
+            }
         }
     }
 }

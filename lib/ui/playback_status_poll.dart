@@ -20,6 +20,11 @@ class PlaybackStatusPoll {
     _command=command;_generation++;_checks=0;_expired=false;_queued=false;_observed=false;
     _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;_lastStage=null;
   }
+  void clearSelection(){
+    if(_disposed)return;
+    _command=null;_generation++;_checks=0;_expired=false;_queued=false;_observed=false;
+    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;_lastStage=null;
+  }
   void setVisible(bool visible){
     if(_disposed||_visible==visible)return;
     _visible=visible;_generation++;
