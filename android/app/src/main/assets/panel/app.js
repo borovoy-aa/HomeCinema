@@ -18,7 +18,7 @@ function drawCharts(s){
 }
 const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
-function show(active){if(!active){releaseRemote('');selectPanelView('monitor');window.nodeCast?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
+function show(active){if(!active){releaseRemote('');selectPanelView('monitor');window.nodeCast?.sync(false);window.nodeQueue?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
 function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)&&value>=0?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
@@ -47,7 +47,7 @@ function chart(id,points,key,color,maxValue){
 }
 function visible(command,show){document.querySelector('[data-command="'+command+'"]').hidden=!show;}
 function draw(s){
-  csrf=s.csrf;admin=s.admin===true;last=s;show(true);
+  csrf=s.csrf;admin=s.admin===true;last=s;show(true);window.nodeQueue?.sync(admin);
   if($('dashboard')?.dataset)$('dashboard').dataset.role=admin?'admin':'reader';
   $('role').textContent=admin?'Управление':'Только просмотр';
   $('headline').textContent=s.gateway?'Станция в сети':'Ожидаем сервисы';

@@ -2,6 +2,7 @@ package dev.hck.homecinema;
 
 import fi.iki.elonen.NanoHTTPD;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import dev.hck.diag.LanProbe;
 import java.net.Socket;
 import java.io.*;
@@ -21,13 +22,17 @@ final class PanelHttp extends NanoHTTPD {
     private final Backend backend;
     private final Assets assets;
     private final NodeDrop drop;
+    private final DropQueueInbox queue;
     private final PanelCast cast;
     private volatile boolean remoteClosed;
     PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets){
         this(host,port,sessions,backend,assets,null);
     }
     PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets,NodeDrop drop){
-        super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;this.drop=drop;this.cast=new PanelCast(sessions);
+        this(host,port,sessions,backend,assets,drop,null);
+    }
+    PanelHttp(String host,int port,PanelSessions sessions,Backend backend,Assets assets,NodeDrop drop,DropQueueInbox queue){
+        super(host,port);this.host=host;this.sessions=sessions;this.backend=backend;this.assets=assets;this.drop=drop;this.queue=queue;this.cast=new PanelCast(sessions);
         setAsyncRunner(new BoundedHttpRunner(4));
     }
     @Override protected ClientHandler createClientHandler(Socket socket,InputStream input){
@@ -70,6 +75,12 @@ final class PanelHttp extends NanoHTTPD {
                 case "/panel/api/remote-open":operation=12;break;
                 case "/panel/api/remote-key":operation=13;break;
                 case "/panel/api/remote-close":operation=14;break;
+                case "/panel/api/queue-request":operation=15;break;
+                case "/panel/api/queue-prepare":operation=16;break;
+                case "/panel/api/queue-upload":operation=17;break;
+                case "/panel/api/queue-cancel":operation=18;break;
+                case "/panel/api/queue-cancel-item":operation=19;break;
+                case "/panel/api/queue-retry":operation=20;break;
                 default:return null;
             }
             if(!origin().equals(r.getHeaders().get("origin")))return null;
@@ -119,6 +130,7 @@ final class PanelHttp extends NanoHTTPD {
             return message(FORBIDDEN,"Недопустимый источник запроса");
         if("/panel/api/drop/prepare".equals(path))return prepareDrop(r);
         if("/panel/api/drop".equals(path))return receiveDrop(r);
+        if(path.startsWith("/panel/api/queue-"))return queuePost(r,path);
         if(path.startsWith("/panel/api/cast-"))return castPost(r,path);
         if(!Arrays.asList("/panel/api/pair","/panel/api/logout","/panel/api/command","/panel/api/lan-test","/panel/api/remote-open","/panel/api/remote-key","/panel/api/remote-close").contains(path))
             return message(NOT_FOUND,"Не найдено");
@@ -134,7 +146,7 @@ final class PanelHttp extends NanoHTTPD {
         if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
         if(!session.allows(r.getHeaders().get("x-node01-csrf")))return message(FORBIDDEN,"Недопустимый запрос");
         if("/panel/api/logout".equals(path)){
-            cast.cancelFor(session);
+            cast.cancelFor(session);if(queue!=null)queue.cancelFor(session.hash);
             PanelRemote remote=backend.remote();if(remote!=null)remote.closeFor(session);
             if(!sessions.logout(token))return message(INTERNAL_ERROR,"Не удалось сохранить отзыв доступа");
             Response result=json(OK,new JSONObject().put("ok",true));result.addHeader("Set-Cookie",cookieHeader("",0));return result;
@@ -218,6 +230,67 @@ final class PanelHttp extends NanoHTTPD {
         }
         return out==null?message(SERVICE_UNAVAILABLE,"Не удалось начать трансляцию. Проверьте код, роли и формат."):json(OK,out);
     }
+    /** Independent queue authorization. The browser cannot approve a manifest,
+     * inspect another session, or access the phone receipt directory. */
+    private Response queuePost(IHTTPSession r,String route)throws Exception{
+        PanelSessions.Session session=sessions.authenticate(cookie(r));
+        if(session==null)return message(UNAUTHORIZED,"Подключите браузер");
+        if(!session.admin||!session.allows(r.getHeaders().get("x-node01-csrf")))return message(FORBIDDEN,"Недопустимый запрос");
+        if(queue==null)return message(SERVICE_UNAVAILABLE,"Очередь недоступна");
+        Map<String,String> h=r.getHeaders();
+        if(h.containsKey("transfer-encoding")||!"identity".equalsIgnoreCase(h.getOrDefault("content-encoding","identity")))return message(BAD_REQUEST,"Недопустимый формат");
+        if("/panel/api/queue-upload".equals(route)){
+            long size=NodeDrop.parseSize(h.get("content-length"));
+            if(size<16||!"application/octet-stream".equalsIgnoreCase(h.getOrDefault("content-type","")))return message(BAD_REQUEST,"Недопустимый файл");
+            if(!BoundedHttpRunner.currentSocketReadTimeout(NodeDrop.IDLE_MS))return message(SERVICE_UNAVAILABLE,"Приём недоступен");
+            DropQueueWriter.Result result=queue.receive(session.hash,h.get("x-node01-queue-id"),h.get("x-node01-queue-ticket"),size,r.getInputStream(),
+                BoundedHttpRunner.currentSocketAbort(),()->backend.available()&&sessions.stillActive(session));
+            if(result==DropQueueWriter.Result.OK)return json(OK,new JSONObject().put("received",size));
+            return message(result==DropQueueWriter.Result.CANCELLED?FORBIDDEN:result==DropQueueWriter.Result.BAD_FILE?BAD_REQUEST:CONFLICT,
+                result==DropQueueWriter.Result.BAD_FILE?"Файл или контрольная сумма не совпали":"Файл не принят. Проверьте очередь на телефоне.");
+        }
+        JSONObject data=body(r,8192);
+        if("/panel/api/queue-request".equals(route)){
+            if(data.length()!=1||!(data.opt("items") instanceof JSONArray))return message(BAD_REQUEST,"Неверный список");
+            JSONArray raw=data.getJSONArray("items");
+            if(raw.length()<1||raw.length()>DropQueuePlan.MAX_ITEMS)return message(BAD_REQUEST,"До 10 файлов");
+            List<DropQueuePlan.Entry> entries=new ArrayList<>();
+            for(int i=0;i<raw.length();i++){
+                JSONObject item=raw.getJSONObject(i);
+                if(item.length()!=3||!(item.opt("name") instanceof String)||!(item.opt("mime") instanceof String)||!(item.opt("bytes") instanceof Number))return message(BAD_REQUEST,"Неверные параметры файла");
+                Number n=(Number)item.get("bytes");long bytes=n.longValue();
+                if(n.doubleValue()!=bytes)return message(BAD_REQUEST,"Неверный размер");
+                entries.add(new DropQueuePlan.Entry(item.getString("name"),item.getString("mime"),bytes));
+            }
+            Map<String,Object> out=queue.request(session.hash,entries,()->backend.available()&&sessions.stillActive(session));
+            return out==null?message(CONFLICT,"Очередь занята, недостаточно места или имя уже существует. Проверьте телефон, измените имя файла."):json(OK,new JSONObject(out));
+        }
+        String id=data.optString("id","");
+        if(!(data.opt("id") instanceof String)||!id.matches("[A-Za-z0-9_-]{43}"))return message(BAD_REQUEST,"Неверная очередь");
+        Map<String,Object> result=null;
+        switch(route){
+            case "/panel/api/queue-status":if(data.length()==1)result=queue.browserInfo(session.hash,id);break;
+            case "/panel/api/queue-cancel":if(data.length()==1&&queue.cancelPlan(session.hash,id,false))result=queue.browserInfo(session.hash,id);break;
+            case "/panel/api/queue-cancel-item":
+            case "/panel/api/queue-retry":
+            case "/panel/api/queue-prepare":{
+                Object indexRaw=data.opt("index");if(!(indexRaw instanceof Number)||((Number)indexRaw).doubleValue()!=((Number)indexRaw).intValue())break;
+                int i=((Number)indexRaw).intValue();
+                if(route.equals("/panel/api/queue-cancel-item")){
+                    if(data.length()==2&&queue.cancelItem(session.hash,id,i,false))result=queue.browserInfo(session.hash,id);
+                }else if(route.equals("/panel/api/queue-retry")){
+                    if(data.length()==2&&queue.retry(session.hash,id,i))result=queue.browserInfo(session.hash,id);
+                }else if(data.length()==6&&data.opt("name") instanceof String&&data.opt("mime") instanceof String&&data.opt("sha256") instanceof String&&data.opt("bytes") instanceof Number){
+                    Number n=(Number)data.get("bytes");long bytes=n.longValue();if(n.doubleValue()!=bytes)break;
+                    DropQueuePlan.Grant grant=queue.prepare(session.hash,id,i,data.getString("name"),data.getString("mime"),bytes,data.getString("sha256"));
+                    if(grant!=null)return json(OK,new JSONObject().put("ticket",grant.token).put("timeoutMs",NodeDrop.transferMillis(bytes)));
+                }
+                break;
+            }
+            default:return message(NOT_FOUND,"Не найдено");
+        }
+        return result==null?message(FORBIDDEN,"Очередь не подтверждена или устарела"):json(OK,new JSONObject(result));
+    }
     /** Small, authenticated preflight avoids sending gigabytes before size/consent checks. */
     private Response prepareDrop(IHTTPSession r)throws Exception{
         PanelSessions.Session session=sessions.authenticate(cookie(r));
@@ -259,10 +332,11 @@ final class PanelHttp extends NanoHTTPD {
             default:return message(SERVICE_UNAVAILABLE,"Файл не принят. Проверьте состояние и создайте новый код.");
         }
     }
-    private static JSONObject body(IHTTPSession r)throws Exception{
+    private static JSONObject body(IHTTPSession r)throws Exception{return body(r,256);}
+    private static JSONObject body(IHTTPSession r,int limit)throws Exception{
         String type=r.getHeaders().getOrDefault("content-type","");
         int content=Integer.parseInt(r.getHeaders().getOrDefault("content-length","-1"));
-        if(!"application/json".equalsIgnoreCase(type.split(";",2)[0].trim())||content<2||content>256)throw new IOException("Invalid body");
+        if(!"application/json".equalsIgnoreCase(type.split(";",2)[0].trim())||content<2||content>limit)throw new IOException("Invalid body");
         Map<String,String> parsed=new HashMap<>();r.parseBody(parsed);
         String raw=parsed.get("postData");
         if(raw==null||raw.getBytes(StandardCharsets.UTF_8).length!=content)throw new IOException("Invalid body");
@@ -271,9 +345,9 @@ final class PanelHttp extends NanoHTTPD {
     /** Bundle the two small scripts into one HTTP response; a busy 4-socket
      * listener cannot accidentally send the dashboard without its cast module. */
     private Response scriptAsset()throws Exception{
-        try(InputStream app=assets.open("app.js");InputStream module=assets.open("cast.js");ByteArrayOutputStream out=new ByteArrayOutputStream()){
+        try(InputStream app=assets.open("app.js");InputStream module=assets.open("cast.js");InputStream queueModule=assets.open("queue.js");ByteArrayOutputStream out=new ByteArrayOutputStream()){
             byte[] buffer=new byte[8192];
-            for(InputStream in:new InputStream[]{app,module}){
+            for(InputStream in:new InputStream[]{app,module,queueModule}){
                 for(int n;(n=in.read(buffer))!=-1;){if(out.size()+n>256*1024)throw new IOException("Asset limit");out.write(buffer,0,n);}
                 out.write('\n');
             }

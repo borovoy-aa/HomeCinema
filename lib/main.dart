@@ -19,6 +19,7 @@ import 'ui/pulse.dart';
 import 'ui/oled_monitor.dart';
 import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
+import 'ui/drop_queue.dart';
 import 'ui/panel_qr.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
@@ -3622,6 +3623,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeNote(!stateFresh ? 'Состояние приёма неизвестно. Обновите данные.'
           : 'Служба приёма файлов недоступна. Проверьте подключение к станции.'),
       if (!stateFresh) button('Обновить состояние', Icons.refresh, refresh),
+    ]),
+    nodeCard([
+      nodeSection(Icons.folder_copy_outlined,'Несколько файлов'),
+      nodeNote('Очередь до 10 файлов: разрешение на телефоне, приём по одному, сохранение в телефоне.'),
+      TextButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>DropQueueScreen(native:native))),
+        icon:const Icon(Icons.arrow_forward),label:const Text('Открыть очередь файлов')),
     ]),
     connectionShortcut(),
     nodeCard([
