@@ -463,6 +463,40 @@ public class Hub extends Service {
         Hub h=current;NanoHTTPD gateway=h==null?null:h.http;
         return live(h)&&h.ready&&gateway instanceof API?(API)gateway:null;
     }
+    static String playbackSelected(SharedPreferences p){
+        try{return new JSONObject(p.getString("deviceScope","{}")).optString("id","");}
+        catch(Exception invalid){return "";}
+    }
+    static ToolboxTarget selectedPlaybackTarget(Context c,String id){
+        if(id==null||!id.equals(playbackSelected(prefs(c))))return null;
+        ToolboxTarget target=toolboxTarget(c,id);
+        if(target==null)return null;
+        long age=seenAge(id,target.key);
+        return age>=0&&age<=Presence.TTL_MS&&target.host.equals(seenPeer(id,target.key))?target:null;
+    }
+    static Map<String,Object> preparePersonalPlayback(Context c,String id,PersonalMediaLibrary.PlaybackFile file){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
+        Map<String,Object> reply=gateway.preparePersonal(id,target.key,file);
+        if("ready".equals(reply.get("status")))reply.put("commandId",Identity.token().substring(0,32));
+        return reply;
+    }
+    static Map<String,Object> ownerPlaybackStatus(Context c,String id,String command){
+        API gateway=fileGateway();ToolboxTarget target=toolboxTarget(c,id);
+        if(gateway==null||target==null||!id.equals(playbackSelected(prefs(c))))return Collections.singletonMap("status","tv_unready");
+        PlaybackCommandStore.Scope scope=gateway.playbackScope(id,target.key,false);
+        if(scope==null)return Collections.singletonMap("status","tv_unready");
+        synchronized(gateway.playback){return command==null?gateway.playback.active(scope,Presence.now()):gateway.playback.status(scope,command,Presence.now());}
+    }
+    static Map<String,Object> offerPersonalPlayback(Context c,String id,String command,String result,String replacement,boolean confirmed){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
+        return gateway.offerPersonal(id,target.key,command,result,replacement,confirmed);
+    }
+    static void cancelUnconfirmedPlayback(String id){
+        API gateway=fileGateway();if(gateway==null)return;
+        synchronized(gateway.playback){gateway.playback.cancelUnconfirmed(id,Presence.now());}
+    }
     static Map<String,Object> tvFileInfo(){
         API gateway=fileGateway();
         return gateway==null?Collections.singletonMap("tvFileState","idle"):gateway.tvFiles.info();

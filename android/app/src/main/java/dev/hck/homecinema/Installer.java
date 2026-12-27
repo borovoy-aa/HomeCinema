@@ -110,6 +110,17 @@ final class Installer extends AbsAdbConnectionManager {
         if(key!=null){shell(TvToolbox.command(key,nativeEnabled));return true;}
         return TvToolbox.parse(shell(TvToolbox.script()),nativeEnabled);
     }
+    void connectPlayback(Hub.ToolboxTarget target,Consumer<String> stage)throws Exception{
+        setTimeout(8,TimeUnit.SECONDS);
+        stage.accept("Проверяем выбранный ТВ");
+        String problem=probe(target.host,target.port);if(!problem.isEmpty())throw new IOException(problem);
+        stage.accept("Подключение ADB");if(!connect(target.host,target.port))throw new IOException("Подтвердите доступ на ТВ");
+    }
+    void launchPersonalPlayback(String commandId)throws Exception{
+        if(commandId==null||!commandId.matches("[0-9a-f]{32}"))throw new IOException("Команда недействительна");
+        String out=shell("am start --user current -n dev.hck.tv/.TvPlayback -a dev.hck.tv.PLAY_PERSONAL --es commandId "+commandId);
+        if(out.contains("Error")||out.contains("Exception")||out.contains("unable to resolve"))throw new IOException("ТВ не подтвердил открытие плеера");
+    }
     private boolean remoteFast;
     void connectRemote(String host,int port,Consumer<String> stage)throws Exception{
         // Probe/auth/identity setup only for a cold foreground remote lease.

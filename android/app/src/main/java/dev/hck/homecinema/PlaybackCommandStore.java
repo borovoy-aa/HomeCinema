@@ -143,7 +143,7 @@ final class PlaybackCommandStore {
         if(current!=null&&!current.scope.same(scope))return answer("stale_binding");
         if(current==null&&!replace.isEmpty()||current!=null&&!replace.equals(current.session))return answer("replacement_required");
         if(current==null&&active.size()>=MAX_TVS)return answer("capacity");
-        Command c=new Command(scope,commandId,r,q,replace,now);commands.put(commandId,c);return view(c,false);
+        Command c=new Command(scope,commandId,r,q,replace,now);commands.put(commandId,c);Map<String,Object> first=view(c,false);first.put("firstOffer",true);return first;
     }
     /** Called only by the paired TV using its exact current proof. One first
      * claim marker; repeated ACK returns prior state and no new start. */

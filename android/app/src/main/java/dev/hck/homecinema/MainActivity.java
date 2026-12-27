@@ -374,6 +374,27 @@ public class MainActivity extends FlutterActivity {
             case "personalMediaChoose":chooseMedia(result);return;
             case "personalMediaScan":mediaTask(result,this::scanMedia);return;
             case "personalMediaForget":mediaTask(result,library->{library.forget();Hub.forgetPersonalPlayback();return library.status();});return;
+            case "personalPlaybackPrepare":{
+                String revision=call.argument("revision"),tvId=call.argument("tvId");Number index=call.argument("id");
+                if(revision==null||tvId==null||!tvId.matches("[0-9a-f]{32}")||index==null||
+                    index.longValue()<0||index.longValue()>=PersonalMediaIndex.MAX_SCAN||index.doubleValue()!=index.longValue()){
+                    result.error("media","Выберите файл и привязанный телевизор",null);return;
+                }
+                mediaTask(result,library->Hub.preparePersonalPlayback(this,tvId,library.playbackFile(revision,index.intValue())));return;
+            }
+            case "personalPlaybackStatus":{
+                String id=call.argument("id"),commandId=call.argument("commandId");
+                if(id==null||!id.matches("[0-9a-f]{32}")||commandId!=null&&!commandId.matches("[0-9a-f]{32}")){
+                    result.error("playback","Выберите телевизор",null);return;
+                }
+                try{worker.execute(()->{Map<String,Object> status=Hub.ownerPlaybackStatus(this,id,commandId);ui.post(()->result.success(status));});}
+                catch(RejectedExecutionException closed){result.success(Collections.singletonMap("status","tv_unready"));}
+                return;
+            }
+            case "personalPlaybackCancel":{
+                String id=call.argument("id");if(id!=null&&id.matches("[0-9a-f]{32}")&&id.equals(Hub.playbackSelected(p)))Hub.cancelUnconfirmedPlayback(id);
+                result.success(true);return;
+            }
             case "personalMediaOpen":case "personalMediaInspect":{
                 String revision=call.argument("revision");Number id=call.argument("id");
                 if(revision==null||id==null||id.longValue()<0||id.longValue()>=PersonalMediaIndex.MAX_SCAN||
@@ -716,7 +737,13 @@ public class MainActivity extends FlutterActivity {
                         }catch(Exception e){ui.post(()->result.error("profile","Не удалось сохранить настройки и резервную копию. Проверьте свободное место.",null));}
                     });return;
                 }
-                p.edit().putString(key,value).apply();result.success(true);return;
+                if("deviceScope".equals(key)){
+                    String previous=Hub.playbackSelected(p);
+                    p.edit().putString(key,value).apply();
+                    String next=Hub.playbackSelected(p);
+                    if(!previous.equals(next))Hub.cancelUnconfirmedPlayback(previous);
+                }else p.edit().putString(key,value).apply();
+                result.success(true);return;
             }
             case "profileHistory":
                 worker.execute(()->{
@@ -1252,19 +1279,28 @@ public class MainActivity extends FlutterActivity {
             }
             case "tvKey":handleRemoteKey(call,result);return;
             case "deploy":case "pair":case "checkTvClient":case "tvInspect":case "tvSettings":case "tvAppInfo":case "tvAppOpen":
-            case "tvChangePrepare":case "tvChangeApply":case "tvChangeRestore":break;
+            case "tvChangePrepare":case "tvChangeApply":case "tvChangeRestore":case "personalPlaybackOffer":break;
             default:result.notImplemented();return;
         }
         if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
         remoteSession.invalidateIdle();
         final boolean clientCheck=call.method.equals("checkTvClient");
+        final boolean playbackLaunch=call.method.equals("personalPlaybackOffer");
+        final String playbackCommand=playbackLaunch?call.argument("commandId"):null;
+        final String playbackResult=playbackLaunch?call.argument("resultId"):null;
+        final String playbackReplace=playbackLaunch?call.argument("replace"):null;
+        if(playbackLaunch&&(playbackCommand==null||!playbackCommand.matches("[0-9a-f]{32}")||
+            playbackResult==null||!playbackResult.matches("[0-9a-f]{32}")||playbackReplace==null||
+            !playbackReplace.matches("|[0-9a-f]{32}")||!Boolean.TRUE.equals(call.argument("confirmed")))){
+            result.error("playback","Подтвердите выбранное видео и телевизор",null);return;
+        }
         final String deployMode=call.method.equals("deploy")?call.argument("mode"):null;
         if(call.method.equals("deploy")&&!("install".equals(deployMode)||"update".equals(deployMode)||"link".equals(deployMode))){
             result.error("adb","Сначала проверьте состояние клиента",null);return;
         }
         final boolean change=TvChange.method(call.method);
         final boolean appDetail=call.method.equals("tvAppInfo")||call.method.equals("tvAppOpen");
-        final boolean toolbox=change||appDetail||call.method.equals("tvInspect")||call.method.equals("tvKey")||call.method.equals("tvSettings");
+        final boolean toolbox=playbackLaunch||change||appDetail||call.method.equals("tvInspect")||call.method.equals("tvKey")||call.method.equals("tvSettings");
         final String toolboxId=toolbox?call.argument("id"):null;
         final TvToolbox.Key toolboxKey=call.method.equals("tvKey")?TvToolbox.key(call.argument("key")):null;
         if(call.method.equals("tvKey")&&toolboxKey==null){result.error("adb","Кнопка недоступна",null);return;}
@@ -1272,7 +1308,7 @@ public class MainActivity extends FlutterActivity {
         final String toolboxPackage=call.method.equals("tvSettings")||change||appDetail?call.argument("pkg"):null;
         if(appDetail&&!TvToolbox.packageName(toolboxPackage)){result.error("adb","Некорректное приложение",null);return;}
         if(call.method.equals("tvSettings")&&(toolboxSetting==null||toolboxSetting==TvToolbox.Settings.APP&&!TvToolbox.packageName(toolboxPackage))){result.error("adb","Действие недоступно",null);return;}
-        final Hub.ToolboxTarget target=toolbox?Hub.toolboxTarget(this,toolboxId):null;
+        final Hub.ToolboxTarget target=playbackLaunch?Hub.selectedPlaybackTarget(this,toolboxId):toolbox?Hub.toolboxTarget(this,toolboxId):null;
         if(toolbox&&target==null){result.error("adb","Требуется сохранённый привязанный ТВ. Если его IP изменился, сначала обновите адрес.",null);return;}
         if(change&&!call.method.equals(TvChange.RESTORE)&&!TvChange.allowed(toolboxPackage)){
             result.error("adb","Пакет не входит в ручной пилот",null);return;
@@ -1300,7 +1336,24 @@ public class MainActivity extends FlutterActivity {
                 if(toolbox){
                     Hub.ToolboxTarget current=Hub.toolboxTarget(getApplicationContext(),toolboxId);
                     if(current==null||!target.same(current))throw new IOException("Проверьте сохранённый телевизор: адрес или привязка изменились");
-                    if(change){
+                    if(playbackLaunch){
+                        if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId)))throw new IOException("Выбранный ТВ изменился");
+                        installer.connectPlayback(target,stage);
+                        if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId))||j.stop.get()!=null)throw new IOException("Связь с выбранным ТВ изменилась");
+                        Map<String,Object> offer=Hub.offerPersonalPlayback(getApplicationContext(),toolboxId,playbackCommand,playbackResult,playbackReplace,true);
+                        if(Boolean.TRUE.equals(offer.get("firstOffer"))){
+                            stage.accept("Открываем подтверждённое видео");
+                            if(!target.same(Hub.selectedPlaybackTarget(getApplicationContext(),toolboxId))||
+                                !"offered".equals(Hub.ownerPlaybackStatus(getApplicationContext(),toolboxId,playbackCommand).get("status"))||
+                                j.stop.get()!=null){Hub.cancelUnconfirmedPlayback(toolboxId);throw new IOException("Выбранный ТВ или команда изменились");}
+                            try{installer.launchPersonalPlayback(playbackCommand);}
+                            catch(Exception uncertain){
+                                Map<String,Object> last=new HashMap<>(Hub.ownerPlaybackStatus(getApplicationContext(),toolboxId,playbackCommand));
+                                last.put("launchUncertain",true);payload=last;
+                            }
+                            if(!(payload instanceof Map))payload=Hub.ownerPlaybackStatus(getApplicationContext(),toolboxId,playbackCommand);
+                        }else payload=offer;
+                    }else if(change){
                         if(!freshToolbox(current,toolboxId))throw new IOException("Связь с привязанным ТВ не подтверждена");
                         payload=installer.change(current,toolboxId,call.method,toolboxPackage,call.argument("permit"),p.getBoolean("nativeMetrics",true),step->{
                             if(!freshToolbox(current,toolboxId)||!current.same(Hub.toolboxTarget(getApplicationContext(),toolboxId)))

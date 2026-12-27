@@ -14,8 +14,8 @@ public final class PlaybackCommandStoreTest {
         expect(store.offer(a,id(11),one,2160,"",true,101),"unsupported_quality");
         expect(store.offer(a,id(11),two,1080,"",true,101),"stale_result");
         expect(store.offer(a,id(11),one,1080,"",false,101),"refused");
-        expect(store.offer(a,id(11),one,1080,"",true,102),"offered");
-        expect(store.offer(a,id(11),one,1080,"",true,103),"offered");
+        assert store.offer(a,id(11),one,1080,"",true,102).get("firstOffer").equals(true);
+        assert !store.offer(a,id(11),one,1080,"",true,103).containsKey("firstOffer");
         expect(store.offer(a,id(11),one,0,"",true,103),"conflict");
         expect(store.claim(b,id(11),104),"unknown");
         expect(store.claim(changed,id(11),104),"unknown");
