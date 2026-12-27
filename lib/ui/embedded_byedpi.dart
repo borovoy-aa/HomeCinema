@@ -91,8 +91,8 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
     final result=report;
     return nodeCard([
       nodeSection(Icons.shield_outlined,'Встроенный ByeDPI'),
-      nodeNote('Rootless · встроенный локальный движок · без VPN и роутера'),
-      const Text('Ручная сессия не дольше 10 минут. Не меняет системную сеть и не перенаправляет P2P. Доступ только к согласованному узлу через закрытый локальный SOCKS5.'),
+      nodeNote('Это контрольный тест, не включение ByeDPI для поиска.'),
+      const Text('Включение создаёт временную сессию на срок до 10 минут. Она проверяет контрольный узел, не меняет сеть телефона, источники поиска или передачу видео.'),
       if(!available)nodeNote('Движок недоступен в этой сборке или состояние не подтверждено.'),
       DropdownButton<int>(value:profile,isExpanded:true,onChanged:enabled&&!running&&!cleanupPending?(v){if(v!=null)setState(()=>profile=v);}:null,
         items:[for(final entry in byeDpiProfiles.entries)
@@ -100,7 +100,7 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
         ]),
       nodeNote(byeDpiProfileDetail(profile)),
       SwitchListTile(key:const Key('byedpi-switch'),value:running,onChanged:enabled&&!cleanupPending?toggle:null,contentPadding:EdgeInsets.zero,
-        title:Text(running?'Движок запущен':'Движок выключен'),subtitle:Text(running?(scoped?'Подключение выбранного источника · по запросу':'Контрольный маршрут · сессия ограничена'):'По умолчанию выключен')),
+        title:Text(running?(scoped?'Подключение источника активно':'Контрольный тест включён'):'Контрольный тест выключен'),subtitle:Text(running?(scoped?'Проверяйте результаты поиска отдельно':'Поиск не использует эту сессию'):'Запуск только для диагностики')),
       if(cleanupPending)...[
         nodeNote('Предыдущий запуск не завершён. Сначала закройте процесс.'),
         nodeButton('Завершить незакрытую сессию',Icons.stop,enabled?()=>toggle(false):null),
@@ -135,7 +135,7 @@ class _EmbeddedByeDpiCardState extends State<EmbeddedByeDpiCard> with WidgetsBin
             subtitle:Text(comparisonLine(entry.value)),
           ),
       ],
-      nodeNote('Успешный запуск процесса не доказывает доступ через провайдера. Сравнивайте прямой и выбранный маршрут; фактический источник и P2P отдельно.'),
+      nodeNote('Успешный контрольный тест не подтверждает доступность конкретного источника. Состояние поиска и видео проверяется на экране поиска.'),
     ]);
   }
 }

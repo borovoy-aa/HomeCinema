@@ -74,7 +74,13 @@ public final class RealProwlarrFixture {
             }
             result=route.checkSearch(source,scoped?"embedded":"direct",token,"NODE01 synthetic",true);
             String expected=action.endsWith("backoff")?"backoff":"ok";
-            if("backoff".equals(expected)&&!(result.get("retryAfterSeconds") instanceof Number))throw new IOException("Missing cooldown duration");
+            if("backoff".equals(expected)){
+                if(!(result.get("retryAfterSeconds") instanceof Number)||!Boolean.FALSE.equals(result.get("searchDispatched")))
+                    throw new IOException("Missing cooldown duration or unexpected local search");
+                if(!"upstream".equals(result.get("failureCategory"))||!"local_log".equals(result.get("failureEvidence")))
+                    throw new IOException("Expected correlated synthetic HTTP 503 warning, observed: "+result.get("failureCategory"));
+                System.out.println("Pinned Prowlarr HTTP 503 warning classified as upstream; no search dispatched.");
+            }
             if(!expected.equals(result.get("status"))||"ok".equals(expected)&&!Objects.equals(1,result.get("count")))
                 throw new IOException("Real count-only probe: "+result.get("status")+" / "+result.get("detail")+" / "+result.get("count"));
         }else if(action.equals("apply")){

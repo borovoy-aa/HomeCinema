@@ -2304,12 +2304,24 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       ]),
+      const Divider(height:24),
+      nodeLabel('Приложение на ТВ'),
+      nodeNote(tvClientSummary(tv)),
+      if (!primaryCheck)
+        TextButton.icon(
+          key: const ValueKey('tv-version-check'),
+          onPressed: operation.isEmpty ? () => run('Проверяем версию клиента…', () => checkTvClient(tv)) : null,
+          icon: const Icon(Icons.system_update_alt),
+          label: Text(package == null ? 'Проверить состояние клиента' : 'Проверить версию ещё раз'),
+        ),
+      if (package == null)
+        nodeNote('Проверка версии покажет, нужно ли обновить приложение. Сервер и настройки не изменятся.'),
+      const Divider(height:24),
       if(!recent && package!='absent')nodeNote(!stateFresh ? 'Обновите данные перед действиями.' :
         !running ? 'Сначала запустите сервер на телефоне.' :
         state['linked.$id'] != true ? 'Привяжите клиент к серверу.' : 'Откройте приложение на ТВ.'),
       if (recent || !stateFresh) Text(tvProfileNote(tv),style:TextStyle(
         color:primaryExtensions ? Colors.amber : ink,fontSize:14,fontWeight:FontWeight.w500)),
-      if(package!=null || !recent)nodeNote(tvClientSummary(tv)),
       if (remoteFirst)
         KeyedSubtree(key:const ValueKey('tv-remote-entry'),child:tvPrimaryAction(tv))
       else tvPrimaryAction(tv),
@@ -2359,7 +2371,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         childrenPadding: EdgeInsets.zero,
         title: const Text('Связь и диагностика'),
         children: [
-          if(package==null && recent) nodeNote(tvClientSummary(tv)),
           if (profileObserved)
             nodeNote(managedExtensionSummary(config, id, ack is String ? ack : null)),
           if (probe != null) nodeNote(linkProbeDescription(probe['linkState'])),
@@ -2368,12 +2379,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           if (probe != null && probe['routeHint'] == 'different_interface')
             nodeNote('Для ТВ выбран другой сетевой интерфейс. Проверьте Wi‑Fi и VPN.'),
           if (adbChecks[id] != null) nodeNote('Последняя операция: ${adbChecks[id]}'),
-          if (!primaryCheck)
-            TextButton.icon(
-              onPressed: operation.isEmpty ? () => run('Проверяем порт…', () => checkTvClient(tv)) : null,
-              icon: const Icon(Icons.refresh),
-              label: Text(package == null ? 'Проверить состояние клиента' : 'Проверить версию ещё раз'),
-            ),
           if (package == 'current')
             TextButton.icon(
               onPressed: operation.isEmpty ? () => installWithChoice(tv, 'profile') : null,
@@ -3143,7 +3148,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final tv=selectedTv;if(tv==null)return;
     await persistDeviceScope();
     if(!mounted||!foreground||selectedTv?['id']!=tv['id'])return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>TorrentCinemaScreen(native:native,tvId:tv['id'] as String,tvName:tv['name']?.toString()??'ТВ')));
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>TorrentCinemaScreen(
+      native:native,tvId:tv['id'] as String,tvName:tv['name']?.toString()??'ТВ',
+      onSearchStatus:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+        builder:(_)=>NetworkRoutesScreen(native:native,cinemaEntry:true))),
+      onTvStatus:(){
+        Navigator.of(context).pop();
+        openPage(OmniPage.televisions);
+      })));
   }
 
   Future<void> openOnlineCinema()async{
@@ -3197,12 +3209,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           subtitle: const Text('Откройте Lampa или проверьте привязку.'),
           trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
     ]),
-    nodeCard([
+    if (!(stateFresh&&running)) nodeCard([
       nodeSection(Icons.search,'Торренты'),
       nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
       nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
     ]),
-    nodeCard([
+    if (!(stateFresh&&running)) nodeCard([
       nodeSection(Icons.play_circle_outline,'Онлайн'),
       nodeNote('Поиск доступных фильмов и запуск на выбранном ТВ.'),
       nodeButton('Поиск онлайн',Icons.search,operation.isEmpty?openOnlineCinema:null),
@@ -3277,36 +3289,37 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       _=>'Не проверено',
     };
     final tvStatus=tv==null?'Не выбран':tvConnected?'На связи':'Нет свежего ответа';
-    final title=allPaused?'Источники временно на паузе':hasSources?'Проверим готовность к просмотру':
-      !enabled?'Поиск выключен':!parser?'Поиск пока не готов':
+    final title=allPaused?'Поиск торрентов приостановлен':hasSources?'Найти видео':
+      !enabled?'Поиск торрентов выключен':!parser?'Поиск пока не готов':
       count==0?'Нет источников для поиска':'Источники ещё не проверены';
-    final detail=allPaused?'Prowlarr приостановил все включённые источники после ошибок. Откройте проверку, чтобы увидеть причину.':hasSources?'Запустите проверку выбранного источника. Наличие ссылок ещё не означает, что видео играет.':
-      !enabled?'Включите поиск, чтобы найти доступные вам материалы.':
+    final detail=allPaused?'На паузе все источники ($count из $count) после ошибок. Новые запросы пока не помогут. Причина сбоя ещё не установлена.':
+      hasSources?'Выберите способ просмотра. Найденные ссылки не подтверждают, что видео запустится.':
+      !enabled?'Можно пользоваться онлайн или личными видео, если доступны, либо включить поиск.':
       !parser?'Дождитесь запуска службы или откройте настройки просмотра.':
       count==0?'Пока нет включённых источников. Выберите источник и проверьте подключение.':'Обновите состояние источников.';
     void checkSearch()=>Navigator.of(context).push(MaterialPageRoute<void>(
       builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings,cinemaEntry:true)));
     return nodeCard([
       CinemaStatusHeader(title:title,detail:detail),
-      nodeButton('Проверить просмотр',Icons.fact_check_outlined,operation.isEmpty?openViewingCheck:null),
       CinemaStatusLine('Телевизор · $tvName',tvStatus,
         tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
-      CinemaStatusLine('Источники',parser&&count>=0?paused>0?'Включено: $count · Пауза: $paused':'Включено: $count':'Не проверены',
-        tone:parser&&(count==0||paused>0)?CinemaTone.attention:CinemaTone.unknown),
-      CinemaStatusLine('Видео на ТВ',videoStatus,
-        tone:video['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
-      if(video['status']=='presented')
-        nodeNote('Подтверждён кадр локального тестового ролика. Онлайн-видео проверяется отдельно.'),
-      if(video['status']=='decoded')
-        nodeNote('Декодирование локального ролика подтверждено; показ кадра пока не доказан.'),
-      if(hasSources)
+      CinemaStatusLine('Поиск торрентов',parser&&count>=0?
+        paused>=0?'На паузе: $paused из $count':'Источников: $count · доступ не подтверждён':
+        'Не готов',tone:parser&&(count==0||paused>0)?CinemaTone.attention:CinemaTone.unknown),
+      if(hasSources&&!allPaused)
+        nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
+      if(allPaused)
+        nodeButton('Состояние источников',Icons.info_outline,operation.isEmpty?checkSearch:null),
+      if(hasSources&&!allPaused)
         TextButton.icon(onPressed:operation.isEmpty?checkSearch:null,icon:const Icon(Icons.search),label:const Text('Проверить поиск и подключение')),
       if(!enabled && !parserChanged)
         nodeButton('Включить поиск',Icons.search,operation.isEmpty?()=>run('Запускаем поиск…',()async{
             setState(()=>managedParser=true);
             await applyServerSettings();
           }):null),
-      if(parser && count<=0)...[
+      if(parser && count<0)
+        nodeButton('Обновить состояние источников',Icons.refresh,operation.isEmpty?refresh:null),
+      if(parser && count==0)...[
         if((state['starterStatus'] as String? ?? '').isNotEmpty)nodeNote(state['starterStatus']),
         button('Выбрать источники поиска',Icons.playlist_add,()=>run('Загружаем каталог…',chooseSource)),
         if(count==0)
@@ -3318,15 +3331,29 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         TextButton.icon(onPressed:operation.isEmpty?openSourceSettings:null,
           icon:const Icon(Icons.settings_outlined),label:const Text('Настройки поиска')),
       const Divider(height:24),
-      CinemaStatusLine('Онлайн',online?'Служба отвечает':rows[2]['detail'].toString(),
-        tone:online?CinemaTone.confirmed:CinemaTone.unknown),
+      CinemaStatusLine('Онлайн',online?'Служба отвечает · видео не проверено':rows[2]['detail'].toString(),
+        tone:online?CinemaTone.unknown:CinemaTone.attention),
+      if(online)
+        nodeButton('Поиск онлайн',Icons.play_circle_outline,operation.isEmpty?openOnlineCinema:null),
       if(!online && state['onlineProbeBusy']!=true)
         TextButton.icon(onPressed:operation.isEmpty?()=>run('Запускаем онлайн…',startOnline):null,
           icon:const Icon(Icons.play_arrow_rounded),
           label:Text(state['wantedOnline']==true?'Повторить запуск онлайн':'Включить онлайн (Lampac)')),
-      CinemaStatusLine('Передача видео',state['torrReady']==true?
-        'Служба отвечает':rows[0]['detail'].toString(),
-        tone:state['torrReady']==true?CinemaTone.confirmed:CinemaTone.attention),
+      ExpansionTile(
+        title:const Text('Проверки просмотра и передачи'),
+        tilePadding:EdgeInsets.zero,
+        children:[
+          CinemaStatusLine('Видео на ТВ',videoStatus,
+            tone:video['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
+          if(video['status']=='presented')
+            nodeNote('Подтверждён кадр локального тестового ролика. Онлайн-видео проверяется отдельно.'),
+          if(video['status']=='decoded')
+            nodeNote('Декодирование локального ролика подтверждено; показ кадра пока не доказан.'),
+          CinemaStatusLine('Передача видео',state['torrReady']==true?
+            'Служба отвечает · передача не проверена':rows[0]['detail'].toString(),
+            tone:state['torrReady']==true?CinemaTone.unknown:CinemaTone.attention),
+          nodeButton('Проверить просмотр',Icons.fact_check_outlined,operation.isEmpty?openViewingCheck:null),
+        ]),
     ],focus:true);
   }
 

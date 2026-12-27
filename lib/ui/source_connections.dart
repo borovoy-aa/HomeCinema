@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'components.dart';
 import 'scoped_proxy.dart';
 import 'source_batch.dart';
+import 'search_pause.dart';
 
 /// Source-specific inventory. No external request is made on opening.
 class SourceConnectionsScreen extends StatefulWidget {
@@ -102,10 +103,12 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
     for(final r in routes)
       if(r['status']=='active'&&r['sourceId'] is int&&r['searchSelection'] is String&&
           (r['mode']=='embedded'||r['mode']=='external'))
-        {'id':r['sourceId'],'name':r['sourceName']?.toString()??'Источник','scope':r['mode'],'selection':r['searchSelection']},
+        {'id':r['sourceId'],'name':r['sourceName']?.toString()??'Источник','scope':r['mode'],'selection':r['searchSelection'],
+          if(r['retryAfterSeconds'] is num)'retryAfterSeconds':r['retryAfterSeconds']},
     for(final r in available)
       if(r['eligible']==true&&r['selection'] is String)
-        {'id':r['id'],'name':r['name']?.toString()??'Источник','scope':'direct','selection':r['selection']},
+        {'id':r['id'],'name':r['name']?.toString()??'Источник','scope':'direct','selection':r['selection'],
+          if(r['retryAfterSeconds'] is num)'retryAfterSeconds':r['retryAfterSeconds']},
   ];
   Future<void> openBatch()async {
     final targets=batchTargets;
@@ -121,8 +124,9 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
     final entries = <Widget>[
       nodeCard([
         nodeTitle('Подключения источников'),
-        nodeNote('Каждый источник можно проверить отдельно. Назначенный способ подключения не означает, что поиск или видео уже работают.'),
+        nodeNote('Выберите источник, чтобы увидеть его подключение, паузу и проверку поиска. Открытие этого списка не запускает поиск.'),
         const SizedBox(height: 6),
+        if(ready)Text('Источников: ${assigned.length+others.length}'),
         Text('Назначено: ${assigned.length} из 3'),
         if (busy) const LinearProgressIndicator(),
         if (!busy && !ready) nodeNote('Нет подтверждённого списка. Проверьте, запущен ли сервис поиска, и обновите экран.'),
@@ -137,7 +141,9 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
           contentPadding: EdgeInsets.zero,
           leading: Icon(row['status'] == 'active' ? Icons.link : Icons.info_outline),
           title: Text(row['sourceName']?.toString().isNotEmpty == true ? row['sourceName'].toString() : 'Незавершённая настройка'),
-          subtitle: Text(row['status'] == 'active' ? 'Подключение назначено · поиск отдельно' : 'Требуется проверка или возврат'),
+          subtitle: Text(row['status'] != 'active' ? 'Требуется проверка или возврат' :
+            row['retryAfterSeconds'] is num?'Подключение назначено · пауза (${pauseWait(row['retryAfterSeconds'])})':
+            'Подключение назначено · поиск не подтверждён'),
           trailing: const Icon(Icons.chevron_right),
           enabled: !busy && ((row['sourceId'] is int && (row['sourceId'] as int)>0) || row['canRevert']==true),
           onTap: busy ? null : () => row['sourceId']==0 ? recover(row) : open(row,true),
@@ -164,6 +170,7 @@ class _SourceConnectionsScreenState extends State<SourceConnectionsScreen>
               leading: const Icon(Icons.language_outlined),
               title: Text(row['name']?.toString() ?? 'Источник'),
               subtitle: Text(row['eligible']!=true ? 'Подключение не подтверждено' :
+                row['retryAfterSeconds'] is num ? 'Поиск на паузе · ${pauseWait(row['retryAfterSeconds'])}' :
                 'Обычное подключение · поиск не проверен'),
               trailing: const Icon(Icons.chevron_right),
               enabled: selectable,

@@ -128,7 +128,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
   }
   String label(ViewingAction action)=>switch(action){
     ViewingAction.chooseTv=>'Выбрать ТВ',ViewingAction.server=>'Открыть сервер',ViewingAction.profile=>'Проверить телевизор',
-    ViewingAction.sources=>'Открыть источники',ViewingAction.search=>model.searchEvidence==null?'Проверить поиск':'Новый поиск',ViewingAction.refresh=>'Обновить результат',
+    ViewingAction.sources=>'Открыть источники',ViewingAction.search=>model.next(selected:selected).title=='Все источники на паузе'?'Состояние источников':model.searchEvidence==null?'Проверить поиск':'Новый поиск',ViewingAction.refresh=>'Обновить результат',
     ViewingAction.localSample=>model.sampleActive?'Повторить локальный тест':'Начать локальный тест',
     ViewingAction.onlineInstructions=>model.onlineActive?'Новая онлайн-попытка':'Начать проверку онлайн',
   };
@@ -182,6 +182,7 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
                 if(search.inlineCount>=0)CinemaStatusLine('Готовых уникальных ссылок',n(search.inlineCount)),
                 CinemaStatusLine('Время проверки','${search.elapsedMs} мс'),
                 if(search.pauseAt(DateTime.now())>=0)CinemaStatusLine('Остаток паузы','${search.pauseAt(DateTime.now())} с'),
+                if(search.status=='backoff')nodeNote(search.sourceSummary),
                 nodeNote('Проверен один выбранный источник. Дополнительные ссылки, передача и кадр отдельно не проверены.'),
               ],
               ],

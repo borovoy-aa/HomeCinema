@@ -109,16 +109,17 @@ final class ScopedProxyRoute {
         }
         @Override public String request(String method,String path,JSONObject body)throws Exception{
             boolean search=path.matches(V+"search\\?query=[A-Za-z0-9_.%*+\\-]{1,1800}&type=search&indexerIds=[1-9][0-9]{0,9}");
-            boolean valid="GET".equals(method)&&(path.equals(V+"system/status")||path.equals(TAG)||path.equals(DETAIL)||path.equals(INDEX)||path.equals(PROXY)||path.equals(V+"indexerstatus")||search)
+            boolean failureLog=path.equals(ProwlarrFailureEvidence.PATH);
+            boolean valid="GET".equals(method)&&(failureLog||path.equals(V+"system/status")||path.equals(TAG)||path.equals(DETAIL)||path.equals(INDEX)||path.equals(PROXY)||path.equals(V+"indexerstatus")||search)
                 ||"POST".equals(method)&&(path.equals(TAG)||path.equals(PROXY)||path.equals(INDEX)||path.equals(INDEX+"/test"))
                 ||"PUT".equals(method)&&path.equals(INDEX+"/bulk")
                 ||"DELETE".equals(method)&&(path.matches(PROXY+"/[1-9][0-9]{0,9}")||path.matches(TAG+"/[1-9][0-9]{0,9}"));
             if(!valid||(("POST".equals(method)||"PUT".equals(method))!=(body!=null)))throw new IOException("Invalid local request");
             HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(java.net.Proxy.NO_PROXY);
-            boolean mutate=!"GET".equals(method);int timeout=mutate?25000:search?17000:5000;
-            int connect=2000;
+            boolean mutate=!"GET".equals(method);int timeout=mutate?25000:search?17000:failureLog?1200:5000;
+            int connect=failureLog?700:2000;
             if(observationDeadline!=0){
-                if(mutate||search||path.equals(V+"indexerstatus"))throw new IOException("Read-only inventory required");
+                if(mutate||search||failureLog||path.equals(V+"indexerstatus"))throw new IOException("Read-only inventory required");
                 long remaining=java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(observationDeadline-System.nanoTime());
                 if(remaining<1)throw new SocketTimeoutException("Inventory deadline");
                 timeout=(int)Math.min(remaining,600);connect=timeout;
@@ -135,7 +136,7 @@ final class ScopedProxyRoute {
                 int code=c.getResponseCode();
                 if(code<200||code>=300)throw new IOException("Local API refused");
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only
-                return ReadBudget.text(c.getInputStream(),observationDeadline!=0?1024*1024:search?4*1024*1024:8*1024*1024,
+                return ReadBudget.text(c.getInputStream(),observationDeadline!=0?1024*1024:search?4*1024*1024:failureLog?ProwlarrFailureEvidence.MAX_BYTES:8*1024*1024,
                     observationDeadline!=0?observationDeadline:ReadBudget.deadline(timeout));
             }finally{c.disconnect();}
         }
@@ -683,11 +684,29 @@ final class ScopedProxyRoute {
         return checkRoute(source,scope,token,null);
     }
     private int checkRoute(int source,String scope,String token,MemoryIdentity[] identity)throws Exception{
+        return checkRoute(source,scope,token,identity,null);
+    }
+    private static ProwlarrFailureEvidence.Subject failureSubject(Snapshot snap,JSONObject subject){
+        String name=subject.optString("name",""),host=originHost(subject);
+        // Names are user-configurable. Only a unique, simple exact name can be
+        // matched in the provider's terminal log template. For URL-only
+        // messages, any unconfirmed/overlapping origin prevents attribution.
+        if(name.isEmpty()||name.length()>256||name.codePoints().anyMatch(cp->Character.isISOControl(cp)))name=null;
+        for(JSONObject other:snap.indexers.values())if(other!=subject){
+            if(name!=null&&name.equalsIgnoreCase(other.optString("name","")))name=null;
+            String otherHost=originHost(other);
+            if(host!=null&&(otherHost==null||host.equals(otherHost)))host=null;
+        }
+        return new ProwlarrFailureEvidence.Subject(name,host);
+    }
+    private int checkRoute(int source,String scope,String token,MemoryIdentity[] identity,
+                           ProwlarrFailureEvidence.Subject[] diagnostic)throws Exception{
         Journal j=journal();Snapshot snap=new Snapshot();requireAllReady(snap);JSONObject row=snap.indexers.get(source);
         if(torrentCount(snap,false)==0)throw new SearchNotReady("no_sources");
         if(torrentCount(snap,true)==0||row!=null&&!row.optBoolean("enable"))throw new SearchNotReady("source_disabled");
         if(row==null)throw new SearchNotReady("source_missing");
         if(!eligible(row))throw new Refused();
+        if(diagnostic!=null)diagnostic[0]=failureSubject(snap,row);
         if("direct".equals(scope)){
             if(j!=null||snap.hasMarker()||snap.conflictingProxy(row,0)||!token.equals(selection(row)))throw new Conflict();
             if(identity!=null)identity[0]=new MemoryIdentity(sourceKey(row),configFingerprint(row,0));
@@ -702,10 +721,15 @@ final class ScopedProxyRoute {
     }
     /** Read the local indexer status once, never send an external query here.
      * An expired timestamp is historical; malformed future status stays unknown/paused. */
-    private Map<Integer,Long> searchPauses()throws Exception{
+    private static final class Pause {
+        final long retrySeconds;
+        final java.time.Instant mostRecent;
+        Pause(long retrySeconds,java.time.Instant mostRecent){this.retrySeconds=retrySeconds;this.mostRecent=mostRecent;}
+    }
+    private Map<Integer,Pause> pauseEvidence()throws Exception{
         JSONArray rows=new JSONArray(api.request("GET",V+"indexerstatus",null));
         if(rows.length()>1024)throw new IOException("Status limit");
-        Map<Integer,Long> pauses=new HashMap<>();
+        Map<Integer,Pause> pauses=new HashMap<>();
         java.time.Instant now=java.time.Instant.now();
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
@@ -719,18 +743,42 @@ final class ScopedProxyRoute {
                     if(!until.isAfter(now))continue;
                     seconds=Math.max(1,Math.min(604800,java.time.Duration.between(now,until).getSeconds()));
                 }catch(Exception invalidTime){seconds=0;}
-                pauses.merge(indexer,seconds,Math::max);
+                Pause observed=new Pause(seconds,ProwlarrFailureEvidence.instant(row.opt("mostRecentFailure")));
+                Pause existing=pauses.putIfAbsent(indexer,observed);
+                if(existing!=null)pauses.put(indexer,new Pause(Math.max(existing.retrySeconds,seconds),null));
             }
         }
         return pauses;
     }
+    private Map<Integer,Long> searchPauses()throws Exception{
+        Map<Integer,Long> out=new HashMap<>();
+        for(Map.Entry<Integer,Pause> entry:pauseEvidence().entrySet())out.put(entry.getKey(),entry.getValue().retrySeconds);
+        return out;
+    }
     /** -1 = not blocked; zero = blocked but remaining time not parsed. */
     private long searchBackoff(int source)throws Exception{
-        return searchPauses().getOrDefault(source,-1L);
+        Pause pause=pauseEvidence().get(source);
+        return pause==null?-1L:pause.retrySeconds;
     }
-    private static Map<String,Object> backoffResult(String detail,String scope,int source,int profile,long retry,long start){
+    private Map<String,Object> backoffResult(String detail,String scope,int source,int profile,Pause pause,long start,
+            boolean dispatched,ProwlarrFailureEvidence.Subject subject,java.util.function.BooleanSupplier currentNetwork){
+        ProwlarrFailureEvidence.Category reason=ProwlarrFailureEvidence.Category.UNKNOWN;
+        // Only an explicit selected-source check reaches this endpoint. No
+        // repeated searches/retests, no log polling, no reset or new route.
+        if(subject!=null&&subject.available()&&currentNetwork.getAsBoolean()&&
+            ProwlarrFailureEvidence.fresh(pause.mostRecent,java.time.Instant.now())){
+            try{
+                reason=ProwlarrFailureEvidence.classify(api.request("GET",ProwlarrFailureEvidence.PATH,null),
+                    subject,pause.mostRecent,java.time.Instant.now());
+            }catch(Exception ignored){ /* unavailable is not a diagnosis */ }
+        }
+        if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,start);
         Map<String,Object> result=searchResult("backoff",detail,scope,source,profile,-1,start);
-        if(retry>0)result.put("retryAfterSeconds",retry);
+        // This is the LOCAL search API invocation, not proof of an external
+        // dispatch: Prowlarr may still cache or suppress the request.
+        result.put("searchDispatched",dispatched);
+        if(pause.retrySeconds>0)result.put("retryAfterSeconds",pause.retrySeconds);
+        reason.put(result);
         return result;
     }
     Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed){
@@ -743,6 +791,12 @@ final class ScopedProxyRoute {
     }
     Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed,
                                    java.util.function.BooleanSupplier currentNetwork,MemoryObservation memory){
+        return checkSearch(source,scope,token,query,confirmed,currentNetwork,memory,false);
+    }
+    /** Optional diagnostic mode has no external query, even if the pause
+     * expires while the user is opening/confirming the diagnosis. */
+    Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed,
+                                   java.util.function.BooleanSupplier currentNetwork,MemoryObservation memory,boolean diagnosticOnly){
         synchronized(SourceSetup.MUTATION){
             long started=System.nanoTime();int profile=-1;
             if(!confirmed||source<=0||!Arrays.asList("direct","embedded","external").contains(scope)||
@@ -750,12 +804,19 @@ final class ScopedProxyRoute {
                 return searchResult("refused","Выберите и подтвердите источник и запрос.","",0,-1,-1,started);
             try{
                 if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
-                cleanQuery(query);
+                if(!diagnosticOnly)cleanQuery(query);
                 MemoryIdentity[] identity=memory==null?null:new MemoryIdentity[1];
-                profile=checkRoute(source,scope,token,identity);
+                ProwlarrFailureEvidence.Subject[] diagnostic=new ProwlarrFailureEvidence.Subject[1];
+                profile=checkRoute(source,scope,token,identity,diagnostic);
                 MemoryIdentity before=identity==null?null:identity[0];
-                long retry=searchBackoff(source);
-                if(retry>=0)return backoffResult("Prowlarr временно приостановил источник после ошибок. Дождитесь окончания ограничения.",scope,source,profile,retry,started);
+                Pause pause=pauseEvidence().get(source);
+                if(pause!=null)return backoffResult("Prowlarr временно приостановил источник после ошибки. Новый запрос поиска не отправлен.",scope,source,profile,pause,started,false,diagnostic[0],currentNetwork);
+                if(diagnosticOnly){
+                    if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
+                    Map<String,Object> result=searchResult("pause_cleared","Пауза больше не наблюдается. Можно вручную проверить поиск; доступность источника ещё не подтверждена.",scope,source,profile,-1,started);
+                    result.put("searchDispatched",false);
+                    return result;
+                }
                 String path=V+"search?query="+URLEncoder.encode(query,"UTF-8")+"&type=search&indexerIds="+source;
                 // Never resolve, fetch or return download links, titles, or query text.
                 JSONArray rows;
@@ -766,9 +827,9 @@ final class ScopedProxyRoute {
                 catch(Exception failure){
                     // Prowlarr returns HTTP 400 when all selected sources are
                     // unavailable. Recheck health; do not read/log response body.
-                    try{if(checkRoute(source,scope,token)==profile){
-                        retry=searchBackoff(source);
-                        if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
+                    try{if(checkRoute(source,scope,token,null,diagnostic)==profile){
+                        pause=pauseEvidence().get(source);
+                        if(pause!=null)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,pause,started,true,diagnostic[0],currentNetwork);
                     }}catch(Exception ignored){}
                     throw failure;
                 }
@@ -781,15 +842,16 @@ final class ScopedProxyRoute {
                     count++;
                 }
                 if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
-                int after=checkRoute(source,scope,token,identity);
+                int after=checkRoute(source,scope,token,identity,diagnostic);
                 if(after!=profile)throw new Conflict();
-                retry=searchBackoff(source);
-                if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
+                pause=pauseEvidence().get(source);
+                if(pause!=null)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,pause,started,true,diagnostic[0],currentNetwork);
                 if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
                 Map<String,Object> result=searchResult(count==0?"empty":"ok",count==0?
                     "Prowlarr вернул пустой ответ. Доступность самого источника не подтверждена.":
                     "Получены строки поиска. Воспроизведение отдельно не проверено.",scope,source,profile,count,started);
                 result.put("inlineCount",SearchResults.inlineCount(rows));
+                result.put("searchDispatched",true);
                 // Observation uses the same two snapshots, not a new search or
                 // background operation. Memory failures do not undo search.
                 if(memory!=null&&before!=null&&before.same(identity[0])&&currentNetwork.getAsBoolean())

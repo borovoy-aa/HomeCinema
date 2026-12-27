@@ -1614,22 +1614,11 @@ void main() {
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
     await selectOmniTab(tester,'television');
-    final diagnostics = find.text('Связь и диагностика');
-    await tester.scrollUntilVisible(diagnostics, 200, scrollable: find.byType(Scrollable).first);
-    await tester.ensureVisible(diagnostics);
-    await tester.pumpAndSettle();
-    await tester.tap(diagnostics);
-    await tester.pumpAndSettle();
     final client = find.textContaining('Клиент: ранее установлен через NODE01');
     await tester.scrollUntilVisible(client, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(client);
     await tester.pumpAndSettle();
     expect(client, findsOneWidget);
-    await tester.ensureVisible(diagnostics);
-    await tester.pumpAndSettle();
-    expect(diagnostics.hitTestable(), findsOneWidget);
-    await tester.tap(diagnostics);
-    await tester.pumpAndSettle();
     await tester.drag(find.byType(Scrollable).first, const Offset(0, 800));
     await tester.pumpAndSettle();
     expect(find.textContaining('Lampa на связи'), findsOneWidget);
@@ -1640,10 +1629,6 @@ void main() {
     expect(find.text('Нет свежих данных'), findsWidgets);
     expect(find.text('Профиль: нет свежего подтверждения'), findsOneWidget);
     expect(find.textContaining('Lampa на связи'), findsNothing);
-    final details = find.text('Связь и диагностика');
-    await tester.scrollUntilVisible(details, 180, scrollable: find.byType(Scrollable).first);
-    await tester.ensureVisible(details);await tester.pumpAndSettle();
-    await tester.tap(details);await tester.pumpAndSettle();
     final update = find.text('Проверить состояние клиента');
     await tester.scrollUntilVisible(update, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(update);
@@ -1700,7 +1685,6 @@ void main() {
     }
     expect(find.text('Обновить Lampa'), findsNothing);
     expect(find.text('Установить Lampa'), findsNothing);
-    await tapClient('Связь и диагностика');
     await tapClient('Проверить состояние клиента');
     expect(calls, 1);
     expect(find.text('Клиент уже актуален · сборка 11'), findsOneWidget);

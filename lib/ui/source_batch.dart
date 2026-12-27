@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'comparison_window.dart';
 import 'components.dart';
+import 'search_pause.dart';
 
 /// Explicit, count-only search across a bounded set of exact connections.
 /// It never assigns profiles or starts a search while the screen opens.
@@ -225,7 +226,7 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
     }
     return switch (result['status']) {
       'empty' => 'Совпадений нет. Уточните название или год.',
-      'backoff' => 'Источник на паузе',
+      'backoff' => pausedSourceLabel(result),
       'timeout' ||
       'transport_error' => 'Нет ответа · проверьте подключение отдельно',
       'source_disabled' => 'Источник выключен',
@@ -250,7 +251,7 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
               'Выбрано: ${selected.length} из ${widget.targets.length > 3 ? 3 : widget.targets.length}',
             ),
             nodeNote(
-              'Выберите 2–3 источника. Проверим поиск без запуска видео.',
+              'Выберите 2–3 источника. Активные паузы пропустим, видео не запускается.',
             ),
             const SizedBox(height: 12),
             TextField(
@@ -269,6 +270,8 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
               Icons.fact_check_outlined,
               canRun ? run : null,
             ),
+            if (batchPauseNotice(results.values, selected.length) case final String summary)
+              nodeNote(summary),
             if (notice != null) nodeNote(notice!),
           ], focus: true);
         }
@@ -277,7 +280,9 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(item['name'] as String),
-            subtitle: Text(label(results[item['id']])),
+            subtitle: Text(results[item['id']] == null && item['retryAfterSeconds'] is num
+                ? 'При последней проверке: пауза · ${pauseWait(item['retryAfterSeconds'])}'
+                : label(results[item['id']])),
             value: selected.contains(item['id']),
             onChanged:
                 running ||

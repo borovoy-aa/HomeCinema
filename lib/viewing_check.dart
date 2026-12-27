@@ -43,12 +43,13 @@ class ViewingSnapshot {
 /// An explicitly returned count-only search observation. No titles, URLs,
 /// query, address, selection token, or provider text cross this boundary.
 class ViewingSearchEvidence {
-  const ViewingSearchEvidence._(this.status,this.epoch,this.checkedAt,this.count,this.inlineCount,this.elapsedMs,this.retryAfterSeconds,[this.batch=const [],this.expected=1]);
+  const ViewingSearchEvidence._(this.status,this.epoch,this.checkedAt,this.count,this.inlineCount,this.elapsedMs,this.retryAfterSeconds,[this.batch=const [],this.expected=1,this.searchDispatched]);
   final String status;
   final int epoch,count,inlineCount,elapsedMs,retryAfterSeconds;
   final DateTime checkedAt;
   final List<ViewingSearchEvidence> batch;
   final int expected;
+  final bool? searchDispatched;
   bool get isBatch=>expected>1;
   int get readySources=>batch.where((e)=>e.status=='ok'&&e.inlineCount>0).length;
   static const lifetime=Duration(seconds:60);
@@ -68,7 +69,7 @@ class ViewingSearchEvidence {
   String get sourceSummary=>switch(status){
     'ok'=>'Найдено: $count · готовых ссылок: $inlineCount',
     'empty'=>'Нет результатов',
-    'backoff'=>'На паузе',
+    'backoff'=>searchDispatched==false?'На паузе · запрос не отправлен':searchDispatched==true?'Локальный запрос завершился паузой':'На паузе · отправка запроса не подтверждена',
     'timeout'||'transport_error'=>'Нет ответа',
     _=>'Ответ не подтверждён',
   };
@@ -81,7 +82,8 @@ class ViewingSearchEvidence {
     final count=bounded('count',10000),inline=bounded('inlineCount',10000),elapsed=bounded('elapsedMs',600000),retry=bounded('retryAfterSeconds',604800);
     if(elapsed<0||status=='ok'&&(count<=0||inline<0||inline>count)||
        status=='empty'&&(count!=0||inline!=0)||(!const ['ok','empty'].contains(status)&&(count>=0||inline>=0)))return null;
-    final e=ViewingSearchEvidence._(status,epoch,raw['_checkedAt'] as DateTime,count,inline,elapsed,status=='backoff'?retry:-1);
+    final e=ViewingSearchEvidence._(status,epoch,raw['_checkedAt'] as DateTime,count,inline,elapsed,status=='backoff'?retry:-1,const [],1,
+      status=='backoff'&&raw['searchDispatched'] is bool?raw['searchDispatched'] as bool:null);
     return e.freshAt(now)?e:null;
   }
 }
@@ -309,7 +311,7 @@ class ViewingCheckModel {
         if (total == 0) return const ViewingNext('Нет источников поиска', 'Выберите доступный вам источник.', ViewingAction.sources);
         if (enabled == 0) return const ViewingNext('Источники выключены', 'Включите нужные источники вручную.', ViewingAction.sources);
         if (paused < 0) return const ViewingNext('Неизвестно, какие источники на паузе', 'Повторите локальную проверку. Не запускаем автоматический подбор.', ViewingAction.refresh);
-        if (paused >= enabled) return const ViewingNext('Все источники на паузе', 'Проверьте состояние источников в Prowlarr. Не сбрасываем паузу автоматически.', ViewingAction.sources);
+        if (paused >= enabled) return const ViewingNext('Все источники на паузе', 'Поиск временно приостановлен после ошибок. Откройте состояние конкретного источника, чтобы увидеть срок паузы. Повторные запросы до окончания паузы не помогут.', ViewingAction.search);
         final search=searchEvidence;
         if(search!=null)return switch(search.status){
           'batch'=>ViewingNext('Источники с готовыми ссылками: ${search.readySources} из ${search.expected}',
@@ -348,6 +350,7 @@ class ViewingCheckModel {
         'Передача и кадр не проверены',
       ]else if(search!=null)...[
         'Проверка поиска: ${search.status}, время: ${search.elapsedMs} мс',
+        if(search.status=='backoff')search.sourceSummary,
         if(search.count>=0)'Строк поиска: ${search.count}, готовых уникальных ссылок: ${search.inlineCount}',
         if(search.pauseAt(DateTime.now())>=0)'Остаток паузы: ${search.pauseAt(DateTime.now())} с',
         'Разрешение дополнительных ссылок, передача и кадр не проверены',

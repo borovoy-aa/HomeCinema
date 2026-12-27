@@ -92,7 +92,7 @@ class _NetworkDetailsScreenState extends State<_NetworkDetailsScreen> with Widge
       for(final row in o.rows)ListTile(
         dense:true,contentPadding:EdgeInsets.zero,
         leading:Icon(row['level']=='ok'?Icons.check_circle_outline:row['level']=='error'?Icons.error_outline:Icons.info_outline,
-          color:row['level']=='ok'?successColor:row['level']=='error'?Colors.redAccent:Colors.amber),
+          color:row['level']=='ok'?dim:row['level']=='error'?Colors.redAccent:Colors.amber),
         title:Text(row['name']?.toString()??''),subtitle:Text(detail(row)),
       ),
       if(note.isNotEmpty)nodeNote(note),
@@ -108,19 +108,21 @@ class _NetworkDetailsScreenState extends State<_NetworkDetailsScreen> with Widge
     ]),
     body:ListView(padding:const EdgeInsets.all(16),children:[
       nodeCard([
-        nodeSection(Icons.info_outline,'Проверки для диагностики'),
-        const Text('Эти тесты помогают разобраться с соединением, но не проверяют поиск. Возвращайтесь к проверке поиска, чтобы увидеть число результатов.'),
+        nodeSection(Icons.info_outline,'Только диагностика сети'),
+        const Text('Даже успешный тест DNS, HTTPS или ByeDPI не означает, что источники поиска доступны. Эти тесты не меняют подключение поиска.'),
+        TextButton.icon(onPressed:canRun?()=>Navigator.pop(context):null,
+          icon:const Icon(Icons.arrow_back),label:const Text('Вернуться к поиску')),
         if(busy!=null)...[const LinearProgressIndicator(),nodeNote('Выполняется ручной тест…')],
       ],focus:true),
       nodeCard([
-        nodeSection(Icons.network_check,'Штатное соединение'),
+        nodeSection(Icons.network_check,'Контрольный HTTPS'),
         nodeNote('Основной маршрут · Android и Linux, нейтральные DNS/HTTPS'),
         const Text('Используется текущая сеть, включая уже настроенный вами роутер. Не нужен отдельный сервис.'),
         nodeButton('Проверить сеть Android и Linux',Icons.network_check,canRun?()=>measure('direct','networkDoctor'):null),
         observation('direct'),
       ]),
       nodeCard([
-        nodeSection(Icons.lock_outline,'Защищённый DNS'),
+        nodeSection(Icons.lock_outline,'Контрольный DNS'),
         nodeNote('DNS-only тест · не включает DoH для Prowlarr или Android'),
         const Text('Сравнение A-ответа контрольного имени с системным DNS через выбранного оператора. Не исправляет IP/TLS/UDP-фильтрацию.'),
         DropdownButton<int>(value:provider,isExpanded:true,onChanged:canRun?(v){if(v!=null)setState(()=>provider=v);}:null,items:const[
@@ -149,7 +151,7 @@ class _NetworkDetailsScreenState extends State<_NetworkDetailsScreen> with Widge
       ])]),
       ExpansionTile(
         title:const Text('Контрольный тест ByeDPI'),
-        subtitle:const Text('Только для технической диагностики'),
+        subtitle:const Text('Не назначает подключение поиску'),
         children:[EmbeddedByeDpiCard(native:widget.native,canRun:canRun,showSourceEntry:false)],
       ),
       ExpansionTile(

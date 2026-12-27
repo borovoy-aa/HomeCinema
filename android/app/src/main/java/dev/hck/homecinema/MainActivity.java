@@ -1177,8 +1177,9 @@ public class MainActivity extends FlutterActivity {
                 final String scope=rawScope instanceof String?(String)rawScope:"",selection=rawToken instanceof String?(String)rawToken:"",
                     query=rawQuery instanceof String?(String)rawQuery:"";
                 final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                final boolean diagnosticOnly=Boolean.TRUE.equals(call.argument("diagnosticOnly"));
                 final int scopedEpoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
-                if(source==0||!confirmed||query.isEmpty()||query.length()>120||!selection.matches("[0-9a-f]{64}")||
+                if(source==0||!confirmed||(!diagnosticOnly&&query.isEmpty())||query.length()>120||!selection.matches("[0-9a-f]{64}")||
                     scopedEpoch==0||!("direct".equals(scope)||"embedded".equals(scope)||"external".equals(scope))){
                     result.error("proxy","Подтвердите источник и запрос.",null);return;
                 }
@@ -1190,7 +1191,8 @@ public class MainActivity extends FlutterActivity {
                             // Both the legacy single-slot and exact source views validate
                             // their own token. Gate the actual dispatch after local reads.
                             report=allowed.getAsBoolean()?EmbeddedRouteBridge.selectedRoute(this,p,source,exact)
-                                .checkSearch(source,scope,selection,query,confirmed,allowed,RouteMemoryBridge.observe(this,allowed)):null;
+                                .checkSearch(source,scope,selection,query,confirmed,allowed,
+                                    diagnosticOnly?null:RouteMemoryBridge.observe(this,allowed),diagnosticOnly):null;
                             if(report==null||!allowed.getAsBoolean()){
                                 report=new LinkedHashMap<>();report.put("status","network_changed");
                                 report.put("detail","Сеть или сервис поиска изменились. Нужна новая проверка.");

@@ -486,7 +486,7 @@ void main(){
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
     expect(searchCalls,0);expect(readinessCalls,1);
     expect(find.text('Другой способ подключения'),findsNothing);
-    for(final scenario in ['ok','empty','backoff','error']){
+    for(final scenario in ['ok','empty','error','backoff']){
       outcome=scenario;
       await tap(tester,find.text('Проверить поиск'));
       await tester.tap(find.text('Проверить').last);await tester.pumpAndSettle();
@@ -544,6 +544,8 @@ void main(){
     await tester.pumpWidget(const MaterialApp(home:NetworkRoutesScreen(native:native)));await tester.pumpAndSettle();
     expect(find.text('Поиск временно приостановлен'),findsOneWidget);
     expect(find.textContaining('через 3 мин'),findsOneWidget);
+    expect(find.text('Проверить поиск'),findsNothing);
+    await tap(tester,find.text('Обновить состояние источника'));
     expect(find.text('Проверить через ByeDPI'),findsNothing);
     expect(searches,0);expect(mutations,0);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
@@ -552,7 +554,7 @@ void main(){
   testWidgets('Confirmed cooldown expiry offers a manual comparison, never bypasses active pause', (tester)async{
     setupSize(tester,740);
     final messenger=tester.binding.defaultBinaryMessenger;
-    bool paused=true;int searches=0,mutations=0;
+    bool paused=false;int searches=0,mutations=0;
     messenger.setMockMethodCallHandler(native,(call)async{
       switch(call.method){
         case 'networkReadiness':return ready();
@@ -561,7 +563,7 @@ void main(){
           {'id':1,'name':'Test','eligible':true,'selection':'fixture-token','embeddedEligible':true,
            'embeddedSelection':'embedded-token','pauseChecked':true,if(paused)'retryAfterSeconds':120}
         ]};
-        case 'scopedProxySearchCheck':searches++;return {'status':'backoff','retryAfterSeconds':120};
+        case 'scopedProxySearchCheck':searches++;paused=true;return {'status':'backoff','retryAfterSeconds':120,'searchDispatched':true};
         case 'scopedProxyEmbeddedApply':mutations++;return active(1);
       }
       return null;

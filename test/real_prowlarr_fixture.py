@@ -511,7 +511,20 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         affected=[x for x in status if x.get('indexerId')==i]
         print('Real direct failure status: indexer backoff row='+str(bool(affected)),flush=True)
         assert affected and any(x.get('disabledTill') for x in affected),affected
+        # Log DB writes are asynchronous in pinned Prowlarr (500 ms
+        # batches). Wait only for this synthetic warning's local record; no
+        # additional indexer request or recovery is performed.
+        deadline=time.monotonic()+8
+        while True:
+            records=api('GET','log?page=1&pageSize=32&sortKey=time&sortDirection=descending&level=warn').get('records',[])
+            if any('Unable to connect to NODE01 Fixture at [' in x.get('message','') and
+                   x.get('exceptionType')=='NzbDrone.Common.Http.HttpException' and '[503:ServiceUnavailable]' in x.get('exception','')
+                   for x in records):break
+            assert time.monotonic()<deadline,'Missing asynchronous fixture HTTP 503 warning'
+            time.sleep(.2)
+        d=count(SOURCE,443);p=count(SOURCE,4443)
         java('check-backoff',i,proxy.server_address[1],journal)
+        assert count(SOURCE,443)==d and count(SOURCE,4443)==p
         java('apply',i,proxy.server_address[1],journal)
         try:
             before=count(SOURCE,4443)

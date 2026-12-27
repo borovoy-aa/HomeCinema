@@ -30,7 +30,8 @@ public final class ScopedProxyRouteTest {
         int foreignNotification=0;
         FakeEngine embedded;
         boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch,preAdd,foreignOnSave;
-        int searchCalls; String expiryOverride; boolean omittedPause;
+        int searchCalls,logReads; String expiryOverride; boolean omittedPause,blockWithEmptyResponse;
+        String failureAt,logPage="{\"records\":[]}";
         Runnable mutationHook=()->{};
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
@@ -72,14 +73,16 @@ public final class ScopedProxyRouteTest {
                 assert body==null;
                 if(path.equals(V+"search?query=NODE01+synthetic&type=search&indexerIds=1")){
                     searchCalls++;
-                    if(blockDuringSearch){searchBlocked=true;throw new IOException("HTTP 400");}
+                    if(blockDuringSearch){searchBlocked=true;if(blockWithEmptyResponse)return "[]";throw new IOException("HTTP 400");}
                     return searchEmpty?"[]":new JSONArray().put(new JSONObject().put("indexerId",searchWrongSource?2:1)
                         .put("protocol","torrent").put("title","private-results-fixture").put("downloadUrl","https://never-fetch.example.org/")).toString();
                 }
                 switch(path){
                     case V+"system/status":return new JSONObject().put("appName","Prowlarr").put("version",version).toString();
                     case V+"indexer":return new JSONArray(indexers.values()).toString();
+                    case ProwlarrFailureEvidence.PATH:logReads++;return logPage;
                     case V+"indexerstatus":return omittedPause?"[{\"indexerId\":1}]":searchBlocked||expiryOverride!=null?new JSONArray().put(new JSONObject().put("indexerId",1)
+                        .put("mostRecentFailure",failureAt)
                         .put("disabledTill",expiryOverride!=null?expiryOverride:java.time.Instant.now().plusSeconds(120).toString())).toString():"[]";
                     case V+"tag":return new JSONArray(tags.values()).toString();
                     case V+"indexerproxy":return new JSONArray(proxies.values()).toString();
@@ -297,8 +300,8 @@ public final class ScopedProxyRouteTest {
         server.createContext("/",exchange->{
             try{
                 assert KEY.equals(exchange.getRequestHeaders().getFirst("X-Api-Key"));
-                assert exchange.getRequestURI().getRawQuery()==null;
-                String method=exchange.getRequestMethod(),path=exchange.getRequestURI().getPath();
+                String method=exchange.getRequestMethod(),path=exchange.getRequestURI().toString();
+                assert exchange.getRequestURI().getRawQuery()==null||path.equals(ProwlarrFailureEvidence.PATH);
                 byte[] bytes=exchange.getRequestBody().readAllBytes();
                 String out=mock.request(method,path,bytes.length==0?null:new JSONObject(new String(bytes,StandardCharsets.UTF_8)));
                 byte[] response=out.getBytes(StandardCharsets.UTF_8);
@@ -315,9 +318,15 @@ public final class ScopedProxyRouteTest {
             assert denied;
             int writes=mock.mutations.size();
             String local="http://127.0.0.1:"+server.getAddress().getPort();
+            ScopedProxyRoute.HttpApi explicit=new ScopedProxyRoute.HttpApi(local,KEY);
+            assert explicit.request("GET",ProwlarrFailureEvidence.PATH,null).equals(mock.logPage)&&mock.logReads==1;
+            try{explicit.request("GET",ProwlarrFailureEvidence.PATH.replace("pageSize=32","pageSize=1000"),null);throw new AssertionError("Unbounded log URL");}catch(IOException expected){}
+            try{explicit.request("POST",ProwlarrFailureEvidence.PATH,new JSONObject());throw new AssertionError("Log mutation");}catch(IOException expected){}
             ScopedProxyRoute.HttpApi observer=new ScopedProxyRoute.HttpApi(local,KEY,dev.hck.diag.ReadBudget.deadline(1500));
             JSONArray observed=new JSONArray(observer.request("GET","/api/v1/indexerproxy",null));
             assert observed.length()==1&&observed.getJSONObject(0).getInt("id")==20; // foreign proxy stays untouched
+            try{observer.request("GET",ProwlarrFailureEvidence.PATH,null);throw new AssertionError("Passive log read");}catch(IOException expected){}
+            assert mock.logReads==1;
             try{observer.request("POST","/api/v1/tag",new JSONObject().put("label","must-not-write"));throw new AssertionError("Observation mutation");}catch(IOException expected){}
             try{observer.request("GET","/api/v1/search?query=fixture&type=search&indexerIds=1",null);throw new AssertionError("Observation search");}catch(IOException expected){}
             try{new ScopedProxyRoute.HttpApi(local,KEY,System.nanoTime()-1).request("GET","/api/v1/indexerproxy",null);throw new AssertionError("Observation deadline");}catch(java.net.SocketTimeoutException expected){}
@@ -509,8 +518,10 @@ public final class ScopedProxyRouteTest {
         f.searchWrongSource=false;f.searchBlocked=true;
         Map<String,Object> blocked=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
         assert blocked.get("status").equals("backoff")&&blocked.get("retryAfterSeconds") instanceof Number&&f.searchCalls==3;
+        assert Boolean.FALSE.equals(blocked.get("searchDispatched"))&&blocked.get("failureCategory").equals("unknown")&&f.logReads==0;
         f.searchBlocked=false;f.blockDuringSearch=true;
-        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true).get("status").equals("backoff");
+        Map<String,Object> dispatched=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+        assert dispatched.get("status").equals("backoff")&&Boolean.TRUE.equals(dispatched.get("searchDispatched"));
         assert f.searchCalls==4&&f.mutations.isEmpty();
         f.blockDuringSearch=false;f.searchBlocked=false;
         Map<String,Object> active=apply(route,1,1080,true);
@@ -527,6 +538,41 @@ public final class ScopedProxyRouteTest {
         f.expiryOverride=null;f.omittedPause=true;
         assert route.checkSearch(1,"direct",selection(route,1),"NODE01 synthetic",true).get("status").equals("ok");
         assert f.searchCalls==7;
+    }
+    static void failureDiagnosis()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
+        String token=selection(route,1),now=java.time.Instant.now().toString();
+        f.searchBlocked=true;f.failureAt=now;
+        JSONObject log=new JSONObject().put("time",now).put("level","warn")
+            .put("message","Request Limit reached for Authorized 1. Disabled for 00:02:00")
+            .put("exceptionType","NzbDrone.Common.Http.TooManyRequestsException")
+            .put("exception","raw URL https://private-fixture.test/?key=secret-private-value");
+        f.logPage=new JSONObject().put("records",new JSONArray().put(log)).toString();
+        // Normal status never reads warning logs.
+        route.status();assert f.logReads==0;
+        assert route.checkSearch(1,"direct",token,"",false,()->true,null,true).get("status").equals("refused")&&f.logReads==0;
+        Map<String,Object> r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
+        assert r.get("status").equals("backoff")&&Boolean.FALSE.equals(r.get("searchDispatched"))&&r.get("failureCategory").equals("rate_limit");
+        assert r.get("failureEvidence").equals("local_log")&&!r.toString().contains("secret-private-value")&&!r.toString().contains("private-fixture");
+        assert f.logReads==1&&f.searchCalls==0&&f.mutations.isEmpty();
+        f.searchBlocked=false;
+        r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
+        assert r.get("status").equals("pause_cleared")&&Boolean.FALSE.equals(r.get("searchDispatched"))&&!r.containsKey("count")&&f.searchCalls==0;
+        // Physical build31 shape: local API responds 200 [] and then selected
+        // indexer appears paused. A dispatched local request isn't empty success.
+        f.blockDuringSearch=true;f.blockWithEmptyResponse=true;
+        r=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+        assert r.get("status").equals("backoff")&&Boolean.TRUE.equals(r.get("searchDispatched"))&&r.get("failureCategory").equals("rate_limit");
+        assert !r.containsKey("count")&&f.searchCalls==1&&f.logReads==2&&f.mutations.isEmpty();
+        f.logPage="{}";
+        r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
+        assert r.get("status").equals("backoff")&&r.get("failureCategory").equals("unknown")&&f.searchCalls==1;
+        // This fixture's hosts match. Duplicate names also make attribution
+        // impossible, so even the warning page must not be read.
+        f.indexers.get(2).put("name","Authorized 1");
+        int before=f.logReads;
+        r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
+        assert r.get("status").equals("backoff")&&r.get("failureCategory").equals("unknown")&&f.logReads==before;
     }
     static void readinessChecks()throws Exception{
         Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
@@ -614,7 +660,7 @@ public final class ScopedProxyRouteTest {
         }
     }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();memoryObservationExactIdentity();
+        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();failureDiagnosis();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();memoryObservationExactIdentity();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

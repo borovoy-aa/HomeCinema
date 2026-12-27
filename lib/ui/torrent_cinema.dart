@@ -10,15 +10,16 @@ import 'playback_issue.dart';
 /// Ordinary, owner-only search. Diagnostics remain independent. No source
 /// request on open/typing, no URL or key in UI, no autoplay on search result.
 class TorrentCinemaScreen extends StatefulWidget {
-  const TorrentCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName});
+  const TorrentCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName,this.onSearchStatus,this.onTvStatus});
   final MethodChannel native;
+  final VoidCallback? onSearchStatus,onTvStatus;
   final String tvId,tvName;
   @override
   State<TorrentCinemaScreen> createState()=>_TorrentCinemaScreenState();
 }
 class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsBindingObserver {
   final query=TextEditingController();
-  String moreToken='',searchNote='';
+  String moreToken='',searchNote='',searchStatus='';
   bool compareAvailable=false,compareBusy=false;
   Map<String,dynamic> comparison={};
   String client='',searchId='',resultId='',selectedTitle='',note='Введите название доступного вам материала.';
@@ -48,7 +49,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(visible==next)return;visible=next;watch.setVisible(visible);
     if(!visible&&!launching&&(searchBusy||confirming||client.isNotEmpty&&(searchId.isNotEmpty||compareAvailable||compareBusy))){
       generation++;cancelSearch();client='';
-      if(mounted)setState((){searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';compareAvailable=false;compareBusy=false;comparison={};note='Поиск остановлен. При необходимости повторите.';});
+      if(mounted)setState((){searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';searchStatus='';compareAvailable=false;compareBusy=false;comparison={};note='Поиск остановлен. При необходимости повторите.';});
     }
   }
   void cancelSearch(){
@@ -59,7 +60,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     super.didUpdateWidget(oldWidget);
     if(oldWidget.tvId!=widget.tvId){
       if(client.isNotEmpty)unawaited(oldWidget.native.invokeMethod<void>('torrentOwnerCancel',{'tvId':oldWidget.tvId,'clientId':client}).catchError((_){}));
-      generation++;client='';searchBusy=false;busy=false;confirming=false;launching=false;compareBusy=false;compareAvailable=false;comparison={};searchId='';resultId='';moreToken='';searchNote='';results=[];files=[];commandId=null;playback={};watch.clearSelection();note='Выбран другой телевизор. Выполните новый поиск.';
+      generation++;client='';searchBusy=false;busy=false;confirming=false;launching=false;compareBusy=false;compareAvailable=false;comparison={};searchId='';resultId='';moreToken='';searchNote='';searchStatus='';results=[];files=[];commandId=null;playback={};watch.clearSelection();note='Выбран другой телевизор. Выполните новый поиск.';
     }
   }
   @override
@@ -80,7 +81,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     'no_sources'=>'Источников нет. Добавьте источник в разделе настройки поиска.',
     'sources_disabled'=>'Все источники выключены. Включите нужные в настройках поиска.',
     'parser_malformed'=>'Локальный поиск вернул неверный формат. Проверьте состояние сервера.',
-    'source_backoff'=>'Источники временно на паузе после ошибок. Проверьте состояние в Prowlarr и повторите позже.',
+    'source_backoff'=>'Поиск приостановлен Prowlarr после ошибок. Откройте состояние источников, чтобы узнать срок и причину паузы.',
     'parser_auth'=>'Локальный поиск отклонил авторизацию.',
     'timeout'=>'Источники не ответили за отведённое время.',
     'busy'=>'Поиск занят. Повторите вручную позже.',
@@ -104,17 +105,18 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   Future<void> search()async{
     if(!visible||busy||compareBusy||confirming||query.text.trim().isEmpty)return;
     cancelSearch();final gen=++generation;client=token();
-    setState((){busy=true;searchBusy=true;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';compareAvailable=false;compareBusy=false;comparison={};note='Ищем в подключённых источниках…';});
+    setState((){busy=true;searchBusy=true;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';searchStatus='';compareAvailable=false;compareBusy=false;comparison={};note='Ищем в подключённых источниках…';});
     try{
       final found=await call('torrentOwnerSearch',{'clientId':client,'query':query.text.trim()});
       if(!mounted||generation!=gen||!visible)return;
       setState((){
         applySearchResult(found);compareAvailable=found['compareAvailable']==true;
       });
-    }catch(_){if(mounted&&generation==gen)setState(()=>note='Не удалось выполнить поиск.');}
+    }catch(_){if(mounted&&generation==gen)setState((){searchStatus='search_error';note='Не удалось выполнить поиск.';});}
     finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
   }
   void applySearchResult(Map<String,dynamic> found){
+    searchStatus=found['status']?.toString()??'';
     searchId=found['searchId'] as String? ?? '';results=rows(found['items']);
     moreToken=found['moreToken'] is String?found['moreToken'] as String:'';
     final input=found['input'];
@@ -126,7 +128,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       if(found['status']=='partial')parts.add('Часть групп не ответила');
       count('pausedSources','Источников на паузе');
       if((found['skipped'] is num&&(found['skipped'] as num)>0)&&moreToken.isEmpty)parts.add('Продолжение недоступно; выполните новый поиск');
-      note=parts.join(' · ');
+      note=searchStatus=='source_backoff'?'${status(searchStatus)}\n${parts.join(' · ')}':parts.join(' · ');
     }else{
       note=found['status']=='ready'?'Результатов: ${results.length}':found['status']=='partial'?
           'Часть источников не ответила. Результатов: ${results.length}':status(found['status']);
@@ -272,6 +274,12 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     FilledButton.icon(onPressed:busy||confirming||compareBusy?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
     if(busy||compareBusy)const LinearProgressIndicator(),
     const SizedBox(height:8),Text(note),
+    if(resultId.isEmpty&&widget.onTvStatus!=null&&const ['tv_upgrade','tv_unready'].contains(searchStatus))
+      OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:widget.onTvStatus,
+        icon:const Icon(Icons.system_update_alt),label:const Text('Открыть карточку телевизора')),
+    if(resultId.isEmpty&&widget.onSearchStatus!=null&&const ['source_backoff','search_error','route_pending','no_sources','sources_disabled','timeout','parser_unready','parser_malformed','parser_auth'].contains(searchStatus))
+      OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:widget.onSearchStatus,
+        icon:const Icon(Icons.info_outline),label:const Text('Состояние источников')),
     if(resultId.isEmpty&&moreToken.isNotEmpty)OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:checkMore,icon:const Icon(Icons.refresh),label:const Text('Проверить ещё')),
     if(resultId.isEmpty&&compareAvailable)comparisonCard(),
     if(resultId.isEmpty&&results.isNotEmpty)...[
