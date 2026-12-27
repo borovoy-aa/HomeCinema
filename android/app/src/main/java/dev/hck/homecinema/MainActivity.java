@@ -1222,6 +1222,8 @@ public class MainActivity extends FlutterActivity {
                 final java.util.function.BooleanSupplier allowed=searchAllowed(epoch);
                 try{worker.execute(()->{
                     Map<String,Object> response;
+                    SourceRouteChoice.Result observedChoice=null;
+                    Boolean searchDispatched=false;
                     synchronized(SourceSetup.MUTATION){
                         try{
                             Context app=getApplicationContext();ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(app,p,source,exact);
@@ -1230,6 +1232,7 @@ public class MainActivity extends FlutterActivity {
                             if(!allowed.getAsBoolean())throw new IOException("Check expired");
                             SourceRouteChoice.Result choice=exact?SourceConnectionCheck.runIndependent(app,host,allowed):
                                 SourceConnectionCheck.run(app,host,allowed);
+                            observedChoice=choice;
                             response=route.status();
                             response.put("notice",choice.message());
                             response.put("connectionState",choice.state.name());
@@ -1238,7 +1241,9 @@ public class MainActivity extends FlutterActivity {
                                     if(initialCheck){
                                         String directToken=route.existingDirectSelection(source,token,host);
                                         if(allowed.getAsBoolean()){
+                                            searchDispatched=null;
                                             Map<String,Object> checked=route.checkSearch(source,"direct",directToken,query,true,allowed,RouteMemoryBridge.observe(app,allowed));
+                                            searchDispatched=checked.get("searchDispatched") instanceof Boolean?(Boolean)checked.get("searchDispatched"):null;
                                             PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
                                             response.put("searchSelection",directToken);
                                             response.put("searchSourceId",source);
@@ -1250,15 +1255,27 @@ public class MainActivity extends FlutterActivity {
                                     response=route.applyEmbedded(source,choice.profile,token,true,allowed);
                                     PhoneTrace.scopedRoute(response);
                                     if("active".equals(response.get("status"))){
+                                        searchDispatched=null;
                                         Map<String,Object> checked=route.checkSearch(source,"embedded",String.valueOf(response.get("searchSelection")),query,true,allowed,RouteMemoryBridge.observe(app,allowed));
+                                        searchDispatched=checked.get("searchDispatched") instanceof Boolean?(Boolean)checked.get("searchDispatched"):null;
                                         PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
                                     }
                                 }
                             }else if(choice.ready())response.put("notice","Сеть изменилась. Повторите проверку.");
                         }catch(Exception e){
                             response=EmbeddedRouteBridge.unavailable(this);
-                            response.put("notice","Не удалось подтвердить состояние источника или подключения. Обновите экран; повторный поиск не запущен.");
+                            response.put("notice","Не удалось подтвердить состояние источника или подключения. Обновите экран.");
                         }
+                    }
+                    if(observedChoice!=null){
+                        observedChoice.putPreflight(response);
+                        response.put("preflightSourceId",source);
+                        PhoneTrace.sourceProbe(observedChoice,searchDispatched);
+                    }
+                    if(searchDispatched!=null)response.put("searchDispatched",searchDispatched);
+                    if(Boolean.FALSE.equals(searchDispatched)){
+                        String notice=String.valueOf(response.getOrDefault("notice",""));
+                        response.put("notice",notice+" Запрос поиска в Prowlarr не отправлен.");
                     }
                     Map<String,Object> done=response;ui.post(()->result.success(done));
                 });}catch(RejectedExecutionException e){result.error("proxy","Экран закрыт.",null);}

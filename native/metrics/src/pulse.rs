@@ -34,6 +34,14 @@ fn classify(code:&str,slot:i64,a:i64,b:i64,c:i64)->Option<(i64,i64,i64)>{
             (4,if a==1{2}else if a==11{1}else{3},if a==1&&c==206{1}else{http_level(c)}),
         "phone.search_result" if phone&&((0..=9).contains(&a)&&(-1..=10_000).contains(&b)||matches!(a,10|11)&&b==-1)&&valid_ms(c)=>
             (5,2,if a==0&&b>0{0}else if a==0||a==2||a==3||a==6||a==10{1}else{2}),
+        // Scoped diagnostics are distinct from a gateway search. In
+        // particular a preflight result does not confirm a remote query.
+        "phone.scoped_search" if phone&&(1..=13).contains(&a)&&(-1..=10_000).contains(&b)&&valid_ms(c)=>
+            (27,2,if a==1&&b>0{0}else if matches!(a,1|2|3|4|8|9|10|11|12|13){1}else{2}),
+        "phone.scoped_failure" if phone&&(0..=8).contains(&a)&&(0..=2).contains(&b)&&c==0=>
+            (28,2,if matches!(a,0|3|6){1}else{2}),
+        "phone.source_probe_result" if phone&&(1..=8).contains(&a)&&(0..=8).contains(&b)&&(0..=2).contains(&c)=>
+            (29,2,if a==1{0}else if matches!(a,7|8){1}else{2}),
         "phone.search_groups" if phone&&(1..=4).contains(&a)&&(0..=a).contains(&b)&&(0..=a-b).contains(&c)=>
             (16,2,if a==b{0}else{1}),
         "phone.search_http" if phone&&(1..=4).contains(&a)&&(b==0||(100..=599).contains(&b))&&valid_ms(c)=>(17,2,http_level(b)),
@@ -157,6 +165,16 @@ mod tests{
         assert_eq!(classify("phone.p2p_transfer",0,200,3000,3),Some((25,1,0)));
         assert_eq!(classify("phone.p2p_transfer",0,0,3000,3),Some((25,1,1)));
         assert_eq!(classify("phone.p2p_transfer",0,200,1,3),None);
+    }
+    #[test] fn scoped_search_and_preflight_are_distinct_observations(){
+        let raw="PHONE\n10001\t1\tphone.scoped_search\t3\t-1\t10\n10002\t2\tphone.scoped_failure\t1\t1\t0\n10003\t3\tphone.source_probe_result\t3\t1\t1\n10004\t4\tphone.source_probe_result\t1\t1\t2\n10005\t5\tphone.scoped_search\t1\t3\t40\n10006\t6\tphone.scoped_failure\t99\t1\t0\nTV\n1\t10007\t9000\t7\tphone.scoped_failure\t1\t1\t0\n";
+        let o=parse(raw,11000);assert!(o.starts_with("PULSE1\t11000\t10001\t5\t1\t2\t0\t0\n"),"{o}");
+        assert!(o.contains("10002\t0\t28\t2\t2\t1\t1\t0"));
+        assert!(o.contains("10003\t0\t29\t2\t2\t3\t1\t1"));
+        assert!(o.contains("10004\t0\t29\t2\t0\t1\t1\t2"));
+        assert!(!o.contains("10006")&&!o.contains("10007"));
+        assert_eq!(classify("phone.source_probe_result",0,3,9,1),None);
+        assert_eq!(classify("phone.scoped_search",0,14,0,1),None);
     }
     #[test] fn bounded_latest(){
         let mut s="PHONE\n".to_owned();for i in 1..=150{s.push_str(&format!("{i}\t{i}\tphone.search_result\t0\t1\t25\n"));}

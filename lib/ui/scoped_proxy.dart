@@ -46,8 +46,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   final searchKey=GlobalKey();
   final scroll=ScrollController();
   final Map<String,Map<String,dynamic>> checks={};
+  Map<String,dynamic>? _guided;
   int? checkedSource,chosen,port;
-  int stamp=0,playbackStamp=0;
+  int stamp=0,playbackStamp=0,inventoryRevision=0;
   DateTime playbackReadAt=DateTime.fromMillisecondsSinceEpoch(0);
   String? directIdentity, activeIdentity;
   DateTime statusReadAt=DateTime.now();
@@ -104,11 +105,28 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   bool get canEmbedded=>report['capacityAvailable']!=false&&embeddedAvailable&&chosenRow?['embeddedEligible']==true&&chosenRow?['embeddedSelection'] is String;
   bool get active=>status=='active';
+  String? get currentSelection {
+    final token=status=='off'?chosenRow?['selection']:active?report['searchSelection']:null;
+    return token is String?token:null;
+  }
+  Map? get pauseRow=>status=='off'?chosenRow:active?report:null;
+  String get currentKey=>status=='off'?'direct':report['mode']=='embedded'?'embedded:${report['profile']}':'external:${report['port']}';
+  Map<String,dynamic>? get lastGuided {
+    final g=_guided;
+    return g!=null&&status=='off'&&parserReady&&stamp>0&&g['_stamp']==stamp&&
+      g['_source']==chosen&&g['_selection']==currentSelection&&
+      g['_embeddedSelection']==chosenRow?['embeddedSelection']&&
+      pauseRow?['retryAfterSeconds'] is! num ? g:null;
+  }
+  bool get guidedFailed=>lastGuided!=null&&lastGuided!['connectionState']!='OK';
+  bool get guidedNoResult=>lastGuided!=null&&lastGuided!['searchDispatched']==true;
+  bool get guidedRetryAllowed=>guidedFailed&&!guidedNoResult&&canEmbedded&&report['allRoutesReady']!=false&&
+    pauseRow?['pauseChecked']==true;
   // Only a fresh, explicit failed transport attempt opens the guided choices.
   // A valid empty response, cooldown or unclassified error is not evidence of
   // an access problem. Manual local proxy remains an advanced-only route.
   bool get alternativesSuggested{
-    if(chosenRow?['retryAfterSeconds'] is num)return false;
+    if(lastGuided!=null||chosenRow?['retryAfterSeconds'] is num)return false;
     final baseline=checks['direct'];
     if(baseline==null||!fresh(baseline))return false;
     if(baseline['status']=='backoff')
@@ -116,9 +134,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     return (baseline['status']=='timeout'||baseline['status']=='transport_error')&&
       !checks.values.any((row)=>fresh(row)&&row['status']=='backoff');
   }
-  bool get cooldownCleared=>status=='off'&&chosenRow?['pauseChecked']==true&&
-    chosenRow?['retryAfterSeconds']==null&&checks['direct']?['status']=='backoff'&&
-    fresh(checks['direct']!)&&statusReadAt.isAfter(checks['direct']?['_checkedAt'] as DateTime? ?? statusReadAt);
+  bool get pauseCleared=>(status=='off'||active)&&pauseRow?['pauseChecked']==true&&
+    pauseRow?['retryAfterSeconds']==null&&checks[currentKey]?['status']=='backoff'&&
+    fresh(checks[currentKey]!)&&checks[currentKey]?['_inventoryRevision']!=inventoryRevision;
+  bool get cooldownCleared=>status=='off'&&pauseCleared;
   List<int> get remainingMethods=>[1,2,3,4].where((m){
     final tested=checks['embedded:$m'];
     return tested==null||!fresh(tested);
@@ -151,13 +170,24 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }
   }
   void clearChecks(){
-    checks.clear();
+    checks.clear();_guided=null;
     window.clear();batchResults.clear();batchScope=[];batchNotice=null;batchStamp=0;
     checkedSource=null;
     directIdentity=null;
     activeIdentity=null;
     if(report.containsKey('connectionState')){
       report.remove('connectionState');report.remove('notice');
+    }
+  }
+
+  void editQuery(){
+    final previous=pauseCleared?checks[currentKey]:null,source=chosen,selection=currentSelection;
+    final key=currentKey;
+    clearChecks();
+    if(previous!=null&&source!=null&&selection!=null){
+      checkedSource=source;
+      if(status=='off')directIdentity=selection;else activeIdentity=selection;
+      checks[key]={...previous,'_localPauseOnly':true};
     }
   }
 
@@ -174,9 +204,25 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       }else if(chosenRow?['retryAfterSeconds'] is num && checks['direct']?['status']!='backoff'){
         clearChecks();
       }
-    }else if(activeIdentity!=report['searchSelection']){
+    }else if(activeIdentity!=report['searchSelection'] ||
+      (pauseRow?['retryAfterSeconds'] is num && checks[currentKey]?['status']!='backoff')){
       checks.removeWhere((key,_)=>key!='direct');
       activeIdentity=null;
+    }
+    final last=checks[currentKey],row=pauseRow;
+    if(last!=null&&last['status']=='backoff'&&last['_inventoryRevision']!=inventoryRevision&&row?['pauseChecked']!=true){
+      checks.remove(currentKey);
+      return;
+    }
+    if(last!=null&&row?['retryAfterSeconds'] is num&&last['status']=='backoff'){
+      final identity=verifiedPauseIdentity(row?['pauseIdentity']);
+      final same=identity!=null&&identity==verifiedPauseIdentity(last['pauseIdentity']);
+      if(!same&&last['_inventoryRevision']!=inventoryRevision){
+        // Preserve the generic pause transition, not its old diagnostic.
+        checks[currentKey]={'status':'backoff','_stamp':stamp,'_checkedAt':statusReadAt,'_inventoryRevision':inventoryRevision,
+          '_route':status=='off'?methodName(-1):activeMethod,'_localPauseOnly':true,
+          'retryAfterSeconds':row?['retryAfterSeconds'],if(identity!=null)'pauseIdentity':identity};
+      }
     }
   }
   Future<int> currentStamp()async{
@@ -192,6 +238,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Future<void> request(String command,[Map<String,dynamic>? args]) async{
     if(locked)return;
     final previousSource=chosen??(report['sourceId'] is int?report['sourceId'] as int:null);
+    final previousSelection=currentSelection,previousKey=currentKey,previousStamp=stamp,visit=window.visit;
+    final previousCheck=currentCheck,previousGuide=lastGuided;
     setState((){busy=true;memory={};memoryRequest++;});
     try{
       final startStamp=await currentStamp();
@@ -201,11 +249,16 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       final endStamp=await currentStamp();
       if(!mounted)return;
       setState((){
-        readiness=ready;stamp=endStamp;playbackStamp=startStamp==current&&current==endStamp?current:0;playbackReadAt=DateTime.now();statusReadAt=DateTime.now();
+        readiness=ready;stamp=endStamp;playbackStamp=startStamp==current&&current==endStamp?current:0;playbackReadAt=DateTime.now();statusReadAt=DateTime.now();inventoryRevision++;
         // A manual/foreground refresh reads current local state. Do not retain
         // yesterday's positive batch evidence after an unverified transition.
         window.clear();batchResults.clear();batchScope=[];batchNotice=null;batchStamp=0;
         report=result??{'status':'unavailable','message':'Нет подтверждённых данных. Повторите проверку.'};
+        if(command=='scopedProxyStatus'&&(startStamp!=current||current!=endStamp)){
+          clearChecks();
+          report={'status':'unavailable','message':'Сеть изменилась. Обновите состояние источника.'};
+          return;
+        }
         if(status=='off'){
           chosen=eligible.any((row)=>row['id']==previousSource)?previousSource:null;
           if(chosen==null&&eligible.isNotEmpty)chosen=(eligible.firstWhere((row)=>row['retryAfterSeconds'] is! num,orElse:()=>eligible.first))['id'] as int;
@@ -213,7 +266,28 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
 
         }else if(report['sourceId'] is int){chosen=report['sourceId'] as int;}
         batchSelected.removeWhere((id)=>!batchOffered.any((row)=>row['id']==id));
+        final coherent=command=='scopedProxyStatus'&&window.accepts(visit)&&
+          previousStamp>0&&previousStamp==startStamp&&startStamp==current&&current==endStamp&&
+          previousSource!=null&&previousSource==chosen&&previousSelection!=null&&
+          previousSelection==currentSelection&&previousKey==currentKey&&parserReady;
+        if(command=='scopedProxyStatus'&&!coherent)clearChecks();
         reconcileChecks();
+        if(coherent){
+          // A local snapshot can confirm that a previously observed pause
+          // ended. This is not a search and cannot be exported as one.
+          if(previousCheck!=null&&previousCheck['status']=='backoff'&&previousCheck['_stamp']==stamp&&
+             pauseRow?['pauseChecked']==true&&pauseRow?['retryAfterSeconds']==null&&
+             checks[currentKey]==null){
+            checkedSource=chosen;
+            if(status=='off')directIdentity=currentSelection;else activeIdentity=currentSelection;
+            checks[currentKey]={...previousCheck,'_localPauseOnly':true,
+              '_route':status=='off'?methodName(-1):activeMethod};
+          }
+          if(previousGuide!=null&&pauseRow?['retryAfterSeconds'] is! num){
+            _guided=previousGuide;
+            if(lastGuided==null)_guided=null;
+          }
+        }
       });
     }catch(_){
       if(mounted)setState((){
@@ -374,30 +448,30 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }
   }
   bool get canInitialGuided=>widget.cinemaEntry&&!widget.returnToViewing&&parserReady&&status=='off'&&canEmbedded&&
-      chosenRow?['retryAfterSeconds']==null&&currentCheck==null&&stamp>0;
+      chosenRow?['retryAfterSeconds']==null&&currentCheck==null&&lastGuided==null&&stamp>0;
   Future<void> autoSelect({bool initial=false}) async {
-    if(locked||!(initial?canInitialGuided:alternativesSuggested)||!canEmbedded||status!='off')return;
+    if(locked||!(initial?canInitialGuided:(alternativesSuggested||guidedRetryAllowed))||!canEmbedded||status!='off')return;
     final id=chosen;
-    final token=chosenRow?['embeddedSelection'];
+    final token=chosenRow?['embeddedSelection'],directToken=currentSelection;
     final query=queryText.text.trim();
     final before=stamp,visit=window.visit;
     // After a confirmed cooldown expiry, a fresh guided action may include the
     // same single search as the initial action, even when the direct TLS path works.
-    final completeCheck=initial||cooldownCleared;
+    final completeCheck=initial||cooldownCleared||guidedRetryAllowed;
     if(id==null||token is! String||query.isEmpty||before<=0)return;
     final approved=await confirm('Подобрать подключение?',
       'Сначала обычное подключение. При ошибке DNS проверим адрес выбранного источника через Cloudflare и, при необходимости, Google; при обрыве TLS проверим локальные варианты. Затем, если подходящий вариант найден, выполним один разрешённый поисковый запрос. Без скачивания и изменения сети телефона.',
       'Подобрать и проверить');
     if(!mounted||!window.accepts(visit)||!approved||locked||stamp!=before||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query||
-      (initial?!canInitialGuided:!alternativesSuggested))return;
-    setState((){checking=true;memory={};memoryRequest++;if(completeCheck)clearChecks();});
+      (initial?!canInitialGuided:!(alternativesSuggested||guidedRetryAllowed)))return;
+    setState((){checking=true;memory={};memoryRequest++;_guided=null;if(completeCheck)clearChecks();});
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',sourceArgs({
         'sourceId':id,'selection':token,'query':query,'confirmed':true,'networkEpoch':before,if(completeCheck)'initialCheck':true}));
       final after=await currentStamp();
       if(!mounted)return;
       setState((){
-        checking=false;stamp=after;statusReadAt=DateTime.now();
+        checking=false;stamp=after;statusReadAt=DateTime.now();inventoryRevision++;
         if(!window.accepts(visit)||before!=after){
           clearChecks();
           report={'status':'unavailable','message':'Проверка прервана. Обновите состояние.'};
@@ -410,20 +484,29 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           checkedSource=id;
           directIdentity=report['searchSelection'] as String?;
           checks['direct']={...Map<String,dynamic>.from(report['searchCheck'] as Map),
-            '_route':methodName(-1),'_stamp':before==after?after:0,'_checkedAt':DateTime.now()};
+            '_route':methodName(-1),'_stamp':before==after?after:0,'_checkedAt':DateTime.now(),'_inventoryRevision':inventoryRevision};
         }else if(active){
           final outcome=report['searchCheck'];
           activeIdentity=report['searchSelection'] as String?;
           if(outcome is Map&&report['sourceId']==id&&queryText.text.trim()==query){
             checkedSource=id;
             checks['embedded:${report['profile']}']={...Map<String,dynamic>.from(outcome),'_route':activeMethod,
-              '_stamp':before==after?after:0,'_checkedAt':DateTime.now()};
+              '_stamp':before==after?after:0,'_checkedAt':DateTime.now(),'_inventoryRevision':inventoryRevision};
           }
         }
-        if(completeCheck&&status=='off'&&report['searchCheck'] is! Map) {
-          checkedSource=id;directIdentity=chosenRow?['selection'] as String?;
+        Map<String,dynamic>? guide;
+        if(status=='off'&&report['searchCheck'] is! Map&&directToken!=null&&
+           chosenRow?['selection']==directToken&&chosenRow?['embeddedSelection']==token&&
+           (report['preflightSourceId']==null||report['preflightSourceId']==id)&&
+           (report['connectionState'] is String||report['searchDispatched']==false)){
+          checkedSource=id;directIdentity=directToken;
+          guide={'_stamp':stamp,'_source':id,'_selection':directToken,'_embeddedSelection':token,
+            '_checkedAt':DateTime.now(),
+            for(final key in ['connectionState','searchDispatched','failureCategory','failureEvidence','failureAction','notice','connectionAttempts','connectionPhase'])
+              if(report.containsKey(key))key:report[key]};
         }
         reconcileChecks();
+        _guided=guide;
       });
       loadMemory();goToSearch();
     }catch(_){
@@ -614,9 +697,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Future<void> checkSearch(bool direct,{bool alreadyConfirmed=false})async{
     final visit=window.visit,approvedStamp=stamp;
     final query=queryText.text.trim();
-    if(locked||!parserReady||query.isEmpty||query.length>120)return;
+    if(locked||!parserReady||query.isEmpty||query.length>120||(!alreadyConfirmed&&(guidedFailed||guidedNoResult)))return;
     final known=currentCheck;
-    if(known!=null&&fresh(known)&&known['status']=='backoff'&&!cooldownCleared)return;
+    if(known!=null&&fresh(known)&&known['status']=='backoff'&&!pauseCleared)return;
     final int? id=direct?chosen:report['sourceId'] as int?;
     if(id==null)return;
     final scope=direct?'direct':report['mode']?.toString()??'';
@@ -630,7 +713,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       (direct?(status!='off'||chosen!=id||chosenRow?['selection']!=token):
         (status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
     setState((){
-      checking=true;memory={};memoryRequest++;
+      checking=true;memory={};memoryRequest++;_guided=null;
       if(checkedSource!=id||direct){clearChecks();checkedSource=id;}
       else {checks.remove(key);}
       if(direct){directIdentity=token;}else{activeIdentity=token;}
@@ -678,7 +761,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         }
         if(updated!=null){
           report=updated;
-          statusReadAt=DateTime.now();
+          statusReadAt=DateTime.now();inventoryRevision++;
           if(status!='off'||chosenRow?['selection']!=token){
             chosen=eligible.isEmpty ? null : eligible.first['id'] as int;
             clearChecks();
@@ -689,7 +772,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           // Keep per-method evidence for this source and query only. No
           // diagnosis of ISP access, or cross-network comparison, is implied.
           if(checks.length>=6)checks.remove(checks.keys.first);
-          checks[key]={...result,'_route':routeName,'_stamp':before==after?after:0,'_checkedAt':DateTime.now()};
+          checks[key]={...result,'_route':routeName,'_stamp':before==after?after:0,'_checkedAt':DateTime.now(),'_inventoryRevision':inventoryRevision};
         }
       });
       loadMemory();if(widget.networkEntry)goToSearch();
@@ -701,12 +784,13 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Future<void> diagnosePause() async {
     final observed=currentCheck;
     if(locked||!parserReady||observed==null||!fresh(observed)||
-       observed['status']!='backoff'||cooldownCleared)return;
+       observed['status']!='backoff'||pauseCleared)return;
     final direct=status=='off', scope=direct?'direct':report['mode']?.toString()??'';
     final id=direct?chosen:report['sourceId'];
     final token = direct ? (chosenRow?['selection']) : report['searchSelection'];
     if(id is! int||token is! String||stamp<=0)return;
     final visit=window.visit,before=stamp;
+    final priorPauseIdentity=verifiedPauseIdentity(pauseRow?['pauseIdentity']);
     bool valid() {
       if (!mounted || !window.accepts(visit)) return false;
       if (direct) return status=='off' && chosen==id && chosenRow?['selection']==token;
@@ -715,7 +799,12 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     setState(()=>checking=true);
     Map<String,dynamic>? result;
     try {
-      if(await currentStamp()!=before||!valid())return;
+      final start=await currentStamp();
+      if(!valid())return;
+      if(start!=before){
+        setState((){stamp=start;clearChecks();report={'status':'unavailable','message':'Сеть изменилась. Обновите состояние источника.'};});
+        return;
+      }
       result=await widget.native.invokeMapMethod<String,dynamic>('scopedProxySearchCheck',
         sourceArgs({'sourceId':id,'scope':scope,'selection':token,'query':'',
           'confirmed':true,'networkEpoch':before,'diagnosticOnly':true}));
@@ -728,7 +817,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(result?['sourceId']!=id||result?['mode']!=scope||result?['searchDispatched']!=false){
         result=null;
       }
-      if(result?['status']=='backoff'||(direct&&result?['status']=='pause_cleared')){
+      if(result?['status']=='backoff'||result?['status']=='pause_cleared'){
         // Keep the prior pause observation until the subsequent inventory read
         // confirms that this exact source is no longer paused.
         final value=result!['status']=='pause_cleared'?{...observed,'searchDispatched':false}:result;
@@ -736,7 +825,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         setState((){
           checkedSource=id;
           if(direct)directIdentity=token;else activeIdentity=token;
-          checks[key]={...value,'_route':direct?methodName(-1):activeMethod,'_stamp':before,'_checkedAt':DateTime.now()};
+          checks[key]={...value,'_route':direct?methodName(-1):activeMethod,'_stamp':before,'_checkedAt':DateTime.now(),'_inventoryRevision':inventoryRevision};
         });
       }
     }catch(_){result=null;}
@@ -744,10 +833,13 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(mounted)setState(()=>checking=false);
     }
     if(!valid())return;
-    if(result?['status']=='pause_cleared'){
+    if(result?['status']=='backoff'&&verifiedPauseIdentity(result?['pauseIdentity'])!=null&&
+        verifiedPauseIdentity(result?['pauseIdentity'])!=priorPauseIdentity){
+      await refresh(); // local inventory only, no search and no retry
+    }else if(result?['status']=='pause_cleared'){
       await refresh();
       if(mounted)ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(
-        cooldownCleared?'Пауза закончилась. Поиск не запускался.':
+        pauseCleared?'Пауза закончилась. Поиск не запускался.':
         'Поиск не запускался. Проверьте актуальное состояние источника.')));
     }else if(result?['status']!='backoff'){
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Причина паузы не подтверждена. Обновите состояние источника.')));
@@ -853,37 +945,47 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   bool fresh(Map<String,dynamic> value)=>stamp>0&&value['_stamp']==stamp;
   bool found(Map<String,dynamic> value)=>value['status']=='ok'&&value['count'] is int&&(value['count'] as int)>0;
   Map<String,dynamic>? get currentCheck {
-    if(status=='off'){
-      final pause=chosenRow?['retryAfterSeconds'];
-      if(pause is num){
-        final last=checks['direct'];
-        final newer=last!=null&&fresh(last)&&last['status']=='backoff'&&
-          last['_checkedAt'] is DateTime&&!(last['_checkedAt'] as DateTime).isBefore(statusReadAt);
-        return {'status':'backoff','_stamp':stamp,'_checkedAt':newer?last['_checkedAt']:statusReadAt,
-          if(newer)...{
-            if(last['searchDispatched'] is bool)'searchDispatched':last['searchDispatched'],
-            'failureCategory':last['failureCategory'],'failureEvidence':last['failureEvidence'],
-            'failureAction':last['failureAction'],
-            if(last['retryAfterSeconds'] is num)'retryAfterSeconds':last['retryAfterSeconds'],
-          }else if(pause>0)'retryAfterSeconds':pause};
-      }
-      return checks['direct'];
-    }
-    if(!active)return null;
-    return checks[report['mode']=='embedded'?'embedded:${report['profile']}':'external:${report['port']}'];
+    if(status!='off'&&!active)return null;
+    final row=pauseRow,pause=row?['retryAfterSeconds'];
+    final last=checks[currentKey];
+    if(pause is! num)return last;
+    final identity=verifiedPauseIdentity(row?['pauseIdentity']);
+    final diagnosed=verifiedPauseIdentity(last?['pauseIdentity']);
+    final at=last?['_checkedAt'],lastRevision=last?['_inventoryRevision'];
+    final exact=last!=null&&fresh(last)&&last['status']=='backoff'&&checkedSource==chosen&&
+      currentSelection!=null&&(status=='off'?directIdentity:activeIdentity)==currentSelection;
+    final same=exact&&identity!=null&&identity==diagnosed;
+    // An immediate exact diagnostic is valid, even on older bridges without
+    // identities, but cannot survive a subsequent inventory refresh.
+    final immediate=exact&&lastRevision==inventoryRevision&&
+      (identity==null||diagnosed==null||identity==diagnosed);
+    final evidence=same||immediate?last:null;
+    return {'status':'backoff','_stamp':stamp,'_checkedAt':statusReadAt,'_inventoryRevision':inventoryRevision,
+      if(identity!=null)'pauseIdentity':identity,
+      if(pause>0)'retryAfterSeconds':pause,
+      if(evidence!=null)...{
+        if(evidence['searchDispatched'] is bool)'searchDispatched':evidence['searchDispatched'],
+        'failureCategory':evidence['failureCategory'],'failureEvidence':evidence['failureEvidence'],
+        'failureAction':evidence['failureAction'],'_diagnosedAt':at,
+      }};
   }
   Map<String,dynamic>? get actualViewingCheck {
-    if(status=='off')return checks['direct'];
-    if(!active)return null;
-    return checks[report['mode']=='embedded'?'embedded:${report['profile']}':'external:${report['port']}'];
+    if(status!='off'&&!active)return null;
+    final raw=checks[currentKey];
+    return raw?['_localPauseOnly']==true?null:raw;
   }
   ViewingSearchEvidence? viewingEvidence() {
+    if(pauseCleared)return null;
     final value=actualViewingCheck;
     final id=chosen;
     if(!widget.returnToViewing||!parserReady||report['allRoutesReady']==false||id==null||checkedSource!=id||value==null)return null;
     if(status=='off'&&(directIdentity==null||directIdentity!=chosenRow?['selection']))return null;
     if(active&&(activeIdentity==null||activeIdentity!=report['searchSelection']))return null;
-    if(status=='off'&&chosenRow?['retryAfterSeconds'] is num&&value['status']!='backoff')return null;
+    if(pauseRow?['retryAfterSeconds'] is num){
+      if(value['status']!='backoff')return null;
+      final identity=verifiedPauseIdentity(pauseRow?['pauseIdentity']);
+      if(identity==null||identity!=verifiedPauseIdentity(value['pauseIdentity']))return null;
+    }
     final route=status=='off'?'direct':report['mode'];
     if(route is! String)return null;
     return ViewingSearchEvidence.from(value,source:id,route:route,epoch:stamp,now:DateTime.now());
@@ -916,37 +1018,39 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   String pauseText(Map<String,dynamic> value){
     final seconds=remainingPause(value);
     final timing=seconds==null?'Время окончания неизвестно.':
-      seconds==0?'Расчётное время истекло, но пауза ещё не проверена.':
+      seconds==0?'Обновите состояние паузы.':
       'Обновите состояние примерно через ${seconds<60?'$seconds сек.':'${(seconds/60).ceil()} мин.'}';
-    return 'Prowlarr временно приостановил поиск в этом источнике после ошибки. $timing';
+    return '$sourceName · $timing';
   }
 
   Widget searchOutcome(){
     final v=currentCheck;
     final valid=v!=null&&fresh(v);
     final result=valid?v['status']:null;
-    final success=!checking&&!busy&&valid&&found(v);
+    final guide=lastGuided;
+    final success=!checking&&!busy&&guide==null&&valid&&found(v);
     final unavailable=status=='unavailable';
-    final preflightFailed=widget.cinemaEntry&&v==null&&!checking&&report['connectionState'] is String&&report['connectionState']!='OK';
-    final pauseActive=valid&&result=='backoff'&&!cooldownCleared;
-    final title=unavailable?'Состояние поиска неизвестно':checking?'Проверяем поиск…':!parserReady?'Поиск недоступен':
-      preflightFailed?'Подключение не подтверждено':
+    final preflight=guide!=null&&!checking;
+    final pauseActive=valid&&result=='backoff'&&!pauseCleared;
+    final compact=preflight||pauseActive;
+    final title=unavailable?'Состояние поиска неизвестно':checking?'Выполняем проверку…':!parserReady?'Поиск недоступен':
+      preflight?(guide['connectionState']=='OK'?'Подключение проверено':'Подключение не подтверждено'):
       !valid?(v==null?'Поиск ещё не проверен':'Нужна новая проверка'):
       success?'Результаты поиска получены':
       switch(result){
         'empty'=>'В выдаче нет результатов',
-        'backoff'=>cooldownCleared?'Пауза закончилась':'Поиск временно приостановлен',
+        'backoff'=>pauseCleared?'Пауза закончилась':'Поиск временно приостановлен',
         'timeout'||'transport_error'=>'Поиск не работает',
         _=>'Результат поиска не подтверждён',
       };
-    final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ожидаем результат запроса.':
+    final detail=unavailable?'Не удалось прочитать данные. Обновите состояние.':checking?'Ждём результат.':
       !parserReady?'Сначала запустите сервис поиска и подключите источники.':
-      preflightFailed?'Соединение не удалось проверить. Поиск не отправлялся. Выберите другой источник или откройте подробности.':
+      preflight?sourceName:
       !valid?(v==null?'Проверка покажет, возвращает ли выбранный источник результаты.':'Сеть изменилась. Проверьте поиск ещё раз.'):
       success?'Проверен выбранный источник. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':
       switch(result){
         'empty'=>'Найдено: 0. Prowlarr вернул пустой ответ. Доступность источника не подтверждена. Попробуйте другой запрос.',
-        'backoff'=>cooldownCleared?'Пауза завершена. Проверьте подключение выбранного источника один раз.':pauseText(v),
+        'backoff'=>pauseCleared?'$sourceName · Можно проверить подключение один раз.':pauseText(v),
         'timeout'||'transport_error'=>active?'Выбранное подключение не получило ответа. Верните обычное подключение, прежде чем пробовать другой способ.':
           canEmbedded?'Нет ответа источника. Можно проверить другой способ подключения.':
             'Нет ответа источника. $embeddedUnavailableReason Выберите другой источник или откройте диагностику.',
@@ -959,7 +1063,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(!widget.cinemaEntry){
       final scheme=Theme.of(context).colorScheme;
       final color=success?const Color(0xff42c995):
-        result=='backoff'||result=='timeout'||result=='transport_error'||result=='error'?Colors.amber:scheme.onSurfaceVariant;
+        compact||result=='backoff'||result=='timeout'||result=='transport_error'||result=='error'?Colors.amber:scheme.onSurfaceVariant;
       final summary=success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':detail;
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -972,6 +1076,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       Text(summary,style:const TextStyle(fontSize:14)),
       if(success)nodeNote('Проверен поиск, не воспроизведение.'),
       if(pauseActive)pauseExplanation(v),
+      if(preflight)guidedExplanation(guide),
       if(checking)const Padding(padding:EdgeInsets.only(top:10),child:LinearProgressIndicator()),
     ]);
 
@@ -984,30 +1089,53 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         CinemaStatusLine('Готовые ссылки',inline==null?'Не посчитаны':'$inline',
           tone:inline==null?CinemaTone.unknown:inline>0?CinemaTone.confirmed:CinemaTone.attention),
         if(inline==0)nodeNote('Нет готовых ссылок. Проверьте другой источник или откройте подробности.'),
-      ]else...[
+      ]else if(!compact)...[
         CinemaStatusLine('Источники',sourceCount>=0?(sourcePaused>=0?'На паузе: $sourcePaused из $sourceCount':'Включено: $sourceCount · паузы неизвестны'):'Не проверены',
           tone:sourceCount==0||sourcePaused>0?CinemaTone.attention:CinemaTone.unknown),
         if(tv.isNotEmpty)CinemaStatusLine('Телевизоры',statusLabel(tv),
           tone:tv['status']=='recent'?CinemaTone.confirmed:CinemaTone.unknown),
       ],
-      CinemaStatusLine('Видео на ТВ',localVideoSummary,
+      if(!compact)CinemaStatusLine('Видео на ТВ',localVideoSummary,
         tone:playbackChecks.length==1&&playbackChecks.single['status']=='presented'?CinemaTone.confirmed:CinemaTone.unknown),
       if(success)nodeNote('Проверен поиск, не воспроизведение.'),
-      if(playbackChecks.isNotEmpty)nodeNote('Результат только для локального ролика. Онлайн и раздачи проверяются отдельно.'),
+      if(!compact&&playbackChecks.isNotEmpty)nodeNote('Результат только для локального ролика. Онлайн и раздачи проверяются отдельно.'),
       if(success&&widget.cinemaEntry&&!widget.returnToViewing&&inline!=0)
         nodeButton('Проверить видео на ТВ',Icons.ondemand_video,locked?null:showPlaybackGuide),
       if(pauseActive)pauseExplanation(v),
+      if(preflight)guidedExplanation(guide),
     ]);
   }
   Widget pauseExplanation(Map? value)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(pauseFailureReason(value)??'Причина исходной ошибки пока не подтверждена.'),
+    if(pauseFailureAction(value) case final String action)nodeNote(action),
+    if(value?['searchDispatched']==false)const Text('Запрос поиска не отправлялся.'),
+  ]);
+  List<Widget> pauseDetails(Map? value){
+    final diagnosedAt=value?['_diagnosedAt'];
+    return [
     nodeNote(value?['searchDispatched']==true?
       'Локальный запрос завершился паузой; отправка источнику не подтверждена.':
-      value?['searchDispatched']==false?'Запрос поиска не отправлялся.':
-      'Состояние взято из локального сервиса. Отправка поиска не подтверждена.'),
-    nodeNote(pauseFailureReason(value)??'Причина исходной ошибки пока не подтверждена.'),
-    if(pauseFailureAction(value) case final String action)nodeNote(action),
+      'Пауза подтверждена локальным Prowlarr. Проверки состояния не сбрасывают её.'),
+    if(diagnosedAt is DateTime&&pauseFailureReason(value)!=null)
+      nodeNote('Причина установлена при проверке в ${TimeOfDay.fromDateTime(diagnosedAt).format(context)}.'),
     nodeNote('Контрольный тест ByeDPI не меняет подключение поиска.'),
+    TextButton.icon(onPressed:locked?null:openRecovery,icon:const Icon(Icons.info_outline),label:const Text('Сведения Prowlarr')),
+    ];
+  }
+  Widget guidedExplanation(Map guide)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+    Text(connectionProbeReason(guide)),
+    if(guide['searchDispatched']==false)const Text('Поиск не отправлен.')
+    else const Text('Результат поиска не подтверждён.'),
+    if(guide['failureAction'] is String&&guide['failureAction'].toString().isNotEmpty)
+      nodeNote(guide['failureAction'] as String),
   ]);
+  List<Widget> guidedDetails(Map guide)=>[
+    if(guide['notice'] is String)nodeNote(guide['notice'] as String),
+    if(guide['connectionAttempts'] is int)nodeNote('Проверок соединения: ${guide['connectionAttempts']}.'),
+    if(guide['_checkedAt'] is DateTime)
+      nodeNote('Последняя попытка: ${TimeOfDay.fromDateTime(guide['_checkedAt'] as DateTime).format(context)}.'),
+    nodeNote('Это проверка подключения, не воспроизведения. Повторный поиск не запускается автоматически.'),
+  ];
   Widget checkRow(Map<String,dynamic> value)=>ListTile(
     contentPadding:EdgeInsets.zero,dense:true,
     leading:Icon(found(value)&&fresh(value)?Icons.check_circle_outline:Icons.info_outline),
@@ -1025,18 +1153,23 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final usable=(direct||active)&&report['allRoutesReady']!=false;
     final hasSelection=direct?chosenRow!=null:report['searchSelection'] is String;
     final observed=currentCheck;
-    final paused=observed!=null&&fresh(observed)&&observed['status']=='backoff'&&!cooldownCleared;
+    final paused=observed!=null&&fresh(observed)&&observed['status']=='backoff'&&!pauseCleared;
+    final guide=lastGuided;
     return KeyedSubtree(key:searchKey,child:nodeCard([
       if(!widget.cinemaEntry)nodeSection(Icons.search,'Проверка поиска'),
       searchOutcome(),
-      if(report['notice'] is String)nodeNote(report['notice'] as String),
+      if(guide==null&&!paused&&report['notice'] is String)nodeNote(report['notice'] as String),
       if(paused)...[
-        nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
-        if(pauseFailureReason(observed)==null)
-          TextButton.icon(onPressed:locked?null:diagnosePause,icon:const Icon(Icons.info_outline),
-            label:const Text('Уточнить причину паузы')),
-        nodeNote('Только проверяем состояние и локальный журнал. Запросы поиска не отправляются и пауза не сбрасывается.'),
+        if(pauseFailureReason(observed)==null)...[
+          nodeButton('Уточнить причину паузы',Icons.info_outline,locked?null:diagnosePause),
+          TextButton.icon(onPressed:locked?null:refresh,icon:const Icon(Icons.refresh),
+            label:const Text('Обновить состояние источника')),
+        ]else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
       ],
+      if(guidedFailed||guidedNoResult)
+        if(guidedRetryAllowed)
+          nodeButton('Повторить проверку подключения',Icons.refresh,locked?null:()=>autoSelect())
+        else nodeButton('Обновить состояние источника',Icons.refresh,locked?null:refresh),
       if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...guidedActions(),
       const Divider(height:24),
       if(active)Text('$sourceName · $activeMethod'),
@@ -1059,13 +1192,13 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           'Нет доступного для проверки источника. Проверьте настройки источников.'),
         if(parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
       ],
-      if(usable&&hasSelection)...[
+      if(usable&&hasSelection&&!paused&&!guidedFailed&&!guidedNoResult)...[
         const SizedBox(height:12),
         TextField(key:const ValueKey('scoped-query'),controller:queryText,maxLength:120,
-          enabled:!locked&&!paused,decoration:const InputDecoration(labelText:'Тестовый запрос',hintText:'Название разрешённого материала',counterText:''),
-          onChanged:(_)=>setState(clearChecks)),
+          enabled:!locked&&!paused&&!guidedFailed&&!guidedNoResult,decoration:const InputDecoration(labelText:'Тестовый запрос',hintText:'Название разрешённого материала',counterText:''),
+          onChanged:(_)=>setState(editQuery)),
 
-        if(!paused)...[
+        if(!paused&&!guidedFailed&&!guidedNoResult)...[
           if(!(widget.networkEntry&&cooldownCleared&&canEmbedded))
             nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
           memoryCard(),
@@ -1076,19 +1209,20 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(!usable)nodeNote(report['allRoutesReady']==false?'Сначала восстановите незавершённое подключение в списке источников.':report['hasProfile']==true||status=='conflict'?
         'Сначала восстановите доступ к сервису или верните обычное подключение.':
         'Не удалось подтвердить связь с сервисом поиска. Обновите экран.'),
-      if(checks.isNotEmpty)ExpansionTile(
+      if(checks.isNotEmpty||paused||guide!=null)ExpansionTile(
         title:const Text('Подробности проверки'),tilePadding:EdgeInsets.zero,
         children:[
-          for(final value in checks.values)...[
-            checkRow(value),
-            if(value['detail'] is String)nodeNote(value['detail'] as String),
-          ],
-          nodeNote('Данные одного запроса, а не проверка воспроизведения.'),
+          if(paused)...pauseDetails(observed),
+          if(guide!=null)...guidedDetails(guide),
+          for(final value in checks.values)
+            if(!paused&&!guidedFailed&&!guidedNoResult)...[
+              checkRow(value),
+              if(value['detail'] is String)nodeNote(value['detail'] as String),
+            ],
+          nodeNote('Данные проверки, а не подтверждение воспроизведения.'),
         ]),
       if(checks.values.any((r)=>r['status']=='source_missing'||r['status']=='source_disabled'||r['status']=='no_sources'||r['status']=='unavailable')&&widget.onOpenSources!=null)
         nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
-      if(paused)
-        TextButton.icon(onPressed:locked?null:openRecovery,icon:const Icon(Icons.info_outline),label:const Text('Сведения Prowlarr')),
     ],focus:true));
   }
 
@@ -1103,7 +1237,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     const SizedBox(height:14),
     const Text('Другой способ подключения',style:TextStyle(fontWeight:FontWeight.w600)),
     if(remainingMethods.isNotEmpty)...[
-      nodeNote(cooldownCleared?'Пауза завершилась. Подбор сначала проверит подключение выбранного разрешённого источника, затем один поиск.':'Проверим подключение только для выбранного источника.'),
+      nodeNote(cooldownCleared?'Сначала подключение, затем один разрешённый поиск.':'Проверим подключение только для выбранного источника.'),
       nodeButton('Подобрать подключение',Icons.auto_fix_high,locked?null:()=>autoSelect()),
       if(pauseFailureReason(currentCheck)!=null&&currentCheck?['failureCategory']=='dns')
         nodeNote('При подтверждённой ошибке DNS ручные тесты TLS не устраняют её. Сначала проверьте подключение.')
@@ -1248,11 +1382,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(widget.networkEntry&&widget.exactSourceId==null&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(parserReady)
-        if(widget.cinemaEntry)nodeCard([ExpansionTile(
+        if(widget.cinemaEntry||((currentCheck?['status']=='backoff'&&!pauseCleared)||lastGuided!=null))nodeCard([ExpansionTile(
           title:const Text('Состояние служб'),tilePadding:EdgeInsets.zero,
           children:[readinessCard()])]) else readinessCard(),
-      if(widget.networkEntry&&widget.exactSourceId==null)p2pCard(),
-      if(widget.networkEntry&&widget.exactSourceId==null)playbackCard(),
+      if(widget.networkEntry&&widget.exactSourceId==null)
+        if((currentCheck?['status']=='backoff'&&!pauseCleared)||lastGuided!=null)
+          nodeCard([ExpansionTile(title:const Text('Передача и видео'),tilePadding:EdgeInsets.zero,
+            children:[p2pCard(),playbackCard()])])
+        else ...[p2pCard(),playbackCard()],
       if(widget.openDetails!=null)nodeCard([
         ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.tune),title:const Text('Подробная диагностика'),
           subtitle:const Text('Для диагностики сети, не для поиска видео'),trailing:const Icon(Icons.chevron_right),onTap:locked?null:details),

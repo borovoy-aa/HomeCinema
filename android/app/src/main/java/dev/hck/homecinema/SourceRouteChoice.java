@@ -1,5 +1,6 @@
 package dev.hck.homecinema;
 
+import java.util.*;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
@@ -7,22 +8,58 @@ import java.util.function.LongSupplier;
  * A successful TLS handshake is not a successful indexer result. */
 final class SourceRouteChoice {
     enum State { OK, DNS, TCP, TLS_TRANSPORT, CERTIFICATE, UNKNOWN, CHANGED, TIMEOUT }
+    enum Phase { UNKNOWN, DNS, TCP, RELAY, TLS, COMPLETE }
+    static final class Attempt {
+        final int profile;
+        final Phase phase;
+        final State state;
+        final long elapsedMs;
+        Attempt(int profile,Phase phase,State state,long elapsedMs){
+            this.profile=profile;this.phase=phase;this.state=state;this.elapsedMs=Math.max(0,Math.min(18000,elapsedMs));
+        }
+        int code(){return (phase.ordinal()+1)*10+state.ordinal()+1;}
+    }
     interface Transport {State check(int profile,long remainingMs);}
     static final class Result {
         final State state;
         final int profile; // -1 direct, 0..4 native, 6/7 scoped DoH, -2 unconfirmed
-        Result(State state,int profile){this.state=state;this.profile=profile;}
+        final List<Attempt> attempts;
+        Result(State state,int profile){this(state,profile,Collections.emptyList());}
+        private Result(State state,int profile,List<Attempt> attempts){
+            this.state=state;this.profile=profile;this.attempts=Collections.unmodifiableList(new ArrayList<>(attempts));
+        }
+        Result withAttempts(List<Attempt> attempts){return new Result(state,profile,attempts);}
+        void putPreflight(Map<String,Object> response){
+            response.put("connectionState",state.name());
+            response.put("connectionAttempts",attempts.size());
+            Attempt observed=attempts.isEmpty()?null:attempts.get(attempts.size()-1);
+            if(ready()){
+                if(observed!=null&&observed.state==state)response.put("connectionPhase",observed.phase.name());
+                return;
+            }
+            String category="unknown";
+            if(observed!=null&&observed.state==state){
+                response.put("connectionPhase",observed.phase.name());
+                if(state==State.DNS&&observed.phase==Phase.DNS)category="dns";
+                if(state==State.TCP&&observed.phase==Phase.TCP)category="connect";
+                if((state==State.TLS_TRANSPORT||state==State.CERTIFICATE)&&observed.phase==Phase.TLS)category="tls";
+                if(state==State.TIMEOUT&&observed.phase!=Phase.UNKNOWN)category="timeout";
+            }
+            response.put("failureCategory",category);
+            response.put("failureEvidence","unknown".equals(category)?"unknown":"connection_probe");
+            response.put("failureAction",message());
+        }
         boolean ready(){return state==State.OK;}
         boolean canCheckDeclaredAlternate(){return state==State.DNS||state==State.TCP||state==State.TLS_TRANSPORT;}
         String message(){
             switch(state){
-                case OK:return "Защищённое соединение подтверждено. Проверяем сам источник.";
+                case OK:return "Защищённое соединение подтверждено. Поиск проверяется отдельно.";
                 case DNS:return "Не удалось определить пригодный адрес источника. Проверьте сеть и DNS.";
-                case TCP:return "Не удалось соединиться с адресом источника. Проверьте подключение.";
+                case TCP:return "Получен пригодный адрес источника, но TCP-соединение с ним не установлено. Проверьте подключение.";
                 case CERTIFICATE:return "Не удалось подтвердить сертификат источника. Проверка остановлена.";
                 case CHANGED:return "Сеть изменилась или проверка остановлена. Повторите вручную.";
                 case TIMEOUT:return "Проверка не завершилась вовремя. Попробуйте позже.";
-                case TLS_TRANSPORT:return "Ни один проверенный вариант не подтвердил защищённое соединение.";
+                case TLS_TRANSPORT:return "Проверка дошла до TLS, но защищённое соединение не подтверждено.";
                 default:return "Причина ошибки соединения не подтверждена. Откройте настройки источника.";
             }
         }

@@ -16,6 +16,15 @@ public final class PulseReportTest {
         assert !((Map<?,?>)decoded.get(1)).get("detail").toString().contains("поискового API");
         assert ((Map<?,?>)decoded.get(2)).get("detail").toString().equals("HTTP 408");
         assert ((Map<?,?>)decoded.get(3)).get("detail").toString().contains("частичный");
+        String scoped="PULSE1\t11000\t10000\t3\t1\t2\t0\t0\n"+
+            "10000\t0\t27\t2\t1\t3\t-1\t15\n"+
+            "10001\t0\t28\t2\t2\t1\t1\t0\n"+
+            "10002\t0\t29\t2\t2\t3\t1\t1\n";
+        List<?> scopeEvents=(List<?>)PulseReport.decode(scoped).get("events");
+        assert scopeEvents.size()==3;
+        assert ((Map<?,?>)scopeEvents.get(0)).get("title").equals("Поиск на паузе");
+        assert ((Map<?,?>)scopeEvents.get(1)).get("title").toString().contains("DNS");
+        assert ((Map<?,?>)scopeEvents.get(2)).get("detail").toString().contains("Локальный поиск не отправлялся");
         Map<String,Object> report=PulseReport.analyze(input,11000,true);
         if(args.length==0){assert report.get("available").equals(false);return;}
         assert report.get("available").equals(true);

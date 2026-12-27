@@ -3,7 +3,7 @@ package dev.hck.homecinema;
 import android.content.Context;
 import java.io.*;
 import java.net.*;
-import java.util.Collections;
+import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
 import javax.net.ssl.*;
@@ -31,20 +31,21 @@ final class SourceConnectionCheck {
         Context app=context.getApplicationContext();int epoch=NetworkDoctor.stamp(app);
         if(epoch<=0)return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
         Future<SourceRouteChoice.Result> future=null;
+        List<SourceRouteChoice.Attempt> attempts=Collections.synchronizedList(new ArrayList<>());
         try{
             BooleanSupplier current=()->!Thread.currentThread().isInterrupted()&&allowed.getAsBoolean()&&NetworkDoctor.stamp(app)==epoch;
             future=WORKER.submit(()->{
-                if(!direct)return SourceRouteChoice.select((profile,remaining)->check(app,host,profile,remaining,epoch,independent),current,
+                if(!direct)return SourceRouteChoice.select((profile,remaining)->recordCheck(app,host,profile,remaining,epoch,independent,attempts),current,
                     android.os.SystemClock::elapsedRealtime,budget);
                 if(!current.getAsBoolean())return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
-                SourceRouteChoice.State state=check(app,host,-1,budget,epoch,false);
+                SourceRouteChoice.State state=recordCheck(app,host,-1,budget,epoch,false,attempts);
                 return current.getAsBoolean()?new SourceRouteChoice.Result(state,state==SourceRouteChoice.State.OK?-1:-2):
                     new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);
             });
-            return future.get(Math.max(1,budget-(android.os.SystemClock.elapsedRealtime()-start)),TimeUnit.MILLISECONDS);
-        }catch(InterruptedException e){Thread.currentThread().interrupt();return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2);}
-        catch(TimeoutException e){return new SourceRouteChoice.Result(SourceRouteChoice.State.TIMEOUT,-2);}
-        catch(ExecutionException|RejectedExecutionException e){return new SourceRouteChoice.Result(SourceRouteChoice.State.UNKNOWN,-2);}
+            return future.get(Math.max(1,budget-(android.os.SystemClock.elapsedRealtime()-start)),TimeUnit.MILLISECONDS).withAttempts(snapshot(attempts));
+        }catch(InterruptedException e){Thread.currentThread().interrupt();return new SourceRouteChoice.Result(SourceRouteChoice.State.CHANGED,-2).withAttempts(snapshot(attempts));}
+        catch(TimeoutException e){return new SourceRouteChoice.Result(SourceRouteChoice.State.TIMEOUT,-2).withAttempts(snapshot(attempts));}
+        catch(ExecutionException|RejectedExecutionException e){return new SourceRouteChoice.Result(SourceRouteChoice.State.UNKNOWN,-2).withAttempts(snapshot(attempts));}
         finally{if(future!=null&&!future.isDone())future.cancel(true);}
     }
     // Do not contact private/link-local/multicast/documentation/shared ranges.
@@ -56,37 +57,50 @@ final class SourceConnectionCheck {
             x==192&&(y==168||y==0||y==88)||x==100&&y>=64&&y<=127||
             x==198&&(y==18||y==19||y==51&&z==100)||x==203&&y==0&&z==113);
     }
-    private static SourceRouteChoice.State check(Context app,String host,int profile,long remaining,int epoch,boolean independent){
-        EmbeddedByeDpi.Lease lease=null;Socket raw=null;SSLSocket tls=null;boolean tlsStarted=false;
+    private static List<SourceRouteChoice.Attempt> snapshot(List<SourceRouteChoice.Attempt> attempts){
+        synchronized(attempts){return new ArrayList<>(attempts);}
+    }
+    private static SourceRouteChoice.State recordCheck(Context app,String host,int profile,long remaining,int epoch,
+            boolean independent,List<SourceRouteChoice.Attempt> attempts){
+        long start=android.os.SystemClock.elapsedRealtime();
+        SourceRouteChoice.Phase[] phase={SourceRouteChoice.Phase.UNKNOWN};
+        SourceRouteChoice.State state=check(app,host,profile,remaining,epoch,independent,phase);
+        attempts.add(new SourceRouteChoice.Attempt(profile,phase[0],state,android.os.SystemClock.elapsedRealtime()-start));
+        return state;
+    }
+    private static SourceRouteChoice.State check(Context app,String host,int profile,long remaining,int epoch,boolean independent,
+            SourceRouteChoice.Phase[] phase){
+        EmbeddedByeDpi.Lease lease=null;Socket raw=null;SSLSocket tls=null;
         long deadline=android.os.SystemClock.elapsedRealtime()+remaining;
         SourceRouteChoice.State result;
         try{
             if(profile<0||EmbeddedByeDpi.dohProfile(profile)){
+                phase[0]=SourceRouteChoice.Phase.DNS;
                 InetAddress chosen=null;
                 if(EmbeddedByeDpi.dohProfile(profile))chosen=EmbeddedByeDpi.resolveDnsRoute(host,profile);
                 else for(InetAddress a:InetAddress.getAllByName(host))if(publicV4(a)){chosen=a;break;}
                 if(chosen==null)return SourceRouteChoice.State.DNS;
                 if(Thread.currentThread().isInterrupted()||NetworkDoctor.stamp(app)!=epoch||android.os.SystemClock.elapsedRealtime()>=deadline)
                     return SourceRouteChoice.State.CHANGED;
+                phase[0]=SourceRouteChoice.Phase.TCP;
                 raw=new Socket();raw.connect(new InetSocketAddress(chosen,443),timeout(deadline,2000));
             }else{
+                phase[0]=SourceRouteChoice.Phase.RELAY;
                 if(remaining<1500)return SourceRouteChoice.State.TIMEOUT;
                 lease=independent?EmbeddedByeDpi.startIndependentCheck(app,profile,host):EmbeddedByeDpi.startExclusive(app,profile,host);
                 if(Thread.currentThread().isInterrupted()||NetworkDoctor.stamp(app)!=epoch)return SourceRouteChoice.State.CHANGED;
                 raw=EmbeddedByeDpi.connectForCheck(lease,host,timeout(deadline,2500));
             }
             if(Thread.currentThread().isInterrupted()||NetworkDoctor.stamp(app)!=epoch)return SourceRouteChoice.State.CHANGED;
-            tlsStarted=true;
+            phase[0]=SourceRouteChoice.Phase.TLS;
             SSLSocketFactory factory=(SSLSocketFactory)SSLSocketFactory.getDefault();
             tls=(SSLSocket)factory.createSocket(raw,host,443,true);
             SSLParameters params=tls.getSSLParameters();params.setEndpointIdentificationAlgorithm("HTTPS");
             params.setServerNames(Collections.singletonList(new SNIHostName(host)));tls.setSSLParameters(params);
             tls.setSoTimeout(timeout(deadline,2500));tls.startHandshake();
             result=SourceRouteChoice.State.OK;
-        }catch(UnknownHostException e){result=SourceRouteChoice.State.DNS;}
-        catch(SSLException e){result=classifyTls(e);}
-        catch(SocketTimeoutException|SocketException|EOFException e){result=tlsStarted?SourceRouteChoice.State.TLS_TRANSPORT:SourceRouteChoice.State.TCP;}
-        catch(IOException|RuntimeException e){result=SourceRouteChoice.State.UNKNOWN;}
+            phase[0]=SourceRouteChoice.Phase.COMPLETE;
+        }catch(IOException|RuntimeException e){result=classifyFailure(phase[0],e);}
         finally{
             if(tls!=null)try{tls.close();}catch(IOException ignored){}
             if(raw!=null)try{raw.close();}catch(IOException ignored){}
@@ -94,6 +108,20 @@ final class SourceConnectionCheck {
         }
         if(lease!=null)try{if(independent?EmbeddedByeDpi.temporaryActive():EmbeddedByeDpi.lease()!=null)return SourceRouteChoice.State.UNKNOWN;}catch(RuntimeException e){return SourceRouteChoice.State.UNKNOWN;}
         return result;
+    }
+    static SourceRouteChoice.State classifyFailure(SourceRouteChoice.Phase phase,Throwable error){
+        if(error instanceof UnknownHostException)
+            return phase==SourceRouteChoice.Phase.DNS?SourceRouteChoice.State.DNS:SourceRouteChoice.State.UNKNOWN;
+        if(error instanceof SSLException)
+            return phase==SourceRouteChoice.Phase.TLS?classifyTls(error):SourceRouteChoice.State.UNKNOWN;
+        if(error instanceof SocketTimeoutException||error instanceof SocketException||error instanceof EOFException){
+            // Resolver and local relay exceptions do not prove that a remote
+            // TCP socket was attempted. Preserve fail-closed selection policy.
+            if(phase==SourceRouteChoice.Phase.TCP)return SourceRouteChoice.State.TCP;
+            if(phase==SourceRouteChoice.Phase.TLS)return SourceRouteChoice.State.TLS_TRANSPORT;
+            if(error instanceof SocketTimeoutException)return SourceRouteChoice.State.TIMEOUT;
+        }
+        return SourceRouteChoice.State.UNKNOWN;
     }
     static SourceRouteChoice.State classifyTls(Throwable error){
         boolean transport=false;

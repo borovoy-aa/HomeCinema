@@ -26,6 +26,7 @@ final class PulseReport {
             return decode(new String(out,StandardCharsets.UTF_8));
         }catch(LinkageError|RuntimeException e){return unavailable("Движок анализа недоступен. Полный журнал сохранён.");}
     }
+    private static String dispatch(long code){return code==1?"Локальный поиск не отправлялся":code==2?"Локальный поиск вызван; внешний запрос не подтверждён":"Факт локального поиска неизвестен";}
     private static String time(long ms){return ms>=1000?String.format(Locale.ROOT,"%.1f с",ms/1000.0):ms+" мс";}
     private static String route(long a){return a>0&&a<ROUTES.length?ROUTES[(int)a]:"Неизвестный маршрут";}
     private static String http(long c){
@@ -117,6 +118,18 @@ final class PulseReport {
                     title="Проверка сети · "+stages[(int)a];detail=new NetworkCheck((int)a,(int)b,(int)c).description();
                 }
                 break;
+            case 27:
+                String[] searchLabels={"","Проверка поиска завершена","Пустой ответ","Поиск на паузе","Состояние устарело","Тайм-аут поиска","Ошибка поиска","Сервис недоступен","Источников нет","Источник выключен","Источник удалён","Проверка отклонена","Сеть или сервис изменились","Пауза завершена"};
+                if(slot!=0||cat!=2||a<1||a>=searchLabels.length||b< -1||b>10000||c<0||c>600000)return null;
+                title=searchLabels[(int)a];detail=(a==1&&b>=0?"Получено результатов: "+b+" · ":a==13?"Поиск не запускался · ":"")+time(c);break;
+            case 28:
+                String[] failureLabels={"Причина не подтверждена","DNS не определил адрес","Ошибка соединения","Тайм-аут","TLS / сертификат","Авторизация","Ограничение частоты","Отказ в доступе","Ошибка внешней службы"};
+                if(slot!=0||cat!=2||a<0||a>=failureLabels.length||b<0||b>2||c!=0)return null;
+                title="Причина паузы · "+failureLabels[(int)a];detail=dispatch(b);break;
+            case 29:
+                String[] preflightLabels={"","Защищённое соединение подтверждено","Адрес не получен","Удалённое TCP-соединение не установлено","TLS-соединение не подтверждено","Сертификат не подтверждён","Причина не подтверждена","Условия изменились","Проверка не завершена вовремя"};
+                if(slot!=0||cat!=2||a<1||a>=preflightLabels.length||b<0||b>8||c<0||c>2)return null;
+                title="Проверка подключения · "+preflightLabels[(int)a];detail="Завершено проб: "+b+" · "+dispatch(c);break;
             default:return null;
         }
         Map<String,Object> e=new LinkedHashMap<>();e.put("at",at);e.put("slot",slot);e.put("category",CATS[(int)cat]);e.put("level",level);e.put("title",title);e.put("detail",detail);return e;

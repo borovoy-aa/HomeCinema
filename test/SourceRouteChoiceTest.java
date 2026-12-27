@@ -51,6 +51,32 @@ final class SourceRouteChoiceTest {
         cert.initCause(new java.security.cert.CertificateException());
         assert SourceConnectionCheck.classifyTls(cert)==SourceRouteChoice.State.CERTIFICATE;
         assert SourceConnectionCheck.classifyTls(new javax.net.ssl.SSLHandshakeException("unclassified"))==SourceRouteChoice.State.UNKNOWN;
+        // Remote TCP is only confirmed after a usable numeric address was
+        // obtained. A resolver or local relay socket error must not be labelled
+        // as failure connecting to the source's TCP port.
+        java.net.SocketException transport=new java.net.SocketException("fixture");
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.DNS,transport)==SourceRouteChoice.State.UNKNOWN;
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.RELAY,transport)==SourceRouteChoice.State.UNKNOWN;
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.TCP,transport)==SourceRouteChoice.State.TCP;
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.TLS,transport)==SourceRouteChoice.State.TLS_TRANSPORT;
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.DNS,new java.net.UnknownHostException())==SourceRouteChoice.State.DNS;
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.RELAY,new java.net.UnknownHostException())==SourceRouteChoice.State.UNKNOWN;
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.DNS,new java.net.SocketTimeoutException())==SourceRouteChoice.State.TIMEOUT;
+        assert SourceConnectionCheck.classifyFailure(SourceRouteChoice.Phase.TLS,cert)==SourceRouteChoice.State.CERTIFICATE;
+        Map<String,Object> response=new HashMap<>();
+        new SourceRouteChoice.Result(SourceRouteChoice.State.TCP,-2).withAttempts(Arrays.asList(
+            new SourceRouteChoice.Attempt(-1,SourceRouteChoice.Phase.TCP,SourceRouteChoice.State.TCP,30))).putPreflight(response);
+        assert response.get("failureCategory").equals("connect")&&response.get("failureEvidence").equals("connection_probe");
+        assert response.get("connectionState").equals("TCP")&&response.get("connectionPhase").equals("TCP")&&response.get("connectionAttempts").equals(1);
+        response.clear();
+        new SourceRouteChoice.Result(SourceRouteChoice.State.TIMEOUT,-2).withAttempts(Arrays.asList(
+            new SourceRouteChoice.Attempt(-1,SourceRouteChoice.Phase.TLS,SourceRouteChoice.State.TLS_TRANSPORT,100))).putPreflight(response);
+        assert response.get("failureCategory").equals("unknown")&&response.get("failureEvidence").equals("unknown")&&!response.containsKey("connectionPhase");
+        response.clear();
+        new SourceRouteChoice.Result(SourceRouteChoice.State.UNKNOWN,-2).withAttempts(Arrays.asList(
+            new SourceRouteChoice.Attempt(6,SourceRouteChoice.Phase.DNS,SourceRouteChoice.State.UNKNOWN,100))).putPreflight(response);
+        assert response.get("failureCategory").equals("unknown")&&response.get("connectionPhase").equals("DNS");
+
         System.out.println("Connection choice: direct first, bounded TLS transport comparison, DNS-only fallback, certificate/TCP stop, network epoch and reserved address gates PASS");
     }
 }

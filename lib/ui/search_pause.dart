@@ -55,3 +55,20 @@ String? pauseFailureAction(Map? row) {
   final action = row?['failureAction'];
   return action is String && action.isNotEmpty && action.length <= 500 ? action : null;
 }
+
+
+/// A cooldown identity is supplied by the native inventory and exact-source
+/// diagnostic. Elapsed seconds or a reused numeric source id are not identity.
+String? verifiedPauseIdentity(Object? raw) =>
+    raw is String && RegExp(r'^[0-9a-f]{64}$').hasMatch(raw) ? raw : null;
+
+String connectionProbeReason(Map row) => switch (row['connectionState']) {
+  'DNS' => 'DNS не определил пригодный адрес источника.',
+  'TCP' => 'Не удалось соединиться с адресом источника.',
+  'TLS_TRANSPORT' || 'TLS' => 'Защищённое соединение не установлено.',
+  'CERTIFICATE' => 'Не удалось подтвердить сертификат источника.',
+  'TIMEOUT' => 'Проверка подключения не завершилась вовремя.',
+  'CHANGED' => 'Сеть изменилась во время проверки.',
+  'OK' => 'Подключение проверено.',
+  _ => 'Причина ошибки подключения не подтверждена.',
+};

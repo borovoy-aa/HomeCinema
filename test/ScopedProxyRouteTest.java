@@ -32,6 +32,9 @@ public final class ScopedProxyRouteTest {
         boolean stopBeforeRollback,searchBlocked,searchEmpty,searchWrongSource,blockDuringSearch,preAdd,foreignOnSave;
         int searchCalls,logReads; String expiryOverride; boolean omittedPause,blockWithEmptyResponse;
         String failureAt,logPage="{\"records\":[]}";
+        Runnable logHook=()->{};
+        boolean duplicateStatus;
+        final String fixedPauseUntil=java.time.Instant.now().plusSeconds(120).toString();
         Runnable mutationHook=()->{};
         Fake(Memory j)throws Exception{
             journal=j;indexers.put(1,index(1,5));indexers.put(2,index(2,6));
@@ -80,10 +83,15 @@ public final class ScopedProxyRouteTest {
                 switch(path){
                     case V+"system/status":return new JSONObject().put("appName","Prowlarr").put("version",version).toString();
                     case V+"indexer":return new JSONArray(indexers.values()).toString();
-                    case ProwlarrFailureEvidence.PATH:logReads++;return logPage;
-                    case V+"indexerstatus":return omittedPause?"[{\"indexerId\":1}]":searchBlocked||expiryOverride!=null?new JSONArray().put(new JSONObject().put("indexerId",1)
-                        .put("mostRecentFailure",failureAt)
-                        .put("disabledTill",expiryOverride!=null?expiryOverride:java.time.Instant.now().plusSeconds(120).toString())).toString():"[]";
+                    case ProwlarrFailureEvidence.PATH:logReads++;logHook.run();return logPage;
+                    case V+"indexerstatus":{
+                        if(omittedPause)return "[{\"indexerId\":1}]";
+                        if(!searchBlocked&&expiryOverride==null)return "[]";
+                        JSONArray statuses=new JSONArray().put(new JSONObject().put("indexerId",1)
+                            .put("mostRecentFailure",failureAt).put("disabledTill",expiryOverride!=null?expiryOverride:fixedPauseUntil));
+                        if(duplicateStatus)statuses.put(new JSONObject().put("indexerId",1));
+                        return statuses.toString();
+                    }
                     case V+"tag":return new JSONArray(tags.values()).toString();
                     case V+"indexerproxy":return new JSONArray(proxies.values()).toString();
                     case V+"tag/detail":
@@ -555,6 +563,33 @@ public final class ScopedProxyRouteTest {
         assert r.get("status").equals("backoff")&&Boolean.FALSE.equals(r.get("searchDispatched"))&&r.get("failureCategory").equals("rate_limit");
         assert r.get("failureEvidence").equals("local_log")&&!r.toString().contains("secret-private-value")&&!r.toString().contains("private-fixture");
         assert f.logReads==1&&f.searchCalls==0&&f.mutations.isEmpty();
+        String pauseId=(String)r.get("pauseIdentity");
+        assert pauseId.matches("[0-9a-f]{64}")&&!r.toString().contains(now)&&!r.toString().contains(f.fixedPauseUntil);
+        assert ((Map<?,?>)((List<?>)route.status().get("sources")).get(0)).get("pauseIdentity").equals(pauseId);
+        assert f.logReads==1&&f.searchCalls==0;
+        // Same interval and exact source/route gives same identity despite
+        // timestamp formatting and countdown changes. Different expiry,
+        // failure timestamp, duplicate status and changed source must not.
+        f.expiryOverride=java.time.OffsetDateTime.parse(f.fixedPauseUntil).withOffsetSameInstant(java.time.ZoneOffset.ofHours(1)).toString();
+        assert ((Map<?,?>)((List<?>)route.status().get("sources")).get(0)).get("pauseIdentity").equals(pauseId);
+        f.expiryOverride=java.time.Instant.parse(f.fixedPauseUntil).plusSeconds(30).toString();
+        assert !((Map<?,?>)((List<?>)route.status().get("sources")).get(0)).get("pauseIdentity").equals(pauseId);
+        f.expiryOverride=null;
+        f.failureAt=java.time.Instant.parse(now).minusSeconds(1).toString();
+        assert !((Map<?,?>)((List<?>)route.status().get("sources")).get(0)).get("pauseIdentity").equals(pauseId);
+        f.failureAt=now;f.indexers.get(1).put("priority",26);
+        assert !((Map<?,?>)((List<?>)route.status().get("sources")).get(0)).get("pauseIdentity").equals(pauseId);
+        f.indexers.get(1).put("priority",25);
+        f.duplicateStatus=true;
+        Map<?,?> ambiguous=(Map<?,?>)((List<?>)route.status().get("sources")).get(0);
+        assert ambiguous.containsKey("retryAfterSeconds")&&!ambiguous.containsKey("pauseIdentity");
+        f.duplicateStatus=false;
+        f.logHook=()->f.expiryOverride=java.time.Instant.parse(f.fixedPauseUntil).plusSeconds(20).toString();
+        r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
+        assert r.get("status").equals("backoff")&&!r.containsKey("pauseIdentity")&&r.get("failureCategory").equals("unknown");
+        assert f.searchCalls==0&&f.logReads==2;
+        f.logHook=()->{};f.expiryOverride=null;f.logReads=1;
+
         f.searchBlocked=false;
         r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
         assert r.get("status").equals("pause_cleared")&&Boolean.FALSE.equals(r.get("searchDispatched"))&&!r.containsKey("count")&&f.searchCalls==0;
@@ -573,6 +608,19 @@ public final class ScopedProxyRouteTest {
         int before=f.logReads;
         r=route.checkSearch(1,"direct",token,"",true,()->true,null,true);
         assert r.get("status").equals("backoff")&&r.get("failureCategory").equals("unknown")&&f.logReads==before;
+        f.indexers.get(2).put("name","Authorized 2");
+        f.blockDuringSearch=false;f.searchBlocked=false;
+        Map<String,Object> active=apply(route,1,1080,true);
+        String activeToken=(String)active.get("searchSelection");
+        f.searchBlocked=true;
+        Map<String,Object> activePause=route.status();
+        assert Boolean.TRUE.equals(activePause.get("pauseChecked"))&&activePause.get("pauseIdentity") instanceof String;
+        assert !pauseId.equals(activePause.get("pauseIdentity"));
+        r=route.checkSearch(1,"external",activeToken,"",true,()->true,null,true);
+        assert r.get("pauseIdentity").equals(activePause.get("pauseIdentity"));
+        assert f.searchCalls==1;
+        f.searchBlocked=false;
+        clean(f,route);
     }
     static void readinessChecks()throws Exception{
         Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
