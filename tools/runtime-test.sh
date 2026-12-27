@@ -96,3 +96,7 @@ java -ea -cp "$d" dev.hck.homecinema.ServerNoticeTest
 # Activity-only idle worker and external parser return gating
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/IdleSerialExecutor.java android/app/src/main/java/dev/hck/homecinema/ParserReturnGate.java test/IdleSerialExecutorTest.java
 java -ea -cp "$d" dev.hck.homecinema.IdleSerialExecutorTest
+
+# Stage 34 transport-independent bounded playback command and desired-state registry.
+javac -d "$d" android/app/src/main/java/dev/hck/homecinema/PlaybackCommandStore.java test/PlaybackCommandStoreTest.java
+java -ea -cp "$d" dev.hck.homecinema.PlaybackCommandStoreTest
