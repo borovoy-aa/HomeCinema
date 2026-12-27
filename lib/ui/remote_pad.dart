@@ -184,7 +184,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
 
   Widget _statusView()=>ValueListenableBuilder<int>(
     valueListenable:_feedback,
-    builder:(context,_,__) {
+    builder:(context,_,_) {
       final status=_sending?'Отправляем · в очереди ${_queue.length}':_status;
       return Container(
         key:const ValueKey('remote-status'),
@@ -211,7 +211,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
   );
 
   Widget _more()=>ValueListenableBuilder<int>(
-    valueListenable:_feedback,builder:(context,_,__)=>PopupMenuButton<String>(
+    valueListenable:_feedback,builder:(context,_,_)=>PopupMenuButton<String>(
       tooltip:'Дополнительные действия',
       enabled:_canSettings&&(widget.openStorage!=null||widget.openApps!=null),
       onSelected:(value){
