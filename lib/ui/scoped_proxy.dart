@@ -106,7 +106,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   bool get canEmbedded=>report['capacityAvailable']!=false&&embeddedAvailable&&chosenRow?['embeddedEligible']==true&&chosenRow?['embeddedSelection'] is String;
   bool get active=>status=='active';
   String? get currentSelection {
-    final token=status=='off'?chosenRow?['selection']:active?report['searchSelection']:null;
+    final token = status == 'off' ? (chosenRow?['selection']) : (active ? report['searchSelection'] : null);
     return token is String?token:null;
   }
   Map? get pauseRow=>status=='off'?chosenRow:active?report:null;
