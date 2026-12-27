@@ -14,6 +14,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * it; no arbitrary URI, shell arguments, embedded browser or public port. */
 public final class TvPlayback extends Activity implements SurfaceHolder.Callback {
     static final String ACTION="dev.hck.tv.PLAY_PERSONAL";
+    private static java.lang.ref.WeakReference<TvPlayback> foreground=new java.lang.ref.WeakReference<>(null);
+    static boolean deliverControl(String controlId){
+        TvPlayback player=foreground.get();
+        return player!=null&&player.queueControl(controlId);
+    }
     private static final long HEARTBEAT=15000L;
     private static final int BG=0xff101523,TEXT=0xffeff2fa,DIM=0xffa3afca,ACCENT=0xffb0b9ff;
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -39,7 +44,8 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         MediaPlayer media;
         TvPlaybackDataSource data;
         boolean prepared,frame,playing,retired;
-        Runnable firstFrameDeadline;
+        Runnable firstFrameDeadline,seekDeadline;
+        Link.PlaybackControl pendingSeek;
         Session(Link.PlaybackStart start){this.start=start;}
     }
     private static final class Report{
@@ -106,7 +112,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         if(command.equals(lastCommand)||command.equals(pendingCommand))return;
         pendingCommand=command;launchIfReady();
     }
-    @Override protected void onStart(){super.onStart();visible=true;launchIfReady();}
+    @Override protected void onStart(){super.onStart();visible=true;foreground=new java.lang.ref.WeakReference<>(this);launchIfReady();}
     @Override public void surfaceCreated(SurfaceHolder holder){surface=holder.getSurface();launchIfReady();}
     @Override public void surfaceChanged(SurfaceHolder holder,int format,int width,int height){}
     @Override public void surfaceDestroyed(SurfaceHolder holder){
@@ -155,6 +161,13 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
                 if(active==s&&!s.retired&&what==MediaPlayer.MEDIA_INFO_BUFFERING_END)render(s,s.playing?"Воспроизведение":"Пауза");
                 return false;
             });
+            m.setOnSeekCompleteListener(p->{
+                if(active!=s||s.retired||s.pendingSeek==null)return;
+                Link.PlaybackControl command=s.pendingSeek;s.pendingSeek=null;
+                if(s.seekDeadline!=null)player.removeCallbacks(s.seekDeadline);
+                Report evidence=sample(s,s.playing?"playing":"paused","",false);
+                finishControl(s,command,Math.abs(evidence.position-command.position)<=5000,evidence);
+            });
             m.setOnCompletionListener(p->{if(active==s&&!s.retired){
                 Report finished=sample(s,s.frame?"ended":"failed",s.frame?"":"decode",true);release(s);enqueueReport(finished);
                 ui.post(()->{if(!closed&&visible)paint(start.title,"Просмотр завершён",false,false);});
@@ -180,8 +193,61 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         }catch(RuntimeException ignored){}
         return new Report(s.start,state,reason,position,duration,height,s.frame,terminal);
     }
+    /** Receives only an opaque ID via a DUMP-protected receiver. Claiming via
+     * the existing authenticated gateway is mandatory; no local toggle or
+     * arbitrary seek can be triggered by a broadcast alone. */
+    private boolean queueControl(String id){
+        Session s=active;
+        if(closed||!visible||s==null||id==null||!id.matches("[0-9a-f]{32}"))return false;
+        try{wire.execute(()->{
+            try{
+                Link.PlaybackControl command=Link.claimPlaybackControl(s.start,id);
+                if(command!=null)player.post(()->applyControl(s,command));
+            }catch(Exception ignored){}
+        });return true;}catch(RejectedExecutionException busy){return false;}
+    }
+    private void applyControl(Session s,Link.PlaybackControl command){
+        if(closed||!visible||active!=s||s.retired||!s.frame||s.pendingSeek!=null){
+            finishControl(s,command,false,null);return;
+        }
+        try{
+            if("seek".equals(command.operation)){
+                if(s.media.getDuration()<=0||command.position>s.media.getDuration()){
+                    finishControl(s,command,false,null);return;
+                }
+                s.pendingSeek=command;
+                s.seekDeadline=()->{
+                    if(active==s&&s.pendingSeek==command){s.pendingSeek=null;finishControl(s,command,false,null);}
+                };
+                player.postDelayed(s.seekDeadline,6500);
+                s.media.seekTo(command.position,MediaPlayer.SEEK_CLOSEST);
+                return;
+            }
+            boolean want="play".equals(command.operation);
+            if(s.media.isPlaying()!=want){if(want)s.media.start();else s.media.pause();}
+            s.playing=s.media.isPlaying();
+            render(s,s.playing?"Воспроизведение":"Пауза");
+            finishControl(s,command,s.playing==want,sample(s,s.playing?"playing":"paused","",false));
+        }catch(RuntimeException failed){
+            if(s.pendingSeek==command)s.pendingSeek=null;
+            if(s.seekDeadline!=null)player.removeCallbacks(s.seekDeadline);
+            finishControl(s,command,false,null);
+        }
+    }
+    private void finishControl(Session s,Link.PlaybackControl command,boolean applied,Report evidence){
+        try{wire.execute(()->{
+            try{
+                boolean verified=applied&&evidence!=null;
+                if(verified){
+                    try{Link.reportPlayback(evidence.start,evidence.state,evidence.position,evidence.duration,evidence.height,evidence.frame,evidence.reason);}
+                    catch(Exception lost){verified=false;}
+                }
+                Link.finishPlaybackControl(s.start,command.id,verified);
+            }catch(Exception ignored){}
+        });}catch(RejectedExecutionException closed){}
+    }
     private void toggle(){
-        Session s=active;if(s==null||s.retired||!s.frame)return;
+        Session s=active;if(s==null||s.retired||!s.frame||s.pendingSeek!=null)return;
         try{
             if(s.playing){s.media.pause();s.playing=false;render(s,"Пауза");enqueueReport(sample(s,"paused","",false));}
             else{s.media.start();s.playing=true;render(s,"Воспроизведение");enqueueReport(sample(s,"playing","",false));}
@@ -198,6 +264,8 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     }
     private void release(Session s){
         if(s.retired)return;s.retired=true;if(active==s)active=null;player.removeCallbacks(beat);if(s.firstFrameDeadline!=null)player.removeCallbacks(s.firstFrameDeadline);
+        if(s.seekDeadline!=null)player.removeCallbacks(s.seekDeadline);
+        if(s.pendingSeek!=null){Link.PlaybackControl pending=s.pendingSeek;s.pendingSeek=null;finishControl(s,pending,false,null);}
         // Abort a blocked range before releasing the native decoder.
         if(s.data!=null)try{s.data.close();}catch(Exception ignored){}
         if(s.media!=null)try{s.media.release();}catch(RuntimeException ignored){}
@@ -220,7 +288,7 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         try{Link.reportPlayback(r.start,r.state,r.position,r.duration,r.height,r.frame,r.reason);}catch(Exception ignored){}
     }
     @Override protected void onStop(){
-        visible=false;launchGeneration++;pendingCommand="";ui.removeCallbacks(hideControls);
+        visible=false;launchGeneration++;pendingCommand="";ui.removeCallbacks(hideControls);if(foreground.get()==this)foreground.clear();
         if(player!=null)player.post(()->retireActive("player"));
         super.onStop();
     }

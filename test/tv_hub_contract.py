@@ -33,7 +33,7 @@ assert cats(activities[".Cinema"])==set()
 assert cats(activities[".TvHome"])=={"android.intent.category.LAUNCHER","android.intent.category.LEANBACK_LAUNCHER"}
 assert activities[".Cinema"].attrib[ns+"taskAffinity"]=="dev.hck.tv"
 assert activities[".TvHome"].attrib[ns+"taskAffinity"]=="dev.hck.tv.hub"
-assert app.find("receiver").attrib[ns+"permission"]=="android.permission.DUMP"
+assert all(r.attrib.get(ns+"permission")=="android.permission.DUMP" for r in app.findall("receiver"))
 assert {p.attrib[ns+"name"] for p in manifest.findall("uses-permission")}=={"android.permission.INTERNET"}
 
 installer=(root/"android/app/src/main/java/dev/hck/homecinema/Installer.java").read_text()

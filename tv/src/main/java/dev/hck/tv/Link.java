@@ -295,10 +295,10 @@ final class Link {
             !binding.getString("key").matches("[0-9a-f]{64}")||
             !operation.matches("claim|begin|status|report|control|control-result")||
             command!=null&&!command.matches("[0-9a-f]{32}")||session!=null&&!session.matches("[0-9a-f]{32}"))throw new IOException();
-        HttpsURLConnection c=connect(binding,"/playback/"+operation,revision,"",5000);
+        HttpsURLConnection c=connect(binding,"/playback/"+operation,revision,"control-result".equals(operation)?report:"",5000);
         if(command!=null)c.setRequestProperty("X-Playback-Command",command);
         if(session!=null)c.setRequestProperty("X-Playback-Session",session);
-        if(report!=null)c.setRequestProperty("X-Playback-Report",report);
+        if(report!=null&&"report".equals(operation))c.setRequestProperty("X-Playback-Report",report);
         try{
             if(c.getResponseCode()!=200)throw new IOException("Playback session unavailable");
             return new JSONObject(ReadBudget.text(c.getInputStream(),8192,ReadBudget.deadline(5000)));
@@ -336,6 +336,24 @@ final class Link {
         String report=state+":"+position+":"+duration+":"+height+":"+(frame?1:0)+":"+reason;
         JSONObject reply=playbackRequest(start.binding,start.revision,"report",null,start.session,report);
         if(!state.equals(reply.optString("status")))throw new IOException("Playback confirmation unavailable");
+    }
+    static final class PlaybackControl {
+        final String id,session,operation;final long position;
+        PlaybackControl(String id,JSONObject value)throws Exception{
+            this.id=id;session=value.getString("sessionId");operation=value.getString("operation");position=value.optLong("positionMs",0);
+            if(!id.equals(value.getString("controlId"))||!session.matches("[0-9a-f]{32}")||
+                !operation.matches("play|pause|seek")||position<0||position>86400000L)throw new IOException();
+        }
+    }
+    static PlaybackControl claimPlaybackControl(PlaybackStart start,String id)throws Exception{
+        JSONObject reply=playbackRequest(start.binding,start.revision,"control",id,null,null);
+        if(!"pending".equals(reply.optString("status"))||!reply.optBoolean("firstClaim"))return null;
+        PlaybackControl command=new PlaybackControl(id,reply);
+        return command.session.equals(start.session)?command:null;
+    }
+    static boolean finishPlaybackControl(PlaybackStart start,String id,boolean applied)throws Exception{
+        JSONObject response=playbackRequest(start.binding,start.revision,"control-result",id,null,applied?"applied":"failed");
+        return (applied?"applied":"failed").equals(response.optString("status"));
     }
     /** Captures the exact authenticated binding and profile; no arbitrary
      * host or source URI is accepted via playback commands. */

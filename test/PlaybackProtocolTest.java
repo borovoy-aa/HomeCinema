@@ -89,6 +89,28 @@ public final class PlaybackProtocolTest {
             }finally{range.disconnect();}
             assert json(cfg,"/playback/report",null,sid,"playing:1:1000:1080:0:").getString("status").equals("unconfirmed_frame");
             assert json(cfg,"/playback/report",null,sid,"playing:1:1000:1080:1:").getString("status").equals("playing");
+            assert api.presence.recentPlayback(tv,key,12,5);
+            assert !api.presence.recentPlayback(tv,key,11,5);
+            String control=id();
+            synchronized(api.playback){
+                Map<String,Object> first=api.playback.control(scope,control,sid,PlaybackCommandStore.Operation.PAUSE,0,true,Presence.now());
+                assert Boolean.TRUE.equals(first.get("firstOffer"));
+                assert !api.playback.control(scope,control,sid,PlaybackCommandStore.Operation.PAUSE,0,true,Presence.now()).containsKey("firstOffer");
+            }
+            assert json(cfgOther,"/playback/control",control,null,null).getString("status").equals("unknown");
+            assert json(cfg,"/playback/control",control,null,null).getBoolean("firstClaim");
+            assert !json(cfg,"/playback/control",control,null,null).has("firstClaim");
+            HttpsURLConnection early=request(cfg,"/playback/control-result",12,control,null,null,null);
+            early.setRequestProperty("X-Result","applied");
+            try{assert new JSONObject(new String(early.getInputStream().readAllBytes())).getString("status").equals("awaiting_player");}
+            finally{early.disconnect();}
+            assert json(cfg,"/playback/report",null,sid,"paused:1:1000:1080:1:").getString("status").equals("paused");
+            HttpsURLConnection finished=request(cfg,"/playback/control-result",12,control,null,null,null);
+            finished.setRequestProperty("X-Result","applied");
+            try{assert new JSONObject(new String(finished.getInputStream().readAllBytes())).getString("status").equals("applied");}
+            finally{finished.disconnect();}
+            synchronized(api.playback){assert api.playback.controlStatus(scope,control,Presence.now()).get("status").equals("applied");}
+
             allowed.set(false);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);allowed.set(true);
             epoch.set(6);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);
             epoch.set(5);Protocol.values.remove("key."+tv);code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);

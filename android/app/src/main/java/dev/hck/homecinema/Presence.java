@@ -124,18 +124,32 @@ final class Presence {
         return out;
     }
     private static final class PlaybackCapability {
-        final String key;final int revision,epoch;
+        final String key;final int revision,epoch;long reported=-1;
         PlaybackCapability(String key,int revision,int epoch){this.key=key;this.revision=revision;this.epoch=epoch;}
     }
     private final Map<String,PlaybackCapability> playbackCapabilities=new HashMap<>();
     synchronized void playbackCapability(String id,String key,int revision,int epoch,boolean supported){
         if(!supported||revision<=0||epoch<=0){playbackCapabilities.remove(id);return;}
-        if(playbackCapabilities.size()<16||playbackCapabilities.containsKey(id))
+        PlaybackCapability old=playbackCapabilities.get(id);
+        if(old!=null&&old.key.equals(key)&&old.revision==revision&&old.epoch==epoch)return;
+        if(playbackCapabilities.size()<16||old!=null)
             playbackCapabilities.put(id,new PlaybackCapability(key,revision,epoch));
     }
     synchronized boolean playbackCapable(String id,String key,int revision,int epoch){
         PlaybackCapability c=playbackCapabilities.get(id);
         return c!=null&&c.key.equals(key)&&c.revision==revision&&c.epoch==epoch;
+    }
+    synchronized void recordPlayback(String id,String key,String ip,int revision,int epoch){
+        PlaybackCapability c=playbackCapabilities.get(id);
+        if(c==null||!c.key.equals(key)||c.revision!=revision||c.epoch!=epoch)return;
+        long now=now();c.reported=now;
+        Seen previous=seen.get(id);
+        if(previous!=null&&previous.key.equals(key))seen.put(id,new Seen(key,ip,now,previous.clientCode));
+    }
+    synchronized boolean recentPlayback(String id,String key,int revision,int epoch){
+        PlaybackCapability c=playbackCapabilities.get(id);long now=now();
+        return c!=null&&c.key.equals(key)&&c.revision==revision&&c.epoch==epoch&&c.reported>=0&&
+            now>=c.reported&&now-c.reported<=TTL_MS;
     }
     synchronized void forget(String id){playbackCapabilities.remove(id);seen.remove(id);lan.remove(id);playback.remove(id);contentPlayback.remove(id);profiles.remove(id);acks.remove(id);}
 }

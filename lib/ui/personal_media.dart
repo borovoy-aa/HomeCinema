@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -20,11 +21,17 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   List<Map<String, dynamic>> files = [];
   Map<String,dynamic> playback = {};
   String? commandId;
-  bool playBusy = false, pollBusy = false, screenVisible = true;
+  bool playBusy = false, awaitingConfirmation = false, pollBusy = false, screenVisible = true;
+  String? controlId;
+  bool controlBusy=false;
+  int controlPolls=0;
+  Timer? controlTimer;
+  String controlNote='';
+  double? seekPreview;
   Timer? playTimer;
   int polls = 0;
   String get tvName => widget.tvName ?? 'Выбранный ТВ';
-  bool get canPlay => widget.tvId != null && permission && revision.isNotEmpty && !busy && !playBusy;
+  bool get canPlay => widget.tvId != null && permission && revision.isNotEmpty && !busy && !playBusy && !awaitingConfirmation && !controlBusy;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -32,13 +39,15 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     if (!screenVisible) {
       playTimer?.cancel();
       playTimer = null;
-    } else if (commandId != null) {
-      unawaited(refreshPlayback());
+      controlTimer?.cancel();controlTimer=null;
+    } else {
+      if (commandId != null) unawaited(refreshPlayback());
+      if (controlId != null && controlBusy) unawaited(refreshControl());
     }
   }
   @override
   void dispose() {
-    playTimer?.cancel();
+    playTimer?.cancel();controlTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -50,7 +59,18 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     run(() async {
       final state = await widget.native.invokeMapMethod<String, dynamic>('personalMediaStatus');
       if (mounted && state != null) describe(state);
+      if(widget.tvId!=null&&mounted)await restoreActivePlayback();
     });
+  }
+
+  Future<void> restoreActivePlayback() async {
+    try{
+      final row=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackStatus',{'id':widget.tvId});
+      if(mounted&&row!=null&&row['commandId'] is String&&['loading','playing','paused'].contains(row['status'])){
+        commandId=row['commandId'] as String;
+        applyPlayback(row);
+      }
+    }catch(_){}
   }
 
   Future<void> run(Future<void> Function() task) async {
@@ -209,6 +229,9 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     final replacement=active['sessionId'] is String && ['loading','playing','paused'].contains(active['status'])
       ? active['sessionId'] as String : '';
     final selectedTitle=offer['title'] as String? ?? row['name'] as String? ?? 'Видео';
+    // The confirmation is not a running network operation. Do not animate
+    // an indeterminate progress bar under the modal.
+    setState((){playBusy=false;awaitingConfirmation=true;});
     final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(replacement.isEmpty?'Смотреть на $tvName?':'Заменить просмотр на $tvName?'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
@@ -224,7 +247,8 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
       ],
     ));
     if(!mounted)return;
-    if(confirmed!=true||!screenVisible){setState(()=>playBusy=false);return;}
+    if(confirmed!=true||!screenVisible){setState(()=>awaitingConfirmation=false);return;}
+    setState((){awaitingConfirmation=false;playBusy=true;controlNote='';});
     final id=offer['commandId'] as String;
     commandId=id;polls=0;playTimer?.cancel();playTimer=null;
     try{
@@ -238,8 +262,58 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
       if(mounted)setState(()=>playBusy=false);
     }
   }
+  String newControlId() {
+    final random=Random.secure();
+    return List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
+  }
+  Future<void> sendControl(String operation,int position) async {
+    final session=playback['sessionId'],tv=widget.tvId;
+    if(!mounted||!screenVisible||controlBusy||playBusy||session is! String||tv==null||
+      !['playing','paused'].contains(playback['status']))return;
+    final id=newControlId();
+    setState((){controlId=id;controlBusy=true;controlPolls=0;controlNote='Передаём команду…';seekPreview=null;});
+    try{
+      final answer=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackControl',{
+        'id':tv,'controlId':id,'sessionId':session,'operation':operation,'positionMs':position,
+      });
+      if(mounted&&controlId==id)applyControl(answer??{'status':'unknown'});
+    }catch(_){
+      // ADB may have delivered the command despite a lost response. Only
+      // look up the SAME ID, never send the desired operation a second time.
+      if(mounted&&controlId==id)await refreshControl();
+    }
+  }
+  Future<void> refreshControl() async {
+    final id=controlId,tv=widget.tvId;
+    if(!mounted||!screenVisible||id==null||tv==null||!controlBusy)return;
+    try{
+      final answer=await widget.native.invokeMapMethod<String,dynamic>('personalPlaybackControlStatus',{'id':tv,'controlId':id});
+      if(mounted&&controlId==id){controlPolls++;applyControl(answer??{'status':'unknown'});}
+    }catch(_){if(mounted&&controlId==id)applyControl({'status':'unknown'});}
+  }
+  void applyControl(Map<String,dynamic> answer){
+    controlTimer?.cancel();controlTimer=null;
+    if(!mounted)return;
+    final status=answer['status'];
+    if(status=='pending'&&controlPolls<16){
+      setState(()=>controlNote='Ждём подтверждение плеера…');
+      if(screenVisible)controlTimer=Timer(const Duration(milliseconds:750),()=>unawaited(refreshControl()));
+      return;
+    }
+    setState((){
+      controlBusy=false;
+      controlNote=status=='applied'?'Команда подтверждена':
+        status=='expired'||status=='pending'?'Команда не подтверждена. Проверьте просмотр.':
+        status=='no_session'||status=='tv_unready'?'Активный просмотр недоступен.':
+        'Команда не подтверждена. Проверьте состояние ТВ.';
+    });
+    if(screenVisible)unawaited(refreshPlayback());
+  }
   Widget playbackCard() {
     final state=playback['status']?.toString();
+    final canControl=['playing','paused'].contains(state)&&playback['sessionId'] is String;
+    final duration=(playback['durationMs'] as num?)?.toDouble()??0;
+    final position=(seekPreview??(playback['positionMs'] as num?)?.toDouble()??0).clamp(0.0,duration>0?duration:0).toDouble();
     return Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(
       crossAxisAlignment:CrossAxisAlignment.start,
       children:[
@@ -250,6 +324,20 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         if(playback['launchUncertain']==true)const Text('Ответ ADB не подтверждён. Проверяем тот же запуск, не повторяем его.'),
         if(playback['durationMs'] is num)Text('${playbackDuration(playback['positionMs'])} / ${playbackDuration(playback['durationMs'])}'),
         if(playback['actualHeight'] is num)Text('Фактическая высота: ${playback['actualHeight']}p'),
+        if(canControl)...[
+          if(duration>0)Slider(
+            key:const ValueKey('personalPlaybackSeek'),value:position,max:duration,
+            onChanged:playBusy||controlBusy?null:(value)=>setState(()=>seekPreview=value),
+            onChangeEnd:playBusy||controlBusy?null:(value)=>unawaited(sendControl('seek',value.round())),
+          ),
+          FilledButton.icon(
+            onPressed:playBusy||controlBusy?null:()=>sendControl(state=='playing'?'pause':'play',0),
+            icon:Icon(state=='playing'?Icons.pause:Icons.play_arrow),
+            label:Text(state=='playing'?'Пауза':'Воспроизвести'),
+          ),
+        ],
+        if(controlNote.isNotEmpty)Text(controlNote,key:const ValueKey('personalPlaybackControlStatus')),
+
         if(commandId!=null)Wrap(spacing:8,children:[
           TextButton.icon(onPressed:playBusy?null:refreshPlayback,icon:const Icon(Icons.refresh),label:const Text('Проверить просмотр')),
           if(['offered','accepted'].contains(state))

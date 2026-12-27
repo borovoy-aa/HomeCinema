@@ -121,6 +121,12 @@ final class Installer extends AbsAdbConnectionManager {
         String out=shell("am start --user current -n dev.hck.tv/.TvPlayback -a dev.hck.tv.PLAY_PERSONAL --es commandId "+commandId);
         if(out.contains("Error")||out.contains("Exception")||out.contains("unable to resolve"))throw new IOException("ТВ не подтвердил открытие плеера");
     }
+    void signalPersonalControl(String id)throws Exception{
+        if(id==null||!id.matches("[0-9a-f]{32}"))throw new IOException("Команда недействительна");
+        String out=shell("am broadcast --user current -n dev.hck.tv/.PlaybackControlReceiver -a dev.hck.tv.PLAYBACK_CONTROL --es controlId "+id);
+        if(!out.contains("Broadcast completed: result=1")||out.contains("Error")||out.contains("Exception"))
+            throw new IOException("ТВ не подтвердил получение команды плеера");
+    }
     private boolean remoteFast;
     void connectRemote(String host,int port,Consumer<String> stage)throws Exception{
         // Probe/auth/identity setup only for a cold foreground remote lease.

@@ -139,8 +139,12 @@ void main() {
           expect(call.arguments,{'id':tv,'commandId':command,'resultId':result,'replace':previous,'confirmed':true});
           return {'status':'offered','title':'Local.mp4'};
         case 'personalPlaybackStatus':
+          if(!(call.arguments as Map).containsKey('commandId'))return {'status':'idle'};
           expect(call.arguments,{'id':tv,'commandId':command});
-          return {'status':'playing','title':'Local.mp4','actualHeight':1080,'positionMs':1000,'durationMs':10000};
+          return {'status':'playing','title':'Local.mp4','actualHeight':1080,'positionMs':1000,'durationMs':10000,'sessionId':previous};
+        case 'personalPlaybackControl':
+          final args=call.arguments as Map;expect(args['id'],tv);expect(args['sessionId'],previous);expect(args['operation'],'pause');expect(args['positionMs'],0);
+          return {'status':'applied'};
       }
       return null;
     });
@@ -160,6 +164,9 @@ void main() {
     await tester.pump(const Duration(seconds:2));await tester.pumpAndSettle();
     expect(find.text('Идёт просмотр'),findsOneWidget);
     expect(find.text('Фактическая высота: 1080p'),findsOneWidget);
+    final pause=find.text('Пауза');await tester.ensureVisible(pause);await tester.tap(pause);await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalPlaybackControl').length,1);
+    expect(find.text('Команда подтверждена'),findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     messenger.setMockMethodCallHandler(channel,null);
     expect(tester.takeException(),isNull);

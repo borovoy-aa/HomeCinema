@@ -213,7 +213,12 @@ final class PlaybackCommandStore {
         // Already desired state is an acknowledged no-op; never wake or toggle.
         Control c=new Control(scope,controlId,sessionId,op,target,now);
         if(op==Operation.PLAY&&session.state==State.PLAYING||op==Operation.PAUSE&&session.state==State.PAUSED)c.outcome="applied";
-        controls.put(controlId,c);return c.view(false);
+        controls.put(controlId,c);Map<String,Object> reply=c.view(false);if(c.outcome.equals("pending"))reply.put("firstOffer",true);return reply;
+    }
+    synchronized Map<String,Object> controlStatus(Scope scope,String controlId,long now){
+        if(scope==null||!id(controlId)||!tick(now))return answer("refused");
+        Control c=controls.get(controlId);
+        return c!=null&&c.scope.same(scope)?c.view(false):answer("unknown");
     }
     synchronized Map<String,Object> claimControl(Scope scope,String controlId,long now){
         if(scope==null||!id(controlId)||!tick(now))return answer("refused");
@@ -257,6 +262,7 @@ final class PlaybackCommandStore {
     synchronized void cancelUnconfirmed(String tv,long now){
         if(!id(tv)||!tick(now))return;
         for(Command c:commands.values())if(c.scope.tv.equals(tv)&&(c.state==State.OFFERED||c.state==State.ACCEPTED))c.set(State.CANCELLED,now);
+        for(Control c:controls.values())if(c.scope.tv.equals(tv)&&c.outcome.equals("pending")){c.outcome="cancelled";c.updated=now;}
     }
     synchronized void invalidateAll(long now){
         if(!tick(now))return;

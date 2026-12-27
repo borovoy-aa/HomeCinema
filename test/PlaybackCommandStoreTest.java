@@ -31,7 +31,8 @@ public final class PlaybackCommandStoreTest {
         assert store.source(a,session,60110)==media&&store.source(b,session,60110)==null;
         expect(store.control(a,id(100),session,PLAY,0,true,60110),"applied");
         expect(store.control(a,id(101),session,PAUSE,0,false,60110),"refused");
-        expect(store.control(a,id(101),session,PAUSE,0,true,60110),"pending");
+        assert store.control(a,id(101),session,PAUSE,0,true,60110).get("firstOffer").equals(true);
+        assert !store.control(a,id(101),session,PAUSE,0,true,60110).containsKey("firstOffer");
         expect(store.control(a,id(102),session,SEEK,500,true,60110),"pending_other");
         expect(store.claimControl(b,id(101),60110),"unknown");
         assert store.claimControl(a,id(101),60110).containsKey("firstClaim");
@@ -39,6 +40,7 @@ public final class PlaybackCommandStoreTest {
         expect(store.controlResult(a,id(101),true,60110),"awaiting_player");
         expect(store.report(a,session,PAUSED,2,1000,1080,0,"",60111),"paused");
         expect(store.controlResult(a,id(101),true,60111),"applied");
+        expect(store.controlStatus(a,id(101),60111),"applied");
         expect(store.control(a,id(101),session,PAUSE,0,true,60111),"applied");
         expect(store.control(a,id(103),session,SEEK,1001,true,60111),"invalid");
         expect(store.control(a,id(103),session,SEEK,500,true,60111),"pending");

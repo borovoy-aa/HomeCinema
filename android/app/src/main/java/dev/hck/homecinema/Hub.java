@@ -493,6 +493,20 @@ public class Hub extends Service {
         if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
         return gateway.offerPersonal(id,target.key,command,result,replacement,confirmed);
     }
+    static Map<String,Object> ownerControlStatus(Context c,String id,String control){
+        API gateway=fileGateway();ToolboxTarget target=toolboxTarget(c,id);
+        if(gateway==null||target==null||!id.equals(playbackSelected(prefs(c))))return Collections.singletonMap("status","tv_unready");
+        PlaybackCommandStore.Scope scope=gateway.playbackScope(id,target.key,false);
+        if(scope==null)return Collections.singletonMap("status","tv_unready");
+        synchronized(gateway.playback){return gateway.playback.controlStatus(scope,control,Presence.now());}
+    }
+    static Map<String,Object> ownerControl(Context c,String id,String control,String session,PlaybackCommandStore.Operation operation,long position){
+        API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
+        if(gateway==null||target==null)return Collections.singletonMap("status","tv_unready");
+        PlaybackCommandStore.Scope scope=gateway.playbackScope(id,target.key,false);
+        if(scope==null)return Collections.singletonMap("status","tv_unready");
+        synchronized(gateway.playback){return gateway.playback.control(scope,control,session,operation,position,true,Presence.now());}
+    }
     static void cancelUnconfirmedPlayback(String id){
         API gateway=fileGateway();if(gateway==null)return;
         synchronized(gateway.playback){gateway.playback.cancelUnconfirmed(id,Presence.now());}
@@ -1032,7 +1046,8 @@ public class Hub extends Service {
                     !key.matches("[0-9a-f]{64}")||!key.equals(p.getString("key."+id,"")))return null;
                 int revision=diagnosticRevision(),epoch=diagnosticEpoch.getAsInt();
                 if(revision<=0||epoch<=0||!presence.playbackCapable(id,key,revision,epoch))return null;
-                if(requireRecent&&!"confirmed".equals(presence.panelEvidence(id,key,revision,true,Presence.now()).profileState()))return null;
+                if(requireRecent&&!"confirmed".equals(presence.panelEvidence(id,key,revision,true,Presence.now()).profileState())&&
+                    !presence.recentPlayback(id,key,revision,epoch))return null;
                 String hash=Identity.hex(java.security.MessageDigest.getInstance("SHA-256")
                     .digest(key.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
                 return new PlaybackCommandStore.Scope(id,hash,presence.generation,epoch,revision);
@@ -1125,7 +1140,8 @@ public class Hub extends Service {
                             !f[3].matches("[0-9]{1,4}")||!f[4].matches("[0-9]{1,8}")||
                             !f[5].matches("|network|decode|access|unsupported|player|timeout"))return deny();
                         result=playback.report(scope,sid,PlaybackCommandStore.State.valueOf(f[0].toUpperCase(Locale.ROOT)),
-                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now);break;
+                            Long.parseLong(f[1]),Long.parseLong(f[2]),Integer.parseInt(f[3]),Integer.parseInt(f[4]),f[5],now);
+                        if(f[0].equals(result.get("status")))presence.recordPlayback(id,key,req.getRemoteIpAddress(),scope.revision,scope.network);break;
                     }
                     case "/playback/control":result=playback.claimControl(scope,command,now);break;
                     case "/playback/control-result":{
