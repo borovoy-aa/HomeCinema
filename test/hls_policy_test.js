@@ -66,6 +66,32 @@ assert(!JSON.stringify(traces).includes('secret'));
 assert(app.includes("window.hcMediaFormat(src, node01Data.node01_media_format)"));
 assert(app.includes("window.hcMediaFormat(src, playdata.node01_media_format)"));
 assert(app.includes("node01Route(2)"));
+// Exercise the real generated HLS handler and observer together. Recoverable
+// stalls continue to be journaled but are handled by the media waiting spinner;
+// do not show them as a persistent playback error. Fatal/other errors remain.
+class FakeHls {
+  constructor(){this.handlers={};}
+  on(name,callback){(this.handlers[name]||=[]).push(callback);}
+  loadSource(){} attachMedia(){}
+  emit(name,data){for(const callback of this.handlers[name]||[])callback(name,data);}
+}
+FakeHls.Events={...Events,MANIFEST_PARSED:'parsed',SUBTITLE_TRACKS_UPDATED:'subtitles',CUES_PARSED:'cues'};
+FakeHls.ErrorDetails={MANIFEST_PARSING_ERROR:'manifestParsingError'};
+context.Hls=FakeHls;context.console={log(){}};context._hls=null;
+const programStart=app.indexOf('  function createProgram('),programEnd=app.indexOf('  function createParser(',programStart);
+vm.runInContext(app.slice(programStart,programEnd),context);
+const uiErrors=[];
+context.createProgram('https://example.invalid/video.m3u8',{}, {}, {error:(...a)=>uiErrors.push(a)});
+const recordedBefore=traces.length;
+context._hls.emit('error',{details:'bufferStalledError',fatal:false});
+assert.deepStrictEqual(uiErrors,[]);
+assert.deepStrictEqual(traces.slice(recordedBefore),[[9,9,0,2]]);
+context._hls.emit('error',{details:'bufferStalledError',fatal:true});
+assert.equal(uiErrors.length,1);assert.equal(uiErrors[0][1],true);
+context._hls.emit('error',{details:'fragLoadError',fatal:false,response:{code:503}});
+assert.equal(uiErrors.length,2);assert.equal(uiErrors[1][1],false);
+assert(uiErrors[1][0].includes('503'));
+assert(app.includes("_video.addEventListener('ended', function () {\n      loader(false);\n      listener$9.send('ended', {});"));
 // Exact pinned content callback restores the play data after preroll teardown
 // and hands the same data to the real HLS dispatcher.
 assert(app.includes("Preroll.show(data, function () {\n        work = data;\n        listener$7.send('start', data);"));

@@ -44,6 +44,26 @@ final class SourceRouteChoiceTest {
         for(String address:Arrays.asList("127.0.0.1","192.168.1.1","10.0.0.1","100.64.0.1","169.254.0.1","224.0.0.1","192.0.2.1","198.51.100.2","203.0.113.3","::1"))
             assert !SourceConnectionCheck.publicV4(InetAddress.getByName(address));
         assert SourceConnectionCheck.publicV4(InetAddress.getByName("11.255.255.254"));
+        // A multihomed origin may have a stale first address. These fake
+        // sockets exercise ordinary resolver ordering without external I/O.
+        List<InetAddress> candidates=SourceConnectionCheck.publicCandidates(new InetAddress[]{
+            InetAddress.getByName("127.0.0.1"),InetAddress.getByName("11.0.0.1"),InetAddress.getByName("11.0.0.1"),
+            InetAddress.getByName("11.0.0.2"),InetAddress.getByName("11.0.0.3"),InetAddress.getByName("11.0.0.4")});
+        assert candidates.size()==3;
+        ArrayList<InetAddress> contacted=new ArrayList<>();
+        try(java.net.Socket expected=new java.net.Socket()){
+            java.net.Socket chosen=SourceConnectionCheck.connectCandidates(candidates,()->true,address->{
+                contacted.add(address);if(contacted.size()==1)throw new java.net.SocketTimeoutException("fixture");return expected;});
+            assert chosen==expected&&contacted.equals(candidates.subList(0,2));
+        }
+        contacted.clear();
+        try{SourceConnectionCheck.connectCandidates(candidates,()->contacted.isEmpty(),address->{
+            contacted.add(address);throw new java.net.ConnectException("fixture");});throw new AssertionError("cancel must stop");}
+        catch(java.io.InterruptedIOException expected){assert contacted.size()==1;}
+        contacted.clear();
+        try{SourceConnectionCheck.connectCandidates(candidates,()->true,address->{
+            contacted.add(address);throw new java.net.ConnectException("fixture");});throw new AssertionError("must fail");}
+        catch(java.net.ConnectException expected){assert contacted.equals(candidates);}
         javax.net.ssl.SSLHandshakeException end=new javax.net.ssl.SSLHandshakeException("fixture");
         end.initCause(new java.io.EOFException());
         assert SourceConnectionCheck.classifyTls(end)==SourceRouteChoice.State.TLS_TRANSPORT;

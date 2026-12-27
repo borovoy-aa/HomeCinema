@@ -36,6 +36,15 @@ def patch_hls(js):
     replace("    _hls_parser.loadSource(src);", "    if (typeof window.hcHlsObserve === 'function') window.hcHlsObserve(_hls_parser, src, true);\n    _hls_parser.loadSource(src);")
     replace("console.log('Player', 'hls error', data.reason, data.details, data.fatal);", "console.log('Player', 'hls error', data.details, !!data.fatal);")
     replace("console.log('Player', 'hls parse error', data.reason, data.details, data.fatal);", "console.log('Player', 'hls parse error', data.details, !!data.fatal);")
+    # Hls.js emits a recoverable buffer stall even at the last frame on some
+    # WebViews. Keep the observer's numeric journal intact; actual waiting/
+    # playing events already control the loading indicator, while a fatal
+    # buffer error and every other error still use the ordinary error path.
+    replace("console.log('Player', 'hls error', data.details, !!data.fatal);",
+            "console.log('Player', 'hls error', data.details, !!data.fatal);\n      if (data.fatal === false && data.details === 'bufferStalledError') return;")
+    # A real ended event must also dismiss any outstanding loading indicator.
+    replace("    _video.addEventListener('ended', function () {\n      listener$9.send('ended', {});",
+            "    _video.addEventListener('ended', function () {\n      loader(false);\n      listener$9.send('ended', {});")
     replace('if (data.reason === "no EXTM3U delimiter") {', 'if (data.reason === "no EXTM3U delimiter" && (!window.hcMediaFormat || window.hcMediaFormat(src) !== "hls")) {')
     replace("callbacks.error('details [' + data.details + '] fatal [' + data.fatal + ']', data.fatal);", "callbacks.error(window.hcHlsErrorMessage ? window.hcHlsErrorMessage(data) : 'HLS playback error', data.fatal);", 2)
     replace("    if (/\\.mpd/.test(src) && typeof dashjs !== 'undefined') {", "    var node01Format = window.hcMediaFormat ? window.hcMediaFormat(src) : '';\n    if ((node01Format === 'dash' || (!node01Format && /\\.mpd/i.test(src))) && typeof dashjs !== 'undefined') {")

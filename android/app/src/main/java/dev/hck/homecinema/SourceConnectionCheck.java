@@ -57,6 +57,25 @@ final class SourceConnectionCheck {
             x==192&&(y==168||y==0||y==88)||x==100&&y>=64&&y<=127||
             x==198&&(y==18||y==19||y==51&&z==100)||x==203&&y==0&&z==113);
     }
+    static List<InetAddress> publicCandidates(InetAddress[] resolved){
+        LinkedHashSet<InetAddress> candidates=new LinkedHashSet<>();
+        for(InetAddress address:resolved){
+            if(publicV4(address))candidates.add(address);
+            if(candidates.size()>=3)break;
+        }
+        return new ArrayList<>(candidates);
+    }
+    interface CandidateConnector { Socket connect(InetAddress address)throws IOException; }
+    static Socket connectCandidates(List<InetAddress> candidates,BooleanSupplier current,CandidateConnector connect)throws IOException{
+        IOException last=null;
+        for(InetAddress address:candidates){
+            if(!current.getAsBoolean())throw new InterruptedIOException("Connection check changed");
+            try{return connect.connect(address);}
+            catch(SocketTimeoutException|SocketException e){last=e;}
+        }
+        if(last!=null)throw last;
+        throw new UnknownHostException("No public addresses");
+    }
     private static List<SourceRouteChoice.Attempt> snapshot(List<SourceRouteChoice.Attempt> attempts){
         synchronized(attempts){return new ArrayList<>(attempts);}
     }
@@ -76,14 +95,20 @@ final class SourceConnectionCheck {
         try{
             if(profile<0||EmbeddedByeDpi.dohProfile(profile)){
                 phase[0]=SourceRouteChoice.Phase.DNS;
-                InetAddress chosen=null;
-                if(EmbeddedByeDpi.dohProfile(profile))chosen=EmbeddedByeDpi.resolveDnsRoute(host,profile);
-                else for(InetAddress a:InetAddress.getAllByName(host))if(publicV4(a)){chosen=a;break;}
-                if(chosen==null)return SourceRouteChoice.State.DNS;
+                InetAddress[] resolved=EmbeddedByeDpi.dohProfile(profile)?
+                    new InetAddress[]{EmbeddedByeDpi.resolveDnsRoute(host,profile)}:InetAddress.getAllByName(host);
+                List<InetAddress> candidates=publicCandidates(resolved);
+                if(candidates.isEmpty())return SourceRouteChoice.State.DNS;
                 if(Thread.currentThread().isInterrupted()||NetworkDoctor.stamp(app)!=epoch||android.os.SystemClock.elapsedRealtime()>=deadline)
                     return SourceRouteChoice.State.CHANGED;
                 phase[0]=SourceRouteChoice.Phase.TCP;
-                raw=new Socket();raw.connect(new InetSocketAddress(chosen,443),timeout(deadline,2000));
+                // The system resolver may return several A records for one
+                // legitimate origin. Do not equate its first address with the
+                // whole origin. No alternate DNS, host or route is synthesized.
+                raw=connectCandidates(candidates,()->!Thread.currentThread().isInterrupted()&&NetworkDoctor.stamp(app)==epoch,
+                    address->{Socket candidate=new Socket();boolean connected=false;
+                        try{candidate.connect(new InetSocketAddress(address,443),timeout(deadline,2000));connected=true;return candidate;}
+                        finally{if(!connected)try{candidate.close();}catch(IOException ignored){}}});
             }else{
                 phase[0]=SourceRouteChoice.Phase.RELAY;
                 if(remaining<1500)return SourceRouteChoice.State.TIMEOUT;
@@ -100,7 +125,8 @@ final class SourceConnectionCheck {
             tls.setSoTimeout(timeout(deadline,2500));tls.startHandshake();
             result=SourceRouteChoice.State.OK;
             phase[0]=SourceRouteChoice.Phase.COMPLETE;
-        }catch(IOException|RuntimeException e){result=classifyFailure(phase[0],e);}
+        }catch(IOException|RuntimeException e){result=Thread.currentThread().isInterrupted()||NetworkDoctor.stamp(app)!=epoch?
+            SourceRouteChoice.State.CHANGED:classifyFailure(phase[0],e);}
         finally{
             if(tls!=null)try{tls.close();}catch(IOException ignored){}
             if(raw!=null)try{raw.close();}catch(IOException ignored){}
