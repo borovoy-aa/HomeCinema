@@ -20,6 +20,7 @@ class StreamQuality extends StatelessWidget {
     final declared=report['bitrateBasis']=='declared_hls_average';
     final peakRisk=report['peakRisk']==true;
     final estimate=report['bufferEstimateBytes'];
+    final observed=report['observedForwardBufferMs'];
     return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       const Divider(height:24),
       const Text('Качество потока',style:TextStyle(fontWeight:FontWeight.w600)),
@@ -35,8 +36,11 @@ class StreamQuality extends StatelessWidget {
       if(peakRisk)Text('Заявленный пиковый битрейт выше ориентира. Возможны остановки; попробуйте более низкое качество.',
         style:TextStyle(color:Theme.of(context).colorScheme.error)),
       if(status=='within_estimate'&&!peakRisk)const Text('По среднему битрейту есть запас. Пики и возможности декодера могут отличаться.'),
+      if(online)Text(observed is num&&observed.isFinite&&observed>=0
+        ?'В буфере впереди: ${(observed/1000).toStringAsFixed(1)} с (по данным плеера).'
+        :'Время видео в буфере впереди: нет свежих данных.'),
       if(estimate is num&&estimate>0&&report['bufferApplied']==false)
-        Text('Расчёт для ${report["bufferEstimateSeconds"]} с видео: ${(estimate/1000000).toStringAsFixed(1)} МБ. Не выделено плеером.'),
+        Text('Расчёт для ${report["bufferEstimateSeconds"]} с видео: ${(estimate/1000000).toStringAsFixed(1)} МБ. Расчёт, не объём памяти плеера.'),
       if(status=='partial'||status=='partial_risk')const Text('Оценка частичная: не все участки пути измерены.'),
     ]);
   }

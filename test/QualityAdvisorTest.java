@@ -57,6 +57,11 @@ public final class QualityAdvisorTest{
         assert QualityAdvisor.parseRendition(wireId,"v1:2:10000000:4000000;",20000)==null;
         assert QualityAdvisor.parseRendition(wireId,"v1:2:4000000:10000000;garbage",20000)==null;
         assert QualityAdvisor.parseRendition(wireId,"v1:3:0:0;",20000).samples.isEmpty();
+        assert QualityAdvisor.parseRendition(wireId,"v1:3:0:0;",20000).bufferedMs==-1;
+        assert QualityAdvisor.parseRendition(wireId,"v2:3:0:0:0;",20000).bufferedMs==0;
+        assert QualityAdvisor.parseRendition(wireId,"v2:3:4000000:10000000:12500;",20000).bufferedMs==12500;
+        assert QualityAdvisor.parseRendition(wireId,"v2:3:0:0:-2;",20000)==null;
+        assert QualityAdvisor.parseRendition(wireId,"v2:3:0:0:86400001;",20000)==null;
         System.out.println("Quality advisor: 70% of slowest 3 comparable useful windows, route/partial/stale, explicit bounded buffer PASS");
     }
 }

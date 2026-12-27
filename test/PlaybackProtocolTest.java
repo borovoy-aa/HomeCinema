@@ -56,6 +56,12 @@ public final class PlaybackProtocolTest {
                 return r.guard(new ByteArrayInputStream(bytes,(int)r.start,(int)r.length),()->gate.getAsBoolean()&&permitted());
             }
         };
+        Method evidenceForPeer=Class.forName("dev.hck.tv.Link").getDeclaredMethod("playbackEvidenceForPeer",String.class,boolean.class,boolean.class);
+        evidenceForPeer.setAccessible(true);
+        String v2="v2:1:4000000:10000000:500;1500000:1500:10000:8500";
+        assert evidenceForPeer.invoke(null,v2,true,true).equals(v2);
+        assert evidenceForPeer.invoke(null,v2,true,false).equals("v1:1:4000000:10000000;1500000:1500:10000:8500");
+        assert evidenceForPeer.invoke(null,v2,false,false).equals("1500000:1500:10000:8500");
         api.makeSecure(tls.getServerSocketFactory(),new String[]{"TLSv1.2"});api.start(3000,true);
         try{
             // Older client has no capability even if its key is valid.
@@ -73,7 +79,7 @@ public final class PlaybackProtocolTest {
             assert json(cfgOther,"/playback/claim",cmd,null,null).getString("status").equals("unknown");
             JSONObject claim=json(cfg,"/playback/claim",cmd,null,null);String sid=claim.getString("sessionId");
             assert claim.getBoolean("firstClaim")&&!claim.toString().contains("private-fixture");
-            assert claim.getInt("reportSequenceVersion")==1&&claim.getInt("renditionEvidenceVersion")==1;
+            assert claim.getInt("reportSequenceVersion")==1&&claim.getInt("renditionEvidenceVersion")==1&&claim.getInt("bufferEvidenceVersion")==1;
             assert !json(cfg,"/playback/claim",cmd,null,null).has("firstClaim");
             code(cfg,"/playback/media",12,null,sid,"bytes=0-1",403);
             assert json(cfg,"/playback/begin",cmd,sid,null).getString("status").equals("loading");
@@ -133,19 +139,20 @@ public final class PlaybackProtocolTest {
             assert json(cfg,"/playback/online",null,onlineSession,null).getString("url").equals("https://fixture.invalid/private");
             assert json(cfg,"/playback/report",null,onlineSession,"playing:1:1000:1080:0:").getString("status").equals("unconfirmed_frame");
             assert json(cfg,"/playback/report",null,onlineSession,"playing:1:1000:1080:1:").getString("status").equals("playing");
-            String rates="v1:1:4000000:10000000;1500000:1500:10000:8500,2100000:1500:8000:6500,1800000:1500:6000:4500";
+            String rates="v2:1:4000000:10000000:500;1500000:1500:10000:8500,2100000:1500:8000:6500,1800000:1500:6000:4500";
             HttpsURLConnection evidence=request(cfg,"/playback/report",12,null,onlineSession,null,"playing:2:1000:1080:1::1");
             evidence.setRequestProperty("X-Playback-Rates",rates);
             try{
                 JSONObject q=new JSONObject(new String(evidence.getInputStream().readAllBytes())).getJSONObject("streamQuality");
                 assert q.getDouble("bitrateMbps")==4&&q.getDouble("declaredPeakMbps")==10&&q.getBoolean("peakRisk");
                 assert Math.abs(q.getDouble("recommendedMbps")-5.6)<0.0001;
+                assert q.getLong("observedForwardBufferMs")==500;
             }finally{evidence.disconnect();}
             HttpsURLConnection switched=request(cfg,"/playback/report",12,null,onlineSession,null,"playing:3:1000:720:1::2");
-            switched.setRequestProperty("X-Playback-Rates","v1:2:2000000:3000000;");
+            switched.setRequestProperty("X-Playback-Rates","v2:2:2000000:3000000:-1;");
             try{
                 JSONObject q=new JSONObject(new String(switched.getInputStream().readAllBytes())).getJSONObject("streamQuality");
-                assert q.getInt("samples")==0&&!q.has("recommendedMbps");
+                assert q.getInt("samples")==0&&!q.has("recommendedMbps")&&!q.has("observedForwardBufferMs");
             }finally{switched.disconnect();}
             HttpsURLConnection late=request(cfg,"/playback/report",12,null,onlineSession,null,"playing:2:1000:1080:1::1");
             late.setRequestProperty("X-Playback-Rates",rates);

@@ -104,21 +104,23 @@ final class QualityAdvisor {
     /** Declared HLS rendition metadata only, never an inferred payload rate.
      * The epoch changes whenever the playing level or seek generation changes. */
     static final class Rendition {
-        final long epoch,averageBps,peakBps;final List<Sample> samples;
-        Rendition(long epoch,long averageBps,long peakBps,List<Sample> samples){
-            this.epoch=epoch;this.averageBps=averageBps;this.peakBps=peakBps;this.samples=samples;
+        final long epoch,averageBps,peakBps,bufferedMs;final List<Sample> samples;
+        Rendition(long epoch,long averageBps,long peakBps,long bufferedMs,List<Sample> samples){
+            this.epoch=epoch;this.averageBps=averageBps;this.peakBps=peakBps;this.bufferedMs=bufferedMs;this.samples=samples;
         }
     }
     static Rendition parseRendition(String session,String header,long now){
-        if(header==null||header.length()>256||!header.startsWith("v1:"))return null;
+        if(header==null||header.length()>256)return null;
         String[] parts=header.split(";",-1);
-        if(parts.length!=2||!parts[0].matches("v1:[1-9][0-9]{0,8}:[0-9]{1,9}:[0-9]{1,9}"))return null;
+        if(parts.length!=2||!parts[0].matches("(?:v1:[1-9][0-9]{0,8}:[0-9]{1,9}:[0-9]{1,9}|v2:[1-9][0-9]{0,8}:[0-9]{1,9}:[0-9]{1,9}:(?:-1|[0-9]{1,8}))"))return null;
         String[] f=parts[0].split(":");
         long epoch=Long.parseLong(f[1]),average=Long.parseLong(f[2]),peak=Long.parseLong(f[3]);
+        long buffered=f.length==5?Long.parseLong(f[4]):-1;
+        if(buffered>86400000)return null;
         if(average>500000000||peak>500000000||peak>0&&average>peak)return null;
         List<Sample> samples=parsePlayerPayload(session,parts[1],now);
         if(!parts[1].isEmpty()&&samples.isEmpty())return null;
-        return new Rendition(epoch,average,peak,samples);
+        return new Rendition(epoch,average,peak,buffered,samples);
     }
     static final class BufferPlan {
         final long targetBytes,additionalBytes;final boolean limited;

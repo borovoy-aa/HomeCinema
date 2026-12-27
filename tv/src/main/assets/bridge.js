@@ -196,7 +196,7 @@
   // proof uses the existing post-preroll route and decoded-frame observer.
   var ownerOnline=null;
   function resetOwnerRate(owner){
-    owner.rateEpoch++;owner.rateFrom=Math.round(nowMs());owner.rateSeen.clear();owner.rateWindow=null;owner.rateDone=[];
+    owner.skipBuffer=true;owner.rateEpoch++;owner.rateFrom=Math.round(nowMs());owner.rateSeen.clear();owner.rateWindow=null;owner.rateDone=[];
   }
   function declaredBps(attrs,name){
     var raw=attrs&&attrs[name];
@@ -251,12 +251,31 @@
       owner.rateDone.push(r);if(owner.rateDone.length>3)owner.rateDone.shift();owner.rateWindow=null;
     }
   }
-  function ownerRateSnapshot(owner){
+  // Only an observation of contiguous media time from the exact program.
+  // Do not sum disconnected ranges, assume total duration, or change cache/ABR.
+  function ownerForwardBuffer(owner,v){
+    if(owner.skipBuffer){owner.skipBuffer=false;return -1;}
+    if(!owner.proven||!ownerMatch(owner,v)||v.seeking)return -1;
+    try{
+      var t=v.currentTime,ranges=v.buffered,n=ranges&&ranges.length;
+      if(!Number.isFinite(t)||t<0||!Number.isInteger(n)||n<0||n>128)return -1;
+      for(var i=0;i<n;i++){
+        var a=ranges.start(i),b=ranges.end(i);
+        if(!Number.isFinite(a)||!Number.isFinite(b)||a<0||b<a)return -1;
+        if(a<=t&&t<=b){
+          var end=Number.isFinite(v.duration)&&v.duration>=t?Math.min(b,v.duration):b;
+          var remaining=Math.floor((end-t)*1000);
+          return Number.isFinite(remaining)&&remaining>=0&&remaining<=86400000?remaining:-1;
+        }
+      }
+      return 0;
+    }catch(e){return -1;}
+  }
+  function ownerRateSnapshot(owner,v,frame){
     var now=Math.round(nowMs());
     owner.rateDone=owner.rateDone.filter(r=>now>=r.last&&now-r.last<=60000&&now-r.first<=70000);
     var windows=owner.rateDone.map(r=>[r.bytes,r.active,now-r.first,now-r.last].join(':')).join(',');
-    if(owner.rateEpoch>0)return ['v1',owner.rateEpoch,owner.rateAverage,owner.ratePeak].join(':')+';'+windows;
-    return windows;
+    return ['v2',owner.rateEpoch,owner.rateAverage,owner.ratePeak,frame?ownerForwardBuffer(owner,v):-1].join(':')+';'+windows;
   }
   function ownerReport(owner,state,v,frame,reason){
     if(!owner||ownerOnline!==owner)return;
@@ -264,7 +283,7 @@
     var dur=v&&isFinite(v.duration)?Math.max(0,Math.min(86400000,Math.round(v.duration*1000))):0;
     if(dur>0)pos=Math.min(pos,dur);
     var h=frame&&v?Math.round(v.videoHeight||0):0;if(h<64||h>4320)h=0;
-    try{window.Node01Diagnostics.ownerOnlineResult(owner.token,state,pos,dur,h,frame?1:0,reason||'',ownerRateSnapshot(owner));}catch(e){}
+    try{window.Node01Diagnostics.ownerOnlineResult(owner.token,state,pos,dur,h,frame?1:0,reason||'',ownerRateSnapshot(owner,v,frame));}catch(e){}
     owner.last=nowMs();
     if(state==='ended'||state==='failed'){clearTimeout(owner.timer);clearTimeout(owner.heartbeat);if(owner.control){clearTimeout(owner.control.timer);owner.control=null;}ownerOnline=null;}
   }
@@ -338,7 +357,7 @@
     if(!/^[0-9a-f]{32}$/.test(token)||!data||data.isonline!==true||typeof data.url!=='string'||
        !window.Node01Diagnostics||!window.Lampa||!Lampa.Player)return false;
     if(ownerOnline)ownerReport(ownerOnline,'ended',null,false,'');
-    var owner={token:token,trial:null,proven:false,last:0,timer:null,heartbeat:null,rateSeen:new Set(),rateWindow:null,rateDone:[],rateLevel:-1,rateEpoch:0,rateFrom:0,rateAverage:0,ratePeak:0};ownerOnline=owner;
+    var owner={token:token,trial:null,proven:false,last:0,timer:null,heartbeat:null,rateSeen:new Set(),rateWindow:null,rateDone:[],rateLevel:-1,rateEpoch:1,rateFrom:0,rateAverage:0,ratePeak:0,skipBuffer:false};ownerOnline=owner;
     owner.timer=setTimeout(function(){ownerReport(owner,'failed',null,false,'timeout');},42000);
     data.node01_owner_online=token;
     try{Lampa.Player.play(data);return true;}catch(e){ownerReport(owner,'failed',null,false,'player');return false;}

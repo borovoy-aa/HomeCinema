@@ -98,14 +98,30 @@ for(const fn of rateEvents.frag)fn(0,{frag:{sn:99,level:0,type:'main',stats:{loa
 send('loadstart');send('playing');firstFrames();
 const rateReport=ownerReports.at(-1);assert.equal(rateReport[0],rateToken);
 assert.equal(rateReport[1],'playing');
-assert.equal(rateReport[7].split(';')[0],'v1:1:4000000:10000000');
+assert.equal(rateReport[7].split(';')[0],'v2:2:4000000:10000000:-1');
 const windows=rateReport[7].split(';')[1].split(',');assert.equal(windows.length,3);
 assert.deepEqual(windows.map(x=>Number(x.split(':')[0])),[1500000,2100000,1800000]);
 console.log('Owner source rate: 3 complete nonoverlapping main fragments, duplicate/audio excluded PASS');
 
 for(const fn of rateEvents.switched)fn(0,{level:1});
-assert.equal(ownerReports.at(-1)[7],'v1:2:2000000:3000000;');
+assert.equal(ownerReports.at(-1)[7],'v2:3:2000000:3000000:-1;');
 sample(10,1000,2500,1500000); // delayed old level cannot contribute
 send('seeking');
-assert.equal(ownerReports.at(-1)[7],'v1:3:2000000:3000000;');
+assert.equal(ownerReports.at(-1)[7],'v2:4:2000000:3000000:-1;');
 console.log('HLS declared average/peak, switch and seek discard stale windows PASS');
+// Only the contiguous range containing currentTime is observed; no sum of
+// disconnected ranges or fabricated estimate from file size/bitrate.
+video.currentTime=10;video.duration=100;video.seeking=false;
+video.buffered={length:3,start(i){return [0,8,40][i];},end(i){return [4,22.5,80][i];}};
+send('playing');
+assert.equal(ownerReports.at(-1)[7],'v2:4:2000000:3000000:12500;');
+video.currentTime=30;send('playing');
+assert.equal(ownerReports.at(-1)[7],'v2:4:2000000:3000000:0;');
+video.seeking=true;send('seeking');
+assert.equal(ownerReports.at(-1)[7],'v2:5:2000000:3000000:-1;');
+send('playing');assert.equal(ownerReports.at(-1)[7],'v2:5:2000000:3000000:-1;');
+video.seeking=false;video.currentTime=42;send('playing');
+assert.equal(ownerReports.at(-1)[7],'v2:5:2000000:3000000:38000;');
+video.buffered={length:1,start(){throw Error('unavailable');},end(){return 1;}};
+send('playing');assert.equal(ownerReports.at(-1)[7],'v2:5:2000000:3000000:-1;');
+console.log('Observed forward buffer: disjoint ranges, seek, zero and unavailable PASS');

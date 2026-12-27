@@ -175,13 +175,16 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             page.wait_for_function("id=>ownerControlProof.some(v=>v[1]===id&&v[2]===1)",arg=control,timeout=7000)
             assert not page.evaluate("Lampa.PlayerVideo.video().paused")
             try:
-                page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&/^v1:\\d+:4000000:10000000;/.test(v[7])&&v[7].split(';')[1].split(',').length===3)""",arg=token,timeout=25000)
+                page.wait_for_function("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&/^v2:\\d+:4000000:10000000:(?:-1|\\d+);/.test(v[7])&&v[7].split(';')[1].split(',').length===3)""",arg=token,timeout=25000)
             except Exception:
                 print("Owner numeric rate evidence:",page.evaluate("ownerProof.map(v=>[v[1],v[2],v[4],v[7]])"))
                 print("Pinned HLS raw numeric events:",page.evaluate("rawOwnerFragments"))
                 print("Synthetic fragment requests:",{k:v for k,v in requests.items() if k.startswith("360_")})
                 raise
-            print("Owner online source leg: three measured non-overlapping complete HLS fragment windows")
+            # Actual HTMLMediaElement TimeRanges from the bundled player, never
+            # fake an event or claim that bytes were allocated.
+            assert page.evaluate("""token=>ownerProof.some(v=>v[0]===token&&typeof v[7]==='string'&&/^v2:\\d+:4000000:10000000:\\d+;/.test(v[7]))""",token)
+            print("Owner online source leg: three measured non-overlapping complete HLS fragment windows and observed forward-buffer time")
             assert page.evaluate("token=>ownerTimingEvents.some(v=>v[0]===token&&v[1]==='pause')",token)
             print("Owner online command: real bundled Lampa decoded 360p program, exact token, no external network")
             print("Real bundled Lampa quality callbacks, HLS and playback telemetry passed; no external media")

@@ -1401,7 +1401,7 @@ public class Hub extends Service {
             synchronized(playback){
                 long now=Presence.now();
                 switch(path){
-                    case "/playback/claim":result=playback.claim(scope,command,now);result.put("reportSequenceVersion",1);result.put("renditionEvidenceVersion",1);break;
+                    case "/playback/claim":result=playback.claim(scope,command,now);result.put("reportSequenceVersion",1);result.put("renditionEvidenceVersion",1);result.put("bufferEvidenceVersion",1);break;
                     case "/playback/begin":{
                         Object previous=playback.active(scope,now).get("sessionId");
                         result=playback.begin(scope,command,sid,now);

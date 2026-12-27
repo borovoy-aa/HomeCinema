@@ -151,6 +151,13 @@ final class PlaybackCommandStore {
                 quality.put("bufferEstimateBytes",plan.targetBytes);quality.put("bufferEstimateSeconds",20);
                 quality.put("bufferApplied",false);
             }
+            // A read-only observation from the exact current player, not
+            // an allocation, cache setting or predicted amount of RAM.
+            if(c.rendition!=null&&c.rendition.bufferedMs>=0&&c.playerUpdated>=0&&last-c.playerUpdated<PLAYER_FRESH_MS&&
+                (c.duration==0||c.rendition.bufferedMs<=c.duration-c.position+1)){
+                quality.put("observedForwardBufferMs",c.rendition.bufferedMs);
+                quality.put("observedForwardBufferAgeMs",last-c.playerUpdated);
+            }
             if(c.rendition!=null&&c.rendition.peakBps>0){
                 double peak=c.rendition.peakBps/1000000d;
                 quality.put("declaredPeakMbps",peak);
