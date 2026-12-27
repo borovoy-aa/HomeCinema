@@ -43,16 +43,35 @@ class ViewingSnapshot {
 /// An explicitly returned count-only search observation. No titles, URLs,
 /// query, address, selection token, or provider text cross this boundary.
 class ViewingSearchEvidence {
-  const ViewingSearchEvidence._(this.status,this.epoch,this.checkedAt,this.count,this.inlineCount,this.elapsedMs,this.retryAfterSeconds);
+  const ViewingSearchEvidence._(this.status,this.epoch,this.checkedAt,this.count,this.inlineCount,this.elapsedMs,this.retryAfterSeconds,[this.batch=const [],this.expected=1]);
   final String status;
   final int epoch,count,inlineCount,elapsedMs,retryAfterSeconds;
   final DateTime checkedAt;
+  final List<ViewingSearchEvidence> batch;
+  final int expected;
+  bool get isBatch=>expected>1;
+  int get readySources=>batch.where((e)=>e.status=='ok'&&e.inlineCount>0).length;
   static const lifetime=Duration(seconds:60);
   bool freshAt(DateTime now) {
     final age=now.difference(checkedAt);
     return age>=Duration.zero&&age<lifetime;
   }
   int pauseAt(DateTime now)=>retryAfterSeconds<0?-1:max(0,retryAfterSeconds-max(0,now.difference(checkedAt).inSeconds));
+  // The caller has already checked exact locally stored selection identities.
+  // Never sum unique links across sources: duplicates between them are unknown.
+  static ViewingSearchEvidence? compared(List<ViewingSearchEvidence> rows,{required int expected,required int epoch,required DateTime now}) {
+    if(expected<2||expected>3||rows.isEmpty||rows.length>expected||
+       rows.any((e)=>e.isBatch||e.epoch!=epoch||!e.freshAt(now)))return null;
+    final oldest=rows.map((e)=>e.checkedAt).reduce((a,b)=>a.isBefore(b)?a:b);
+    return ViewingSearchEvidence._('batch',epoch,oldest,-1,-1,-1,-1,List.unmodifiable(rows),expected);
+  }
+  String get sourceSummary=>switch(status){
+    'ok'=>'Найдено: $count · готовых ссылок: $inlineCount',
+    'empty'=>'Нет результатов',
+    'backoff'=>'На паузе',
+    'timeout'||'transport_error'=>'Нет ответа',
+    _=>'Ответ не подтверждён',
+  };
   static ViewingSearchEvidence? from(Map raw,{required int source,required String route,required int epoch,required DateTime now}) {
     if(source<=0||epoch<=0||raw['sourceId']!=source||raw['mode']!=route||raw['_stamp']!=epoch||
        !const ['direct','embedded','external'].contains(route)||raw['_checkedAt'] is! DateTime)return null;
@@ -102,7 +121,8 @@ class ViewingCheckModel {
     final s=snapshot;
     if(evidence==null||!fresh||mode!=ViewingMode.torrents||s==null||s.scope!=_searchScope||
        !s.flag('serverReady')||!s.flag('parserReady')||!s.flag('linked')||!s.flag('tvRecent')||s.profile!='confirmed'||
-       s.number('networkEpoch')!=evidence.epoch||!evidence.freshAt(DateTime.now()))return false;
+       s.number('networkEpoch')!=evidence.epoch||!evidence.freshAt(DateTime.now())||
+       evidence.isBatch&&s.number('sourcesEnabled')<evidence.expected)return false;
     _search=evidence;return true;
   }
   void _clearSearch(){_searchTicket=null;_searchScope=null;_search=null;}
@@ -234,6 +254,8 @@ class ViewingCheckModel {
         if (paused >= enabled) return const ViewingNext('Все источники на паузе', 'Проверьте состояние источников в Prowlarr. Не сбрасываем паузу автоматически.', ViewingAction.sources);
         final search=searchEvidence;
         if(search!=null)return switch(search.status){
+          'batch'=>ViewingNext('Источники с готовыми ссылками: ${search.readySources} из ${search.expected}',
+            'Получены результаты проверки: ${search.batch.length}. Ссылки между источниками могут совпадать. Передача и кадр ещё не проверены.',ViewingAction.search),
           'ok' when search.inlineCount>0=>ViewingNext('Найдено: ${search.count}', 'Готовых уникальных ссылок: ${search.inlineCount}. Передача и кадр ещё не проверены.',ViewingAction.search),
           'ok'=>ViewingNext('Найдено ${search.count}. Пока нечего открыть','Готовых ссылок нет; преобразование других кандидатов здесь не выполнялось. Можно проверить другой источник.',ViewingAction.search),
           'empty'=>const ViewingNext('Найдено: 0','Источник вернул пустой ответ. Попробуйте другой запрос или источник.',ViewingAction.search),
@@ -260,7 +282,13 @@ class ViewingCheckModel {
         'TorrServer: ${s.flag('torrentReady') ? 'отвечает' : 'не готов'}',
         'Онлайн API: ${s.flag('onlineReady') ? 'отвечает' : 'не готов'}',
       ],
-      if(search!=null)...[
+      if(search!=null&&search.isBatch)...[
+        'Сравнение: ${search.batch.length} из ${search.expected} источников, с готовыми ссылками: ${search.readySources}',
+        for(var i=0;i<search.batch.length;i++)
+          'Источник ${i+1}: ${search.batch[i].sourceSummary}, ${search.batch[i].elapsedMs} мс${search.batch[i].pauseAt(DateTime.now())>=0?', пауза ${search.batch[i].pauseAt(DateTime.now())} с':''}',
+        if(search.batch.length<search.expected)'Остальные: нет подтверждённого ответа',
+        'Передача и кадр не проверены',
+      ]else if(search!=null)...[
         'Проверка поиска: ${search.status}, время: ${search.elapsedMs} мс',
         if(search.count>=0)'Строк поиска: ${search.count}, готовых уникальных ссылок: ${search.inlineCount}',
         if(search.pauseAt(DateTime.now())>=0)'Остаток паузы: ${search.pauseAt(DateTime.now())} с',

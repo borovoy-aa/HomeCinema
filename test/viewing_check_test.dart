@@ -155,6 +155,67 @@ void main(){
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  for(final changed in [false,true]) {
+    testWidgets('batch returns bounded partial count-only result; changed identity=$changed',(tester)async{
+      tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
+      addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+      const channel=MethodChannel('node01/viewing-batch');
+      final calls=<MethodCall>[];int statusReads=0;
+      final messenger=tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel,(call)async{
+        calls.add(call);
+        switch(call.method){
+          case 'viewingCheckSnapshot':return snapshot();
+          case 'networkRouteStamp':return 2;
+          case 'networkReadiness':return {'hub':{'status':'ready'},'guest':{'status':'ready'},'parser':{'status':'ready'},'torrent':{'status':'ready'},'sourcesEnabled':3};
+          case 'scopedProxyStatus':
+            statusReads++;
+            return {'status':'off','sourcesEnabled':3,'sources':[for(var id=1;id<=3;id++)
+              {'id':id,'name':'Тест №$id','eligible':true,'selection':changed&&statusReads>1&&id==1?'new-token':'secret-token-$id'}]};
+          case 'scopedProxySearchCheck':
+            final id=call.arguments['sourceId'];
+            return id==1?{'status':'ok','mode':'direct','sourceId':id,'count':12,'inlineCount':3,'elapsedMs':340}:
+              {'status':'error','mode':'direct','sourceId':id,'elapsedMs':120};
+          default:return null;
+        }
+      });
+      addTearDown(()=>messenger.setMockMethodCallHandler(channel,null));
+      await tester.pumpWidget(MaterialApp(builder:(c,child)=>MediaQuery(data:MediaQuery.of(c).copyWith(textScaler:TextScaler.linear(1.3)),child:child!),
+        home:const ViewingCheckScreen(native:channel,tvId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',tvName:'TCL')));
+      await tester.pumpAndSettle();
+      Future<void> tapVisible(Finder f)async{
+        if(f.evaluate().isEmpty)await tester.scrollUntilVisible(f,100,scrollable:find.byType(Scrollable).first);
+        await tester.ensureVisible(f);await tester.pumpAndSettle();
+        expect(f.hitTestable(),findsOneWidget);await tester.tap(f);await tester.pumpAndSettle();
+      }
+      await tapVisible(find.text('Проверить поиск'));
+      await tapVisible(find.text('Проверить несколько источников'));
+      for(var id=1;id<=3;id++)await tapVisible(find.widgetWithText(CheckboxListTile,'Тест №$id'));
+      await tapVisible(find.text('Проверить выбранные источники'));
+      expect(calls.where((c)=>c.method=='scopedProxySearchCheck'),isEmpty);
+      await tester.tap(find.text('Проверить выбранные'));await tester.pumpAndSettle();
+      final searches=calls.where((c)=>c.method=='scopedProxySearchCheck').toList();
+      expect(searches.map((c)=>c.arguments['sourceId']),[1,2]); // unknown error stops the third dispatch
+      await tapVisible(find.text('Вернуться с результатами сравнения'));
+      expect(calls.where((c)=>c.method=='scopedProxySearchCheck').length,2);
+      if(changed){
+        expect(find.text('Поиск'),findsOneWidget);
+        expect(find.text('Вернуться с результатами сравнения'),findsNothing);
+      }else{
+        expect(find.text('Проверить просмотр'),findsOneWidget);
+        expect(find.text('Источники с готовыми ссылками: 1 из 3'),findsOneWidget);
+        await tapVisible(find.text('Поделиться отчётом'));
+        final report=tester.widget<SelectableText>(find.byType(SelectableText)).data!;
+        expect(report,contains('Сравнение: 2 из 3 источников'));
+        expect(report,contains('Источник 1: Найдено: 12 · готовых ссылок: 3'));
+        expect(report,contains('Остальные: нет подтверждённого ответа'));
+        for(final secret in ['secret-token','new-token','Тест №','Big Buck Bunny'])expect(report,isNot(contains(secret)));
+        await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
+      }
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   testWidgets('small screen: only local snapshot, choose local test and refresh, no auto search', (tester) async {
     tester.view.physicalSize=const Size(320,640);tester.view.devicePixelRatio=1;
     addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);

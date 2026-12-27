@@ -140,12 +140,24 @@ class _ViewingCheckScreenState extends State<ViewingCheckScreen> with WidgetsBin
             if(model.mode==ViewingMode.torrents)...[
               CinemaStatusLine('Включённые источники',n(s.number('sourcesEnabled'))),
               CinemaStatusLine('Источники на паузе',n(s.number('sourcesPaused'))),
+              if(search!=null&&search.isBatch)...[
+                CinemaStatusLine('Результаты проверки','${search.batch.length} из ${search.expected}'),
+                for(var i=0;i<search.batch.length;i++)...[
+                  CinemaStatusLine('Источник ${i+1}',search.batch[i].sourceSummary),
+                  CinemaStatusLine('Время ответа','${search.batch[i].elapsedMs} мс'),
+                  if(search.batch[i].pauseAt(DateTime.now())>=0)
+                    CinemaStatusLine('Остаток паузы','${search.batch[i].pauseAt(DateTime.now())} с'),
+                ],
+                if(search.batch.length<search.expected)nodeNote('Остальные источники: нет подтверждённого ответа.'),
+                nodeNote('Готовые ссылки разных источников могут совпадать. Передача и кадр не проверены.'),
+              ]else...[
               CinemaStatusLine('Строк поиска',search==null?'Не проверено':n(search.count)),
               if(search!=null)...[
                 if(search.inlineCount>=0)CinemaStatusLine('Готовых уникальных ссылок',n(search.inlineCount)),
                 CinemaStatusLine('Время проверки','${search.elapsedMs} мс'),
                 if(search.pauseAt(DateTime.now())>=0)CinemaStatusLine('Остаток паузы','${search.pauseAt(DateTime.now())} с'),
                 nodeNote('Проверен один выбранный источник. Дополнительные ссылки, передача и кадр отдельно не проверены.'),
+              ],
               ],
               CinemaStatusLine('Передача (TorrServer)',s.flag('torrentReady')?'Служба отвечает':'Не готова'),
               const CinemaStatusLine('Воспроизведение','Не проверено'),

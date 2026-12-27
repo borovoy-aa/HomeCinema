@@ -28,6 +28,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   static const batchLimit=3;
   final Set<int> batchSelected={};
   final List<Map<String,dynamic>> batchResults=[];
+  List<Map<String,dynamic>> batchScope=[];
   String? batchNotice;
   int batchStamp=0;
   final window=ComparisonWindow();
@@ -144,7 +145,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   void clearChecks(){
     checks.clear();
-    window.clear();batchResults.clear();batchNotice=null;batchStamp=0;
+    window.clear();batchResults.clear();batchScope=[];batchNotice=null;batchStamp=0;
     checkedSource=null;
     directIdentity=null;
     activeIdentity=null;
@@ -196,7 +197,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         readiness=ready;stamp=endStamp;playbackStamp=startStamp==current&&current==endStamp?current:0;playbackReadAt=DateTime.now();statusReadAt=DateTime.now();
         // A manual/foreground refresh reads current local state. Do not retain
         // yesterday's positive batch evidence after an unverified transition.
-        window.clear();batchResults.clear();batchNotice=null;batchStamp=0;
+        window.clear();batchResults.clear();batchScope=[];batchNotice=null;batchStamp=0;
         report=result??{'status':'unavailable','message':'Нет подтверждённых данных. Повторите проверку.'};
         if(status=='off'){
           chosen=eligible.any((row)=>row['id']==previousSource)?previousSource:null;
@@ -380,7 +381,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     if(!valid()||!approved||locked||!canBatch||stamp!=before||queryText.text.trim()!=query||
       targets.any((t)=>!batchTargets.any((r)=>r['id']==t['id']&&r['selection']==t['selection'])))return;
     setState((){
-      window.clear();batchChecking=true;batchResults.clear();batchNotice=null;batchStamp=before;
+      clearChecks();batchChecking=true;batchScope=targets;batchNotice=null;batchStamp=before;
     });
     try{
       final ready=await readReadiness();
@@ -413,12 +414,12 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         if(row['sourceId']!=target['id']||row['mode']!='direct'){
           setState(()=>batchNotice='Ответ не подтверждён; оставшиеся источники не проверялись.');return;
         }
-        setState(()=>batchResults.add({...row,'name':target['name']}));
+        setState(()=>batchResults.add({...row,'name':target['name'],'_stamp':before,'_checkedAt':DateTime.now()}));
         window.expireOnce((){
           if(mounted&&batchResults.isNotEmpty)setState((){
-            batchResults.clear();batchNotice=ComparisonWindow.expired;batchStamp=0;
+            batchResults.clear();batchScope=[];batchNotice=ComparisonWindow.expired;batchStamp=0;
           });
-        });
+        },lifetime:widget.returnToViewing?ViewingSearchEvidence.lifetime:const Duration(minutes:2));
         if(!ComparisonWindow.canContinue(row['status'])){
           if(batchResults.length<targets.length)
             setState(()=>batchNotice='Проверьте состояние поиска. Остальные источники не проверялись.');
@@ -426,6 +427,47 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         }
       }
     }finally{if(mounted)setState(()=>batchChecking=false);}
+  }
+
+  ViewingSearchEvidence? get batchEvidence {
+    if(!widget.returnToViewing||batchStamp<=0||batchStamp!=stamp||batchScope.length<2||
+       batchScope.length!=batchSelected.length||!parserReady||status!='off'||report['allRoutesReady']==false||
+       batchScope.any((t)=>!batchTargets.any((r)=>r['id']==t['id']&&r['selection']==t['selection'])))return null;
+    final now=DateTime.now(),rows=<ViewingSearchEvidence>[];
+    for(var i=0;i<batchResults.length;i++){
+      if(i>=batchScope.length)return null;
+      final target=batchScope[i],raw=batchResults[i];
+      final e=ViewingSearchEvidence.from(raw,source:target['id'] as int,route:'direct',epoch:batchStamp,now:now);
+      if(e==null)break;
+      rows.add(e);
+    }
+    return ViewingSearchEvidence.compared(rows,expected:batchScope.length,epoch:batchStamp,now:now);
+  }
+  Future<void> returnBatchEvidence()async{
+    if(locked||batchEvidence==null)return;
+    final visit=window.visit,before=stamp,targets=List<Map<String,dynamic>>.of(batchScope);
+    bool valid()=>mounted&&window.accepts(visit)&&ModalRoute.of(context)?.isCurrent==true;
+    setState(()=>busy=true);
+    var accepted=false;
+    try{
+      final start=await currentStamp(),ready=await readReadiness();
+      final current=await widget.native.invokeMapMethod<String,dynamic>('scopedProxyStatus',sourceArgs());
+      final end=await currentStamp();
+      if(!valid())return;
+      final raw=current?['sources'];
+      final ok=raw is List&&targets.every((target)=>raw.whereType<Map>().where((r)=>r['id']==target['id']).length==1&&
+        raw.whereType<Map>().any((r)=>r['id']==target['id']&&sourceEligible(r)&&r['selection']==target['selection']&&
+          (r['retryAfterSeconds'] is! num||batchResults.any((b)=>b['sourceId']==target['id']&&b['status']=='backoff'))));
+      final p=ready['parser'];
+      if(start!=before||end!=before||p is! Map||p['status']!='ready'||current?['status']!='off'||
+         current?['allRoutesReady']==false||!ok)return;
+      final evidence=batchEvidence;
+      if(evidence!=null){accepted=true;Navigator.pop(context,evidence);}
+    }catch(_){}finally{
+      if(mounted&&!accepted){
+        setState((){busy=false;batchResults.clear();batchScope=[];batchStamp=0;batchNotice='Источники или сеть изменились. Проверьте поиск заново.';});
+      }
+    }
   }
 
   String batchLabel(Map<String,dynamic> row){
@@ -457,7 +499,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
             onChanged:locked||(!batchSelected.contains(row['id'])&&batchSelected.length>=batchLimit)?null:(value)=>setState((){
               final id=row['id'] as int;
               if(value==true){batchSelected.add(id);}else{batchSelected.remove(id);}
-              window.clear();batchResults.clear();batchNotice=null;batchStamp=0;
+              window.clear();batchResults.clear();batchScope=[];batchNotice=null;batchStamp=0;
             }),
           ),
         if(eligible.length>24)nodeNote('Показаны первые 24 доступных источника; остальные можно проверить отдельно.'),
@@ -472,6 +514,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
               subtitle:Text(batchLabel(row)),
             ),
         if(batchNotice!=null)nodeNote(batchNotice!),
+        if(batchEvidence!=null)nodeButton('Вернуться с результатами сравнения',Icons.arrow_back,locked?null:returnBatchEvidence),
       ],
     ),
   ]);
@@ -1016,7 +1059,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           title:const Text('Подключения источников'),subtitle:const Text('Отдельная проверка и настройки каждого источника'),
           trailing:const Icon(Icons.chevron_right),onTap:locked?null:openSourceConnections),
       ]),
-      if(!widget.returnToViewing&&widget.networkEntry&&widget.exactSourceId==null&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
+      if(widget.networkEntry&&widget.exactSourceId==null&&parserReady&&status=='off'&&eligible.length>=2)batchCard(),
       if((parserReady&&!widget.networkEntry)||active||report['hasProfile']==true||report['canRevert']==true||status=='conflict')connectionCard(),
       if(parserReady)
         if(widget.cinemaEntry)nodeCard([ExpansionTile(

@@ -39,8 +39,8 @@ class ComparisonWindow {
     _expiry = null;
   }
 
-  void expireOnce(void Function() onExpire) {
-    _expiry ??= Timer(const Duration(minutes: 2), () {
+  void expireOnce(void Function() onExpire,{Duration lifetime=const Duration(minutes: 2)}) {
+    _expiry ??= Timer(lifetime, () {
       _expiry = null;
       onExpire();
     });
