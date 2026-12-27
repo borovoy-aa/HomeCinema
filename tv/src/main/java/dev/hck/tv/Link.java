@@ -279,6 +279,75 @@ final class Link {
             }
         }finally{transfer.clear(con);con.disconnect();}
     }
+    /** Captures the exact authenticated binding and profile; no arbitrary
+     * host or source URI is accepted via playback commands. */
+    final class PlaybackLink implements PlaybackReadCache.Reader {
+        private final JSONObject binding;
+        private final int revision;
+        private final String session;
+        private final long size;
+        private volatile String validatedHome,validatedProfile;
+        private volatile boolean closed;
+        private volatile HttpsURLConnection flight;
+        PlaybackLink(JSONObject binding,int revision,String session,long size)throws Exception{
+            this.binding=new JSONObject(binding.toString());this.revision=revision;this.session=session;this.size=size;
+            if(revision<=0||session==null||!session.matches("[0-9a-f]{32}")||size<=0||!currentBinding())throw new IOException();
+        }
+        boolean currentBinding(){
+            try{
+                if(closed)return false;
+                String nowHome=p.getString("home","{}"),nowProfile=p.getString("profile","{}");
+                if(!nowHome.equals(validatedHome)){
+                    JSONObject latest=new JSONObject(nowHome);
+                    if(latest.has("ticket")||!binding.getString("id").equals(latest.getString("id"))||
+                        !binding.getString("key").equals(latest.getString("key"))||
+                        !binding.getString("host").equals(latest.getString("host"))||
+                        !binding.getString("pin").equals(latest.getString("pin")))return false;
+                    validatedHome=nowHome;
+                }
+                if(!nowProfile.equals(validatedProfile)){
+                    if(new JSONObject(nowProfile).optInt("rev",-1)!=revision)return false;
+                    validatedProfile=nowProfile;
+                }
+                return !closed;
+            }catch(Exception changed){return false;}
+        }
+        @Override public byte[] range(long start,int length)throws IOException{
+            if(start<0||length<=0||length>PlaybackReadCache.BLOCK||start>=size||length>size-start||!currentBinding())throw new IOException("Playback unavailable");
+            HttpsURLConnection con=null;long deadline=ReadBudget.deadline(6500);
+            try{
+                con=connect(binding,"/playback/media",revision,"",6500);
+                con.setRequestProperty("X-Playback-Session",session);
+                long end=start+length-1;
+                con.setRequestProperty("Range","bytes="+start+"-"+end);
+                con.setRequestProperty("Accept-Encoding","identity");
+                flight=con;
+                if(!currentBinding())throw new IOException();
+                if(con.getResponseCode()!=206||
+                    !("bytes "+start+"-"+end+"/"+size).equals(con.getHeaderField("Content-Range"))||
+                    !Integer.toString(length).equals(con.getHeaderField("Content-Length")))throw new IOException("Invalid media range");
+                String encoding=con.getHeaderField("Content-Encoding");
+                if(encoding!=null&&!encoding.equalsIgnoreCase("identity"))throw new IOException("Unexpected content encoding");
+                // Content-Length is validated, so fill the one exact-size
+                // cache allocation instead of growing and copying a buffer.
+                byte[] result=new byte[length];
+                try(InputStream input=con.getInputStream()){
+                    int read=0;
+                    while(read<length){
+                        if(Thread.currentThread().isInterrupted()||deadline-System.nanoTime()<=0||!currentBinding())throw new IOException("Playback cancelled");
+                        int count=input.read(result,read,Math.min(32768,length-read));
+                        if(count<=0)throw new EOFException("Incomplete media range");
+                        read+=count;
+                    }
+                }
+                if(deadline-System.nanoTime()<=0||!currentBinding())throw new IOException("Playback cancelled");
+                return result;
+            }catch(IOException failed){throw failed;}
+            catch(Exception failure){throw new IOException("Local video unavailable",failure);}
+            finally{flight=null;if(con!=null)con.disconnect();}
+        }
+        @Override public void cancel(){closed=true;HttpsURLConnection c=flight;if(c!=null)c.disconnect();}
+    }
     JSONObject home()throws Exception{return new JSONObject(p.getString("home","{}"));}
     JSONObject current(){
         try{return new JSONObject(p.getString("profile","{}"));}catch(Exception e){return new JSONObject();}

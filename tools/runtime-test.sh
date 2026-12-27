@@ -104,3 +104,5 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/MediaRange.java test/
 java -ea -cp "$d" dev.hck.homecinema.MediaRangeTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/PlaybackStreams.java test/PlaybackStreamsTest.java
 java -ea -cp "$d" dev.hck.homecinema.PlaybackStreamsTest
+javac -d "$d" tv/src/main/java/dev/hck/tv/PlaybackReadCache.java test/PlaybackReadCacheTest.java
+java -ea -cp "$d" dev.hck.tv.PlaybackReadCacheTest

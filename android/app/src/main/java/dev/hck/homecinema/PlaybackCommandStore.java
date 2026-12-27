@@ -114,6 +114,7 @@ final class PlaybackCommandStore {
         Map<String,Object> m=answer(c.state.name().toLowerCase(Locale.ROOT));
         m.put("commandId",c.command);m.put("resultId",c.result);m.put("tvId",c.scope.tv);
         m.put("title",c.media.title);m.put("kind",c.media.kind.name().toLowerCase(Locale.ROOT));m.put("quality",c.quality);
+        if(c.media.content!=null){m.put("bytes",c.media.content.size());m.put("mime",c.media.content.mime());}
         m.put("positionMs",c.position);if(c.duration>0)m.put("durationMs",c.duration);
         if(c.height>0)m.put("actualHeight",c.height);
         if(!c.session.isEmpty())m.put("sessionId",c.session);
