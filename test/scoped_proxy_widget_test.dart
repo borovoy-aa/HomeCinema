@@ -395,7 +395,7 @@ void main(){
         case 'networkRouteStamp':return epoch;
         case 'scopedProxyStatus':return route;
         case 'scopedProxyEmbeddedApply':
-          expect(call.arguments,{'sourceId':1,'profile':1,'selection':'embedded-token','confirmed':true});
+          expect(call.arguments,{'sourceId':1,'profile':1,'selection':'embedded-token','confirmed':true,'networkEpoch':1});
           mutations.add('apply');route=active(1);return route;
         case 'scopedProxySearchCheck':
           final args=call.arguments as Map;final scope=args['scope'];
@@ -442,7 +442,7 @@ void main(){
         case 'networkRouteStamp':return 1;
         case 'scopedProxyStatus':return off();
         case 'scopedProxyApply':
-          expect(call.arguments,{'sourceId':1,'port':1080,'selection':'fixture-token','confirmed':true});
+          expect(call.arguments,{'sourceId':1,'port':1080,'selection':'fixture-token','confirmed':true,'networkEpoch':1});
           changes.add('apply');return {...active(1),'mode':'external'};
       }
       return null;
@@ -711,6 +711,44 @@ void main(){
     expect(find.text('Не проверено'),findsOneWidget);
     expect(tester.takeException(),isNull);
     await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(native,null);
+  });
+
+  testWidgets('Remembered home source is a suggestion, never a background search or route change',(tester)async{
+    setupSize(tester,740);
+    final messenger=tester.binding.defaultBinaryMessenger;
+    final calls=<MethodCall>[];
+    int epoch=1;
+    bool known=true;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      calls.add(call);
+      switch(call.method){
+        case 'networkReadiness':return ready();
+        case 'networkRouteStamp':return epoch;
+        case 'scopedProxyStatus':return off();
+        case 'routeMemoryState':
+          final args=call.arguments as Map;
+          expect(args['sourceId'],1);expect(args['selection'],'fixture-token');
+          return {'enabled':true,'permission':true,'current':known,
+            if(known)'recommendation':{'profile':2,'successAt':1700000000000,'ageSeconds':3,'remembered':true}};
+      }
+      return null;
+    });
+    addTearDown(()=>messenger.setMockMethodCallHandler(native,null));
+    await tester.pumpWidget(const MaterialApp(home:ScopedProxyScreen(native:native,networkEntry:true)));
+    await tester.pumpAndSettle();
+    await visible(tester,find.textContaining('Ранее работало в этой сети'));
+    expect(find.text('Проверить сохранённый способ'),findsOneWidget);
+    expect(calls.where((c)=>c.method=='scopedProxyEmbeddedApply'||c.method=='scopedProxySearchCheck'||c.method=='autoSelectConnection'),isEmpty);
+    await tap(tester,find.text('Проверить сохранённый способ'));
+    expect(find.text('Проверить поиск через ByeDPI?'),findsOneWidget);
+    // User switches network while consent dialog is open.
+    epoch=2;known=false;
+    await tester.tap(find.text('Применить и проверить').last);await tester.pumpAndSettle();
+    expect(calls.where((c)=>c.method=='scopedProxyEmbeddedApply'||c.method=='scopedProxySearchCheck'||c.method=='autoSelectConnection'),isEmpty);
+    await tester.tap(find.byTooltip('Обновить состояние'));await tester.pumpAndSettle();
+    expect(find.textContaining('Ранее работало в этой сети'),findsNothing);
+    expect(tester.takeException(),isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Network search screen review', (tester)async{

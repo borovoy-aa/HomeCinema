@@ -22,7 +22,13 @@ class ScopedProxyScreen extends StatefulWidget {
 }
 
 class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindingObserver {
-  Map<String,dynamic> report={},readiness={};
+  Map<String,dynamic> report={},readiness={},memory={};
+  int memoryRequest=0;
+  bool memoryBusy=false;
+  Map? get recommendation=>memory['recommendation'] is Map?memory['recommendation'] as Map:null;
+  int? get recommendedProfile=>recommendation?['profile'] is int?recommendation!['profile'] as int:null;
+  bool get recommendedMethodAllowed=>memory['current']==true&&
+      recommendedProfile==method&&[1,2,3,4,6,7].contains(method)&&chosenRow?['retryAfterSeconds']==null;
   bool busy=false,checking=false,measuring=false,openingDetails=false,batchChecking=false;
   // Read-only checks on up to three sources. No route mutation or retry.
   static const batchLimit=3;
@@ -47,7 +53,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Map<String,dynamic>? p2p;
   late TextEditingController portText;
   String get status=>report['status']?.toString()??'unavailable';
-  bool get locked=>busy||checking||measuring||openingDetails||batchChecking;
+  bool get locked=>busy||checking||measuring||openingDetails||batchChecking||memoryBusy;
   Map get parser=>readiness['parser'] is Map?readiness['parser'] as Map:const {};
   Map get torrent=>readiness['torrent'] is Map?readiness['torrent'] as Map:const {};
   Map get online=>readiness['online'] is Map?readiness['online'] as Map:const {};
@@ -117,7 +123,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     return tested==null||!fresh(tested);
   }).toList();
   bool get canApply=>parserReady&&status=='off'&&chosenRow!=null&&method>=0&&
-      (!widget.networkEntry||alternativesSuggested&&method!=5)&&
+      (!widget.networkEntry||(alternativesSuggested||recommendedMethodAllowed)&&method!=5)&&
       (method==5?port!=null:canEmbedded);
 
   @override void initState(){
@@ -138,7 +144,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }else{
       window.background();
       if(mounted)setState((){
-        clearChecks();
+        clearChecks();memory={};memoryRequest++;
         if(batchChecking)batchNotice=ComparisonWindow.interrupted;
       });
     }
@@ -185,7 +191,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   Future<void> request(String command,[Map<String,dynamic>? args]) async{
     if(locked)return;
     final previousSource=chosen??(report['sourceId'] is int?report['sourceId'] as int:null);
-    setState(()=>busy=true);
+    setState((){busy=true;memory={};memoryRequest++;});
     try{
       final startStamp=await currentStamp();
       final ready=await readReadiness();
@@ -215,9 +221,91 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         readiness={};
         report={'status':'unavailable','message':'Нет подтверждения операции. Обновите состояние.'};
       });
-    }finally{if(mounted)setState(()=>busy=false);}
+    }finally{if(mounted){setState(()=>busy=false);loadMemory();}}
   }
   Future<void> refresh()=>request('scopedProxyStatus');
+  Map<String,dynamic> memoryArgs(){
+    final direct=status=='off';
+    return {...?sourceArgs({
+      'sourceId':direct?chosen:report['sourceId'],
+      'scope':direct?'direct':report['mode'],
+      'selection':direct?chosenRow?['selection']:report['searchSelection'],
+      'networkEpoch':stamp,
+    })};
+  }
+  Future<void> loadMemory()async{
+    if(!mounted||memoryBusy)return;
+    final request=++memoryRequest,visit=window.visit,args=memoryArgs();
+    Map<String,dynamic> found={};
+    try{found=await widget.native.invokeMapMethod<String,dynamic>('routeMemoryState',args)??{};}catch(_){}
+    if(!mounted||request!=memoryRequest||!window.accepts(visit)||
+      memoryArgs()['selection']!=args['selection']||memoryArgs()['networkEpoch']!=args['networkEpoch'])return;
+    setState((){
+      memory=found;
+      // Local preselection only after opt-in and only while the ordinary
+      // default is still selected. Explicit confirmation remains required.
+      final profile=recommendedProfile;
+      if(status=='off'&&method==-1&&memory['current']==true&&recommendation?['remembered']==true&&
+        profile!=null&&[1,2,3,4,6,7].contains(profile)&&canEmbedded&&chosenRow?['retryAfterSeconds']==null)method=profile;
+    });
+  }
+  Future<void> chooseHomeMemory()async{
+    if(locked)return;
+    final approved=await confirm('Запомнить домашнюю сеть?',
+      'NODE01 может запоминать последние успешные проверки для этой Wi-Fi. Android требует разрешение на точное местоположение для распознавания сети. Названия сети и адреса не сохраняются; запросы в фоне не выполняются.',
+      'Продолжить');
+    if(!mounted||locked||!approved)return;
+    if(memory['permission']!=true){
+      try{await widget.native.invokeMethod('routeMemoryPermission',{'confirmed':true});}catch(_){}
+      return;
+    }
+    final visit=window.visit,before=stamp,now=await currentStamp();
+    if(!mounted||!window.accepts(visit)||locked||before<=0||now!=before)return;
+    await changeMemory('routeMemoryHome','confirm');
+  }
+  Future<void> changeMemory(String command,String action)async{
+    if(locked)return;
+    final visit=window.visit,args=memoryArgs(),row=recommendation;
+    final now=await currentStamp();
+    if(!mounted||locked||!window.accepts(visit)||
+      (action!='clear'&&(now<=0||now!=args['networkEpoch']||memoryArgs()['selection']!=args['selection'])))return;
+    setState((){memoryBusy=true;memoryRequest++;});
+    try{
+      final result=await widget.native.invokeMapMethod<String,dynamic>(command,{
+        ...args,'action':action,'confirmed':true,
+        if(row!=null)'profile':row['profile'],
+        if(row!=null)'successAt':row['successAt'],
+      });
+      if(mounted&&window.accepts(visit))setState(()=>memory=result??{});
+    }catch(_){if(mounted)setState(()=>memory={});}
+    finally{if(mounted){setState(()=>memoryBusy=false);loadMemory();}}
+  }
+  Widget memoryCard(){
+    if(memory.isEmpty)return const SizedBox.shrink();
+    final enabled=memory['enabled']==true,current=memory['current']==true,profile=recommendedProfile;
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      if(current&&profile!=null)...[
+        const SizedBox(height:10),
+        nodeNote('Ранее работало в этой сети: ${methodName(profile)}. Это рекомендация, а не новый результат поиска.'),
+        if(status=='off'&&canEmbedded&&[1,2,3,4,6,7].contains(profile)&&chosenRow?['retryAfterSeconds']==null)
+          nodeButton('Проверить сохранённый способ',Icons.history,locked?null:()async{
+            setState(()=>method=profile);await apply();
+          }),
+        if(recommendation?['remembered']==true)
+          TextButton(onPressed:locked?null:()=>changeMemory('routeMemoryChange','revoke'),child:const Text('Отменить запоминание способа'))
+        else TextButton(onPressed:locked?null:()=>changeMemory('routeMemoryChange','remember'),child:const Text('Запомнить для этой сети')),
+        TextButton(onPressed:locked?null:()=>changeMemory('routeMemoryChange','forget'),child:const Text('Удалить рекомендацию')),
+      ],
+      ExpansionTile(title:const Text('Память подключений'),tilePadding:EdgeInsets.zero,children:[
+        nodeNote(current?'Рекомендации действуют 7 дней после успешного поиска. NODE01 не запускает поиск автоматически.':
+          enabled?'Сеть не совпадает или не распознана. Выберите способ вручную.':
+          'Можно сохранять успешный способ поиска для домашней сети. Это необязательно.'),
+        if(!current)nodeButton(memory['permission']==true?'Подтвердить текущую Wi-Fi':'Разрешить распознавание Wi-Fi',
+          Icons.wifi,locked?null:chooseHomeMemory),
+        if(enabled)TextButton(onPressed:locked?null:()=>changeMemory('routeMemoryHome','clear'),child:const Text('Очистить память подключений')),
+      ]),
+    ]);
+  }
   void goToSearch(){
     WidgetsBinding.instance.addPostFrameCallback((_){
       if(!mounted)return;
@@ -298,7 +386,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       'Подобрать и проверить');
     if(!mounted||!window.accepts(visit)||!approved||locked||stamp!=before||chosen!=id||chosenRow?['embeddedSelection']!=token||queryText.text.trim()!=query||
       (initial&&!canInitialGuided))return;
-    setState((){checking=true;if(initial)clearChecks();});
+    setState((){checking=true;memory={};memoryRequest++;if(initial)clearChecks();});
     try{
       final result=await widget.native.invokeMapMethod<String,dynamic>('autoSelectConnection',sourceArgs({
         'sourceId':id,'selection':token,'query':query,'confirmed':true,'networkEpoch':before,if(initial)'initialCheck':true}));
@@ -333,7 +421,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         }
         reconcileChecks();
       });
-      goToSearch();
+      loadMemory();goToSearch();
     }catch(_){
       if(mounted)setState((){
         checking=false;stamp=0;clearChecks();
@@ -533,7 +621,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       (direct?(status!='off'||chosen!=id||chosenRow?['selection']!=token):
         (status!='active'||report['sourceId']!=id||report['searchSelection']!=token)))return;
     setState((){
-      checking=true;
+      checking=true;memory={};memoryRequest++;
       if(checkedSource!=id||direct){clearChecks();checkedSource=id;}
       else {checks.remove(key);}
       if(direct){directIdentity=token;}else{activeIdentity=token;}
@@ -595,7 +683,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           checks[key]={...result,'_route':routeName,'_stamp':before==after?after:0,'_checkedAt':DateTime.now()};
         }
       });
-      if(widget.networkEntry)goToSearch();
+      loadMemory();if(widget.networkEntry)goToSearch();
     }
   }
 
@@ -868,7 +956,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           DropdownMenuItem<int>(value:row['id'] as int?,enabled:sourceEligible(row),
             child:Text(sourceEligible(row)?'${row['name']}':'${row['name']} · недоступен',
               maxLines:2,overflow:TextOverflow.ellipsis))],
-        onChanged:locked||eligible.isEmpty?null:(value)=>setState((){chosen=value;method=widget.networkEntry?-1:method;clearChecks();}),
+        onChanged:locked||eligible.isEmpty?null:(value){setState((){chosen=value;method=widget.networkEntry?-1:method;clearChecks();memory={};memoryRequest++;});loadMemory();},
       ),
       if(direct&&widget.exactSourceId!=null&&report['capacityAvailable']==false)
         nodeNote('Все отдельные подключения заняты или требуют восстановления. Обычный поиск можно проверить, если источник доступен.'),
@@ -884,6 +972,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           onChanged:(_)=>setState(clearChecks)),
 
         nodeButton('Проверить поиск',Icons.search,!locked&&parserReady&&queryText.text.trim().isNotEmpty?()=>canInitialGuided?autoSelect(initial:true):checkSearch(direct):null),
+        memoryCard(),
         if(widget.returnToViewing&&viewingEvidence()!=null)
           nodeButton('Вернуться с результатом',Icons.arrow_back,locked?null:returnViewingEvidence),
 
@@ -942,7 +1031,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     Text(headline(),style:const TextStyle(fontWeight:FontWeight.w600)),
     if(active)...[
       nodeNote('Источник: $sourceName. Результат поиска показан выше.'),
-      if(report['mode']=='embedded')nodeNote('Подключение сохраняется для текущей сети. Движок запускается по запросу.'),
+      if(report['mode']=='embedded')nodeNote('Профиль назначен этому источнику. Успех поиска проверяется отдельно.'),
     ],
     if(status!='off'&&!active)nodeNote(report['message']?.toString()??'Обновите состояние.'),
     if(report['notice'] is String)nodeNote(report['notice'] as String),
@@ -953,16 +1042,17 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         'Выберите способ для этого источника и повторите запрос.'),
       const SizedBox(height:8),
       DropdownButtonFormField<int>(
-        key:ValueKey('scoped-method-$method'),initialValue:method>=0&&method<5&&!canEmbedded?-1:method,isExpanded:true,
+        key:ValueKey('scoped-method-$method'),initialValue:method>=0&&method!=5&&!canEmbedded?-1:method,isExpanded:true,
         decoration:const InputDecoration(labelText:'Выбранный способ'),
         items:[DropdownMenuItem(value:-1,child:Text(methodName(-1))),
           for(final m in [1,2,3,4])if(canEmbedded)DropdownMenuItem(value:m,child:Text(methodName(m))),
+          if([6,7].contains(method))DropdownMenuItem(value:method,enabled:canEmbedded,child:Text(methodName(method))),
           if(method==0)DropdownMenuItem(value:0,enabled:canEmbedded,child:Text(methodName(0))),
           if(!widget.networkEntry)DropdownMenuItem(value:5,child:Text(methodName(5)))],
         onChanged:locked?null:(m){if(m!=null)setState(()=>method=m);},
       ),
       if(!canEmbedded)nodeNote(embeddedUnavailableReason),
-      if(method>=0&&method<5)
+      if(method>=0&&method!=5)
         nodeNote('Не требует ручной настройки. Ни один способ не гарантирует результат: ориентируйтесь на фактическую проверку поиска.'),
       if(method==5)...[
         nodeNote('Только если вы уже запустили собственный доверенный SOCKS5 на этом телефоне.'),

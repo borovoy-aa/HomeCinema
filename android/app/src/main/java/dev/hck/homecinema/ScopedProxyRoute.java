@@ -664,7 +664,25 @@ final class ScopedProxyRoute {
     /** Validate exact authorized source and route state both before and after a
      * count-only search. A direct baseline means no NODE01 proxy, not a claim
      * about the user's global proxy/VPN. No auto apply, reset or download. */
+    static final class MemoryIdentity {
+        final String source,config;
+        MemoryIdentity(String source,String config){this.source=source;this.config=config;}
+        boolean same(MemoryIdentity other){return other!=null&&source.equals(other.source)&&config.equals(other.config);}
+    }
+    interface MemoryObservation {
+        void observed(MemoryIdentity identity,int source,int profile,Map<String,Object> result);
+    }
+    MemoryIdentity memoryIdentity(int source,String scope,String token)throws Exception{
+        synchronized(SourceSetup.MUTATION){
+            MemoryIdentity[] identity=new MemoryIdentity[1];
+            checkRoute(source,scope,token,identity);
+            return identity[0];
+        }
+    }
     private int checkRoute(int source,String scope,String token)throws Exception{
+        return checkRoute(source,scope,token,null);
+    }
+    private int checkRoute(int source,String scope,String token,MemoryIdentity[] identity)throws Exception{
         Journal j=journal();Snapshot snap=new Snapshot();requireAllReady(snap);JSONObject row=snap.indexers.get(source);
         if(torrentCount(snap,false)==0)throw new SearchNotReady("no_sources");
         if(torrentCount(snap,true)==0||row!=null&&!row.optBoolean("enable"))throw new SearchNotReady("source_disabled");
@@ -672,12 +690,14 @@ final class ScopedProxyRoute {
         if(!eligible(row))throw new Refused();
         if("direct".equals(scope)){
             if(j!=null||snap.hasMarker()||snap.conflictingProxy(row,0)||!token.equals(selection(row)))throw new Conflict();
+            if(identity!=null)identity[0]=new MemoryIdentity(sourceKey(row),configFingerprint(row,0));
             return -1;
         }
         if(j==null||j.source!=source||!"active".equals(j.phase)||!scope.equals(j.embedded()?"embedded":"external")||
             !token.equals(activeSearchSelection(j,row)))throw new Conflict();
         verifyBinding(j);Owned owned=new Owned(snap,j);
         if(!owned.complete()||snap.conflictingProxy(row,owned.proxyId)||j.embedded()&&(!embeddedLive(j,row)||!j.matches(engine.usableForSearch(j.marker))))throw new Conflict();
+        if(identity!=null&&j.embedded())identity[0]=new MemoryIdentity(sourceKey(row),configFingerprint(row,owned.tagId));
         return j.embedded()?j.profile:-1;
     }
     /** Read the local indexer status once, never send an external query here.
@@ -719,6 +739,10 @@ final class ScopedProxyRoute {
     /** Optional current-network predicate for explicit bounded batch requests. */
     Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed,
                                    java.util.function.BooleanSupplier currentNetwork){
+        return checkSearch(source,scope,token,query,confirmed,currentNetwork,null);
+    }
+    Map<String,Object> checkSearch(int source,String scope,String token,String query,boolean confirmed,
+                                   java.util.function.BooleanSupplier currentNetwork,MemoryObservation memory){
         synchronized(SourceSetup.MUTATION){
             long started=System.nanoTime();int profile=-1;
             if(!confirmed||source<=0||!Arrays.asList("direct","embedded","external").contains(scope)||
@@ -727,7 +751,9 @@ final class ScopedProxyRoute {
             try{
                 if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
                 cleanQuery(query);
-                profile=checkRoute(source,scope,token);
+                MemoryIdentity[] identity=memory==null?null:new MemoryIdentity[1];
+                profile=checkRoute(source,scope,token,identity);
+                MemoryIdentity before=identity==null?null:identity[0];
                 long retry=searchBackoff(source);
                 if(retry>=0)return backoffResult("Prowlarr временно приостановил источник после ошибок. Дождитесь окончания ограничения.",scope,source,profile,retry,started);
                 String path=V+"search?query="+URLEncoder.encode(query,"UTF-8")+"&type=search&indexerIds="+source;
@@ -755,7 +781,7 @@ final class ScopedProxyRoute {
                     count++;
                 }
                 if(!currentNetwork.getAsBoolean())return searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started);
-                int after=checkRoute(source,scope,token);
+                int after=checkRoute(source,scope,token,identity);
                 if(after!=profile)throw new Conflict();
                 retry=searchBackoff(source);
                 if(retry>=0)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,retry,started);
@@ -764,6 +790,10 @@ final class ScopedProxyRoute {
                     "Prowlarr вернул пустой ответ. Доступность самого источника не подтверждена.":
                     "Получены строки поиска. Воспроизведение отдельно не проверено.",scope,source,profile,count,started);
                 result.put("inlineCount",SearchResults.inlineCount(rows));
+                // Observation uses the same two snapshots, not a new search or
+                // background operation. Memory failures do not undo search.
+                if(memory!=null&&before!=null&&before.same(identity[0])&&currentNetwork.getAsBoolean())
+                    try{memory.observed(before,source,profile,result);}catch(RuntimeException ignored){}
                 return result;
             }catch(SearchNotReady notReady){
                 String detail="no_sources".equals(notReady.status)?"В Prowlarr нет настроенных торрент-источников.":

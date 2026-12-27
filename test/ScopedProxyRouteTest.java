@@ -587,8 +587,34 @@ public final class ScopedProxyRouteTest {
         f.mutationHook=()->{};assertState(route.revert(true),"off");assert f.journal.value.isEmpty();
         assert f.indexers.get(1).getInt("priority")==35;
     }
+    static void memoryObservationExactIdentity()throws Exception{
+        Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);
+        String token=selection(route,1);
+        ScopedProxyRoute.MemoryIdentity starting=route.memoryIdentity(1,"direct",token);
+        assert starting!=null;
+        int[] calls={0};
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->true,(identity,source,profile,report)->{
+            assert starting.same(identity)&&source==1&&profile==-1;
+            assert report.get("inlineCount").equals(0);
+            calls[0]++;
+        }).get("status").equals("ok");
+        assert calls[0]==1&&f.searchCalls==1;
+        f.indexers.get(1).put("priority",29);
+        assert route.checkSearch(1,"direct",token,"NODE01 synthetic",true,()->true,(identity,source,profile,report)->calls[0]++)
+            .get("status").equals("stale")&&calls[0]==1&&f.searchCalls==1;
+        assert !starting.same(route.memoryIdentity(1,"direct",selection(route,1)));
+        try(FakeEngine e=new FakeEngine()){
+            Fake fixture=new Fake(new Memory());fixture.embedded=e;ScopedProxyRoute embedded=embeddedRoute(fixture);
+            ScopedProxyRoute.MemoryIdentity before=embedded.memoryIdentity(1,"direct",selection(embedded,1));
+            Map<String,Object> applied=embedded.applyEmbedded(1,1,embeddedSelection(embedded,1),true);
+            assertState(applied,"active");
+            assert before.same(embedded.memoryIdentity(1,"embedded",(String)applied.get("searchSelection")));
+            assertState(embedded.revert(true),"off");
+            assert before.same(embedded.memoryIdentity(1,"direct",selection(embedded,1)));
+        }
+    }
     public static void main(String[] args)throws Exception{
-        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();
+        roundTrip();interrupted();conflicts();localHttp();embedded();preAddChecks();searchLifecycle();additionalProfiles();countOnlyChecks();readinessChecks();batchEpochChecks();exactConfigAndMutationEpoch();memoryObservationExactIdentity();
         System.out.println("Scoped SOCKS5: exact single-indexer bulk tags, durable lost-response recovery, readback, foreign use refusal, local HTTP contract; embedded authenticated SOCKS5 mock, masked credentials, stale lease and explicit stop");
     }
 }

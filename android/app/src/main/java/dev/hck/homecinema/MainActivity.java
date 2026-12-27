@@ -802,6 +802,49 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException e){result.error("proxy","Откат недоступен.",null);}
                 return;
             }
+            case "routeMemoryPermission":{
+                if(!Boolean.TRUE.equals(call.argument("confirmed"))){result.success(false);return;}
+                if(RouteMemoryBridge.permitted(this)){result.success(true);return;}
+                // No background location permission; this dialog is only
+                // reached by the user's explicit memory action.
+                requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                    android.Manifest.permission.ACCESS_FINE_LOCATION},4301);
+                result.success(false);return;
+            }
+            case "routeMemoryState":case "routeMemoryHome":case "routeMemoryChange":{
+                final String command=call.method;
+                final int epoch=ScopedProxyRoute.positive(call.argument("networkEpoch"),Integer.MAX_VALUE);
+                final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
+                final boolean exact=Boolean.TRUE.equals(call.argument("sourceSpecific"));
+                final boolean confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
+                final Object scope=call.argument("scope"),selection=call.argument("selection"),raw=call.argument("action");
+                final String action=raw instanceof String?(String)raw:"";
+                final Object pr=call.argument("profile"),time=call.argument("successAt");
+                final int profile=pr instanceof Integer?(Integer)pr:-2;
+                final long at=time instanceof Number?((Number)time).longValue():0;
+                final java.util.function.BooleanSupplier allowed=searchAllowed(epoch);
+                if(!"routeMemoryState".equals(command)&&!confirmed){result.error("memory","Подтвердите действие.",null);return;}
+                try{worker.execute(()->{
+                    Map<String,Object> report;
+                    try{
+                        Context app=getApplicationContext();
+                        if("routeMemoryHome".equals(command)){
+                            boolean changed="clear".equals(action)?RouteMemoryBridge.forgetHome(app):
+                                "confirm".equals(action)&&RouteMemoryBridge.confirmHome(app,allowed);
+                            report=RouteMemoryBridge.base(app);report.put("changed",changed);
+                        }else if(source>0&&scope instanceof String&&selection instanceof String&&
+                            ((String)selection).matches("[0-9a-f]{64}")&&allowed.getAsBoolean()){
+                            if("routeMemoryChange".equals(command)&&!Arrays.asList("remember","revoke","forget").contains(action))throw new IOException();
+                            // Source state is always re-read locally, no external
+                            // search or mutation can be triggered by memory.
+                            report=RouteMemoryBridge.inspect(app,EmbeddedRouteBridge.selectedRoute(app,p,source,exact),
+                                source,(String)scope,(String)selection,allowed,"routeMemoryState".equals(command)?"":action,profile,at);
+                        }else report=RouteMemoryBridge.base(app);
+                    }catch(Exception e){report=RouteMemoryBridge.base(this);report.put("unavailable",true);}
+                    final Map<String,Object> value=report;ui.post(()->result.success(value));
+                });}catch(RejectedExecutionException closed){result.error("memory","Экран закрыт.",null);}
+                return;
+            }
             case "scopedProxySearchCheck":{
                 final int source=ScopedProxyRoute.positive(call.argument("sourceId"),Integer.MAX_VALUE);
                 final boolean exact=Boolean.TRUE.equals(call.argument("sourceSpecific"));
@@ -822,7 +865,7 @@ public class MainActivity extends FlutterActivity {
                             // Both the legacy single-slot and exact source views validate
                             // their own token. Gate the actual dispatch after local reads.
                             report=allowed.getAsBoolean()?EmbeddedRouteBridge.selectedRoute(this,p,source,exact)
-                                .checkSearch(source,scope,selection,query,confirmed,allowed):null;
+                                .checkSearch(source,scope,selection,query,confirmed,allowed,RouteMemoryBridge.observe(this,allowed)):null;
                             if(report==null||!allowed.getAsBoolean()){
                                 report=new LinkedHashMap<>();report.put("status","network_changed");
                                 report.put("detail","Сеть или сервис поиска изменились. Нужна новая проверка.");
@@ -868,7 +911,7 @@ public class MainActivity extends FlutterActivity {
                                     if(initialCheck){
                                         String directToken=route.existingDirectSelection(source,token,host);
                                         if(allowed.getAsBoolean()){
-                                            Map<String,Object> checked=route.checkSearch(source,"direct",directToken,query,true,allowed);
+                                            Map<String,Object> checked=route.checkSearch(source,"direct",directToken,query,true,allowed,RouteMemoryBridge.observe(app,allowed));
                                             PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
                                             response.put("searchSelection",directToken);
                                             response.put("searchSourceId",source);
@@ -880,7 +923,7 @@ public class MainActivity extends FlutterActivity {
                                     response=route.applyEmbedded(source,choice.profile,token,true,allowed);
                                     PhoneTrace.scopedRoute(response);
                                     if("active".equals(response.get("status"))){
-                                        Map<String,Object> checked=route.checkSearch(source,"embedded",String.valueOf(response.get("searchSelection")),query,true,allowed);
+                                        Map<String,Object> checked=route.checkSearch(source,"embedded",String.valueOf(response.get("searchSelection")),query,true,allowed,RouteMemoryBridge.observe(app,allowed));
                                         PhoneTrace.scopedSearch(checked);response.put("searchCheck",checked);
                                     }
                                 }
