@@ -50,6 +50,8 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService worker=IdleSerialExecutor.create("node01-ui-commands");
     private final ExecutorService metricsWorker=IdleSerialExecutor.create("node01-ui-metrics");
     private final ExecutorService reportWorker=IdleSerialExecutor.create("node01-ui-report");
+    private final DotFailureCard.Preview dotPreview=new DotFailureCard.Preview();
+    private static final String DOT_CLEAR="dotCardClearedThrough";
     // Manual network checks must not delay start/stop or other TV operations.
     private final ExecutorService networkDoctorWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new SynchronousQueue<>());
     private final java.util.concurrent.atomic.AtomicReference<String> torrentOwner=new java.util.concurrent.atomic.AtomicReference<>();
@@ -239,6 +241,8 @@ public class MainActivity extends FlutterActivity {
 
         navigationChannel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"homecinema/android");
         navigationChannel.setMethodCallHandler(this::handle);
+        // Remove any temporary attachment left by a terminated process.
+        reportWorker.execute(()->{try{DotCardExport.clear(getApplicationContext());}catch(IOException ignored){}});
     }
     private static long number(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
     Map<String,Object> state(){
@@ -309,6 +313,7 @@ public class MainActivity extends FlutterActivity {
         try{if(call.arguments instanceof Map)span.target(PhoneTrace.targetSlot(Hub.prefs(this),call.argument("id")));}catch(RuntimeException ignored){}
         try{handleInner(call,new MethodChannel.Result(){
             public void success(Object value){
+                PhoneTrace.cinemaFailure(call.method,value);
                 int outcome=Boolean.FALSE.equals(value)?dev.hck.diag.ActionTrace.REJECTED:
                     value==null&&Arrays.asList("personalMediaChoose","profileBackupExport","profileBackupImport").contains(call.method)?
                     dev.hck.diag.ActionTrace.CANCELLED:dev.hck.diag.ActionTrace.RETURNED;
@@ -564,6 +569,50 @@ public class MainActivity extends FlutterActivity {
                         ui.post(()->result.error("github","Операция с GitHub не выполнена. Проверьте сеть, токен и настройки; ничего автоматически не повторяется.",null));
                     }
                 });return;
+            }
+            case "dotCardPreview":case "dotCardShare":case "dotCardClear":{
+                final String method=call.method;
+                final Object visit=searchVisit;
+                final Object rawToken=call.argument("preview");
+                final boolean consent=Boolean.TRUE.equals(call.argument("consent"));
+                try{reportWorker.execute(()->{
+                    try{
+                        if(visit==null||searchVisit!=visit)throw new IOException();
+                        if(method.equals("dotCardClear")){
+                            // Suppress old journal entries without deleting the
+                            // independent diagnostics journal or future failures.
+                            if(!p.edit().putLong(DOT_CLEAR,System.currentTimeMillis()).commit())throw new IOException();
+                            dotPreview.clear();DotCardExport.clear(getApplicationContext());
+                            ui.post(()->result.success(true));return;
+                        }
+                        if(method.equals("dotCardPreview")){
+                            dotPreview.clear();
+                            long now=System.currentTimeMillis();
+                            DotFailureCard card=PhoneTrace.latestFailure(now,p.getLong(DOT_CLEAR,0));
+                            int build=getPackageManager().getPackageInfo(getPackageName(),0).versionCode;
+                            Map<String,Object> value=new HashMap<>();
+                            if(card!=null){
+                                String text=card.text(now,build);
+                                String id=dotPreview.set(text,SystemClock.elapsedRealtime(),card.remaining(now),java.util.UUID.randomUUID().toString());
+                                if(!id.isEmpty()){value.put("text",text);value.put("preview",id);
+                                    ui.postDelayed(()->dotPreview.discard(id),Math.min(DotFailureCard.PREVIEW_MS,card.remaining(now)));}
+                            }
+                            ui.post(()->{if(searchVisit!=visit){dotPreview.discard((String)value.get("preview"));result.error("dotCard","Экран закрыт",null);}
+                                else result.success(value);});return;
+                        }
+                        if(!consent||!(rawToken instanceof String))throw new IOException();
+                        String text=dotPreview.take((String)rawToken,SystemClock.elapsedRealtime());
+                        if(text.isEmpty())throw new IOException();
+                        Intent send=DotCardExport.prepare(getApplicationContext(),text);
+                        ui.post(()->{
+                            try{
+                                if(searchVisit!=visit||isFinishing()||isDestroyed())throw new IOException();
+                                startActivity(Intent.createChooser(send,"Поделиться карточкой NODE01"));result.success(true);
+                            }catch(Exception error){result.error("dotCard","Не удалось открыть отправку. Повторите предварительный просмотр.",null);}
+                        });
+                    }catch(Exception error){ui.post(()->result.error("dotCard","Карточка недоступна. Обновите предварительный просмотр.",null));}
+                });}catch(RejectedExecutionException closed){result.error("dotCard","Экран закрыт",null);}
+                return;
             }
             case "exportLogs":
                 worker.execute(()->{
@@ -1747,6 +1796,6 @@ public class MainActivity extends FlutterActivity {
             result.success(new HashMap<>(found));},5200);
     }
     @Override protected void onResume(){searchVisit=new Object();super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
-    @Override protected void onPause(){searchVisit=null;stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
+    @Override protected void onPause(){searchVisit=null;dotPreview.clear();stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
     @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();torrentOwner.set(null);torrentWorker.shutdownNow();onlineOwner.set(null);onlineSearchWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

@@ -31,6 +31,8 @@ javac -d "$d" android/app/src/main/java/dev/hck/homecinema/GuestTar.java android
 java -ea -cp "$d" dev.hck.homecinema.RuntimeZipTest
 javac -d "$d" shared/src/main/java/dev/hck/diag/Journal.java shared/src/main/java/dev/hck/diag/ActionTrace.java test/JournalTest.java test/ActionTraceTest.java
 java -ea -cp "$d" dev.hck.diag.JournalTest
+javac -cp "$d" -d "$d" android/app/src/main/java/dev/hck/homecinema/DotFailureCard.java test/DotFailureCardTest.java
+java -ea -cp "$d" dev.hck.homecinema.DotFailureCardTest
 java -ea -cp "$d" dev.hck.diag.ActionTraceTest
 javac -d "$d" android/app/src/main/java/dev/hck/homecinema/TraceSync.java test/TraceSyncTest.java
 java -ea -cp "$d" dev.hck.homecinema.TraceSyncTest

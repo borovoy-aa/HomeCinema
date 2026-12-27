@@ -17,6 +17,7 @@ import 'ui/after_update.dart';
 import 'ui/node_mark.dart';
 import 'ui/source_picker.dart';
 import 'ui/pulse.dart';
+import 'ui/dot_card.dart';
 import 'ui/oled_monitor.dart';
 import 'ui/github_report.dart';
 import 'ui/personal_media.dart';
@@ -3536,6 +3537,15 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   List<Widget> serverDiagnostics() => [
     nodeCard([
       nodeSection(Icons.fact_check_outlined, 'Проверки и отчёты'),
+      TextButton.icon(
+        onPressed: operation.isEmpty ? () => Navigator.of(context).push(
+          MaterialPageRoute<void>(builder: (_) => const DotCardScreen(native: native)),
+        ) : null,
+        icon: const Icon(Icons.fact_check_outlined),
+        label: const Text('Передать Dot'),
+      ),
+      nodeNote('Короткая обезличенная карточка последней ошибки. Перед отправкой покажем содержимое TXT.'),
+
       if (stateFresh)
         button('Проверить всё', Icons.fact_check_outlined, () => run('Проверяем систему…', runDoctor)),
       TextButton.icon(
