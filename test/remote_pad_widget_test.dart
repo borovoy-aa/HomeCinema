@@ -62,4 +62,39 @@ void main(){
     expect(presses,['UP']);expect(closes,['test']);expect(find.textContaining('Повтор не отправлен'),findsOneWidget);
     expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('30 explicit taps and five navigation holds; release stops repeats',(tester)async{
+    tester.view.physicalSize=const Size(720,1480);tester.view.devicePixelRatio=2;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    final presses=<String>[];var opens=0;
+    final messenger=TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(native,(call)async{
+      if(call.method=='tvRemoteOpen'){opens++;return 'session';}
+      if(call.method=='tvRemoteClose')return true;
+      if(call.method=='tvKey'){presses.add(call.arguments['key'] as String);return {'sent':true,'warm':true,'commandMs':40};}
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:Scaffold(body:RemotePad(native:native,id:'TV-A',enabled:true,openStorage:null,openApps:null))));
+    for(var i=0;i<30;i++){
+      await tester.tap(find.byKey(ValueKey('remote-key:${i.isEven?'UP':'RIGHT'}')));
+      await tester.pump(const Duration(milliseconds:60));
+    }
+    expect(presses,List.generate(30,(i)=>i.isEven?'UP':'RIGHT'));expect(opens,1);
+    for(var i=0;i<5;i++){
+      final gesture=await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('remote-key:DOWN'))));
+      final before=presses.length;
+      await tester.pump(const Duration(milliseconds:520));
+      for(var j=0;j<3;j++){await tester.pump(const Duration(milliseconds:150));}
+      expect(presses.length,greaterThan(before+1));
+      await gesture.up();await tester.pump();
+      final after=presses.length;
+      await tester.pump(const Duration(milliseconds:600));
+      expect(presses.length,after,reason:'release must stop repeats');
+      expect(presses.sublist(before).every((key)=>key=='DOWN'),true);
+    }
+    final ok=await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('remote-key:OK'))));
+    final before=presses.length;await tester.pump(const Duration(milliseconds:900));await ok.up();await tester.pumpAndSettle();
+    expect(presses.length,before+1);expect(presses.last,'OK');
+    await tester.pumpWidget(const SizedBox.shrink());await tester.pump();messenger.setMockMethodCallHandler(native,null);
+  });
+
 }

@@ -20,6 +20,9 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   int historyCount=0;
   String revision = '', note = 'Проверяем разрешение…';
   List<Map<String, dynamic>> files = [];
+  final searchController=TextEditingController();
+  String searchQuery="";
+  List<Map<String,dynamic>> get visibleFiles=>searchQuery.isEmpty?files:files.where((r)=>(r["name"] as String? ?? "").toLowerCase().contains(searchQuery)).toList(growable:false);
   Map<String,dynamic> playback = {};
   String? commandId;
   bool playBusy = false, awaitingConfirmation = false, pollBusy = false, screenVisible = true;
@@ -48,7 +51,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   }
   @override
   void dispose() {
-    playTimer?.cancel();controlTimer?.cancel();
+    playTimer?.cancel();controlTimer?.cancel();searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -119,7 +122,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   });
 
   Future<void> scan() => run(() async {
-    setState(() { note = 'Читаем метаданные…'; files = []; revision = ''; });
+    setState(() { note = 'Читаем метаданные…'; files = []; revision = ''; searchQuery='';searchController.clear(); });
     final state = await widget.native.invokeMapMethod<String, dynamic>('personalMediaScan');
     if (!mounted || state == null) return;
     describe(state);
@@ -391,6 +394,10 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     )));
   }
 
+  void searchLocal() {
+    final query=searchController.text.trim().toLowerCase();
+    setState(()=>searchQuery=query);
+  }
   String size(dynamic value) {
     if (value is! num || value < 0) return 'Размер не указан';
     if (value < 1024) return '${value.toInt()} Б';
@@ -400,7 +407,9 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    final shown=visibleFiles;
+    return Scaffold(
     appBar: AppBar(title: const Text('Личные медиа')),
     body: CustomScrollView(slivers: [
       SliverToBoxAdapter(child: Padding(
@@ -443,13 +452,25 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
           if (busy || playBusy) const LinearProgressIndicator(),
           if (playback.isNotEmpty) playbackCard(),
           Text(note, key: const ValueKey('personalMediaStatus')),
+          if(files.isNotEmpty)...[
+            const SizedBox(height:12),
+            TextField(controller:searchController,maxLength:120,key:const ValueKey('personalMediaQuery'),
+              textInputAction:TextInputAction.search,
+              onSubmitted:(_)=>searchLocal(),
+              decoration:InputDecoration(labelText:'Поиск по личным файлам',counterText:'',
+                suffixIcon:IconButton(tooltip:'Найти в папке',onPressed:searchLocal,icon:const Icon(Icons.search)))),
+            if(searchQuery.isNotEmpty)Row(children:[
+              Expanded(child:Text('Найдено: ${shown.length} из ${files.length}',key:const ValueKey('personalMediaSearchCount'))),
+              TextButton(onPressed:(){searchController.clear();searchLocal();},child:const Text('Сбросить')),
+            ]),
+          ],
           if (files.isNotEmpty) const Padding(
             padding: EdgeInsets.only(top: 12),
             child: Text('Нажмите файл, чтобы открыть его выбранным вами приложением Android. Оно получит доступ на чтение только этого файла. Для видео нажмите значок проверки справа, чтобы узнать кодек, размер и оценку битрейта. Для просмотра на выбранном ТВ нажмите значок телевизора.')),
         ]),
       )),
       SliverList(delegate: SliverChildBuilderDelegate((context, index) {
-        final row = files[index], mime = row['mime'] as String? ?? '';
+        final row = shown[index], mime = row['mime'] as String? ?? '';
         return ListTile(
           leading: Icon(mime.startsWith('video/') ? Icons.movie_outlined : mime.startsWith('audio/') ? Icons.audiotrack : Icons.image_outlined),
           title: Text(row['name'] as String? ?? 'Без имени', maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -473,7 +494,8 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
             await widget.native.invokeMethod('personalMediaOpen', {'revision': revision, 'id': row['id']});
           }),
         );
-      }, childCount: files.length)),
+      }, childCount: shown.length)),
     ]),
   );
+  }
 }

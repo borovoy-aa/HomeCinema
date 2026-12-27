@@ -152,23 +152,91 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Обновить список'));await tester.pumpAndSettle();
     final play=find.byTooltip('Смотреть на ТВ');
-    await tester.ensureVisible(play);await tester.tap(play);await tester.pumpAndSettle();
+    await tester.ensureVisible(play);await tester.pumpAndSettle();
+    if(play.hitTestable().evaluate().isEmpty){await tester.drag(find.byType(CustomScrollView),const Offset(0,-160));await tester.pumpAndSettle();}
+    expect(play.hitTestable(),findsOneWidget);
+    await tester.tap(play);await tester.pumpAndSettle();
     expect(find.text('Заменить просмотр на TCL?'),findsOneWidget);
     expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);
     await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);
-    await tester.ensureVisible(play);await tester.tap(play);await tester.pumpAndSettle();
+    await tester.ensureVisible(play);await tester.pumpAndSettle();
+    if(play.hitTestable().evaluate().isEmpty){await tester.drag(find.byType(CustomScrollView),const Offset(0,-160));await tester.pumpAndSettle();}
+    expect(play.hitTestable(),findsOneWidget);
+    await tester.tap(play);await tester.pumpAndSettle();
     await tester.tap(find.text('Заменить просмотр'));await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackOffer').length,1);
     expect(find.text('Команда отправлена'),findsOneWidget);
     await tester.pump(const Duration(seconds:2));await tester.pumpAndSettle();
     expect(find.text('Идёт просмотр'),findsOneWidget);
     expect(find.text('Фактическая высота: 1080p'),findsOneWidget);
-    final pause=find.text('Пауза');await tester.ensureVisible(pause);await tester.tap(pause);await tester.pumpAndSettle();
+    final pause=find.text('Пауза');await tester.ensureVisible(pause);await tester.pumpAndSettle();await tester.tap(pause);await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackControl').length,1);
     expect(find.text('Команда подтверждена'),findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     messenger.setMockMethodCallHandler(channel,null);
+    expect(tester.takeException(),isNull);
+  });
+
+  testWidgets('History is opt-in, local search explicit, resume position and clear confirmed', (tester) async {
+    final messenger=tester.binding.defaultBinaryMessenger;
+    final calls=<String>[];
+    var enabled=false;
+    const tv='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',command='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',result='cccccccccccccccccccccccccccccccc';
+    messenger.setMockMethodCallHandler(channel,(call) async {
+      calls.add(call.method);
+      switch(call.method){
+        case 'personalMediaStatus':return {'selected':true,'permission':true,'historyEnabled':enabled,'historyCount':0};
+        case 'personalPlaybackStatus':return {'status':'idle'};
+        case 'personalHistoryEnable':
+          expect(call.arguments,{'enabled':true,'confirmed':true});enabled=true;
+          return {'historyEnabled':true,'historyCount':0};
+        case 'personalMediaScan':return {'selected':true,'permission':true,'historyEnabled':enabled,'historyCount':1,
+          'revision':'local','files':[
+            {'id':0,'name':'My Clip.mp4','mime':'video/mp4','bytes':2500,'resumePositionMs':15000,'resumeDurationMs':60000},
+            {'id':1,'name':'Photo.png','mime':'image/png','bytes':200}
+          ]};
+        case 'personalPlaybackPrepare':
+          expect(call.arguments,{'revision':'local','id':0,'tvId':tv});
+          return {'status':'ready','commandId':command,'resultId':result,'title':'My Clip.mp4','bytes':2500,'resumePositionMs':15000,'active':{'status':'idle'}};
+        case 'personalPlaybackOffer':
+          expect(call.arguments,{'id':tv,'commandId':command,'resultId':result,'replace':'','confirmed':true,'positionMs':15000});
+          return {'status':'offered','title':'My Clip.mp4'};
+        case 'personalHistoryClear':
+          expect(call.arguments,{'confirmed':true});
+          return {'historyEnabled':true,'historyCount':0};
+      }
+      return null;
+    });
+    await tester.pumpWidget(const MaterialApp(home:PersonalMediaScreen(native:channel,tvId:tv,tvName:'TCL')));
+    await tester.pumpAndSettle();
+    final history=find.text('Продолжать просмотр');
+    await tester.ensureVisible(history);await tester.pumpAndSettle();await tester.tap(history);await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalHistoryEnable'),isEmpty);
+    await tester.tap(find.text('Включить'));await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalHistoryEnable').length,1);
+    await tester.tap(find.text('Обновить список'));await tester.pumpAndSettle();
+    final query=find.byKey(const ValueKey('personalMediaQuery'));
+    await tester.ensureVisible(query);await tester.pumpAndSettle();await tester.enterText(query,'clip');
+    // Typing does not start external or local search requests.
+    expect(calls.where((s)=>s=='personalMediaScan').length,1);
+    await tester.testTextInput.receiveAction(TextInputAction.search);await tester.pumpAndSettle();
+    expect(find.text('Найдено: 1 из 2'),findsOneWidget);
+    expect(find.text('Photo.png'),findsNothing);
+    final play=find.byTooltip('Смотреть на ТВ');
+    await tester.ensureVisible(play);await tester.pumpAndSettle();
+    if(play.hitTestable().evaluate().isEmpty){await tester.drag(find.byType(CustomScrollView),const Offset(0,-160));await tester.pumpAndSettle();}
+    expect(play.hitTestable(),findsOneWidget);
+    await tester.tap(play);await tester.pumpAndSettle();
+    expect(find.text('Продолжить с 0:15'),findsOneWidget);
+    await tester.tap(find.text('Продолжить с 0:15'));await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalPlaybackOffer').length,1);
+    final clear=find.text('Очистить историю');
+    await tester.ensureVisible(clear);await tester.pumpAndSettle();await tester.tap(clear);await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalHistoryClear'),isEmpty);
+    await tester.tap(find.text('Очистить'));await tester.pumpAndSettle();
+    expect(calls.where((s)=>s=='personalHistoryClear').length,1);
+    await tester.pumpWidget(const SizedBox.shrink());messenger.setMockMethodCallHandler(channel,null);
     expect(tester.takeException(),isNull);
   });
 

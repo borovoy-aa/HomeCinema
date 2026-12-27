@@ -266,6 +266,7 @@ public class MainActivity extends FlutterActivity {
             }
             s.put("link."+e.getKey(),info);
         }
+        s.put("personalPlayback",Hub.ownerPlaybackSummary(this));
         s.put("freeMb",getFilesDir().getUsableSpace()/1048576);s.put("nativeMetrics",p.getBoolean("nativeMetrics",true));s.put("nativeTorrent",p.getBoolean("nativeTorrent",true));
         for(Map.Entry<String,?> entry:p.getAll().entrySet()){
             if(entry.getKey().startsWith("ack."))s.put(entry.getKey(),entry.getValue());

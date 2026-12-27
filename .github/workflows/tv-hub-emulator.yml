@@ -112,8 +112,14 @@ jobs:
               trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
               timeout 180 adb wait-for-device
               if [ -f build/tv-memory-baseline.apk ]; then python3 test/tv-memory-benchmark.py; fi
-              python3 test/tv-hub-emulator-smoke.py
-              if [ -f test/tv-native-playback-emulator.py ]; then python3 test/tv-native-playback-emulator.py; fi
+              hub_status=0
+              python3 test/tv-hub-emulator-smoke.py || hub_status=$?
+              native_status=0
+              if [ -f test/tv-native-playback-emulator.py ]; then
+                python3 test/tv-native-playback-emulator.py || native_status=$?
+              fi
+              echo "Hub smoke status: $hub_status; native playback status: $native_status"
+              test "$hub_status" -eq 0 && test "$native_status" -eq 0
             '
       - uses: actions/upload-artifact@v4
         if: always()

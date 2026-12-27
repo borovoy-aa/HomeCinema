@@ -50,6 +50,12 @@ def verify_focus(prefix,w,h):
             print("Observed focus:",focus_name(),"top:",top(),flush=True)
             (out/f"focus-failure-{h}p.xml").write_text(adb("shell","cat","/sdcard/node01-hub.xml"),encoding="utf-8")
             png(f"focus-failure-{h}p",w,h)
+            for suffix,args in (
+                ("activities",("shell","dumpsys","activity","activities")),
+                ("journal",("shell","run-as","dev.hck.tv","cat","files/node01-diagnostics/events.tsv")),
+                ("logcat",("logcat","-d","-t","600","ActivityTaskManager:I","AndroidRuntime:E","WindowManager:I","*:S"))):
+                try:(out/f"focus-failure-{h}p-{suffix}.txt").write_text(adb(*args),encoding="utf-8")
+                except (OSError,subprocess.SubprocessError):pass
         except (OSError,subprocess.SubprocessError,ET.ParseError,AssertionError):pass
         raise
     node=focused()
@@ -69,7 +75,12 @@ def launch_hub():
     adb("shell","am","start","-W","-n",match.group())
     wait(lambda:"TvHome" in top(),"hub not foreground")
 def exercise(w,h,density):
+    # The previous resolution's instrumentation deliberately exits to HOME.
+    # Finish that asynchronous lifecycle before launching the next specimen;
+    # a late task transition must not steal focus from the next D-pad test.
     adb("shell","am","force-stop","dev.hck.tv")
+    adb("shell","am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.HOME")
+    wait(lambda:bool(top()) and "dev.hck.tv/" not in top(),"previous resolution HOME transition incomplete")
     adb("shell","wm","size",f"{w}x{h}")
     adb("shell","wm","density",str(density))
     time.sleep(1)

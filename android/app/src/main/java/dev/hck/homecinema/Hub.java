@@ -481,6 +481,15 @@ public class Hub extends Service {
         if("ready".equals(reply.get("status")))reply.put("commandId",Identity.token().substring(0,32));
         return reply;
     }
+    /** Private phone snapshot only. No title in notification, browser or log.
+     * Avoid Android network checks if no active local player exists. */
+    static Map<String,Object> ownerPlaybackSummary(Context c){
+        String id=playbackSelected(prefs(c));API gateway=fileGateway();
+        if(gateway==null)return Collections.emptyMap();
+        synchronized(gateway.playback){if(!gateway.playback.hasActive(id,Presence.now()))return Collections.emptyMap();}
+        Map<String,Object> value=ownerPlaybackStatus(c,id,null);
+        return Arrays.asList("loading","playing","paused").contains(value.get("status"))?value:Collections.emptyMap();
+    }
     static Map<String,Object> ownerPlaybackStatus(Context c,String id,String command){
         API gateway=fileGateway();ToolboxTarget target=toolboxTarget(c,id);
         if(gateway==null||target==null||!id.equals(playbackSelected(prefs(c))))return Collections.singletonMap("status","tv_unready");

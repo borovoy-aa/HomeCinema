@@ -3015,6 +3015,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ];
     final id=tv['id'] as String, name=tv['name']?.toString()??'Телевизор';
     final recent=tvRecentlyConnected(id),package=tvClientChecks[id]?['status'];
+    final localSession=stateFresh&&state['personalPlayback'] is Map?state['personalPlayback'] as Map:const {};
+    final localActive=localSession['tvId']==id&&['loading','playing','paused'].contains(localSession['status']);
     final profile=state['ack.$id']?.toString()??'';
     final accepted=recent&&profile=='${config['rev']}:ok';
     final oldRev=profile.split(':').first;
@@ -3048,6 +3050,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         else nodeNote(tvProfileNote(tv)),
         if(adbInstalling)nodeNote('Прогресс и отмена установки доступны вверху экрана.')
         else nodeButton(action.label,action.icon,operation.isEmpty?action.press:null),
+      ],focus:true),
+      if(localActive)nodeCard([
+        nodeSection(Icons.play_circle_outline,'Текущий просмотр · $name'),
+        if(localSession['title'] is String)nodeTitle(localSession['title'] as String),
+        nodeNote(localSession['status']=='playing'?'Идёт просмотр':localSession['status']=='paused'?'Пауза':'Загружается видео'),
+        if(localSession['durationMs'] is num && (localSession['durationMs'] as num)>0 && localSession['positionMs'] is num)
+          LinearProgressIndicator(value:((localSession['positionMs'] as num)/(localSession['durationMs'] as num)).clamp(0.0,1.0).toDouble()),
+        nodeButton('Управление просмотром',Icons.tune,operation.isEmpty?openPersonalMedia:null),
       ],focus:true),
       nodeCard([
         nodeSection(Icons.bolt_outlined,'Быстрые действия'),

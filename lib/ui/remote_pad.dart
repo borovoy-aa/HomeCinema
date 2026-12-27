@@ -5,8 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../palette.dart';
 
 class _Press {
-  _Press(this.key):watch=Stopwatch()..start();
+  _Press(this.key,{this.hold=0}):watch=Stopwatch()..start();
   final String key;
+  final int hold;
   final Stopwatch watch;
 }
 
@@ -23,6 +24,9 @@ class RemotePad extends StatefulWidget {
 }
 class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
   static const _maxWaiting=4,_maxAgeMs=2000;
+  static const _repeatable={'UP','DOWN','LEFT','RIGHT'};
+  Timer? _holdTimer;
+  int _holdSerial=0,_holdId=0;
   final _queue=Queue<_Press>();
   final _feedback=ValueNotifier<int>(0);
   void _changed(){if(mounted)_feedback.value++;}
@@ -38,7 +42,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
   }
   @override void didUpdateWidget(covariant RemotePad oldWidget){
     super.didUpdateWidget(oldWidget);
-    if(oldWidget.id!=widget.id){_reset();_status='Выбран другой ТВ; связь будет открыта заново.';}
+    if(oldWidget.id!=widget.id||oldWidget.enabled&&!widget.enabled){_reset();_status=oldWidget.id!=widget.id?'Выбран другой ТВ; связь будет открыта заново.':'Пульт недоступен. Очередь отменена.';}
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     if(state==AppLifecycleState.resumed){
@@ -54,20 +58,39 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
     if(token!=null)unawaited(widget.native.invokeMethod('tvRemoteClose',{'session':token}).then<void>((_){}).catchError((_){}));
   }
   void _reset(){
-    _generation++;_queue.clear();
+    _stopHold();_generation++;_queue.clear();
     final token=_session;_session=null;_close(token);
     // An in-flight call may still be finishing. Its generation no longer
     // owns the screen; do not dispatch a new command until that Future settles.
   }
   bool _current(int generation)=>mounted&&_foreground&&_generation==generation;
-  void _enqueue(String key){
+  void _enqueue(String key,{int hold=0}){
     if(!_foreground||!widget.enabled)return;
     if(_queue.length>=_maxWaiting){
       _discarded++;_changed();return;
     }
     if(!_sending&&_queue.isEmpty)_discarded=0;
-    _queue.add(_Press(key));_status='Кнопка принята';_changed();
+    _queue.add(_Press(key,hold:hold));_status='Кнопка принята';_changed();
     if(!_sending)unawaited(_drain());
+  }
+  void _startHold(String key){
+    if(!_repeatable.contains(key)||!_foreground||!widget.enabled)return;
+    _stopHold();
+    final hold=++_holdSerial;
+    _holdId=hold;
+    _enqueue(key,hold:hold);
+    // Short press is still onPressed. Only the long-press gesture starts
+    // repeats, and only navigation keys repeat. Never queue a backlog of
+    // repeats while the transport is slow; one in-flight repeat may finish.
+    _holdTimer=Timer.periodic(const Duration(milliseconds:140),(_){
+      if(!mounted||_holdId!=hold||!_foreground||!widget.enabled){_stopHold();return;}
+      if(!_sending&&_queue.isEmpty)_enqueue(key,hold:hold);
+    });
+  }
+  void _stopHold(){
+    _holdTimer?.cancel();_holdTimer=null;
+    final hold=_holdId;_holdId=0;
+    if(hold!=0)_queue.removeWhere((press)=>press.hold==hold);
   }
   Future<void> _drain() async {
     if(_sending||!mounted)return;
@@ -100,13 +123,13 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
       }
     }on PlatformException catch(e){
       if(_current(generation)){
-        _discarded+=_queue.length;_queue.clear();
+        _stopHold();_discarded+=_queue.length;_queue.clear();
         _status='${e.message??'ТВ не подтвердил кнопку'} · повтор не отправлен';
         final token=_session;_session=null;_close(token);_changed();
       }
     }catch(_){
       if(_current(generation)){
-        _discarded+=_queue.length;_queue.clear();
+        _stopHold();_discarded+=_queue.length;_queue.clear();
         _status='Нет подтверждения ADB. Повтор не отправлен. Проверьте связь с ТВ.';
         final token=_session;_session=null;_close(token);_changed();
       }
@@ -125,9 +148,13 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
     width:width,height:height,
     child: Semantics(
       button:true,
-      child: FilledButton(
+      child: Listener(
+        onPointerUp:(_)=>_stopHold(),
+        onPointerCancel:(_)=>_stopHold(),
+        child: FilledButton(
         key:ValueKey('remote-key:$key'),
         onPressed:widget.enabled&&_foreground?()=>_enqueue(key):null,
+        onLongPress:widget.enabled&&_foreground&&_repeatable.contains(key)?()=>_startHold(key):null,
         style:FilledButton.styleFrom(
           padding:const EdgeInsets.symmetric(horizontal:3,vertical:2),
           backgroundColor:primary?accent:chartBackground,
@@ -141,7 +168,7 @@ class _RemotePadState extends State<RemotePad> with WidgetsBindingObserver {
           Flexible(child:Text(label,textAlign:TextAlign.center,maxLines:1,
             overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:11))),
         ]),
-      ),
+      )),
     ),
   );
 

@@ -256,6 +256,7 @@ final class PlaybackCommandStore {
             c.operation==Operation.SEEK&&Math.abs(session.position-c.target)>5000))return answer("awaiting_player");
         c.outcome=applied?"applied":"failed";c.updated=now;return c.view(false);
     }
+    synchronized boolean hasActive(String tv,long now){return id(tv)&&tick(now)&&active.containsKey(tv);}
     synchronized Map<String,Object> active(Scope scope,long now){
         if(scope==null||!tick(now))return answer("refused");
         Command c=active.get(scope.tv);
