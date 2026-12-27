@@ -20,7 +20,35 @@ final class EmbeddedByeDpiTest {
             try{EmbeddedByeDpi.approvedHost(host);throw new AssertionError(host);}catch(IOException expected){}
         }
         lifecycle();dnsRoute();
+        if(args.length==1)processOwnership(args[0]);
         System.out.println("Embedded ByeDPI profile, host, nonblocking state and verified stop gates PASS");
+    }
+    static void processOwnership(String executable)throws Exception{
+        // The real Linux parent-death guard should kill the child when its
+        // creating thread disappears, but our production owner survives the
+        // short-lived Activity/relay command worker.
+        ExecutorService idle=new ThreadPoolExecutor(0,1,100,TimeUnit.MILLISECONDS,new SynchronousQueue<>());
+        Process old=null,owned=null;
+        try{
+            old=idle.submit(()->new ProcessBuilder(executable).start()).get(3,TimeUnit.SECONDS);
+            assert old.getInputStream().read()=='R';
+            idle.shutdown();
+            assert idle.awaitTermination(2,TimeUnit.SECONDS);
+            assert old.waitFor(2,TimeUnit.SECONDS):"Linux guard did not terminate the old worker's child";
+            ExecutorService shortLived=Executors.newSingleThreadExecutor();
+            try{owned=shortLived.submit(()->EmbeddedByeDpi.startOwnedProcess(new ProcessBuilder(executable))).get(3,TimeUnit.SECONDS);}
+            finally{shortLived.shutdownNow();assert shortLived.awaitTermination(2,TimeUnit.SECONDS);}
+            assert owned.getInputStream().read()=='R';
+            assert owned.isAlive():"Native child died when command worker stopped";
+            Thread.sleep(250);
+            assert owned.isAlive():"Native child died during idle";
+            owned.destroyForcibly();assert owned.waitFor(2,TimeUnit.SECONDS):"Explicit stop failed";
+            System.out.println("Real Linux parent-death guard and stable process owner PASS");
+        }finally{
+            idle.shutdownNow();
+            if(old!=null&&old.isAlive())old.destroyForcibly();
+            if(owned!=null&&owned.isAlive())owned.destroyForcibly();
+        }
     }
     static void dnsRoute()throws Exception{
         String source="authorized.example.org";

@@ -21,6 +21,26 @@ final class EmbeddedByeDpi {
     private static final ThreadPoolExecutor CHECKS=new ThreadPoolExecutor(1,1,10,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(1),r->{Thread t=new Thread(r,"node01-bye-probe");t.setDaemon(true);return t;});
     static {CHECKS.allowCoreThreadTimeOut(true);}
+    // Linux PR_SET_PDEATHSIG follows the thread that created the child, not
+    // merely the application's process. Activity/relay workers time out at
+    // idle; never let them own the native gate. One lazy, sleeping daemon
+    // thread owns all child starts and lives with this app process.
+    private static final ExecutorService PROCESS_OWNER=Executors.newSingleThreadExecutor(
+        r->{Thread t=new Thread(r,"node01-bye-owner");t.setDaemon(true);return t;});
+    static Process startOwnedProcess(ProcessBuilder builder)throws IOException,InterruptedException{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedException("Cancelled before start");
+        Future<Process> task=PROCESS_OWNER.submit(()->builder.start());
+        boolean interrupted=false;
+        try{
+            // Don't abandon a start on cancellation: transfer the handle to
+            // spawnLocked so its existing finally block can terminate it.
+            for(;;){
+                try{return task.get();}
+                catch(InterruptedException e){interrupted=true;}
+                catch(ExecutionException e){throw new IOException("Engine process start",e.getCause());}
+            }
+        }finally{if(interrupted)Thread.currentThread().interrupt();}
+    }
     static final class Lease {
         final int port,profile;
         final String username,password,host;
@@ -275,7 +295,8 @@ final class EmbeddedByeDpi {
             ProcessBuilder builder=new ProcessBuilder(exe.getAbsolutePath(),Integer.toString(profile));
             builder.redirectError(new File("/dev/null"));
             builder.environment().remove("SS_PLUGIN_OPTIONS");builder.environment().remove("SS_LOCAL_PORT");
-            process=builder.start();
+            process=startOwnedProcess(builder);
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException("Cancelled after start");
             try(OutputStream out=process.getOutputStream()){
                 out.write((password+"\n"+approved+"\n"+user+"\n").getBytes(StandardCharsets.US_ASCII));out.flush();
             }
@@ -437,7 +458,8 @@ final class EmbeddedByeDpi {
     static Map<String,Object> test(Context context){
         Map<String,Object> report=new LinkedHashMap<>();List<Map<String,Object>> rows=new ArrayList<>();report.put("rows",rows);
         Lease l=lease();int before=NetworkDoctor.stamp(context);
-        if(l==null||before==0){report.put("summary","Запустите ByeDPI и подтвердите текущую сеть.");return report;}
+        if(l==null){report.put("comparisonValid",false);report.put("summary","Контрольная сессия завершилась до проверки. Запустите её заново.");return report;}
+        if(before==0){report.put("comparisonValid",false);report.put("summary","Сеть не подтверждена. Проверьте активное Wi-Fi-подключение и повторите тест.");return report;}
         if(!l.host.isEmpty()){report.put("summary","Для назначенного источника используйте проверку поиска.");return report;}
         Check direct=bounded(null),via=bounded(l);
         rows.add(direct.row("Android · напрямую IPv4"));rows.add(via.row("Android · ByeDPI"));

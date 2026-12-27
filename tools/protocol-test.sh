@@ -53,7 +53,8 @@ java -ea -cp "$cp" dev.hck.homecinema.ScopedRouteSlotsTest
 java -ea -cp "$cp" dev.hck.homecinema.ScopedEnginePoolTest
 java -ea -cp "$cp" dev.hck.homecinema.ScopedMultiRouteTest
 java -ea -cp "$cp" dev.hck.homecinema.RouteMemoryTest
-java -ea -cp "$cp" dev.hck.homecinema.EmbeddedByeDpiTest
+cc -Wall -Wextra -Werror test/process_owner_probe.c -o "$d/process-owner-probe"
+java -ea -cp "$cp" dev.hck.homecinema.EmbeddedByeDpiTest "$d/process-owner-probe"
 java -ea -cp "$cp" dev.hck.homecinema.ScopedRelayTest
 java -ea -cp "$cp" dev.hck.homecinema.ScopedChildPoolTest
 java -ea -cp "$cp" dev.hck.homecinema.SourceRouteChoiceTest
