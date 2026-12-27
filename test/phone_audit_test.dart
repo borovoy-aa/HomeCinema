@@ -169,6 +169,8 @@ void main() {
       await tester.pumpAndSettle();
       final test = find.text('Проверить поиск');
       await tester.ensureVisible(test);
+      await tester.pumpAndSettle();
+      expect(test.hitTestable(), findsOneWidget);
       await tester.tap(test);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Проверить').last);

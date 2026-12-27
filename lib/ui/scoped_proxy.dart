@@ -1252,7 +1252,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       if(widget.networkEntry&&alternativesSuggested&&canEmbedded&&status=='off')...guidedActions(),
       const Divider(height:24),
       if(active)Text('$sourceName · $activeMethod'),
-      if(direct)...[nodeNote('Сейчас: без профиля NODE01'),nodeNote(globalProxyLabel(report['globalProxyState'])),const SizedBox(height:8)],
+      if(direct)...[nodeNote('Без профиля NODE01'),const SizedBox(height:8)],
       if(direct&&widget.exactSourceId!=null)Text(sourceName),
       if(direct&&widget.exactSourceId==null)DropdownButtonFormField<int>(
         key:ValueKey('scoped-source-${chosen??0}'),initialValue:chosen,
@@ -1283,6 +1283,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
           memoryCard(),
         ],
       ],
+      if(direct)nodeNote(globalProxyLabel(report['globalProxyState'])),
       if(usable&&hasSelection&&widget.returnToViewing&&viewingEvidence()!=null)
         nodeButton('Вернуться с результатом',Icons.arrow_back,locked?null:returnViewingEvidence),
       if(!usable)nodeNote(report['allRoutesReady']==false?'Сначала восстановите незавершённое подключение в списке источников.':report['hasProfile']==true||status=='conflict'?
