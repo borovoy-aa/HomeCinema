@@ -4,6 +4,24 @@ import 'package:homecinema/ui/personal_media.dart';
 import 'package:homecinema/ui/media_doctor.dart';
 import 'package:material_ui/material_ui.dart';
 
+// The file rows are lazily built; a finder can be absent or below the viewport
+// after the history/search controls change height. Exercise the same scroll and
+// tap path as a real user rather than dispatching a tap to an invisible row.
+Future<void> reveal(WidgetTester tester, Finder target, {double direction = 1}) async {
+  final scroll = find.byType(CustomScrollView).first;
+  for (var attempt = 0; attempt < 12; attempt++) {
+    if (target.hitTestable().evaluate().isNotEmpty) return;
+    if (target.evaluate().isNotEmpty) {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      if (target.hitTestable().evaluate().isNotEmpty) return;
+    }
+    await tester.drag(scroll, Offset(0, -160 * direction));
+    await tester.pumpAndSettle();
+  }
+  expect(target.hitTestable(), findsOneWidget);
+}
+
 void main() {
   const channel = MethodChannel('node01/test/personal_media');
   testWidgets('Local folder picker, scan, open and revoke are only explicit actions', (tester) async {
@@ -39,12 +57,12 @@ void main() {
     await tester.tap(find.text('Обновить список'));
     await tester.pumpAndSettle();
     final file = find.text('My video.mp4');
-    await tester.ensureVisible(file);
+    await reveal(tester,file);
     await tester.tap(file);
     await tester.pumpAndSettle();
     expect(calls.last, 'personalMediaOpen');
     final forget = find.text('Отключить папку');
-    await tester.ensureVisible(forget);
+    await reveal(tester,forget,direction:-1);
     await tester.tap(forget);
     await tester.pumpAndSettle();
     expect(calls.last, 'personalMediaForget');
@@ -86,8 +104,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, ['personalMediaStatus', 'personalMediaScan']);
     final action = find.byTooltip('Проверить видео');
-    expect(action, findsOneWidget);
-    await tester.ensureVisible(action);
+    await reveal(tester,action);
     await tester.tap(action);
     await tester.pumpAndSettle();
     expect(calls, ['personalMediaStatus', 'personalMediaScan', 'personalMediaInspect']);
@@ -152,17 +169,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Обновить список'));await tester.pumpAndSettle();
     final play=find.byTooltip('Смотреть на ТВ');
-    await tester.ensureVisible(play);await tester.pumpAndSettle();
-    if(play.hitTestable().evaluate().isEmpty){await tester.drag(find.byType(CustomScrollView),const Offset(0,-160));await tester.pumpAndSettle();}
-    expect(play.hitTestable(),findsOneWidget);
+    await reveal(tester,play);
     await tester.tap(play);await tester.pumpAndSettle();
     expect(find.text('Заменить просмотр на TCL?'),findsOneWidget);
     expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);
     await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);
-    await tester.ensureVisible(play);await tester.pumpAndSettle();
-    if(play.hitTestable().evaluate().isEmpty){await tester.drag(find.byType(CustomScrollView),const Offset(0,-160));await tester.pumpAndSettle();}
-    expect(play.hitTestable(),findsOneWidget);
+    await reveal(tester,play);
     await tester.tap(play);await tester.pumpAndSettle();
     await tester.tap(find.text('Заменить просмотр'));await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackOffer').length,1);
@@ -170,7 +183,7 @@ void main() {
     await tester.pump(const Duration(seconds:2));await tester.pumpAndSettle();
     expect(find.text('Идёт просмотр'),findsOneWidget);
     expect(find.text('Фактическая высота: 1080p'),findsOneWidget);
-    final pause=find.text('Пауза');await tester.ensureVisible(pause);await tester.pumpAndSettle();await tester.tap(pause);await tester.pumpAndSettle();
+    final pause=find.text('Пауза');await reveal(tester,pause,direction:-1);await tester.tap(pause);await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackControl').length,1);
     expect(find.text('Команда подтверждена'),findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -224,15 +237,13 @@ void main() {
     expect(find.text('Найдено: 1 из 2'),findsOneWidget);
     expect(find.text('Photo.png'),findsNothing);
     final play=find.byTooltip('Смотреть на ТВ');
-    await tester.ensureVisible(play);await tester.pumpAndSettle();
-    if(play.hitTestable().evaluate().isEmpty){await tester.drag(find.byType(CustomScrollView),const Offset(0,-160));await tester.pumpAndSettle();}
-    expect(play.hitTestable(),findsOneWidget);
+    await reveal(tester,play);
     await tester.tap(play);await tester.pumpAndSettle();
     expect(find.text('Продолжить с 0:15'),findsOneWidget);
     await tester.tap(find.text('Продолжить с 0:15'));await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackOffer').length,1);
     final clear=find.text('Очистить историю');
-    await tester.ensureVisible(clear);await tester.pumpAndSettle();await tester.tap(clear);await tester.pumpAndSettle();
+    await reveal(tester,clear,direction:-1);await tester.tap(clear);await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalHistoryClear'),isEmpty);
     await tester.tap(find.text('Очистить'));await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalHistoryClear').length,1);
