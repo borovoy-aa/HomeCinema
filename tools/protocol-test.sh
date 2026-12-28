@@ -74,3 +74,15 @@ node test/panel_lan_client_test.js
 
 
 node test/panel_drop_client_test.js
+
+# Review36 regression matrix: run critical independent fixtures twice more
+# after the full protocol pass. Each JVM/Node process starts clean; any
+# failure remains gating. All endpoints are the test-owned fixtures.
+for round in 2 3; do
+    echo "NODE01 targeted network/media regression round $round"
+    for suite in SourceSetupTest ScopedProxyRouteTest ScopedMultiRouteTest ProwlarrFailureEvidenceTest ScopedChildPoolTest P2pMeasureTest OnlineDescriptorTest PlaybackEvidenceTest ContentPlaybackEvidenceTest; do
+        java -ea -cp "$cp" "dev.hck.homecinema.$suite"
+    done
+    node test/hls_policy_test.js
+    node test/content_playback_client_test.js
+done

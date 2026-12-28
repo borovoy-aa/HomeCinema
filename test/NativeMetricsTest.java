@@ -33,6 +33,34 @@ public class NativeMetricsTest {
             }
         }
     }
+    // Three paired populations, alternating order and warm-up. Measure the
+    // real Java/JNI entry points, not just parsing one preloaded string.
+    // Host results are not an Android resource acceptance measurement.
+    private static long[] measure(int uid,boolean rust,int n){
+        long[] times=new long[n];
+        for(int i=0;i<n;i++){
+            long start=System.nanoTime();
+            ProcSample sample=rust?NativeMetrics.collect(uid):reference(uid);
+            times[i]=System.nanoTime()-start;
+            if(sample==null||sample.count()==0)throw new AssertionError("Missing sample");
+        }
+        Arrays.sort(times);
+        return times;
+    }
+    private static double millis(long[] sorted,double quantile){
+        return sorted[Math.max(0,(int)Math.ceil(sorted.length*quantile)-1)]/1e6;
+    }
+    private static void pairedBenchmark(int uid){
+        final int n=128;
+        measure(uid,false,32);measure(uid,true,32);
+        for(int pair=0;pair<3;pair++){
+            long[] javaTimes,rustTimes;
+            if(pair%2==0){javaTimes=measure(uid,false,n);rustTimes=measure(uid,true,n);}
+            else{rustTimes=measure(uid,true,n);javaTimes=measure(uid,false,n);}
+            System.out.printf(Locale.ROOT,"P2_HOST pair=%d n=%d java_p50_ms=%.4f java_p95_ms=%.4f rust_p50_ms=%.4f rust_p95_ms=%.4f%n",
+              pair+1,n,millis(javaTimes,.5),millis(javaTimes,.95),millis(rustTimes,.5),millis(rustTimes,.95));
+        }
+    }
     public static void main(String[] args)throws Exception{
         fixtures();
         int uid=Integer.parseInt(args[0]);boolean available=args.length>1;
@@ -47,8 +75,7 @@ public class NativeMetricsTest {
         assert nativeSample.count()>0;
         Long nativeRss=nativeSample.rssBytes(4096),javaRss=javaSample.rssBytes(4096);
         assert nativeRss!=null&&nativeRss>0&&javaRss!=null&&javaRss>0;
-        int n=50;long t=System.nanoTime();for(int i=0;i<n;i++)reference(uid);long javaTime=System.nanoTime()-t;
-        t=System.nanoTime();for(int i=0;i<n;i++)NativeMetrics.collect(uid);long rustTime=System.nanoTime()-t;
-        System.out.printf(Locale.ROOT,"JNI Rust CPU/RSS sampler passed; Java %.3f ms/sample vs Rust %.3f ms/sample (host only)%n",javaTime/1e6/n,rustTime/1e6/n);
+        pairedBenchmark(uid);
+        System.out.println("JNI Rust CPU/RSS sampler passed: paired host latency only; physical resource acceptance remains open");
     }
 }

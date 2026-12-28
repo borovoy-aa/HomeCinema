@@ -1,7 +1,41 @@
 package dev.hck.homecinema;
 import java.util.*;
 public final class PulseReportTest {
+    private static void reviewSearchCodes(boolean nativeAvailable){
+        String[] ordinary={"Подключение восстановлено; поиск не запускался","Подключение требует восстановления",
+            "Локальный API: отказ в доступе","Локальный API: некорректный ответ"};
+        String[] scoped={"Статус паузы неизвестен","Локальный API: ошибка авторизации","Локальный API: доступ запрещён",
+            "Локальный API: ограничение частоты","Локальный API: сервис недоступен","Локальный API: запрос отклонён"};
+        StringBuilder rows=new StringBuilder("PULSE1\t11000\t10000\t10\t3\t7\t0\t0\n");
+        StringBuilder input=new StringBuilder("PHONE\n");
+        int seq=0;
+        for(int i=0;i<ordinary.length;i++){
+            int at=10000+seq,code=10+i;seq++;
+            rows.append(at).append("\t0\t5\t2\t2\t").append(code).append("\t-1\t15\n");
+            input.append(at).append('\t').append(seq).append("\tphone.search_result\t").append(code).append("\t-1\t15\n");
+        }
+        for(int i=0;i<scoped.length;i++){
+            int at=10000+seq,code=14+i;seq++;
+            rows.append(at).append("\t0\t27\t2\t2\t").append(code).append("\t-1\t15\n");
+            input.append(at).append('\t').append(seq).append("\tphone.scoped_search\t").append(code).append("\t-1\t15\n");
+        }
+        Set<String> expected=new HashSet<>(Arrays.asList(ordinary));expected.addAll(Arrays.asList(scoped));
+        checkTitles(PulseReport.decode(rows.toString()),expected);
+        if(nativeAvailable)checkTitles(PulseReport.analyze(input.toString(),11000,true),expected);
+        // Reject unknown future numeric codes rather than assigning a false label.
+        Map<String,Object> bad=PulseReport.decode("PULSE1\t11000\t10000\t2\t0\t2\t0\t0\n10000\t0\t5\t2\t2\t14\t-1\t15\n10001\t0\t27\t2\t2\t20\t-1\t15\n");
+        assert ((List<?>)bad.get("events")).isEmpty();
+    }
+    private static void checkTitles(Map<String,Object> result,Set<String> expected){
+        assert result.get("available").equals(true):result;
+        List<?> events=(List<?>)result.get("events");
+        Set<String> titles=new HashSet<>();
+        for(Object event:events)titles.add(((Map<?,?>)event).get("title").toString());
+        assert events.size()==10&&titles.equals(expected):result;
+        assert !result.toString().contains("SECRET");
+    }
     public static void main(String[] args){
+        reviewSearchCodes(args.length>0);
         String input="PHONE\n10000\t1\tphone.search_result\t2\t-1\t10\n10001\t2\tphone.online_request\t6\t2000\t504\nTV\n1\t10002\t9000\t3\ttv.buffer\t2\t3000\t2\n1\t10003\t9000\t3\ttv.buffer\t2\t3000\t2\n1\t10004\t9000\t4\ttv.playquality\t1920\t1080\t0\n1\t10005\t9000\t5\ttv.quality_requested\t2160\t0\t0\n1\t10006\t9000\t6\ttv.player_phase\t5\t0\t0\nSECRET_query\n";
         assert PulseReport.analyze(input,11000,false).get("available").equals(false);
         assert PulseReport.decode("garbage").get("available").equals(false);

@@ -126,3 +126,12 @@ javac -d "$d" shared/src/main/java/dev/hck/diag/RangeRateMeter.java test/RangeRa
 java -ea -cp "$d" dev.hck.diag.RangeRateMeterTest
 javac -d "$d" shared/src/main/java/dev/hck/diag/PlaybackTiming.java test/PlaybackTimingTest.java
 java -ea -cp "$d" dev.hck.diag.PlaybackTimingTest
+
+# Repeat the DNS policy, network lifecycle and exported diagnostic projection
+# on fresh JVMs; no actual external DNS queries or automatic configuration.
+for round in 2 3; do
+    echo "NODE01 targeted local regression round $round"
+    for suite in GuestDnsPlanTest NetworkRecoveryTest DotFailureCardTest; do
+        java -ea -cp "$d" "dev.hck.homecinema.$suite"
+    done
+done
