@@ -1148,7 +1148,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
       final scheme=Theme.of(context).colorScheme;
       final color=success?const Color(0xff42c995):
         compact||result=='backoff'||result=='timeout'||result=='transport_error'||result=='error'?Colors.amber:scheme.onSurfaceVariant;
-      final summary=success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':detail;
+      final summary=success&&v['linkCount'] is int?
+        'Строк: ${v['count']}. Со ссылкой: ${v['linkCount']}. Можно выбрать: ${v['inlineCount']}. Требуют проверки ссылки: ${v['pendingLinkCount']}. Воспроизведение не проверено.':success?'Найдено: ${v['count']}. ${v['inlineCount'] is int?'Из них с готовой ссылкой: ${v['inlineCount']}. ':''}Воспроизведение ещё не проверено. ${active?'':'Для этого поиска дополнительный профиль не нужен.'}':detail;
     return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Icon(success?Icons.check_circle_rounded:checking?Icons.hourglass_top_rounded:
@@ -1172,7 +1173,10 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         CinemaStatusLine('Поиск','Найдено: ${v['count']}',tone:CinemaTone.confirmed),
         CinemaStatusLine('Готовые ссылки',inline==null?'Не посчитаны':'$inline',
           tone:inline==null?CinemaTone.unknown:inline>0?CinemaTone.confirmed:CinemaTone.attention),
-        if(inline==0)nodeNote('Нет готовых ссылок. Проверьте другой источник или откройте подробности.'),
+        if(v['pendingLinkCount'] is int&&(v['pendingLinkCount'] as int)>0)
+          nodeNote('Нужна проверка ссылок: ${v['pendingLinkCount']}. При обычном поиске NODE01 попробует их открыть.')
+        else if(inline==0)nodeNote('Нечего выбрать на телефоне. Проверьте другой источник или откройте подробности.'),
+        if(v['linkCount'] is int)CinemaStatusLine('Строк со ссылкой',"${v['linkCount']}"),
       ]else if(!compact)...[
         CinemaStatusLine('Источники',sourceCount>=0?(sourcePaused>=0?'На паузе: $sourcePaused из $sourceCount':'Включено: $sourceCount · паузы неизвестны'):'Не проверены',
           tone:sourceCount==0||sourcePaused>0?CinemaTone.attention:CinemaTone.unknown),

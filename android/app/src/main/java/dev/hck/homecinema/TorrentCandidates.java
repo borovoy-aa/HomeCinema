@@ -23,17 +23,22 @@ final class TorrentCandidates {
         final long created;boolean committed;
         Lease(PlaybackCommandStore.Scope scope,long created,String client){this.scope=scope;this.created=created;this.client=client;id=token();}
     }
+    static List<Raw> fromSearchRows(org.json.JSONArray rows){
+        List<Raw> input=new ArrayList<>();
+        for(int i=0;i<Math.min(rows.length(),512);i++){
+            org.json.JSONObject row=rows.optJSONObject(i);
+            input.add(row==null?null:new Raw(row.optString("downloadUrl"),row.opt("title") instanceof String?row.optString("title"):null,
+                row.optString("indexer"),row.optLong("size",-1),row.optLong("seeders",-1)));
+        }
+        return input;
+    }
     static final class Raw{
         final String magnet,title,source;final long size,seeders;
         Raw(String magnet,String title,String source,long size,long seeders){this.magnet=magnet;this.title=title;this.source=source;this.size=size;this.seeders=seeders;}
     }
-    static final class Magnet{
-        final String value,hash;
-        Magnet(String value,String hash){this.value=value;this.hash=hash;}
-    }
     static final class Candidate{
         final String id,hash,magnet,title,source;final long size,seeders;
-        Candidate(Magnet m,String title,String source,long size,long seeders){
+        Candidate(PhoneCandidateFormat.Magnet m,String title,String source,long size,long seeders){
             id=token();hash=m.hash;magnet=m.value;this.title=title;this.source=source;this.size=size;this.seeders=seeders;
         }
         Map<String,Object> view(){
@@ -72,7 +77,7 @@ final class TorrentCandidates {
         int scanned=0,rejected=0,duplicates=0,truncated=0;
         for(Raw r:input){
             if(++scanned>512||rows.size()>=MAX_ROWS){truncated=input.size()-scanned+1;break;}
-            if(r==null){rejected++;continue;}Magnet m=parseMagnet(r.magnet);
+            if(r==null){rejected++;continue;}PhoneCandidateFormat.Magnet m=parseMagnet(r.magnet);
             String title=safeLabel(r.title,256),source=safeLabel(r.source,96);
             if(m==null||title==null){rejected++;continue;}
             if(!seen.add(Arrays.asList(m.value,title,Long.toString(r.size)))){duplicates++;continue;}
@@ -85,40 +90,6 @@ final class TorrentCandidates {
     synchronized Candidate selected(String search,String id,PlaybackCommandStore.Scope scope){
         long n=now();if(current==null||!current.id.equals(search)||!live(current,scope,n))return null;return rows.get(id);
     }
-    static String safeLabel(String s,int max){
-        if(s==null)return null;s=s.trim();
-        if(s.isEmpty()||s.length()>max||s.codePoints().anyMatch(c->Character.isISOControl(c)||Character.getType(c)==Character.FORMAT))return null;
-        String lower=s.toLowerCase(Locale.ROOT);
-        if(lower.contains("://")||lower.contains("magnet:")||lower.contains("apikey=")||lower.contains("passkey="))return null;
-        return s;
-    }
-    /** Accept canonical v1 infohash only and ordinary tracker parameters.
-     * Do not pass web seeds, file/HTTP download URLs, credentials or arbitrary
-     * magnet extensions into the local daemon. Never silently replace a rejected
-     * source with an unrelated hash or tracker. */
-    static Magnet parseMagnet(String value){
-        if(value==null||!value.startsWith("magnet:?")||value.length()>8192)return null;
-        try{
-            String hash=null;LinkedHashSet<String> trackers=new LinkedHashSet<>();
-            for(String field:value.substring(8).split("&",-1)){
-                int split=field.indexOf('=');if(split<=0)return null;
-                String key=field.substring(0,split),v=URLDecoder.decode(field.substring(split+1),"UTF-8");
-                if(key.equals("xt")){
-                    if(hash!=null||!v.matches("(?i)urn:btih:[0-9a-f]{40}"))return null;
-                    hash=v.substring(9).toLowerCase(Locale.ROOT);
-                }else if(key.equals("dn")){if(v.length()>512||v.codePoints().anyMatch(Character::isISOControl))return null;}
-                else if(key.equals("tr")){
-                    if(trackers.size()>=12||v.length()>1024)return null;
-                    URI u=new URI(v);String h=u.getHost(),scheme=u.getScheme();
-                    if(!Arrays.asList("http","https","udp").contains(scheme)||h==null||u.getUserInfo()!=null||u.getQuery()!=null||u.getFragment()!=null||
-                        h.indexOf('.')<0||h.matches("[0-9.]+")||h.contains(":")||h.toLowerCase(Locale.ROOT).endsWith(".local")||
-                        h.toLowerCase(Locale.ROOT).endsWith(".localhost")||h.toLowerCase(Locale.ROOT).endsWith(".internal"))return null;
-                    trackers.add(v);
-                }else return null;
-            }
-            if(hash==null)return null;StringBuilder out=new StringBuilder("magnet:?xt=urn:btih:").append(hash);
-            for(String t:trackers)out.append("&tr=").append(URLEncoder.encode(t,"UTF-8"));
-            return new Magnet(out.toString(),hash);
-        }catch(Exception invalid){return null;}
-    }
+    static String safeLabel(String s,int max){return PhoneCandidateFormat.safeLabel(s,max);}
+    static PhoneCandidateFormat.Magnet parseMagnet(String s){return PhoneCandidateFormat.parseMagnet(s);}
 }

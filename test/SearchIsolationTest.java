@@ -61,7 +61,7 @@ public final class SearchIsolationTest {
                 if(current==4||current==9){respond(x,200,"[]");return;}
                 if(current==13||current==15&&id==2){respond(x,403,"{}");return;}
                 if(current==14||current==15&&id==3){respond(x,200,"{}");return;}
-                String data="[{\"protocol\":\"torrent\",\"magnetUrl\":\"magnet:?xt=urn:btih:fixture"+id+"\",\"title\":\"Synthetic "+id+"\"}]";
+                String data="[{\"indexerId\":"+id+",\"protocol\":\"torrent\",\"magnetUrl\":\"magnet:?xt=urn:btih:fixture"+id+"\",\"title\":\"Synthetic "+id+"\"}]";
                 respond(x,200,data);
             }catch(IOException e){/* Coordinator intentionally times out and closes slower connections. */}
             finally{x.close();}
@@ -91,7 +91,7 @@ public final class SearchIsolationTest {
             catch(ParserSearch.SearchError expected){assert expected.groups==3;}
             mode.set(3);
             try{search(base,1000);throw new AssertionError("Missing source-list API error");}
-            catch(ParserSearch.ApiError expected){}
+            catch(ParserSearch.LocalServiceUnavailable expected){assert expected.code().equals("local_service_unavailable");}
             mode.set(4);
             ParserSearch.Result empty=search(base,1000);
             assert !empty.partial()&&empty.rows.length()==0; // valid empty response != timeout
@@ -111,7 +111,8 @@ public final class SearchIsolationTest {
             try{search(base,1000);throw new AssertionError("Empty response masked known backoff");}
             catch(ParserSearch.SourceBackoff expected){assert expected.blocked==3;}
             seen.clear();mode.set(8);
-            assert search(base,1000).rows.length()==3&&seen.size()==3;
+            try{search(base,1000);throw new AssertionError("unknown health must stop search");}
+            catch(ParserSearch.PauseUnknown expected){assert seen.isEmpty();}
             seen.clear();mode.set(10);
             assert search(base,1000).rows.length()==3&&seen.size()==3;
             seen.clear();mode.set(11);

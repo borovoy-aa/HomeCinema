@@ -1,0 +1,23 @@
+BASE healthCalls=1 searchCalls=1 selectable=1 rows=1 paused=0 partial=false status=Найдено 1 · передано 1 inline=1 parseMagnet=true
+PAUSE healthCalls=1 searchCalls=0 SourceBackoff inline=1 parseMagnet=true
+STATUS503 healthCalls=1 searchCalls=1 selectable=1 rows=1 paused=-1 partial=false status=Найдено 1 · передано 1 inline=1 parseMagnet=true
+BADSTATUS healthCalls=1 searchCalls=1 selectable=1 rows=1 paused=-1 partial=false status=Найдено 1 · передано 1 inline=1 parseMagnet=true
+OTHER_ID healthCalls=1 searchCalls=1 selectable=1 rows=1 paused=0 partial=false status=Найдено 1 · передано 1 inline=1 parseMagnet=true
+NO_MAGNET_HASH healthCalls=1 searchCalls=1 selectable=0 rows=1 paused=0 partial=false status=Найдено 1 · передано 1 inline=1 parseMagnet=false
+BAD_HASH healthCalls=1 searchCalls=1 selectable=0 rows=1 paused=0 partial=false status=Найдено 1 · передано 1 inline=1 parseMagnet=false
+ROW_WITHOUT_LINK healthCalls=1 searchCalls=1 selectable=0 rows=0 paused=0 partial=false status=Найдено 1 · передано 0 · непригодных 1 inline=0 parseMagnet=false
+good inline=1 accepted=true recommendation=true
+empty inline=0 accepted=false recommendation=false
+missing inline=1 accepted=false recommendation=true
+short inline=1 accepted=false recommendation=true
+base32 inline=1 accepted=false recommendation=true
+extra inline=1 accepted=false recommendation=true
+searchHTTP=200 pauseOnRecheck=false sources=1 checks=2 searches=1 rows=0 paused=0 partial=false status=Ответ API: результатов нет
+searchHTTP=401 pauseOnRecheck=false sources=1 checks=1 searches=1 ApiAuthorization
+searchHTTP=403 pauseOnRecheck=false sources=1 checks=1 searches=1 ApiAuthorization
+searchHTTP=429 pauseOnRecheck=false sources=1 checks=2 searches=1 SearchError
+searchHTTP=503 pauseOnRecheck=false sources=1 checks=2 searches=1 SearchError
+searchHTTP=429 pauseOnRecheck=false sources=2 checks=2 searches=2 rows=0 paused=0 partial=true status=Ответ API: результатов нет · ответ API от 1 из 2 групп · тайм-ауты 0 · ошибки/занято 1
+searchHTTP=503 pauseOnRecheck=false sources=2 checks=2 searches=2 rows=0 paused=0 partial=true status=Ответ API: результатов нет · ответ API от 1 из 2 групп · тайм-ауты 0 · ошибки/занято 1
+searchHTTP=200 pauseOnRecheck=true sources=1 checks=2 searches=1 SourceBackoff
+searchHTTP=200-full pauseOnRecheck=true sources=1 checks=1 searches=1 rows=1 paused=0 partial=false status=Найдено 1 · передано 1

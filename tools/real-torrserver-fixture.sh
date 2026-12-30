@@ -7,7 +7,7 @@ python3 tools/fetch_pinned.py https://github.com/YouROK/TorrServer/releases/down
 chmod +x "$d/TorrServer"
 python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$d/json.jar"
 a=android/app/src/main/java/dev/hck/homecinema
-javac -cp "$d/json.jar" -d "$d/classes" "$a"/{TorrentCandidates,TorrentLocalApi,MediaRange,PlaybackContent,PlaybackCommandStore,QualityAdvisor}.java shared/src/main/java/dev/hck/diag/{ReadBudget,PlaybackTiming}.java test/RealTorrServerFixture.java
+javac -cp "$d/json.jar" -d "$d/classes" "$a"/{PhoneCandidateFormat,TorrentCandidates,TorrentLocalApi,MediaRange,PlaybackContent,PlaybackCommandStore,QualityAdvisor}.java shared/src/main/java/dev/hck/diag/{ReadBudget,PlaybackTiming}.java test/RealTorrServerFixture.java
 # No default routes, physical interfaces, external DNS or public trackers.
 printf '%s\n' '127.0.0.1 localhost' '11.255.255.254 fixture.invalid' '::1 localhost' >"$d/hosts"
 sudo unshare --net --mount --propagation private bash -euc '

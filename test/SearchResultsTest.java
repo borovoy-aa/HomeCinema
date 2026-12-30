@@ -29,7 +29,9 @@ public final class SearchResultsTest {
             .put(new JSONObject().put("protocol","torrent").put("infoHash","a".repeat(40)).put("private",true))
             .put(new JSONObject().put("protocol","torrent").put("infoHash","b".repeat(40)))
             .put(new JSONObject().put("protocol","torrent").put("magnetUrl",target+"&apikey=secret"));
-        assert SearchResults.inlineCount(metadata)==2;
+        assert SearchResults.inlineCount(metadata)==0; // synthetic hash and untitled row are not phone choices
+        metadata.put(row("magnet:?xt=urn:btih:"+"a".repeat(40),"Valid",100,1,"known").put("protocol","torrent"));
+        assert SearchResults.inlineCount(metadata)==1;
         SearchResults many=new SearchResults();
         JSONArray raw=new JSONArray();
         for(int i=0;i<5000;i++){

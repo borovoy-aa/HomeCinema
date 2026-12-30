@@ -44,18 +44,52 @@ final class SearchResults {
     static boolean validTarget(String target){
         return target!=null&&target.startsWith("magnet:?")&&!target.toLowerCase(Locale.ROOT).contains("apikey=");
     }
-    static int inlineCount(JSONArray items)throws Exception{
-        SearchResults distinct=new SearchResults();
+    /** Rows retained for existing TV clients are not proof that the phone can select them.
+     * Derive a bounded distinct count with the same normalized fields as the phone.
+     * Never follow a download URL from this diagnostic. */
+    static final class LinkSummary {
+        int withLink,pending,ready;
+    }
+    static int inlineCount(JSONArray items)throws Exception{return links(items).ready;}
+    static LinkSummary links(JSONArray items)throws Exception{return links(items,"",null);}
+    static LinkSummary links(JSONArray items,String sensitiveKey,String base)throws Exception{
+        LinkSummary summary=new LinkSummary();
+        SearchResults tv=new SearchResults();
         for(int i=0;i<items.length();i++){
-            JSONObject item=items.optJSONObject(i);
-            if(item==null||!"torrent".equalsIgnoreCase(item.optString("protocol")))continue;
-            String target=inlineTarget(item);
-            if(!validTarget(target))continue;
-            JSONObject projected=new JSONObject().put("downloadUrl",target);
-            for(String field:new String[]{"title","size","seeders"})if(item.has(field))projected.put(field,item.get(field));
-            distinct.add(projected);
+            JSONObject row=items.optJSONObject(i);
+            if(row==null||!"torrent".equalsIgnoreCase(row.optString("protocol")))continue;
+            String target=inlineTarget(row);
+            if(validTarget(target)){
+                summary.withLink++;
+                JSONObject projected=new JSONObject().put("downloadUrl",target);
+                for(String f:new String[]{"title","indexer","size","publishDate","seeders","leechers"})if(row.has(f))projected.put(f,row.get(f));
+                if(sensitiveKey.isEmpty()||!projected.toString().toLowerCase(Locale.ROOT).contains(sensitiveKey.toLowerCase(Locale.ROOT)))tv.add(projected);
+            }else if(!target.startsWith("magnet:?")&&sameSourceDownload(base,row)){
+                summary.pending++;
+            }
         }
-        return distinct.rows().length();
+        summary.ready=readyRows(tv.rows());
+        return summary;
+    }
+    private static boolean sameSourceDownload(String base,JSONObject row){
+        try{
+            java.net.URI u=new java.net.URI(row.optString("downloadUrl")),origin=new java.net.URI(base);
+            Object id=row.opt("indexerId");if(!(id instanceof Integer||id instanceof Long)||((Number)id).longValue()<1)return false;
+            return "http".equals(u.getScheme())&&u.getUserInfo()==null&&u.getFragment()==null&&
+                Arrays.asList("localhost","127.0.0.1").contains(u.getHost())&&u.getPort()==origin.getPort()&&
+                ("/"+id+"/download").equals(u.getRawPath());
+        }catch(Exception invalid){return false;}
+    }
+    static int readyRows(JSONArray projected){
+        Set<List<String>> distinct=new LinkedHashSet<>();
+        for(int i=0;i<Math.min(projected.length(),512)&&distinct.size()<64;i++){
+            JSONObject row=projected.optJSONObject(i);
+            if(row==null||!(row.opt("title") instanceof String))continue;
+            String title=PhoneCandidateFormat.safeLabel(row.optString("title"),256);
+            PhoneCandidateFormat.Magnet m=PhoneCandidateFormat.parseMagnet(row.optString("downloadUrl"));
+            if(title!=null&&m!=null)distinct.add(Arrays.asList(m.value,title,Long.toString(row.optLong("size",-1))));
+        }
+        return distinct.size();
     }
     /** Count every input once, and keep only the existing safe projection.
      * An inline candidate needs no network. An ineligible URL never consumes

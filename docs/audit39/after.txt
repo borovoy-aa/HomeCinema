@@ -1,0 +1,23 @@
+BASE healthCalls=2 searchCalls=1 selectable=1 rows=1 paused=0 partial=false status=Строк: 1 · передано на ТВ 1 · можно выбрать на телефоне 1 inline=1 parseMagnet=true
+PAUSE healthCalls=1 searchCalls=0 SourceBackoff inline=1 parseMagnet=true
+STATUS503 healthCalls=1 searchCalls=0 PauseUnknown inline=1 parseMagnet=true
+BADSTATUS healthCalls=1 searchCalls=0 PauseUnknown inline=1 parseMagnet=true
+OTHER_ID healthCalls=2 searchCalls=1 selectable=0 rows=0 paused=0 partial=false status=Ответ API: результатов нет · отклонено вне группы 1 inline=1 parseMagnet=true
+NO_MAGNET_HASH healthCalls=2 searchCalls=1 selectable=0 rows=1 paused=0 partial=false status=Строк: 1 · передано на ТВ 1 · можно выбрать на телефоне 0 inline=0 parseMagnet=false
+BAD_HASH healthCalls=2 searchCalls=1 selectable=0 rows=1 paused=0 partial=false status=Строк: 1 · передано на ТВ 1 · можно выбрать на телефоне 0 inline=0 parseMagnet=false
+ROW_WITHOUT_LINK healthCalls=2 searchCalls=1 selectable=0 rows=0 paused=0 partial=false status=Строк: 1 · передано на ТВ 0 · можно выбрать на телефоне 0 · непригодных 1 inline=0 parseMagnet=false
+good inline=0 accepted=true recommendation=false
+empty inline=0 accepted=false recommendation=false
+missing inline=0 accepted=false recommendation=false
+short inline=0 accepted=false recommendation=false
+base32 inline=0 accepted=false recommendation=false
+extra inline=0 accepted=false recommendation=false
+searchHTTP=200 pauseOnRecheck=false sources=1 checks=2 searches=1 rows=0 paused=0 partial=false status=Ответ API: результатов нет
+searchHTTP=401 pauseOnRecheck=false sources=1 checks=1 searches=1 ApiAuthorization
+searchHTTP=403 pauseOnRecheck=false sources=1 checks=1 searches=1 ApiAuthorization
+searchHTTP=429 pauseOnRecheck=false sources=1 checks=1 searches=1 LocalRateLimit
+searchHTTP=503 pauseOnRecheck=false sources=1 checks=1 searches=1 LocalServiceUnavailable
+searchHTTP=429 pauseOnRecheck=false sources=2 checks=2 searches=2 rows=0 paused=0 partial=true status=Непроверенных групп: 1 из 2 · в ответивших результатов нет · ответ API от 1 из 2 групп · Локальный API Prowlarr: ограничение частоты (429): 1
+searchHTTP=503 pauseOnRecheck=false sources=2 checks=2 searches=2 rows=0 paused=0 partial=true status=Непроверенных групп: 1 из 2 · в ответивших результатов нет · ответ API от 1 из 2 групп · Локальный API Prowlarr: сервис недоступен (503): 1
+searchHTTP=200 pauseOnRecheck=true sources=1 checks=2 searches=1 SourceBackoff
+searchHTTP=200-full pauseOnRecheck=true sources=1 checks=2 searches=1 rows=1 paused=1 partial=false status=Строк: 1 · передано на ТВ 1 · можно выбрать на телефоне 0 · временно приостановлено 1 из 1 источников

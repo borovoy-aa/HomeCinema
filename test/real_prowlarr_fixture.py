@@ -2,6 +2,7 @@
 Run ONLY in an isolated loopback-only netns. The first scenarios use a test
 SOCKS relay and subsequent profiles use the production-form native host binary.
 No Android, ISP or external source behavior is claimed."""
+import html
 import re, contextlib, http.server, json, os, pathlib, secrets, select, socket, socketserver, ssl, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 EXE=pathlib.Path(sys.argv[1]).resolve()
 CP=sys.argv[2]
@@ -179,7 +180,10 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             if blocked and host==SOURCE and port==443 and not native_owned:
                 body=b'fixture network unavailable';code=503;kind='text/plain'
             else:
-                body=('<table><tr class="fixture"><td><a class="title" href="/details">'+TITLE+'</a><a class="download" href="/never-download">fake</a></td></tr></table>').encode()
+                link='/never-download'
+                if TITLE in urllib.parse.parse_qs(parsed.query).get('q',[]) and chain_link.is_file():
+                    link=html.escape(chain_link.read_text(),quote=True)
+                body=('<table><tr class="fixture"><td><a class="title" href="/details">'+TITLE+'</a><a class="download" href="'+link+'">fake</a></td></tr></table>').encode()
                 code=200;kind='text/html'
         else:body=b'no external or content request';code=404;kind='text/plain'
         self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));
@@ -241,7 +245,7 @@ def wait_ready():
         except (OSError,RuntimeError,TimeoutError):time.sleep(.5)
     raise RuntimeError('Pinned Prowlarr not ready')
 with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
-    root=pathlib.Path(temp);route_evidence=root/'route-evidence.tsv';route_evidence.touch();data=root/'data';custom=data/'Definitions'/'Custom';custom.mkdir(parents=True)
+    root=pathlib.Path(temp);chain_link=root/'synthetic-chain-magnet';route_evidence=root/'route-evidence.tsv';route_evidence.touch();data=root/'data';custom=data/'Definitions'/'Custom';custom.mkdir(parents=True)
     for id,name,host in [('node01fixture','NODE01 Fixture',SOURCE),('node01other','NODE01 Other',OTHER),
                          ('node01draftok','NODE01 Draft OK',OTHER),('node01draftfail','NODE01 Draft Fail',SOURCE)]:
         (custom/(id+'.yml')).write_text(DEFINITION.format(id=id,name=name,host=host))
@@ -443,6 +447,11 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         print('Pinned API fresh Cardigann default source: baseUrl null/omitted',flush=True)
         assert result_ok(search(i)) and result_ok(search(j))
         assert count(SOURCE,443)>0 and count(OTHER,443)>0
+        # Same run, not a combination of green independent fixtures. Seeder emits
+        # the magnet used by this source, then Java selects the real search result.
+        subprocess.run(['/usr/bin/python3','test/real_torrserver_fixture.py',str(pathlib.Path(NATIVE).parent/'TorrServer'),CP],
+                       env=dict(env,NODE01_CHAIN_LINK=str(chain_link),NODE01_CHAIN_KEY=KEY),check=True,timeout=140)
+        chain_link.unlink()
         print('Pinned real Prowlarr direct synthetic search: selected and independent indexes return one legal fixture item',flush=True)
         java('check-direct',i,proxy.server_address[1],journal)
         # A simulated Android TCP refusal is not evidence against the real

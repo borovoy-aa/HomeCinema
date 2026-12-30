@@ -221,6 +221,9 @@ class _SourceBatchScreenState extends State<SourceBatchScreen>
   String label(Map<String, dynamic>? result) {
     if (result == null) return 'Не проверен';
     final count = result['count'], inline = result['inlineCount'];
+    if(result['status']=='ok' && result['linkCount'] is int){
+      return 'Строк: $count · со ссылкой: ${result['linkCount']} · можно выбрать: $inline · проверить ссылку: ${result['pendingLinkCount']}';
+    }
     if (result['status'] == 'ok' && count is int && count > 0 && inline == 0) {
       return 'Найдено: $count · готовых ссылок нет. Попробуйте другой источник.';
     }

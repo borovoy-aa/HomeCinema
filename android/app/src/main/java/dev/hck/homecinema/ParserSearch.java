@@ -52,6 +52,8 @@ final class ParserSearch {
         try{
             int status=c.getResponseCode();
             if(status==401||status==403)throw new ApiAuthorization();
+            if(status==429||status==503){GroupReport r=new GroupReport(1);r.states[0]=status==429?"rate_limit":"unavailable";r.retryAfter=status==429?retrySeconds(c.getHeaderField("Retry-After")):0;
+                if(status==429)throw new LocalRateLimit(r);throw new LocalServiceUnavailable(r);}
             if(status!=200)throw new IOException();
             JSONArray rows;
             try{rows=new JSONArray(ReadBudget.text(c.getInputStream(),2*1024*1024,deadline));}
@@ -80,7 +82,23 @@ final class ParserSearch {
         Set<Integer> paused=blocked(base,key,listed,0);
         return new Sources(listed.total,listed.enabled,listed.ids,paused==null?-1:paused.size());
     }
+    /** Bounded local API outcomes, in the order of requested groups, never remote HTTP statuses. */
+    static final class GroupReport {
+        final String[] states;
+        int retryAfter;
+        GroupReport(int n){states=new String[n];Arrays.fill(states,"busy");}
+        int count(String state){int n=0;for(String x:states)if(state.equals(x))n++;return n;}
+        String label(){
+            List<String> notes=new ArrayList<>();
+            for(String[] kind:new String[][]{{"rate_limit","ограничение частоты (429)"},{"unavailable","сервис недоступен (503)"},{"auth","доступ отклонён"},{"malformed","неверный формат"},{"timeout","тайм-аут"},{"busy","не запрошено"},{"error","прочие ошибки"}}){
+                int n=count(kind[0]);if(n!=0)notes.add(kind[1]+": "+n);
+            }
+            return notes.isEmpty()?"":"Локальный API Prowlarr: "+String.join(" · ",notes)+(retryAfter>0?" · повтор не ранее чем через "+retryAfter+" с":"");
+        }
+    }
     static final class Result {
+        GroupReport report;
+        int rejectedScope;
         final JSONArray rows;
         final String status;
         final int groups,responded,timedOut,authFailures,malformed,enabledSources,pausedSources;
@@ -110,9 +128,34 @@ final class ParserSearch {
         String label(){return "Prowlarr временно приостановил "+blocked+" из "+enabled+
             " источников после ошибок. Проверьте их состояние в Prowlarr.";}
     }
-    static final class SearchError extends IOException {
+    static final class PauseUnknown extends IOException {}
+    static class SearchError extends IOException {
         final int groups;
         SearchError(int groups){this.groups=groups;}
+    }
+    static class GroupFailure extends SearchError {
+        final GroupReport report;
+        GroupFailure(GroupReport report){super(report.states.length);this.report=report;}
+        String code(){
+            if(report.count("rate_limit")==groups)return "local_rate_limit";
+            if(report.count("unavailable")==groups)return "local_service_unavailable";
+            return "group_failure";
+        }
+    }
+    static final class LocalRateLimit extends GroupFailure {LocalRateLimit(GroupReport r){super(r);}}
+    static final class LocalServiceUnavailable extends GroupFailure {LocalServiceUnavailable(GroupReport r){super(r);}}
+    private static final class LocalGroupStatus extends IOException {
+        final int code,retry;
+        LocalGroupStatus(int code,String retry){this.code=code;this.retry=retrySeconds(retry);}
+    }
+    static int retrySeconds(String raw){
+        if(raw==null||raw.length()>96)return 0;
+        try{
+            String value=raw.trim();long seconds;
+            if(value.matches("[0-9]{1,9}"))seconds=Long.parseLong(value);
+            else seconds=java.time.Duration.between(java.time.Instant.now(),java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).getSeconds()+1;
+            return seconds>0&&seconds<=604800?(int)seconds:0;
+        }catch(Exception invalid){return 0;}
     }
     static Result search(String base,String key,String query,String type,List<String> cats)throws Exception{
         return search(base,key,query,type,cats,QUERY_MS,0,null);
@@ -171,14 +214,15 @@ final class ParserSearch {
             Sources sources;
             try{sources=sources(base,key,retain);}
             catch(SocketTimeoutException e){throw new ApiTimeout();}
-            catch(ApiAuthorization|ApiMalformed e){throw e;}
+            catch(ApiAuthorization|ApiMalformed|GroupFailure e){throw e;}
             catch(Exception e){throw new ApiError();}
             if(sources.enabled==0)throw new NoSources(sources);
             if(sources.ids.size()!=sources.enabled||sources.enabled>MAX_SOURCES)throw new ApiError();
             // Match the exact health predicate used by pinned Prowlarr's
             // IndexerFactory.Enabled(): enabled does not mean available.
             Set<Integer> blocked=blocked(base,key,sources,1);
-            if(blocked!=null&&blocked.size()==sources.enabled)
+            if(blocked==null)throw new PauseUnknown();
+            if(blocked.size()==sources.enabled)
                 throw new SourceBackoff(sources.enabled,blocked.size());
             List<Integer> usable=new ArrayList<>(sources.ids);
             if(blocked!=null)usable.removeAll(blocked);
@@ -237,7 +281,7 @@ final class ParserSearch {
         try{
             c=open(url,key,remaining);status=c.getResponseCode();
             if(status==401||status==403)throw new ApiAuthorization();
-            if(status!=200)throw new IOException("Search API rejected request");
+            if(status!=200)throw new LocalGroupStatus(status,status==429?c.getHeaderField("Retry-After"):null);
             try{return new JSONArray(ReadBudget.text(c.getInputStream(),size,deadline));}
             catch(JSONException invalid){throw new ApiMalformed();}
         }finally{
@@ -259,12 +303,17 @@ final class ParserSearch {
         CompletionService<Batch> results=new ExecutorCompletionService<>(WORKERS);
         List<Future<Batch>> futures=new ArrayList<>();
         JSONArray[] batches=new JSONArray[n];
+        GroupReport report=new GroupReport(n);
+        Map<Future<Batch>,Integer> ordinals=new IdentityHashMap<>();
         try{
             for(int i=0;i<n;i++){
                 StringBuilder address=new StringBuilder(url);
                 for(int id:groups.get(i))address.append("&indexerIds=").append(id);
                 final int index=i;final String endpoint=address.toString();
-                try{futures.add(results.submit(()->new Batch(index,request(endpoint,key,requestDeadline,size,index+1))));}
+                try{
+                    Future<Batch> f=results.submit(()->new Batch(index,request(endpoint,key,requestDeadline,size,index+1)));
+                    futures.add(f);ordinals.put(f,index);report.states[index]="timeout";
+                }
                 catch(RejectedExecutionException e){/* no queue: report a partial response, or Busy if none started */}
             }
             if(futures.isEmpty())throw new Busy();
@@ -273,11 +322,18 @@ final class ParserSearch {
                 Future<Batch> future=remaining<=0?results.poll():results.poll(remaining,TimeUnit.NANOSECONDS);
                 if(future==null)break;
                 completed++;
-                try{Batch batch=future.get();batches[batch.index]=batch.rows;responded++;}
+                try{Batch batch=future.get();batches[batch.index]=batch.rows;report.states[batch.index]="ok";responded++;}
                 catch(ExecutionException e){
-                    if(e.getCause() instanceof SocketTimeoutException)timedOut++;
-                    else if(e.getCause() instanceof ApiAuthorization)authFailures++;
-                    else if(e.getCause() instanceof ApiMalformed)malformed++;
+                    int index=ordinals.get(future);
+                    Throwable cause=e.getCause();
+                    if(cause instanceof SocketTimeoutException){timedOut++;report.states[index]="timeout";}
+                    else if(cause instanceof ApiAuthorization){authFailures++;report.states[index]="auth";}
+                    else if(cause instanceof ApiMalformed){malformed++;report.states[index]="malformed";}
+                    else if(cause instanceof LocalGroupStatus){
+                        LocalGroupStatus local=(LocalGroupStatus)cause;
+                        report.states[index]=local.code==429?"rate_limit":local.code==503?"unavailable":"error";
+                        report.retryAfter=Math.max(report.retryAfter,local.retry);
+                    }else report.states[index]="error";
                 }
             }
             // The common deadline is authoritative even if an HTTP peer never
@@ -290,15 +346,37 @@ final class ParserSearch {
         if(responded==0){
             if(authFailures==n)throw new ApiAuthorization();
             if(malformed==n)throw new ApiMalformed();
+            if(report.count("rate_limit")==n)throw new LocalRateLimit(report);
+            if(report.count("unavailable")==n)throw new LocalServiceUnavailable(report);
+            if(report.count("rate_limit")+report.count("unavailable")>0)throw new GroupFailure(report);
             Set<Integer> after=blocked(base,key,sources,2);
             if(after!=null&&after.size()==sources.enabled)throw new SourceBackoff(sources.enabled,after.size());
             if(timedOut>0)throw new SourcesTimeout(n,timedOut);
             throw new SearchError(n);
         }
         JSONArray src=new JSONArray();
-        for(JSONArray batch:batches)if(batch!=null)for(int i=0;i<batch.length();i++)src.put(batch.get(i));
+        int outOfScope=0;
+        for(int g=0;g<n;g++){
+            JSONArray batch=batches[g];if(batch==null)continue;
+            for(int i=0;i<batch.length();i++){
+                JSONObject row=batch.optJSONObject(i);
+                Object id=row==null?null:row.opt("indexerId");
+                if(!(id instanceof Integer||id instanceof Long)||((Number)id).longValue()<=0||
+                    ((Number)id).longValue()>Integer.MAX_VALUE||!groups.get(g).contains(((Number)id).intValue())||
+                    !"torrent".equalsIgnoreCase(row.optString("protocol"))){outOfScope++;continue;}
+                // The numeric path on a deferred URL must belong to this exact row too.
+                // Inline results do not access the URL.
+                String link=row.optString("downloadUrl");
+                if(!SearchResults.inlineTarget(row).startsWith("magnet:?")&&eligibleDownload(base,link)&&
+                        !new URI(link).getPath().equals("/"+((Number)id).intValue()+"/download")){outOfScope++;continue;}
+                src.put(row);
+            }
+        }
+        // One local health refresh, never a repeated search. Before optional
+        // downloads, revoke resolution if the status can no longer be trusted.
+        Set<Integer> after=blocked(base,key,sources,2);
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
-        SearchResults.Projection accounting=SearchResults.project(src,key,link->eligibleDownload(base,link),
+        SearchResults.Projection accounting=SearchResults.project(src,key,link->after!=null&&eligibleDownload(base,link)&&!after.contains(downloadSource(link)),
             (link,end)->resolve(base,key,link,end),4,deadline,System::nanoTime,row->retain&&before!=null&&
                 ids.contains(row.optInt("indexerId",-1))&&sources.identities.containsKey(row.optInt("indexerId",-1)));
         int torrents=accounting.torrents;
@@ -308,32 +386,30 @@ final class ParserSearch {
         int[] counts={accounting.input,accounting.inline,accounting.converted,
             accounting.duplicates(),accounting.invalid,accounting.failed,accounting.skipped,accounting.attempted};
         for(int i=0;i<counts.length;i++)PhoneTrace.log("phone.search_projection",correlation,i+1,counts[i]);
-        Set<Integer> after=before;
-        if(torrents==0){
-            after=blocked(base,key,sources,2);
-            if(accounting.input==0&&after!=null&&after.size()==sources.enabled)throw new SourceBackoff(sources.enabled,after.size());
-        }
-        String status=torrents==0?"Ответ API: результатов нет":
-            "Найдено "+torrents+" · передано "+safe.length();
+        if(responded==n&&accounting.input==0&&after!=null&&after.size()==sources.enabled)throw new SourceBackoff(sources.enabled,after.size());
+        String status=torrents==0?(responded<n?"Непроверенных групп: "+(n-responded)+" из "+n+" · в ответивших результатов нет":"Ответ API: результатов нет"):
+            "Строк: "+torrents+" · передано на ТВ "+safe.length()+" · можно выбрать на телефоне "+SearchResults.readyRows(safe);
+        if(outOfScope>0)status+=" · отклонено вне группы "+outOfScope;
         if(accounting.input!=torrents)status+=" · строк API "+accounting.input;
         if(accounting.duplicates()>0)status+=" · дублей "+accounting.duplicates();
         if(accounting.invalid>0)status+=" · непригодных "+accounting.invalid;
         if(accounting.failed>0)status+=" · преобразование не удалось "+accounting.failed;
         if(accounting.skipped>0)status+=" · не проверены по лимиту "+accounting.skipped;
         if(after!=null&&!after.isEmpty())status+=" · временно приостановлено "+after.size()+" из "+sources.enabled+" источников";
-        if(torrents==0&&after==null)status+=" · состояние источников не проверено";
+        if(after==null)status+=" · статус пауз не подтверждён: обновите состояние";
         if(n>1)status+=" · ответ API от "+responded+" из "+n+" групп";
-        if(responded<n)status+=" · тайм-ауты "+timedOut+" · ошибки/занято "+(n-responded-timedOut);
-        if(authFailures>0)status+=" · доступ отклонён в группах "+authFailures;
-        if(malformed>0)status+=" · неверный формат в группах "+malformed;
+        if(responded<n)status+=" · "+report.label();
         if(accounting.remaining()>0&&!Objects.equals(proof,routeSnapshot(route,base,key)))accounting.discardPending();
         Continuation continuation=accounting.remaining()>0?new Continuation(base,key,sources,accounting,correlation,n,responded,timedOut,authFailures,malformed,route,proof):null;
-        return new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation,sources.enabled,after==null?-1:after.size());
+        Result result=new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation,sources.enabled,after==null?-1:after.size());
+        result.report=report;result.rejectedScope=outOfScope;
+        if(continuation!=null){continuation.report=report;continuation.rejectedScope=outOfScope;}return result;
     }
     /** A single bounded in-memory projection. Never serialise it, persist it
      * or offer it to a different request owner. The gateway will own that
      * binding when the user-visible continuation is integrated. */
     static final class Continuation {
+        GroupReport report;int rejectedScope;
         private final String base,keyFingerprint,routeProof;
         private final RoutePolicy route;
         private final Sources original;
@@ -373,10 +449,12 @@ final class ParserSearch {
                 int[] counts={projection.input,projection.inline,projection.converted,projection.duplicates(),
                     projection.invalid,projection.failed,projection.skipped,projection.attempted};
                 for(int i=0;i<counts.length;i++)PhoneTrace.log("phone.search_projection",correlation,i+1,counts[i]);
-                String status="Найдено "+projection.torrents+" · передано "+projection.unique()+
+                String status="Строк: "+projection.torrents+" · передано на ТВ "+projection.unique()+" · можно выбрать на телефоне "+SearchResults.readyRows(projection.rows())+
                     " · не проверены по лимиту "+projection.skipped;
+                if(responded<groups&&report!=null)status+=" · непроверенных групп "+(groups-responded)+" · "+report.label();
                 if(remaining()==0)discard();
-                return new Result(projection.rows(),status,groups,responded,timedOut,authFailures,malformed,projection,closed?null:this,now.enabled,blocked.size());
+                Result result=new Result(projection.rows(),status,groups,responded,timedOut,authFailures,malformed,projection,closed?null:this,now.enabled,blocked.size());
+                result.report=report;result.rejectedScope=rejectedScope;return result;
             }catch(Busy e){throw e;}
             catch(Exception e){discard();throw e;}
             finally{SEARCHES.release();}
@@ -395,6 +473,9 @@ final class ParserSearch {
                 Arrays.asList("localhost","127.0.0.1").contains(u.getHost())&&
                 u.getPort()==origin.getPort()&&u.getPath().matches("/[0-9]+/download");
         }catch(Exception invalid){return false;}
+    }
+    private static int downloadSource(String link){
+        try{return Integer.parseInt(new URI(link).getPath().split("/")[1]);}catch(Exception invalid){return -1;}
     }
     private static String resolve(String base,String key,String link,long deadline){
         HttpURLConnection c=null;

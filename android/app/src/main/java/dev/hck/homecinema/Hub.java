@@ -1239,6 +1239,8 @@ public class Hub extends Service {
                 return out;
             }catch(ParserSearch.NoSources e){Map<String,Object> m=torrentStatus(e.sources.total==0?"no_sources":"sources_disabled");m.put("enabledSources",e.sources.enabled);return m;}
             catch(ParserSearch.SourceBackoff e){Map<String,Object> m=torrentStatus("source_backoff");m.put("enabledSources",e.enabled);m.put("pausedSources",e.blocked);return m;}
+            catch(ParserSearch.PauseUnknown e){return torrentStatus("pause_unknown");}
+            catch(ParserSearch.GroupFailure e){Map<String,Object> m=torrentStatus(e.code());m.put("detail",e.report.label());m.put("retryAfterSeconds",e.report.retryAfter);return m;}
             catch(ParserSearch.Busy e){return torrentStatus("busy");}
             catch(ParserSearch.ApiAuthorization e){return torrentStatus("parser_auth");}
             catch(ParserSearch.ApiMalformed e){return torrentStatus("parser_malformed");}
@@ -1270,11 +1272,7 @@ public class Hub extends Service {
             finally{if(!offered)phoneSearchContinuations.remove(retained);}
         }
         Map<String,Object> torrentProjection(TorrentCandidates.Lease lease,PlaybackCommandStore.Scope scope,ParserSearch.Result found,boolean resume){
-            List<TorrentCandidates.Raw> input=new ArrayList<>();
-            for(int i=0;i<Math.min(found.rows.length(),512);i++){
-                JSONObject row=found.rows.optJSONObject(i);
-                input.add(row==null?null:new TorrentCandidates.Raw(row.optString("downloadUrl"),row.optString("title"),row.optString("indexer"),row.optLong("size",-1),row.optLong("seeders",-1)));
-            }
+            List<TorrentCandidates.Raw> input=TorrentCandidates.fromSearchRows(found.rows);
             TorrentCandidates.Projection selected=torrentCandidates.project(lease,scope,input,resume);
             if(selected==null)return torrentStatus("stale");
             Map<String,Object> out=torrentStatus(found.partial()?"partial":selected.items.isEmpty()?"empty":"ready");
@@ -1287,9 +1285,14 @@ public class Hub extends Service {
         private Map<String,Object> searchCounters(ParserSearch.Result found){
             Map<String,Object> out=new LinkedHashMap<>();
             SearchResults.Projection a=found.accounting;
-            out.put("input",a.input);out.put("torrentRows",a.torrents);out.put("returned",found.rows.length());
+            out.put("input",a.input+found.rejectedScope);out.put("rejectedScope",found.rejectedScope);out.put("torrentRows",a.torrents);out.put("returned",found.rows.length());
             out.put("invalid",a.invalid);out.put("conversionFailed",a.failed);out.put("skipped",a.skipped);
             out.put("duplicates",a.duplicates());out.put("groups",found.groups);out.put("responded",found.responded);
+            if(found.report!=null){
+                out.put("groupStates",Arrays.asList(found.report.states));out.put("groupDetail",found.report.label());
+                out.put("retryAfterSeconds",found.report.retryAfter);
+            }
+            out.put("pauseKnown",found.pausedSources>=0);
             out.put("timedOut",found.timedOut);out.put("enabledSources",found.enabledSources);out.put("pausedSources",found.pausedSources);
             return out;
         }
@@ -1808,6 +1811,14 @@ public class Hub extends Service {
                     String token=searchContinuations.offer(lease,result);
                     if(!token.isEmpty()){response.addHeader("X-Node01-Search-More",token);offered=true;}
                 }
+                return response;
+            }catch(ParserSearch.PauseUnknown e){
+                comparisonResult.put("status","pause_unknown");lastSearch="Статус пауз неизвестен. Обновите состояние источников: поиск не отправлен.";
+                return newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain","PAUSE_UNKNOWN");
+            }catch(ParserSearch.GroupFailure e){
+                comparisonResult.put("status",e.code());lastSearch=e.report.label();
+                Response response=newFixedLengthResponse(SERVICE_UNAVAILABLE,"text/plain",e.code().toUpperCase(Locale.ROOT));
+                if(e.report.retryAfter>0)response.addHeader("Retry-After",Integer.toString(e.report.retryAfter));
                 return response;
             }catch(ParserSearch.NoSources e){
                 comparisonResult.put("status",e.sources.total==0?"no_sources":"sources_disabled");

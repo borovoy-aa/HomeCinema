@@ -28,12 +28,19 @@ printf '%s\n' 'package dev.hck.homecinema; final class NetworkDoctor {static int
 printf '%s\n' 'package dev.hck.homecinema; final class LocalProxyProbe {static final String CONTROL_HOST="dl-cdn.alpinelinux.org";}' >"$d/stubs/dev/hck/homecinema/LocalProxyProbe.java"
 read_budget="$(find . -path '*/dev/hck/diag/ReadBudget.java' -print -quit)"
 test -n "$read_budget"
-javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" $(find "$d/stubs" -name '*.java') android/app/src/main/java/dev/hck/homecinema/{EmbeddedByeDpi,DohProbe,SourceRouteChoice,SourceConnectionCheck,SourceSetup,SavedSourceAlternate,ProwlarrFailureEvidence}.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/SearchResults.java android/app/src/main/java/dev/hck/homecinema/ScopedRelay.java android/app/src/main/java/dev/hck/homecinema/ScopedChildPool.java android/app/src/main/java/dev/hck/homecinema/ScopedEnginePool.java android/app/src/main/java/dev/hck/homecinema/ScopedRouteSlots.java android/app/src/main/java/dev/hck/homecinema/ScopedMultiRoute.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java test/MultiProwlarrFixture.java
+javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" $(find "$d/stubs" -name '*.java') android/app/src/main/java/dev/hck/homecinema/{EmbeddedByeDpi,DohProbe,SourceRouteChoice,SourceConnectionCheck,SourceSetup,SavedSourceAlternate,ProwlarrFailureEvidence}.java android/app/src/main/java/dev/hck/homecinema/ScopedProxyRoute.java android/app/src/main/java/dev/hck/homecinema/{SearchResults,PhoneCandidateFormat}.java android/app/src/main/java/dev/hck/homecinema/ScopedRelay.java android/app/src/main/java/dev/hck/homecinema/ScopedChildPool.java android/app/src/main/java/dev/hck/homecinema/ScopedEnginePool.java android/app/src/main/java/dev/hck/homecinema/ScopedRouteSlots.java android/app/src/main/java/dev/hck/homecinema/ScopedMultiRoute.java test/RealProwlarrFixture.java test/NativeProwlarrFixture.java test/MultiProwlarrFixture.java
+# Compile the production search -> phone selection -> local stream path.
+printf '%s\n' 'package dev.hck.homecinema; final class PhoneTrace { static void log(String e,long a,long b,long c){} }' >"$d/PhoneTrace.java"
+a=android/app/src/main/java/dev/hck/homecinema
+javac -cp "$d/classes:$d/json.jar" -d "$d/classes" "$d/PhoneTrace.java" "$a"/{ParserSearch,TorrentMagnet,NativeTorrent,TorrentCandidates,TorrentLocalApi,MediaRange,PlaybackContent,PlaybackCommandStore,QualityAdvisor}.java shared/src/main/java/dev/hck/diag/PlaybackTiming.java test/{RealTorrServerFixture,RealSearchSelection}.java
+python3 tools/fetch_pinned.py https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64 0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb "$d/TorrServer"
+chmod +x "$d/TorrServer"
 # No default route, no physical NIC, localhost-only fixture hosts.
-printf '%s\n' '127.0.0.1 localhost indexers.prowlarr.com' '11.255.255.254 authorized.example.org independent.example.org prowlarr.servarr.com' '::1 localhost' >"$d/hosts"
+printf '%s\n' '127.0.0.1 localhost indexers.prowlarr.com' '11.255.255.254 fixture.invalid authorized.example.org independent.example.org prowlarr.servarr.com' '::1 localhost' >"$d/hosts"
 sudo unshare --net --mount --propagation private bash -euc '
   ip link set lo up
   ip address add 11.255.255.254/32 dev lo
+  ip address add 11.255.255.253/32 dev lo
   test -z "$(ip route show default)"
   test -z "$(ip -6 route show default)"
   mount --bind "$1" /etc/hosts

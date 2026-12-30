@@ -93,7 +93,11 @@ final class RouteMemory {
             Object decoded=input.nextValue();
             if(!(decoded instanceof JSONObject)||input.nextClean()!=0)throw new IOException("Malformed history");
             JSONObject root=(JSONObject)decoded;
-            if(root.length()!=2||number(root.opt("version"),1,1)!=1)throw new IOException("History schema");
+            if(root.length()!=2)throw new IOException("History schema");
+            long version=number(root.opt("version"),1,2);
+            // Old recommendations predate strict phone-selectability evidence.
+            // Suppress, do not erase on read or on unsuccessful observations.
+            if(version==1)return new ArrayList<>();
             JSONArray data=root.getJSONArray("entries");
             if(data.length()>MAX)throw new IOException("History limit");
             List<Entry> rows=new ArrayList<>();
@@ -111,7 +115,7 @@ final class RouteMemory {
     private void write(List<Entry> rows)throws IOException{
         try{
             JSONArray data=new JSONArray();for(Entry e:rows)data.put(e.encode());
-            String raw=new JSONObject().put("version",1).put("entries",data).toString();
+            String raw=new JSONObject().put("version",2).put("entries",data).toString();
             if(raw.length()>MAX_TEXT||rows.size()>MAX)throw new IOException("History limit");
             store.write(raw);
         }catch(JSONException invalid){throw new IOException("History unreadable");}

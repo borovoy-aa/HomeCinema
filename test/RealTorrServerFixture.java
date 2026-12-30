@@ -19,6 +19,9 @@ public final class RealTorrServerFixture {
         var result=registry.commit(lease,scope,List.of(new TorrentCandidates.Raw(magnet,"Synthetic payload","Local test",expected.length,1)));
         check(result.size()==1,"candidate");
         var candidate=registry.selected(lease.id,(String)result.get(0).get("id"),scope);
+        checkMedia(candidate,port,expected,null);
+    }
+    static void checkMedia(TorrentCandidates.Candidate candidate,int port,byte[] expected,Path received)throws Exception{
         AtomicBoolean allowed=new AtomicBoolean(true);
         TorrentLocalApi api=new TorrentLocalApi("127.0.0.1",port,"fixture",allowed::get);
         var snapshot=api.add(candidate);
@@ -35,6 +38,12 @@ public final class RealTorrServerFixture {
         byte[] actual;
         try(InputStream in=content.open(range,allowed::get)){actual=in.readAllBytes();}
         check(Arrays.equals(actual,Arrays.copyOfRange(expected,16364,49176)),"peer bytes");
+        if(received!=null){
+            try(InputStream full=content.open(MediaRange.parse("bytes=0-"+(expected.length-1),expected.length),allowed::get)){
+                byte[] bytes=full.readNBytes(expected.length+1);
+                check(Arrays.equals(expected,bytes),"complete stream identity");Files.write(received,bytes);
+            }
+        }
         var finalStatus=api.read(candidate.hash);
         allowed.set(false);check(!content.permitted(),"revoke");
         System.out.println("Real TorrServer MatriX.152: exact candidate, actual metadata, file index "+file.index+", "+actual.length+" verified peer bytes; peers="+finalStatus.peers+" useful="+finalStatus.useful+"; revoke PASS");

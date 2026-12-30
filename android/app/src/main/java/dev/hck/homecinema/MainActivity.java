@@ -1071,6 +1071,8 @@ public class MainActivity extends FlutterActivity {
                             PhoneTrace.log("phone.search_groups",found.groups,found.responded,found.timedOut);
                         }
                     }catch(ParserSearch.NoSources e){message=e.sources.label();}
+                    catch(ParserSearch.PauseUnknown e){message="Статус пауз неизвестен. Обновите состояние источников; поиск не отправлен.";}
+                    catch(ParserSearch.GroupFailure e){message=e.report.label();}
                     catch(ParserSearch.SourceBackoff e){message=e.label();PhoneTrace.log("phone.search_result",9,-1,0);}
                     catch(ParserSearch.Busy e){message="Поиск занят другими запросами · повторите позже";}
                     catch(ParserSearch.ApiTimeout e){message="Локальный API Prowlarr не ответил на проверку источников";}

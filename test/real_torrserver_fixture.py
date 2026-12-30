@@ -1,4 +1,5 @@
 """Real local libtorrent seeder, synthetic content, isolated network only."""
+import os
 import hashlib
 import http.server
 import json
@@ -27,6 +28,11 @@ def benc(v):
         return b"d" + b"".join(benc(k) + benc(v[k]) for k in sorted(v)) + b"e"
     raise ValueError(type(v))
 
+CHAIN=os.environ.get('NODE01_CHAIN_LINK')
+if CHAIN:
+    # Generated test pattern, no sound, no third-party media.
+    PAYLOAD=subprocess.check_output(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=640x360:rate=25','-t','3','-an','-c:v','mpeg4','-q:v','3','-threads','1','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'])
+    assert 49176<len(PAYLOAD)<4*1024*1024
 INFO = benc({b"length":len(PAYLOAD), b"name":b"fixture.mp4", b"piece length":PIECE,
              b"pieces":b"".join(hashlib.sha1(PAYLOAD[i:i+PIECE]).digest()
                                for i in range(0, len(PAYLOAD), PIECE))})
@@ -70,6 +76,7 @@ def main():
     magnet=f"magnet:?xt=urn:btih:{HASH.hex()}&tr={urllib.parse.quote(url,safe='')}"
     with tempfile.TemporaryDirectory() as tmp:
         d=pathlib.Path(tmp)
+        if CHAIN:pathlib.Path(CHAIN).write_text(magnet)
         (d/"fixture.mp4").write_bytes(PAYLOAD)
         (d/"payload.bin").write_bytes(PAYLOAD)
         # A standard peer is required because the pinned daemon initiates
@@ -106,7 +113,18 @@ def main():
                             if response.status==200:break
                     except OSError:time.sleep(.25)
                 else:raise RuntimeError("daemon did not start")
-                subprocess.run(["java","-ea","-cp",sys.argv[2],"dev.hck.homecinema.RealTorrServerFixture",magnet,str(port),str(d/"payload.bin")],check=True,timeout=60)
+                if CHAIN:
+                    received=d/'received.mp4'
+                    subprocess.run(['java','-ea','-cp',sys.argv[2],'dev.hck.homecinema.RealSearchSelection',HASH.hex(),str(port),str(d/'payload.bin'),str(received)],check=True,timeout=75)
+                    def frame(file):
+                        data=subprocess.check_output(['ffmpeg','-v','error','-i',str(file),'-frames:v','1','-f','framemd5','pipe:1'])
+                        row=[x for x in data.splitlines() if x and not x.startswith(b'#')]
+                        assert len(row)==1
+                        return row[0]
+                    assert frame(received)==frame(d/'fixture.mp4')
+                    print('One chain: generated source -> real Prowlarr -> selected phone ID -> real peer -> identical bytes -> first decoded reference frame PASS',flush=True)
+                else:
+                    subprocess.run(["java","-ea","-cp",sys.argv[2],"dev.hck.homecinema.RealTorrServerFixture",magnet,str(port),str(d/"payload.bin")],check=True,timeout=60)
                 assert events["tracker"]>0,events
                 uploaded=handle.status().total_payload_upload
                 assert uploaded>0,uploaded

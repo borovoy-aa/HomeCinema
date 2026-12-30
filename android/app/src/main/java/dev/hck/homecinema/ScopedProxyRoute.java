@@ -24,6 +24,7 @@ final class ScopedProxyRoute {
         // A host configuration snapshot is separate from indexer tags. Only
         // this three-state observation may leave the local API adapter.
         default String globalProxyState(){return "unknown";}
+        default SearchResults.LinkSummary links(JSONArray rows)throws Exception{return SearchResults.links(rows);}
     }
     interface Store {String read()throws Exception;void write(String value)throws Exception;}
     interface Inventory {List<String> readAll()throws Exception;}
@@ -120,6 +121,7 @@ final class ScopedProxyRoute {
                 positive(new URI(base).getPort(),65535)==0||key==null||!key.matches("[0-9a-fA-F]{32}"))throw new IOException("Local API required");
             this.base=base;this.key=key;this.observationDeadline=observationDeadline;
         }
+        @Override public SearchResults.LinkSummary links(JSONArray rows)throws Exception{return SearchResults.links(rows,key,base);}
         @Override public String globalProxyState(){
             // Explicit inventory only. The official host config contains
             // secrets, so parse in-memory, return only the boolean category,
@@ -946,7 +948,10 @@ final class ScopedProxyRoute {
                 Map<String,Object> result=searchResult(count==0?"empty":"ok",count==0?
                     "Prowlarr вернул пустой ответ. Доступность самого источника не подтверждена.":
                     "Получены строки поиска. Воспроизведение отдельно не проверено.",scope,source,profile,count,started);
-                result.put("inlineCount",SearchResults.inlineCount(rows));
+                SearchResults.LinkSummary links=api.links(rows);
+                result.put("inlineCount",links.ready); // phone-selectable now, not a byte or frame
+                result.put("linkCount",links.withLink);
+                result.put("pendingLinkCount",links.pending);
                 result.put("searchDispatched",true);
                 // Observation uses the same two snapshots, not a new search or
                 // background operation. Memory failures do not undo search.

@@ -82,6 +82,10 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     'sources_disabled'=>'Все источники выключены. Включите нужные в настройках поиска.',
     'parser_malformed'=>'Локальный поиск вернул неверный формат. Проверьте состояние сервера.',
     'source_backoff'=>'Поиск приостановлен Prowlarr после ошибок. Откройте состояние источников, чтобы узнать срок и причину паузы.',
+    'pause_unknown'=>'Не удалось проверить паузы. Запрос не отправлен. Обновите состояние источников.',
+    'local_rate_limit'=>'Локальный Prowlarr ограничил частоту запросов. Повторите позже.',
+    'local_service_unavailable'=>'Локальный Prowlarr временно недоступен. Проверьте состояние сервера.',
+    'group_failure'=>'Группы источников не ответили. Проверьте состояние Prowlarr.',
     'parser_auth'=>'Локальный поиск отклонил авторизацию.',
     'timeout'=>'Источники не ответили за отведённое время.',
     'busy'=>'Поиск занят. Повторите вручную позже.',
@@ -123,15 +127,21 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(input is num){
       final parts=<String>['Получено ${input.toInt()}. ${results.isEmpty?'Открыть пока нечего':'Доступно для выбора: ${results.length}'}'];
       void count(String field,String label){final value=found[field];if(value is num&&value>0)parts.add('$label: ${value.toInt()}');}
-      count('invalid','Неверный формат');count('duplicates','Дубли');count('conversionFailed','Ссылки не получены');
+      count('rejectedScope','Не относятся к запрошенным источникам');count('invalid','Неверный формат');count('duplicates','Дубли');count('conversionFailed','Ссылки не получены');
       count('skipped','Не проверены');count('finalRejected','Не поддерживаются');count('finalDuplicates','Дубли конечного списка');count('truncated','За пределом списка');
-      if(found['status']=='partial')parts.add('Часть групп не ответила');
+      if(found['status']=='partial'){
+        final groups=found['groups'],answered=found['responded'];
+        parts.insert(0,groups is int&&answered is int?'Не проверено групп: ${groups-answered} из $groups':'Часть групп не ответила');
+        if(found['groupDetail'] is String && (found['groupDetail'] as String).isNotEmpty)parts.add(found['groupDetail'] as String);
+      }
+      if(found['pauseKnown']==false)parts.add('Статус пауз не подтверждён: обновите состояние');
       count('pausedSources','Источников на паузе');
       if((found['skipped'] is num&&(found['skipped'] as num)>0)&&moreToken.isEmpty)parts.add('Продолжение недоступно; выполните новый поиск');
       note=searchStatus=='source_backoff'?'${status(searchStatus)}\n${parts.join(' · ')}':parts.join(' · ');
     }else{
       note=found['status']=='ready'?'Результатов: ${results.length}':found['status']=='partial'?
           'Часть источников не ответила. Результатов: ${results.length}':status(found['status']);
+      if(const {'local_rate_limit','local_service_unavailable','group_failure'}.contains(found['status'])&&found['detail'] is String)note=found['detail'] as String;
       final returned=found['returned'];if(returned is num&&returned>results.length)note+=' · Не все записи поддерживаются.';
     }
     searchNote=note;

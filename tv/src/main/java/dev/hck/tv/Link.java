@@ -20,6 +20,13 @@ final class Link {
     static final class SearchUpstreamTimeout extends SocketTimeoutException {}
     static final class SearchApiTimeout extends SocketTimeoutException {}
     static final class SearchApiError extends IOException {}
+    static final class PauseUnknown extends IOException {}
+    static final class SearchLocalFailure extends IOException {
+        final String code;final int retry;
+        SearchLocalFailure(String code,String seconds){this.code=code;int r=0;
+            try{if(seconds!=null&&seconds.matches("[0-9]{1,6}"))r=Integer.parseInt(seconds);}catch(Exception ignored){}
+            retry=r>0&&r<=604800?r:0;}
+    }
     static final class SearchApiAuthorization extends IOException {}
     static final class SearchApiMalformed extends IOException {}
     static final class SearchError extends IOException {}
@@ -101,6 +108,9 @@ final class Link {
                     if(error!=null){
                         String code=ReadBudget.text(error,64,deadline);
                         if("NO_SOURCES".equals(code))throw new NoSources();
+                        if("PAUSE_UNKNOWN".equals(code))throw new PauseUnknown();
+                        if("LOCAL_RATE_LIMIT".equals(code)||"LOCAL_SERVICE_UNAVAILABLE".equals(code)||"GROUP_FAILURE".equals(code))
+                            throw new SearchLocalFailure(code,con.getHeaderField("Retry-After"));
                         if("SOURCE_BACKOFF".equals(code))throw new SourceBackoff();
                         if("ROUTE_RESTORED".equals(code))throw new RouteRestored();
                         if("ROUTE_PENDING".equals(code))throw new RoutePending();
