@@ -1,16 +1,27 @@
+using System.Diagnostics;
 using System.Diagnostics.Tracing;
 using System.Text.Json;
-using System.Collections.Concurrent;
 
 // CI only. No application APK or deployment bundle includes this assembly.
 public static class StartupHook
 {
     private static Probe? listener;
+    private static ActivityListener? activityListener;
     public static void Initialize()
     {
         var path = Environment.GetEnvironmentVariable("NODE01_DNS_EVIDENCE");
         if (string.IsNullOrEmpty(path)) return;
         listener = new Probe(path);
+        // The pinned Prowlarr runtime is .NET 10. Its DNS ActivitySource exposes
+        // the actual array returned by the in-process resolver, unlike EventSource.
+        activityListener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name == "Experimental.System.Net.NameResolution",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = listener.Resolved
+        };
+        ActivitySource.AddActivityListener(activityListener);
     }
 
     private sealed class Probe : EventListener
@@ -71,6 +82,20 @@ public static class StartupHook
                     Write(new { kind = "connection", pid = Environment.ProcessId, activity, host,
                         address = Payload("remoteAddress"), connection = Payload("connectionId") });
             }
+        }
+        public void Resolved(Activity span)
+        {
+            if (span.OperationName != "Experimental.System.Net.NameResolution.DnsLookup") return;
+            var host = span.GetTagItem("dns.question.name") as string;
+            if (!IsFixture(host)) return;
+            var answers = span.GetTagItem("dns.answers") as string[] ?? Array.Empty<string>();
+            // Never write other addresses: capture precisely whether the fixture
+            // answer really entered this CLR's return value, and its cardinality.
+            var expected = answers.Count(a => a == "11.255.255.254" || a == "::ffff:11.255.255.254");
+            var error = span.GetTagItem("error.type") as string;
+            var category = error is "host_not_found" or "try_again" or "no_recovery" or "address_family_not_supported" ? error : error == null ? null : "other";
+            Write(new { kind = "dns-answer", pid = Environment.ProcessId, host, span = span.SpanId.ToString(),
+                count = answers.Length, expected, error = category, failed = span.Status == ActivityStatusCode.Error });
         }
         private void Write(object record)
         {

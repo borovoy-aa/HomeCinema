@@ -366,9 +366,9 @@ final class ParserSearch {
                     !"torrent".equalsIgnoreCase(row.optString("protocol"))){outOfScope++;continue;}
                 // The numeric path on a deferred URL must belong to this exact row too.
                 // Inline results do not access the URL.
-                String link=row.optString("downloadUrl");
+                String link=SearchResults.downloadLink(row);
                 if(!SearchResults.inlineTarget(row).startsWith("magnet:?")&&eligibleDownload(base,link)&&
-                        !new URI(link).getPath().equals("/"+((Number)id).intValue()+"/download")){outOfScope++;continue;}
+                        !new URI(link).getRawPath().equals("/"+((Number)id).intValue()+"/download")){outOfScope++;continue;}
                 src.put(row);
             }
         }
@@ -471,7 +471,7 @@ final class ParserSearch {
             URI u=new URI(link),origin=new URI(base);
             return "http".equals(u.getScheme())&&u.getUserInfo()==null&&u.getFragment()==null&&
                 Arrays.asList("localhost","127.0.0.1").contains(u.getHost())&&
-                u.getPort()==origin.getPort()&&u.getPath().matches("/[0-9]+/download");
+                u.getPort()==origin.getPort()&&u.getRawPath().matches("/[1-9][0-9]*/download");
         }catch(Exception invalid){return false;}
     }
     private static int downloadSource(String link){

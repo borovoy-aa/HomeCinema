@@ -42,8 +42,27 @@ public final class Audit39RegressionTest {
         var summary=SearchResults.links(mixed,key,base);
         assert summary.withLink==2&&summary.ready==1&&summary.pending==1;
     }
+    static void managedRelease()throws Exception{
+        String base="http://127.0.0.1:9696",url=base+"/1/download?apikey=fixture-secret&link=opaque",hash="a".repeat(40);
+        String full=A+"&tr=https%3A%2F%2Ffixture.invalid%2Fannounce";
+        for(String field:List.of("downloadUrl","magnetUrl")){
+            var r=row(1,"Managed","").put(field,url).put("infoHash",hash);
+            var input=new JSONArray().put(r);var diag=SearchResults.links(input,"fixture-secret",base);
+            assert diag.pending==1&&diag.ready==0&&diag.withLink==0;
+            AtomicInteger gets=new AtomicInteger();
+            var projected=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->{gets.incrementAndGet();return full;},1,2L,()->1L);
+            assert gets.get()==1&&projected.converted==1&&projected.rows().getJSONObject(0).getString("downloadUrl").equals(full);
+            var changed=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->B,1,2L,()->1L);
+            assert changed.failed==1&&changed.rows().length()==0;
+            var deferred=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->{throw new AssertionError();},0,2L,()->1L,x->true);
+            assert deferred.remaining()==1&&deferred.rows().length()==0;
+            assert SearchResults.resume(deferred,"fixture-secret",url::equals,(u,t)->B,1,2L,()->1L,()->true)==1&&deferred.failed==1;
+        }
+        assert SearchResults.inlineTarget(row(1,"Only hash","").put("infoHash",hash)).equals(A);
+        assert SearchResults.inlineTarget(row(1,"Private","").put("infoHash",hash).put("private",true)).isEmpty();
+    }
     public static void main(String[] args)throws Exception{
-        readiness();
+        readiness();managedRelease();
         var h=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
         String base="http://127.0.0.1:"+h.getAddress().getPort();
         AtomicInteger phase=new AtomicInteger(),checks=new AtomicInteger(),calls=new AtomicInteger(),downloads=new AtomicInteger();
@@ -60,6 +79,7 @@ public final class Audit39RegressionTest {
             if(id==1){var missing=row(1,"N",B);missing.remove("indexerId");
                 rows.put(row(2,"Foreign inline",B)).put(row(2,"Foreign resolved","").put("downloadUrl",base+"/2/download"))
                     .put(row(1,"Wrong endpoint","").put("downloadUrl",base+"/2/download"))
+                    .put(row(1,"Wrong scoped magnet",base+"/2/download").put("infoHash","a".repeat(40)))
                     .put(missing).put(row(1,"String ID",B).put("indexerId","1"))
                     .put(row(1,"Wrong protocol",A).put("protocol","usenet")).put(row(1,"Fixture1",A));}
             send(x,200,rows.toString());

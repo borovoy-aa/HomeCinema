@@ -186,8 +186,14 @@ def validate_evidence(events, pid, positive_host, missing_host, positive_dns, ne
         return False
     assert positive_dns, 'Positive A DNS answer not observed'
     assert negative_dns, 'NXDOMAIN not observed'
-    assert correlated(positive_host, False), 'No correlated successful .NET DNS start/stop'
-    assert correlated(missing_host, True), 'No correlated failed .NET DNS start/failed/stop'
+    # ActivitySource in pinned .NET 10 returns the actual DNS answer array.
+    # EventSource may lack an activity ID with certain async execution paths;
+    # it is supplementary, not a substitute for this in-process return value.
+    answers = [e for e in events if e['kind'] == 'dns-answer']
+    assert any(e['host'] == positive_host and e['count'] >= 1 and e['expected'] == e['count']
+               and e['failed'] is False and e['error'] is None for e in answers), 'Actual CLR positive DNS answer not proven'
+    assert any(e['host'] == missing_host and e['count'] == 0 and e['expected'] == 0
+               and e['failed'] is True and e['error'] == 'host_not_found' for e in answers), 'Actual CLR NXDOMAIN failure not proven'
     # IPv4 mapped IPv6 is possible in the socket stack; normalize both.
     def expected_address(address):
         try:
@@ -198,6 +204,7 @@ def validate_evidence(events, pid, positive_host, missing_host, positive_dns, ne
     assert any(e['kind'] == 'connection' and e['host'] == positive_host and expected_address(e.get('address', '')) for e in events), 'No matching .NET HTTP connection destination'
     assert not any(e['kind'] == 'connection' and e['host'] == missing_host for e in events), 'Negative source unexpectedly connected'
     assert hits > 0, 'No synthetic positive server requests'
+    return correlated(positive_host, False), correlated(missing_host, True)
 
 
 def start(server):
@@ -265,8 +272,9 @@ def main():
                 positive_dns = (OK, 1, 0, True) in DNS_HITS
                 negative_dns = any(h == MISSING and c == 3 for h, _, c, _ in DNS_HITS)
                 hits = len(HTTP_HITS)
-            validate_evidence(events, proc.pid, OK, MISSING, positive_dns, negative_dns, hits)
-            print('Actual pinned Prowlarr/.NET DNS evidence: positive A and negative NXDOMAIN, correlated .NET resolution events, observed connection destination, real search, no negative candidate persisted', flush=True)
+            correlated_events = validate_evidence(events, proc.pid, OK, MISSING, positive_dns, negative_dns, hits)
+            print("CLR returned fixture address; CLR negative host_not_found; EventSource correlated success/failure:", *correlated_events, flush=True)
+            print('Actual pinned Prowlarr/.NET DNS evidence: positive A and negative NXDOMAIN, actual CLR DNS return values and error, observed connection destination, real search, no negative candidate persisted', flush=True)
             print('Evidence scope: isolated synthetic Linux namespace only; no Android/ISP claims.', flush=True)
         finally:
             proc.terminate()

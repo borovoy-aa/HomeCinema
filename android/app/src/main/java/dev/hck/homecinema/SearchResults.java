@@ -37,9 +37,25 @@ final class SearchResults {
     static String inlineTarget(JSONObject item){
         String target=item.optString("magnetUrl");
         if(!target.startsWith("magnet:?"))target=item.optString("downloadUrl");
-        if(!target.startsWith("magnet:?")&&item.optString("infoHash").matches("(?i)[a-f0-9]{40}")&&!item.optBoolean("private"))
+        if(!target.startsWith("magnet:?")&&!isManagedLink(downloadLink(item))&&item.optString("infoHash").matches("(?i)[a-f0-9]{40}")&&!item.optBoolean("private"))
             target="magnet:?xt=urn:btih:"+item.optString("infoHash");
         return target;
+    }
+    // Prowlarr 3.1 proxies BOTH magnetUrl and downloadUrl. A bare infoHash
+    // synthesised before unpacking its own /id/download loses the real trackers.
+    // Recognising URL shape is not authorization: the subsequent scope + port
+    // checks gate every local GET, and unknown pause never enters the resolver.
+    static String downloadLink(JSONObject row){
+        String magnet=row.optString("magnetUrl");
+        return isManagedLink(magnet)?magnet:row.optString("downloadUrl");
+    }
+    private static boolean isManagedLink(String value){
+        try{
+            java.net.URI u=new java.net.URI(value);
+            return "http".equals(u.getScheme())&&u.getUserInfo()==null&&u.getFragment()==null&&
+                Arrays.asList("localhost","127.0.0.1").contains(u.getHost())&&
+                u.getRawPath()!=null&&u.getRawPath().matches("/[1-9][0-9]*/download");
+        }catch(Exception invalid){return false;}
     }
     static boolean validTarget(String target){
         return target!=null&&target.startsWith("magnet:?")&&!target.toLowerCase(Locale.ROOT).contains("apikey=");
@@ -73,7 +89,7 @@ final class SearchResults {
     }
     private static boolean sameSourceDownload(String base,JSONObject row){
         try{
-            java.net.URI u=new java.net.URI(row.optString("downloadUrl")),origin=new java.net.URI(base);
+            java.net.URI u=new java.net.URI(downloadLink(row)),origin=new java.net.URI(base);
             Object id=row.opt("indexerId");if(!(id instanceof Integer||id instanceof Long)||((Number)id).longValue()<1)return false;
             return "http".equals(u.getScheme())&&u.getUserInfo()==null&&u.getFragment()==null&&
                 Arrays.asList("localhost","127.0.0.1").contains(u.getHost())&&u.getPort()==origin.getPort()&&
@@ -123,8 +139,9 @@ final class SearchResults {
             // Copy only the data used by the existing projection and the
             // exact source ID needed for subsequent local scope validation.
             JSONObject copy=new JSONObject();
-            for(String field:new String[]{"indexerId","downloadUrl","title","indexer","size","publishDate","seeders","leechers"})
+            for(String field:new String[]{"indexerId","infoHash","title","indexer","size","publishDate","seeders","leechers"})
                 if(row.has(field))copy.put(field,row.get(field));
+            copy.put("downloadUrl",downloadLink(row));
             int bytes=copy.toString().getBytes(StandardCharsets.UTF_8).length;
             if(bytes>MAX_PENDING_BYTES-pendingBytes)return;
             pending.addLast(new Pending(copy,bytes));pendingBytes+=bytes;
@@ -152,7 +169,7 @@ final class SearchResults {
             String target=inlineTarget(row);
             boolean converted=false;
             if(!target.startsWith("magnet:?")){
-                String link=row.optString("downloadUrl");
+                String link=downloadLink(row);
                 if(!eligible.test(link)){output.invalid++;continue;}
                 if(output.attempted>=limit||clock.getAsLong()>=deadline){
                     output.skipped++;
@@ -176,7 +193,7 @@ final class SearchResults {
         String key=sensitiveKey.toLowerCase(Locale.ROOT);
         while(output.remaining()>0&&consumed<limit&&clock.getAsLong()<deadline&&authorized.getAsBoolean()){
             JSONObject row=output.pending.peekFirst().row;
-            String link=row.optString("downloadUrl");
+            String link=downloadLink(row);
             if(!eligible.test(link)){
                 output.take();output.invalid++;consumed++;continue;
             }
@@ -189,6 +206,12 @@ final class SearchResults {
         return consumed;
     }
     private static void account(Projection output,JSONObject row,String target,String key,boolean converted)throws Exception{
+        String declared=row.optString("infoHash");
+        // Verify the identity of a resolved record if the source supplied one.
+        if(converted&&!declared.isEmpty()){
+            PhoneCandidateFormat.Magnet parsed=PhoneCandidateFormat.parseMagnet(target);
+            if(parsed==null||!parsed.hash.equalsIgnoreCase(declared)){output.failed++;return;}
+        }
         if(!validTarget(target)){
             if(converted)output.failed++;else output.invalid++;
             return;
