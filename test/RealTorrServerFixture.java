@@ -39,9 +39,20 @@ public final class RealTorrServerFixture {
         try(InputStream in=content.open(range,allowed::get)){actual=in.readAllBytes();}
         check(Arrays.equals(actual,Arrays.copyOfRange(expected,16364,49176)),"peer bytes");
         if(received!=null){
-            try(InputStream full=content.open(MediaRange.parse("bytes=0-"+(expected.length-1),expected.length),allowed::get)){
-                byte[] bytes=full.readNBytes(expected.length+1);
-                check(Arrays.equals(expected,bytes),"complete stream identity");Files.write(received,bytes);
+            // Use the real endpoint's bounded range contract (max 512 KiB),
+            // not a privileged/full-file shortcut. Every received chunk is both
+            // compared with the seeded bytes and written to the decoder input.
+            try(var out=Files.newOutputStream(received)){
+                for(int start=0;start<expected.length;){
+                    int endByte=Math.min(start+128*1024,expected.length);
+                    var part=MediaRange.parse("bytes="+start+"-"+(endByte-1),expected.length);
+                    try(InputStream in=content.open(part,allowed::get)){
+                        byte[] bytes=in.readNBytes(endByte-start+1);
+                        check(Arrays.equals(bytes,Arrays.copyOfRange(expected,start,endByte)),"complete stream identity");
+                        out.write(bytes);
+                    }
+                    start=endByte;
+                }
             }
         }
         var finalStatus=api.read(candidate.hash);

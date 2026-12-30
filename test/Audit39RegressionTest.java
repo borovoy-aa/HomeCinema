@@ -40,7 +40,7 @@ public final class Audit39RegressionTest {
             .put(row(1,"Foreign URL","").put("downloadUrl",base+"/2/download"))
             .put(row(1,"External URL","").put("downloadUrl","https://invalid.example/download"));
         var summary=SearchResults.links(mixed,key,base);
-        assert summary.withLink==2&&summary.ready==1&&summary.pending==1;
+        assert summary.withLink==3&&summary.ready==1&&summary.pending==1;
     }
     static void managedRelease()throws Exception{
         String base="http://127.0.0.1:9696",url=base+"/1/download?apikey=fixture-secret&link=opaque",hash="a".repeat(40);
@@ -48,10 +48,14 @@ public final class Audit39RegressionTest {
         for(String field:List.of("downloadUrl","magnetUrl")){
             var r=row(1,"Managed","").put(field,url).put("infoHash",hash);
             var input=new JSONArray().put(r);var diag=SearchResults.links(input,"fixture-secret",base);
-            assert diag.pending==1&&diag.ready==0&&diag.withLink==0;
+            assert diag.pending==1&&diag.ready==0&&diag.withLink==1;
             AtomicInteger gets=new AtomicInteger();
             var projected=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->{gets.incrementAndGet();return full;},1,2L,()->1L);
             assert gets.get()==1&&projected.converted==1&&projected.rows().getJSONObject(0).getString("downloadUrl").equals(full);
+            var tv=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->full+"&xl=1024",1,2L,()->1L);
+            assert tv.rows().length()==1&&SearchResults.readyRows(tv.rows())==0;
+            var duplicateHash=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->full+"&xt=urn:btih:"+hash,1,2L,()->1L);
+            assert duplicateHash.failed==1&&duplicateHash.rows().length()==0;
             var changed=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->B,1,2L,()->1L);
             assert changed.failed==1&&changed.rows().length()==0;
             var deferred=SearchResults.project(input,"fixture-secret",url::equals,(u,t)->{throw new AssertionError();},0,2L,()->1L,x->true);

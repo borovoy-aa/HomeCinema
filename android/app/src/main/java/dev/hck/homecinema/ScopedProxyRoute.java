@@ -101,8 +101,9 @@ final class ScopedProxyRoute {
     static final class Refused extends IOException {Refused(){super("Scope refused");}}
     /** Status belongs to the loopback API, never to the remote source. */
     static final class LocalHttpStatus extends IOException {
-        final int code;
-        LocalHttpStatus(int code){super("Local API refused");this.code=code;}
+        final int code,retry;
+        LocalHttpStatus(int code){this(code,0);}
+        LocalHttpStatus(int code,int retry){super("Local API refused");this.code=code;this.retry=retry;}
     }
     static final class PauseStatusUnavailable extends IOException {
         PauseStatusUnavailable(){super("Pause state unavailable");}
@@ -167,7 +168,7 @@ final class ScopedProxyRoute {
                     try(OutputStream out=c.getOutputStream()){out.write(bytes);}
                 }
                 int code=c.getResponseCode();
-                if(code<200||code>=300)throw new LocalHttpStatus(code);
+                if(code<200||code>=300)throw new LocalHttpStatus(code,code==429?SearchResults.retrySeconds(c.getHeaderField("Retry-After")):0);
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only
                 return ReadBudget.text(c.getInputStream(),observationDeadline!=0?1024*1024:search?4*1024*1024:failureLog?ProwlarrFailureEvidence.MAX_BYTES:8*1024*1024,
                     observationDeadline!=0?observationDeadline:ReadBudget.deadline(timeout));
@@ -923,6 +924,10 @@ final class ScopedProxyRoute {
                 dispatched=true;
                 try{rows=new JSONArray(api.request("GET",path,null));}
                 catch(Exception failure){
+                    if(failure instanceof LocalHttpStatus){
+                        int status=((LocalHttpStatus)failure).code;
+                        if(status==401||status==403||status==429||status==503)throw failure;
+                    }
                     // Prowlarr returns HTTP 400 when all selected sources are
                     // unavailable. Recheck health; do not read/log response body.
                     try{if(checkRoute(source,scope,token,null,diagnostic)==profile){
@@ -976,7 +981,10 @@ final class ScopedProxyRoute {
                     default:state=e.code>=500&&e.code<=599?"local_service_unavailable":"local_http_rejected";
                         detail="Локальный API Prowlarr не подтвердил запрос. Причина ответа внешнего источника неизвестна.";
                 }
-                return localFailure(state,detail,scope,source,profile,started,dispatched,e.code);
+                if(e.code==429&&e.retry>0)detail+=" Повторить не раньше чем через "+e.retry+" сек.";
+                Map<String,Object> failure=localFailure(state,detail,scope,source,profile,started,dispatched,e.code);
+                if(e.code==429&&e.retry>0)failure.put("retryAfterSeconds",e.retry);
+                return failure;
             }catch(java.net.ConnectException|java.net.NoRouteToHostException e){
                 return localFailure("unavailable","Локальный API Prowlarr не ответил.",scope,source,profile,started,dispatched,0);
             }catch(Conflict|Refused e){

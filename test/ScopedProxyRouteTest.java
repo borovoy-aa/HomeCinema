@@ -77,7 +77,7 @@ public final class ScopedProxyRouteTest {
                 if(path.equals(V+"search?query=NODE01+synthetic&type=search&indexerIds=1")){
                     searchCalls++;
                     if(pauseLostDuringSearch)pauseUnavailable=true;
-                    if(searchHttpStatus>0)throw new ScopedProxyRoute.LocalHttpStatus(searchHttpStatus);
+                    if(searchHttpStatus>0)throw new ScopedProxyRoute.LocalHttpStatus(searchHttpStatus,searchHttpStatus==429?37:0);
                     if(blockDuringSearch){searchBlocked=true;if(blockWithEmptyResponse)return "[]";throw new IOException("HTTP 400");}
                     return searchEmpty?"[]":new JSONArray().put(new JSONObject().put("indexerId",searchWrongSource?2:1)
                         .put("protocol","torrent").put("title","private-results-fixture").put("downloadUrl","https://never-fetch.example.org/")).toString();
@@ -744,9 +744,11 @@ public final class ScopedProxyRouteTest {
         f.pauseLostDuringSearch=false;f.pauseUnavailable=false;
         int n=f.searchCalls;
         for(int code:new int[]{401,403,429,503,400}){
-            f.searchHttpStatus=code;
+            f.searchHttpStatus=code;f.pauseLostDuringSearch=code==429||code==503;
             r=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
             String expected=code==401?"local_auth":code==403?"local_access_denied":code==429?"local_rate_limit":code==503?"local_service_unavailable":"local_http_rejected";
+            f.pauseUnavailable=false;f.pauseLostDuringSearch=false;
+            assert code!=429||Integer.valueOf(37).equals(r.get("retryAfterSeconds"));
             assert expected.equals(r.get("status"))&&Integer.valueOf(code).equals(r.get("localHttpStatus"))&&"local_api".equals(r.get("failureEvidence"));
             assert Boolean.TRUE.equals(r.get("searchDispatched"))&&"unknown".equals(r.get("externalRequestEvidence"))&&f.searchCalls==++n;
         }

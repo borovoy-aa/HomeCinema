@@ -57,6 +57,15 @@ final class SearchResults {
                 u.getRawPath()!=null&&u.getRawPath().matches("/[1-9][0-9]*/download");
         }catch(Exception invalid){return false;}
     }
+    static int retrySeconds(String raw){
+        if(raw==null||raw.length()>96)return 0;
+        try{
+            String value=raw.trim();long seconds;
+            if(value.matches("[0-9]{1,9}"))seconds=Long.parseLong(value);
+            else seconds=java.time.Duration.between(java.time.Instant.now(),java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).getSeconds()+1;
+            return seconds>0&&seconds<=604800?(int)seconds:0;
+        }catch(Exception invalid){return 0;}
+    }
     static boolean validTarget(String target){
         return target!=null&&target.startsWith("magnet:?")&&!target.toLowerCase(Locale.ROOT).contains("apikey=");
     }
@@ -81,7 +90,7 @@ final class SearchResults {
                 for(String f:new String[]{"title","indexer","size","publishDate","seeders","leechers"})if(row.has(f))projected.put(f,row.get(f));
                 if(sensitiveKey.isEmpty()||!projected.toString().toLowerCase(Locale.ROOT).contains(sensitiveKey.toLowerCase(Locale.ROOT)))tv.add(projected);
             }else if(!target.startsWith("magnet:?")&&sameSourceDownload(base,row)){
-                summary.pending++;
+                summary.withLink++;summary.pending++;
             }
         }
         summary.ready=readyRows(tv.rows());
@@ -205,12 +214,25 @@ final class SearchResults {
         }
         return consumed;
     }
+    /** Identity is a narrower question than phone playability. Legacy TV-only
+     * magnet fields do not change a unique v1 XT and remain on the TV projection. */
+    private static boolean sameV1Hash(String target,String expected){
+        if(!validTarget(target)||target.length()>8192||!expected.matches("(?i)[a-f0-9]{40}"))return false;
+        try{
+            int matches=0;
+            for(String part:target.substring(8).split("&",-1)){
+                int pos=part.indexOf('=');if(pos<=0||!part.substring(0,pos).equals("xt"))continue;
+                if(++matches>1||!("urn:btih:"+expected).equalsIgnoreCase(
+                    java.net.URLDecoder.decode(part.substring(pos+1),"UTF-8")))return false;
+            }
+            return matches==1;
+        }catch(IllegalArgumentException|java.io.UnsupportedEncodingException invalid){return false;}
+    }
     private static void account(Projection output,JSONObject row,String target,String key,boolean converted)throws Exception{
         String declared=row.optString("infoHash");
         // Verify the identity of a resolved record if the source supplied one.
         if(converted&&!declared.isEmpty()){
-            PhoneCandidateFormat.Magnet parsed=PhoneCandidateFormat.parseMagnet(target);
-            if(parsed==null||!parsed.hash.equalsIgnoreCase(declared)){output.failed++;return;}
+            if(!sameV1Hash(target,declared)){output.failed++;return;}
         }
         if(!validTarget(target)){
             if(converted)output.failed++;else output.invalid++;

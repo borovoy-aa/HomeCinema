@@ -148,15 +148,7 @@ final class ParserSearch {
         final int code,retry;
         LocalGroupStatus(int code,String retry){this.code=code;this.retry=retrySeconds(retry);}
     }
-    static int retrySeconds(String raw){
-        if(raw==null||raw.length()>96)return 0;
-        try{
-            String value=raw.trim();long seconds;
-            if(value.matches("[0-9]{1,9}"))seconds=Long.parseLong(value);
-            else seconds=java.time.Duration.between(java.time.Instant.now(),java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).getSeconds()+1;
-            return seconds>0&&seconds<=604800?(int)seconds:0;
-        }catch(Exception invalid){return 0;}
-    }
+    static int retrySeconds(String raw){return SearchResults.retrySeconds(raw);}
     static Result search(String base,String key,String query,String type,List<String> cats)throws Exception{
         return search(base,key,query,type,cats,QUERY_MS,0,null);
     }
