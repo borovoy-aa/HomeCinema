@@ -160,19 +160,19 @@ public class Protocol {
         });
         String base="http://127.0.0.1:"+parser.getAddress().getPort();
         byte[] torrent="d8:announce17:udp://example.org4:infod4:name4:testee".getBytes("UTF-8");
-        parser.createContext("/1/download",x->{
-            x.sendResponseHeaders(200,torrent.length);x.getResponseBody().write(torrent);x.close();
-        });
         java.util.concurrent.atomic.AtomicBoolean continuationFixture=new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicInteger continuationDownloads=new java.util.concurrent.atomic.AtomicInteger();
-        for(int n=10;n<16;n++){
-            final int index=n;
-            parser.createContext("/"+index+"/download",x->{
+        parser.createContext("/1/download",x->{
+            String q=x.getRequestURI().getQuery();
+            // The six files belong to source 1. In real Prowlarr they share
+            // /1/download and differ by opaque fields, not source-id paths.
+            if(q!=null&&q.matches("fixture=1[0-5]")){
                 continuationDownloads.incrementAndGet();
-                x.getResponseHeaders().set("Location","magnet:?xt=urn:btih:fixture"+index);
-                x.sendResponseHeaders(302,-1);x.close();
-            });
-        }
+                x.getResponseHeaders().set("Location","magnet:?xt=urn:btih:fixture"+q.substring(8));
+                x.sendResponseHeaders(302,-1);x.close();return;
+            }
+            x.sendResponseHeaders(200,torrent.length);x.getResponseBody().write(torrent);x.close();
+        });
         parser.createContext("/api/v1/search",x->{
             queries.incrementAndGet();
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
@@ -181,17 +181,17 @@ public class Protocol {
             if(continuationFixture.get()){
                 JSONArray rows=new JSONArray();
                 for(int n=10;n<16;n++)rows.put(new JSONObject().put("protocol","torrent").put("indexerId",1)
-                    .put("title","Fixture "+n).put("downloadUrl",base+"/"+n+"/download"));
+                    .put("title","Fixture "+n).put("downloadUrl",base+"/1/download?fixture="+n));
                 byte[] data=rows.toString().getBytes("UTF-8");
                 x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();return;
             }
             byte[] data=new JSONArray()
-                .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example")
+                .put(new JSONObject().put("indexerId",1).put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example")
                     .put("downloadUrl","http://localhost/?apikey="+secret).put("extra",secret).put("seeders",2))
-                .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example").put("seeders",9))
-                .put(new JSONObject().put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example&tr=udp%3A%2F%2Ftest.invalid").put("seeders",1))
-                .put(new JSONObject().put("protocol","torrent").put("downloadUrl","http://localhost/?apikey="+secret))
-                .put(new JSONObject().put("protocol","torrent").put("downloadUrl",base+"/1/download?apikey="+secret))
+                .put(new JSONObject().put("indexerId",1).put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example").put("seeders",9))
+                .put(new JSONObject().put("indexerId",1).put("protocol","torrent").put("magnetUrl","magnet:?xt=urn:btih:example&tr=udp%3A%2F%2Ftest.invalid").put("seeders",1))
+                .put(new JSONObject().put("indexerId",1).put("protocol","torrent").put("downloadUrl","http://localhost/?apikey="+secret))
+                .put(new JSONObject().put("indexerId",1).put("protocol","torrent").put("downloadUrl",base+"/1/download?apikey="+secret))
                 .toString().getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
