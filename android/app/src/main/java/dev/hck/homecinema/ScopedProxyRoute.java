@@ -23,6 +23,7 @@ final class ScopedProxyRoute {
         String request(String method,String path,JSONObject body)throws Exception;
         // A host configuration snapshot is separate from indexer tags. Only
         // this three-state observation may leave the local API adapter.
+        default void checkSearchAdmission()throws LocalHttpStatus{}
         default String globalProxyState(){return "unknown";}
         default SearchResults.LinkSummary links(JSONArray rows)throws Exception{return SearchResults.links(rows);}
     }
@@ -101,9 +102,10 @@ final class ScopedProxyRoute {
     static final class Refused extends IOException {Refused(){super("Scope refused");}}
     /** Status belongs to the loopback API, never to the remote source. */
     static final class LocalHttpStatus extends IOException {
-        final int code,retry;
+        final int code,retry;final boolean locallyHeld;
         LocalHttpStatus(int code){this(code,0);}
-        LocalHttpStatus(int code,int retry){super("Local API refused");this.code=code;this.retry=retry;}
+        LocalHttpStatus(int code,int retry){this(code,retry,false);}
+        LocalHttpStatus(int code,int retry,boolean held){super("Local API refused");this.code=code;this.retry=retry;this.locallyHeld=held;}
     }
     static final class PauseStatusUnavailable extends IOException {
         PauseStatusUnavailable(){super("Pause state unavailable");}
@@ -121,6 +123,10 @@ final class ScopedProxyRoute {
             if(base==null||!base.matches("http://127\\.0\\.0\\.1:[1-9][0-9]{0,4}")||
                 positive(new URI(base).getPort(),65535)==0||key==null||!key.matches("[0-9a-fA-F]{32}"))throw new IOException("Local API required");
             this.base=base;this.key=key;this.observationDeadline=observationDeadline;
+        }
+        @Override public void checkSearchAdmission()throws LocalHttpStatus{
+            SearchResults.ResolverPause wait=SearchResults.WAITS.pending(base);
+            if(wait!=null)throw new LocalHttpStatus(wait.code,wait.retry,true);
         }
         @Override public SearchResults.LinkSummary links(JSONArray rows)throws Exception{return SearchResults.links(rows,key,base);}
         @Override public String globalProxyState(){
@@ -143,6 +149,7 @@ final class ScopedProxyRoute {
         }
         @Override public String request(String method,String path,JSONObject body)throws Exception{
             boolean search=path.matches(V+"search\\?query=[A-Za-z0-9_.%*+\\-]{1,1800}&type=search&indexerIds=[1-9][0-9]{0,9}");
+            if(search)checkSearchAdmission();
             boolean failureLog=path.equals(ProwlarrFailureEvidence.PATH);
             boolean valid="GET".equals(method)&&(failureLog||path.equals(V+"system/status")||path.equals(TAG)||path.equals(DETAIL)||path.equals(INDEX)||path.equals(PROXY)||path.equals(V+"indexerstatus")||search)
                 ||"POST".equals(method)&&(path.equals(TAG)||path.equals(PROXY)||path.equals(INDEX)||path.equals(INDEX+"/test"))
@@ -902,7 +909,7 @@ final class ScopedProxyRoute {
                 return withDispatch(searchResult("refused","Выберите и подтвердите источник и запрос.","",0,-1,-1,started),dispatched);
             try{
                 if(!currentNetwork.getAsBoolean())return withDispatch(searchResult("network_changed","Сеть изменилась. Нужна новая проверка.",scope,source,profile,-1,started),dispatched);
-                if(!diagnosticOnly)cleanQuery(query);
+                if(!diagnosticOnly){cleanQuery(query);api.checkSearchAdmission();}
                 MemoryIdentity[] identity=memory==null?null:new MemoryIdentity[1];
                 ProwlarrFailureEvidence.Subject[] diagnostic=new ProwlarrFailureEvidence.Subject[1];
                 profile=checkRoute(source,scope,token,identity,diagnostic);
@@ -981,9 +988,10 @@ final class ScopedProxyRoute {
                     default:state=e.code>=500&&e.code<=599?"local_service_unavailable":"local_http_rejected";
                         detail="Локальный API Prowlarr не подтвердил запрос. Причина ответа внешнего источника неизвестна.";
                 }
-                if(e.code==429&&e.retry>0)detail+=" Повторить не раньше чем через "+e.retry+" сек.";
+                if(e.locallyHeld)dispatched=false;
+                if((e.code==429||e.code==503)&&e.retry>0)detail+=" Повторить не раньше чем через "+e.retry+" сек.";
                 Map<String,Object> failure=localFailure(state,detail,scope,source,profile,started,dispatched,e.code);
-                if(e.code==429&&e.retry>0)failure.put("retryAfterSeconds",e.retry);
+                if((e.code==429||e.code==503)&&e.retry>0)failure.put("retryAfterSeconds",e.retry);
                 return failure;
             }catch(java.net.ConnectException|java.net.NoRouteToHostException e){
                 return localFailure("unavailable","Локальный API Prowlarr не ответил.",scope,source,profile,started,dispatched,0);

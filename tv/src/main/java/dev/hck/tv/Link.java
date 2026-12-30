@@ -31,9 +31,9 @@ final class Link {
     static final class SearchApiMalformed extends IOException {}
     static final class SearchError extends IOException {}
     static final class SearchReply {
-        final String body,continuation;final int answered,total;
+        final String body,continuation;final int answered,total,linkStatus,linkRetry;
         SearchReply(String body,int[] counts){this(body,counts,"");}
-        SearchReply(String body,int[] counts,String continuation){this.body=body;answered=counts[0];total=counts[1];this.continuation=continuation;}
+        SearchReply(String body,int[] counts,String continuation){this.body=body;answered=counts[0];total=counts[1];linkStatus=counts.length>2?counts[2]:0;linkRetry=counts.length>3?counts[3]:0;this.continuation=continuation;}
         boolean partial(){return answered>0&&answered<total;}
     }
     static final class Forbidden extends IOException {}
@@ -128,6 +128,13 @@ final class Link {
                 throw new IOException("HTTP "+response);
             }
             if(counts!=null){
+                if(counts.length>=4){
+                    String linkStatus=con.getHeaderField("X-Node01-Link-Status");
+                    if("429".equals(linkStatus)||"503".equals(linkStatus)){
+                        counts[2]=Integer.parseInt(linkStatus);
+                        counts[3]=new SearchLocalFailure("",con.getHeaderField("Retry-After")).retry;
+                    }
+                }
                 String partial=con.getHeaderField("X-Node01-Search-Partial");
                 if(partial!=null&&partial.matches("[1-4]/[2-4]")){
                     int answered=partial.charAt(0)-'0',total=partial.charAt(2)-'0';
@@ -516,7 +523,7 @@ final class Link {
     }
     SearchReply search(String query,int trace)throws Exception{return search(home(),query,trace);}
     private static SearchReply search(JSONObject cfg,String query,int trace)throws Exception{
-        int[] counts=new int[2];
+        int[] counts=new int[4];
         String body=new String(requestBytes(cfg,"/search?"+query,-1,"",null,6291456,counts,trace),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts);
     }
@@ -542,7 +549,7 @@ final class Link {
     }
     private static SearchReply searchWithContinuation(JSONObject cfg,String query,int trace,int revision,String group)throws Exception{
         if(revision<=0||group==null||!group.matches("[a-f0-9]{32}")||!cfg.has("key")||cfg.has("ticket"))throw new IOException("Search context unavailable");
-        int[] counts=new int[2];String[] responseToken={""};
+        int[] counts=new int[4];String[] responseToken={""};
         String body=new String(requestBytes(cfg,"/search?"+query,revision,"",null,6291456,counts,trace,group,responseToken),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts,responseToken[0]);
     }
@@ -551,7 +558,7 @@ final class Link {
     }
     private static SearchReply searchMore(JSONObject cfg,int revision,String token)throws Exception{
         if(revision<=0||token==null||!token.matches("[a-f0-9]{32}")||!cfg.has("key")||cfg.has("ticket"))throw new IOException("Search context unavailable");
-        int[] counts=new int[2];String[] responseToken={token};
+        int[] counts=new int[4];String[] responseToken={token};
         String body=new String(requestBytes(cfg,"/search-more",revision,"",null,6291456,counts,0,null,responseToken),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts,responseToken[0]);
     }

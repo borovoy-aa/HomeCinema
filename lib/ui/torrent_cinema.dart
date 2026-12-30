@@ -106,8 +106,16 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   };
   Future<Map<String,dynamic>> call(String method,Map<String,dynamic> args)async=>
     await widget.native.invokeMapMethod<String,dynamic>(method,{'tvId':widget.tvId,'clientId':client,...args})??{'status':'unknown'};
+  // No polling or timer. Read the monotonic deadline only on an explicit action.
+  final _serviceClock=Stopwatch()..start();
+  int _serviceReadyAt=0;
+  bool _waitForService(){
+    final left=_serviceReadyAt-_serviceClock.elapsedMilliseconds;
+    if(left<=0)return false;
+    setState(()=>note='Локальный Prowlarr попросил подождать. Повторите вручную не раньше чем через ${(left+999)~/1000} с.');return true;
+  }
   Future<void> search()async{
-    if(!visible||busy||compareBusy||confirming||query.text.trim().isEmpty)return;
+    if(!visible||busy||compareBusy||confirming||query.text.trim().isEmpty||_waitForService())return;
     cancelSearch();final gen=++generation;client=token();
     setState((){busy=true;searchBusy=true;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';searchStatus='';compareAvailable=false;compareBusy=false;comparison={};note='Ищем в подключённых источниках…';});
     try{
@@ -123,20 +131,30 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     searchStatus=found['status']?.toString()??'';
     searchId=found['searchId'] as String? ?? '';results=rows(found['items']);
     moreToken=found['moreToken'] is String?found['moreToken'] as String:'';
+    final resolver=found['resolverStatus'],resolverWait=found['resolverRetrySeconds'];
+    final limited=resolver=='local_rate_limit'||resolver=='local_service_unavailable';
+    final wait=limited?resolverWait:const {'local_rate_limit','local_service_unavailable'}.contains(searchStatus)?found['retryAfterSeconds']:null;
+    if(wait is int&&wait>0&&wait<=604800)_serviceReadyAt=_serviceClock.elapsedMilliseconds+wait*1000;
     final input=found['input'];
     if(input is num){
       final parts=<String>['Получено ${input.toInt()}. ${results.isEmpty?'Открыть пока нечего':'Доступно для выбора: ${results.length}'}'];
       void count(String field,String label){final value=found[field];if(value is num&&value>0)parts.add('$label: ${value.toInt()}');}
       count('rejectedScope','Не относятся к запрошенным источникам');count('invalid','Неверный формат');count('duplicates','Дубли');count('conversionFailed','Ссылки не получены');
+      count('identityConflicts','Из них с несовпадающим идентификатором раздачи');
       count('skipped','Не проверены');count('finalRejected','Не поддерживаются');count('finalDuplicates','Дубли конечного списка');count('truncated','За пределом списка');
-      if(found['status']=='partial'){
+      if(found['groupsPartial']==true || (found['groupsPartial']==null&&found['status']=='partial')){
         final groups=found['groups'],answered=found['responded'];
         parts.insert(0,groups is int&&answered is int?'Не проверено групп: ${groups-answered} из $groups':'Часть групп не ответила');
         if(found['groupDetail'] is String && (found['groupDetail'] as String).isNotEmpty)parts.add(found['groupDetail'] as String);
       }
+      if(limited){
+        final why=resolver=='local_rate_limit'?'Prowlarr ограничил получение ссылок (429).':'Prowlarr временно не может выдать ссылки (503).';
+        final when=wait is int&&wait>0?'Повторите вручную не раньше чем через $wait с.':'Срок не указан. Повторите вручную позже.';
+        parts.insert(0,'$why $when');
+      }
       if(found['pauseKnown']==false)parts.add('Статус пауз не подтверждён: обновите состояние');
       count('pausedSources','Источников на паузе');
-      if((found['skipped'] is num&&(found['skipped'] as num)>0)&&moreToken.isEmpty)parts.add('Продолжение недоступно; выполните новый поиск');
+      if((found['skipped'] is num&&(found['skipped'] as num)>0)&&moreToken.isEmpty&&!limited)parts.add('Продолжение недоступно; выполните новый поиск');
       note=searchStatus=='source_backoff'?'${status(searchStatus)}\n${parts.join(' · ')}':parts.join(' · ');
     }else{
       note=found['status']=='ready'?'Результатов: ${results.length}':found['status']=='partial'?
@@ -212,7 +230,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     ])));
   }
   Future<void> checkMore()async{
-    if(!visible||busy||compareBusy||confirming||moreToken.isEmpty||searchId.isEmpty||resultId.isNotEmpty)return;
+    if(!visible||busy||compareBusy||confirming||moreToken.isEmpty||searchId.isEmpty||resultId.isNotEmpty||_waitForService())return;
     final gen=generation,token=moreToken;setState((){busy=true;searchBusy=true;moreToken='';note='Проверяем оставшиеся ссылки…';});
     try{
       final found=await call('torrentOwnerMore',{'searchId':searchId,'moreToken':token});

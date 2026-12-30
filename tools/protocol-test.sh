@@ -11,7 +11,7 @@ jar nano org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c
 j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
 sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$sdk"
-javac -d "$d" -cp "$cp" test/Protocol.java test/SearchMoreWindowTest.java test/SourceSetupTest.java test/SavedSourceAlternateTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/Audit39RegressionTest.java test/SearchResultsTest.java test/SearchAccountingTest.java test/SearchComparisonTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/PlaybackEvidenceTest.java test/ContentPlaybackEvidenceTest.java test/ScopedProxyRouteTest.java test/ProwlarrFailureEvidenceTest.java test/ScopedRouteSlotsTest.java test/ScopedEnginePoolTest.java test/ScopedMultiRouteTest.java test/RouteMemoryTest.java test/EmbeddedByeDpiTest.java test/ScopedRelayTest.java test/ScopedChildPoolTest.java test/SourceRouteChoiceTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java test/TvFileInboxTest.java test/TvFileProtocolTest.java test/TvHubNavigationTest.java test/PlaybackProtocolTest.java test/TorrentLocalApiTest.java test/OnlineCandidatesTest.java test/OnlineOwnerSearchTest.java test/OnlineDescriptorTest.java
+javac -d "$d" -cp "$cp" test/Protocol.java test/SearchMoreWindowTest.java test/SourceSetupTest.java test/SavedSourceAlternateTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/Audit39RegressionTest.java test/Extra40.java test/Retained40.java test/Review40EdgeTest.java test/Review40ScopedAdmissionTest.java test/SearchResultsTest.java test/SearchAccountingTest.java test/SearchComparisonTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/PlaybackEvidenceTest.java test/ContentPlaybackEvidenceTest.java test/ScopedProxyRouteTest.java test/ProwlarrFailureEvidenceTest.java test/ScopedRouteSlotsTest.java test/ScopedEnginePoolTest.java test/ScopedMultiRouteTest.java test/RouteMemoryTest.java test/EmbeddedByeDpiTest.java test/ScopedRelayTest.java test/ScopedChildPoolTest.java test/SourceRouteChoiceTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java test/TvFileInboxTest.java test/TvFileProtocolTest.java test/TvHubNavigationTest.java test/PlaybackProtocolTest.java test/TorrentLocalApiTest.java test/OnlineCandidatesTest.java test/OnlineOwnerSearchTest.java test/OnlineDescriptorTest.java
 java -ea -cp "$cp" dev.hck.homecinema.Protocol
 java -ea -cp "$cp" dev.hck.homecinema.PlaybackProtocolTest
 java -ea -cp "$cp" dev.hck.homecinema.TorrentLocalApiTest
@@ -29,6 +29,17 @@ java -ea -cp "$cp" dev.hck.homecinema.ProfileHistoryTest
 java -ea -cp "$cp" dev.hck.homecinema.ProfileProjectionTest
 java -ea -cp "$cp" dev.hck.homecinema.ProfileBackupTest
 java -ea -cp "$cp" dev.hck.homecinema.Audit39RegressionTest
+# Independent post-c208879 audit: run BOTH public entry points with the supplied
+# fixtures in fresh JVMs. Matching output alone is NOT an acceptance assertion.
+for pass in 1 2 3; do
+    for suite in Extra40 Retained40; do
+        java -ea -cp "$cp" "dev.hck.homecinema.$suite" > "$d/review40-$suite-$pass.txt"
+        python3 test/review40_gate.py "$suite" "$d/review40-$suite-$pass.txt"
+        cmp "$d/review40-$suite-1.txt" "$d/review40-$suite-$pass.txt"
+    done
+    java -ea -cp "$cp" dev.hck.homecinema.Review40EdgeTest
+    java -ea -cp "$cp" dev.hck.homecinema.Review40ScopedAdmissionTest
+done
 java -ea -cp "$cp" dev.hck.homecinema.SearchResultsTest
 java -ea -cp "$cp" dev.hck.homecinema.SearchAccountingTest
 java -ea -cp "$cp" dev.hck.homecinema.SearchComparisonTest

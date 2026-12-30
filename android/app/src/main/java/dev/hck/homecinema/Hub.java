@@ -1275,7 +1275,7 @@ public class Hub extends Service {
             List<TorrentCandidates.Raw> input=TorrentCandidates.fromSearchRows(found.rows);
             TorrentCandidates.Projection selected=torrentCandidates.project(lease,scope,input,resume);
             if(selected==null)return torrentStatus("stale");
-            Map<String,Object> out=torrentStatus(found.partial()?"partial":selected.items.isEmpty()?"empty":"ready");
+            Map<String,Object> out=torrentStatus(found.outcome(selected.items.size()));
             out.put("searchId",lease.id);out.put("items",selected.items);
             out.putAll(searchCounters(found));
             out.put("finalRejected",selected.rejected);out.put("finalDuplicates",selected.duplicates);
@@ -1291,6 +1291,11 @@ public class Hub extends Service {
             if(found.report!=null){
                 out.put("groupStates",Arrays.asList(found.report.states));out.put("groupDetail",found.report.label());
                 out.put("retryAfterSeconds",found.report.retryAfter);
+            }
+            out.put("groupsPartial",found.groupsPartial());
+            out.put("identityConflicts",a.identityConflicts);
+            if(a.resolverLimited()){
+                out.put("resolverStatus",found.resolverStatus());out.put("resolverRetrySeconds",a.resolverRetry);
             }
             out.put("pauseKnown",found.pausedSources>=0);
             out.put("timedOut",found.timedOut);out.put("enabledSources",found.enabledSources);out.put("pausedSources",found.pausedSources);
@@ -1745,7 +1750,11 @@ public class Hub extends Service {
         }
         private Response searchResponse(ParserSearch.Result result){
             Response response=json(result.rows.toString());
-            if(result.partial())response.addHeader("X-Node01-Search-Partial",result.responded+"/"+result.groups);
+            if(result.groupsPartial())response.addHeader("X-Node01-Search-Partial",result.responded+"/"+result.groups);
+            if(result.accounting.resolverLimited()){
+                response.addHeader("X-Node01-Link-Status",Integer.toString(result.accounting.resolverCode));
+                if(result.accounting.resolverRetry>0)response.addHeader("Retry-After",Integer.toString(result.accounting.resolverRetry));
+            }
             return response;
         }
         Response search(boolean managedParser,String key,IHTTPSession req,int trace,String id,String tvKey,String profileRaw,int rev)throws Exception{
@@ -1802,7 +1811,7 @@ public class Hub extends Service {
                 lastSearch=result.status;
                 if(comparison!=null){
                     comparisonResult.putAll(searchCounters(result));
-                    comparisonResult.put("status",result.partial()?"partial":result.rows.length()==0?"empty":"ready");
+                    comparisonResult.put("status",result.outcome(result.rows.length()));
                 }
                 PhoneTrace.log("phone.search_result",result.partial()?6:0,result.rows.length(),(System.nanoTime()-started)/1000000);
                 PhoneTrace.log("phone.search_groups",result.groups,result.responded,result.timedOut);

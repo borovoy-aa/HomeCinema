@@ -1,0 +1,8 @@
+inlineGood inline=1 health=2 downloads=0 rows=1 chosen=A tracker=true partial=false failed=0 skipped=0 retry=0 queue=0
+inlineConflictM inline=0 health=2 downloads=0 rows=0 chosen=none tracker=false partial=false failed=0 skipped=0 retry=0 queue=0
+inlineConflictD inline=0 health=2 downloads=0 rows=0 chosen=none tracker=false partial=false failed=0 skipped=0 retry=0 queue=0
+redirectGood inline=0 health=2 downloads=1 rows=1 chosen=A tracker=true partial=false failed=0 skipped=0 retry=0 queue=0
+redirectConflict inline=0 health=2 downloads=1 rows=0 chosen=none tracker=false partial=false failed=1 skipped=0 retry=0 queue=0
+download429 inline=0 health=2 downloads=1 rows=0 chosen=none tracker=false partial=true failed=1 skipped=4 retry=120 queue=0
+download503 inline=0 health=2 downloads=1 rows=0 chosen=none tracker=false partial=true failed=1 skipped=4 retry=120 queue=0
+3 rounds, 7 inputs per round, identical outputs.

@@ -215,6 +215,11 @@ public class Cinema extends Activity {
     private static WebResourceResponse searchUnavailable(){
         return new WebResourceResponse("text/plain","utf-8",403,"Search context unavailable",null,new ByteArrayInputStream(new byte[0]));
     }
+    private void noticeLinkWait(Link.SearchReply r){
+        if(r.linkStatus!=429&&r.linkStatus!=503)return;
+        searchNotice((r.linkStatus==429?"Локальный Prowlarr ограничил получение ссылок (429).":"Локальный Prowlarr временно не может выдать ссылки (503).")+
+            (r.linkRetry>0?" Повторите вручную не раньше чем через "+r.linkRetry+" с.":" Срок повтора не указан."));
+    }
     private WebResourceResponse searchPage(Link.SearchReply reply,String handle)throws JSONException{
         JSONObject page=new JSONObject().put("rows",new JSONArray(reply.body)).put("more",handle)
             .put("answered",reply.answered).put("total",reply.total);
@@ -813,7 +818,7 @@ public class Cinema extends Activity {
                             }
                             String next=searchMoreWindow.offer(claim.slot,scope,result.continuation);
                             log("tv.search_more",2,result.body.length(),(System.nanoTime()-moreStarted)/1000000);
-                            return searchPage(result,next);
+                            noticeLinkWait(result);return searchPage(result,next);
                         }catch(Exception failure){searchMoreWindow.discard(claim.slot);log("tv.search_more",3,0,(System.nanoTime()-moreStarted)/1000000);return searchUnavailable();}
                     }
                     if("/hc-search-clear".equals(path)){
@@ -844,7 +849,8 @@ public class Cinema extends Activity {
                                 searchMoreWindow.discard(slot);return searchUnavailable();
                             }
                             log("tv.request",1,(System.nanoTime()-started)/1000000,result.partial()?206:200);call.end(result.partial()?206:200);
-                            if(result.partial())searchNotice("Поиск частичный: ответ API от "+result.answered+" из "+result.total+" групп. Остальные не ответили или вернули ошибку.");
+                            if(result.linkStatus!=0)noticeLinkWait(result);
+                            else if(result.partial())searchNotice("Поиск частичный: ответ API от "+result.answered+" из "+result.total+" групп. Остальные не ответили или вернули ошибку.");
                             if(opted){
                                 String handle=searchMoreWindow.offer(slot,scope,result.continuation);
                                 return searchPage(result,handle);
@@ -864,7 +870,7 @@ public class Cinema extends Activity {
                                 :ex instanceof Link.SearchUpstreamTimeout?"NODE01 получил тайм-аут поиска от Prowlarr. Ни одна группа результатов не получена вовремя."
                                 :ex instanceof Link.SearchApiTimeout?"Телефон не получил ответ локального Prowlarr при проверке источников."
                                 :ex instanceof Link.PauseUnknown?"Поиск не отправлен: обновите состояние источников на телефоне."
-                                :ex instanceof Link.SearchLocalFailure?("LOCAL_RATE_LIMIT".equals(((Link.SearchLocalFailure)ex).code)?"Локальный Prowlarr ограничил частоту запросов (429). "+(((Link.SearchLocalFailure)ex).retry>0?"Повтор не ранее чем через "+((Link.SearchLocalFailure)ex).retry+" с.":"Повторите позже."):"Локальный Prowlarr не смог завершить поиск. Проверьте состояние на телефоне.")
+                                :ex instanceof Link.SearchLocalFailure?("LOCAL_RATE_LIMIT".equals(((Link.SearchLocalFailure)ex).code)?"Локальный Prowlarr ограничил частоту запросов (429). "+(((Link.SearchLocalFailure)ex).retry>0?"Повтор не ранее чем через "+((Link.SearchLocalFailure)ex).retry+" с.":"Повторите позже."):"Локальный Prowlarr не смог завершить поиск. "+(((Link.SearchLocalFailure)ex).retry>0?"Повтор не ранее чем через "+((Link.SearchLocalFailure)ex).retry+" с.":"Проверьте состояние на телефоне."))
                                 :ex instanceof Link.SearchApiAuthorization?"Локальный Prowlarr отклонил доступ. Проверьте настройки службы на телефоне."
                                 :ex instanceof Link.SearchApiMalformed?"Prowlarr вернул непонятный формат ответа. Повторите проверку позже."
                                 :ex instanceof Link.SearchApiError?"Локальный Prowlarr не вернул корректный список источников. Проверьте его на телефоне."

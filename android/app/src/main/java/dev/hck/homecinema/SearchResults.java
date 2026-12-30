@@ -57,12 +57,17 @@ final class SearchResults {
                 u.getRawPath()!=null&&u.getRawPath().matches("/[1-9][0-9]*/download");
         }catch(Exception invalid){return false;}
     }
-    static int retrySeconds(String raw){
+    static int retrySeconds(String raw){return retrySeconds(raw,java.time.Instant.now());}
+    static int retrySeconds(String raw,java.time.Instant now){
         if(raw==null||raw.length()>96)return 0;
         try{
             String value=raw.trim();long seconds;
             if(value.matches("[0-9]{1,9}"))seconds=Long.parseLong(value);
-            else seconds=java.time.Duration.between(java.time.Instant.now(),java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()).getSeconds()+1;
+            else{
+                java.time.Duration d=java.time.Duration.between(now,java.time.ZonedDateTime.parse(value,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant());
+                if(d.isNegative()||d.isZero())return 0;
+                seconds=d.getSeconds()+(d.getNano()==0?0:1);
+            }
             return seconds>0&&seconds<=604800?(int)seconds:0;
         }catch(Exception invalid){return 0;}
     }
@@ -85,6 +90,7 @@ final class SearchResults {
             if(row==null||!"torrent".equalsIgnoreCase(row.optString("protocol")))continue;
             String target=inlineTarget(row);
             if(validTarget(target)){
+                if(identityConflict(row,target))continue;
                 summary.withLink++;
                 JSONObject projected=new JSONObject().put("downloadUrl",target);
                 for(String f:new String[]{"title","indexer","size","publishDate","seeders","leechers"})if(row.has(f))projected.put(f,row.get(f));
@@ -120,6 +126,39 @@ final class SearchResults {
      * An inline candidate needs no network. An ineligible URL never consumes
      * the bounded resolver budget. The resolver remains owned by ParserSearch. */
     interface Resolver { String resolve(String link,long deadline); }
+    // Retry-After belongs to the managed LOCAL service, not an indexer or Wi-Fi.
+    // Keep only local port, status & monotonic expiry; never credentials or torrent URLs.
+    static final class ServiceWaits {
+        private static final class Slot { final int code;final long until;Slot(int code,long until){this.code=code;this.until=until;} }
+        private final java.util.Map<Integer,Slot> slots=new java.util.HashMap<>();
+        private final java.util.function.LongSupplier millis;
+        ServiceWaits(java.util.function.LongSupplier millis){this.millis=millis;}
+        private int port(String base){
+            try{java.net.URI u=java.net.URI.create(base);return ("http".equals(u.getScheme())&&
+                ("localhost".equals(u.getHost())||"127.0.0.1".equals(u.getHost())))?(u.getPort()<0?80:u.getPort()):-1;}
+            catch(IllegalArgumentException e){return -1;}
+        }
+        synchronized void remember(String base,int code,int seconds){
+            int id=port(base);if(id<1||id>65535||seconds<=0)return;
+            long now=millis.getAsLong(),until=now+seconds*1000L;
+            slots.values().removeIf(x->x.until<=now);
+            Slot old=slots.get(id);
+            if(old==null||old.until<=until)slots.put(id,new Slot(code,until));
+        }
+        synchronized SearchResults.ResolverPause pending(String base){
+            int id=port(base);Slot old=slots.get(id);if(old==null)return null;
+            long left=old.until-millis.getAsLong();
+            if(left<=0){slots.remove(id);return null;}
+            return new SearchResults.ResolverPause(old.code,(int)((left+999)/1000),false);
+        }
+    }
+    static final ServiceWaits WAITS=new ServiceWaits(()->java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
+
+    /** Status returned by the local /download API, not an external provider diagnosis. */
+    static final class ResolverPause extends RuntimeException {
+        final int code,retry;final boolean dispatched;
+        ResolverPause(int code,int retry,boolean dispatched){super(null,null,false,false);this.code=code;this.retry=retry;this.dispatched=dispatched;}
+    }
     static final class Projection {
         // Opt-in, short-lived continuation: retain only a bounded subset of
         // the skipped rows, never keep the original API batches. Oversized
@@ -129,7 +168,11 @@ final class SearchResults {
         private int pendingBytes;
         final SearchResults distinct=new SearchResults();
         final int input;
-        int torrents,inline,converted,invalid,failed,skipped,attempted;
+        int torrents,inline,converted,invalid,failed,skipped,attempted,identityConflicts;
+        int resolverCode,resolverRetry;
+        boolean resolverLimited(){return resolverCode!=0;}
+        void stop(ResolverPause pause){resolverCode=pause.code;resolverRetry=pause.retry;}
+        void clearStop(){resolverCode=0;resolverRetry=0;}
         Projection(int input){this.input=input;}
         int unique(){return inline+converted;}
         int duplicates(){return distinct.duplicates();}
@@ -180,13 +223,19 @@ final class SearchResults {
             if(!target.startsWith("magnet:?")){
                 String link=downloadLink(row);
                 if(!eligible.test(link)){output.invalid++;continue;}
+                if(output.resolverLimited()){output.skipped++;if(retain.test(row))output.retain(row);continue;}
                 if(output.attempted>=limit||clock.getAsLong()>=deadline){
                     output.skipped++;
                     if(retain.test(row))output.retain(row);
                     continue;
                 }
                 output.attempted++;
-                target=resolver.resolve(link,deadline);
+                try{target=resolver.resolve(link,deadline);}catch(ResolverPause pause){
+                    if(pause.dispatched)output.failed++;else{
+                        output.attempted--;output.skipped++;if(retain.test(row))output.retain(row);
+                    }
+                    output.stop(pause);continue;
+                }
                 converted=true;
             }
             account(output,row,target,key,converted);
@@ -209,8 +258,14 @@ final class SearchResults {
             // Re-check immediately before the only possible I/O. If the
             // context changed, leave that candidate unattempted.
             if(!authorized.getAsBoolean()||clock.getAsLong()>=deadline)break;
-            output.take();consumed++;output.attempted++;
-            account(output,row,resolver.resolve(link,deadline),key,true);
+            try{
+                String target=resolver.resolve(link,deadline);
+                output.take();consumed++;output.attempted++;account(output,row,target,key,true);
+            }catch(ResolverPause pause){
+                if(pause.dispatched){output.take();consumed++;output.attempted++;output.failed++;}
+                // On an already-known pause the head has not been consumed.
+                output.stop(pause);break;
+            }
         }
         return consumed;
     }
@@ -221,18 +276,27 @@ final class SearchResults {
         try{
             int matches=0;
             for(String part:target.substring(8).split("&",-1)){
-                int pos=part.indexOf('=');if(pos<=0||!part.substring(0,pos).equals("xt"))continue;
+                int pos=part.indexOf('=');if(pos<=0||!java.net.URLDecoder.decode(part.substring(0,pos),"UTF-8").equalsIgnoreCase("xt"))continue;
                 if(++matches>1||!("urn:btih:"+expected).equalsIgnoreCase(
                     java.net.URLDecoder.decode(part.substring(pos+1),"UTF-8")))return false;
             }
             return matches==1;
         }catch(IllegalArgumentException|java.io.UnsupportedEncodingException invalid){return false;}
     }
-    private static void account(Projection output,JSONObject row,String target,String key,boolean converted)throws Exception{
+    private static boolean identityConflict(JSONObject row,String target){
         String declared=row.optString("infoHash");
-        // Verify the identity of a resolved record if the source supplied one.
-        if(converted&&!declared.isEmpty()){
-            if(!sameV1Hash(target,declared)){output.failed++;return;}
+        if(declared.isEmpty())return false;
+        // An alternative direct field cannot contradict the selected one either.
+        for(String field:new String[]{"magnetUrl","downloadUrl"}){
+            String other=row.optString(field);
+            if(other.startsWith("magnet:?")&&!other.equals(target)&&!sameV1Hash(other,declared))return true;
+        }
+        return !sameV1Hash(target,declared);
+    }
+    private static void account(Projection output,JSONObject row,String target,String key,boolean converted)throws Exception{
+        if(validTarget(target)&&identityConflict(row,target)){
+            output.identityConflicts++;if(converted)output.failed++;else output.invalid++;
+            return;
         }
         if(!validTarget(target)){
             if(converted)output.failed++;else output.invalid++;

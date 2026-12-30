@@ -4,6 +4,30 @@ import 'package:material_ui/material_ui.dart';
 import 'package:homecinema/ui/torrent_cinema.dart';
 
 void main(){
+  for(final code in [429,503]){
+    testWidgets('Prowlarr link HTTP $code preserves valid rows and gives a manual wait, not a provider diagnosis',(tester)async{
+      const native=MethodChannel('torrent-resolver-fixture');
+      int searches=0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
+        if(call.method!='torrentOwnerSearch')return true;
+        searches++;
+        return {'status':'partial','groupsPartial':false,'resolverStatus':code==429?'local_rate_limit':'local_service_unavailable',
+          'resolverRetrySeconds':120,'groups':2,'responded':2,'input':5,'skipped':3,'conversionFailed':1,
+          'searchId':'fixture','items':[{'id':'one','title':'Available fixture','source':'Local'}]};
+      });
+      await tester.pumpWidget(const MaterialApp(home:TorrentCinemaScreen(native:native,tvId:'tv',tvName:'TV')));
+      await tester.enterText(find.byType(TextField),'fixture');await tester.pumpAndSettle();
+      await tester.tap(find.text('Найти'));await tester.pumpAndSettle();
+      expect(find.textContaining('($code)'),findsOneWidget);expect(find.textContaining('120 с.'),findsOneWidget);
+      expect(find.textContaining('Не проверено групп'),findsNothing);
+      expect(find.textContaining('выполните новый поиск'),findsNothing);
+      expect(find.text('Available fixture'),findsOneWidget);expect(find.text('Проверить ещё'),findsNothing);
+      await tester.tap(find.text('Найти'));await tester.pumpAndSettle();
+      expect(searches,1);expect(find.text('Available fixture'),findsOneWidget);
+      await tester.pumpWidget(const SizedBox());await tester.pumpAndSettle();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null);
+    });
+  }
   testWidgets('Search is explicit, metadata and playback have distinct confirmations',(tester)async{
     const native=MethodChannel('torrent-fixture');
     final calls=<MethodCall>[];
