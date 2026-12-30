@@ -215,10 +215,17 @@ public class Cinema extends Activity {
     private static WebResourceResponse searchUnavailable(){
         return new WebResourceResponse("text/plain","utf-8",403,"Search context unavailable",null,new ByteArrayInputStream(new byte[0]));
     }
+    private static String retryHint(int seconds){
+        return seconds>0?" Повторить вручную через "+seconds+" с.":" Срок повтора не указан.";
+    }
     private void noticeLinkWait(Link.SearchReply r){
-        if(r.linkStatus!=429&&r.linkStatus!=503)return;
-        searchNotice((r.linkStatus==429?"Локальный Prowlarr ограничил получение ссылок (429).":"Локальный Prowlarr временно не может выдать ссылки (503).")+
-            (r.linkRetry>0?" Повторите вручную не раньше чем через "+r.linkRetry+" с.":" Срок повтора не указан."));
+        StringBuilder text=new StringBuilder();
+        if(r.partial())text.append("Ответили ").append(r.answered).append(" из ").append(r.total).append(" групп. ");
+        if(r.groupStatus!=0)text.append("Часть источников временно недоступна (")
+            .append(r.groupStatus<0?"429/503":Integer.toString(r.groupStatus)).append(").").append(retryHint(r.groupRetry));
+        if(r.linkStatus!=0)text.append(" Получение ссылок приостановлено (").append(r.linkStatus).append(").").append(retryHint(r.linkRetry));
+        if(r.serviceStatus!=0)text.append(" Не удалось проверить состояние индексаторов (").append(r.serviceStatus).append(").").append(retryHint(r.serviceRetry));
+        if(text.length()>0)searchNotice(text.toString().trim());
     }
     private WebResourceResponse searchPage(Link.SearchReply reply,String handle)throws JSONException{
         JSONObject page=new JSONObject().put("rows",new JSONArray(reply.body)).put("more",handle)
@@ -849,8 +856,7 @@ public class Cinema extends Activity {
                                 searchMoreWindow.discard(slot);return searchUnavailable();
                             }
                             log("tv.request",1,(System.nanoTime()-started)/1000000,result.partial()?206:200);call.end(result.partial()?206:200);
-                            if(result.linkStatus!=0)noticeLinkWait(result);
-                            else if(result.partial())searchNotice("Поиск частичный: ответ API от "+result.answered+" из "+result.total+" групп. Остальные не ответили или вернули ошибку.");
+                            noticeLinkWait(result);
                             if(opted){
                                 String handle=searchMoreWindow.offer(slot,scope,result.continuation);
                                 return searchPage(result,handle);

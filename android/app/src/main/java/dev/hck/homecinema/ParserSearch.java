@@ -20,7 +20,7 @@ final class ParserSearch {
         15,TimeUnit.SECONDS,new SynchronousQueue<>(),r->{Thread t=new Thread(r,"hc-search-source");t.setDaemon(true);return t;});
     static {WORKERS.allowCoreThreadTimeOut(true);}
 
-    private static void requireServiceReady(String base)throws GroupFailure{
+    static void requireServiceReady(String base)throws GroupFailure{
         SearchResults.ResolverPause pause=SearchResults.WAITS.pending(base);
         if(pause==null)return;
         GroupReport r=new GroupReport(1);r.retryAfter=pause.retry;
@@ -56,11 +56,12 @@ final class ParserSearch {
     }
     private static Sources sources(String base,String key,boolean retainIdentity)throws Exception{
         long deadline=ReadBudget.deadline(2500);
+        requireServiceReady(base);
         HttpURLConnection c=open(base+"/api/v1/indexer",key,2500);
         try{
             int status=c.getResponseCode();
             if(status==401||status==403)throw new ApiAuthorization();
-            if(status==429||status==503){GroupReport r=new GroupReport(1);r.states[0]=status==429?"rate_limit":"unavailable";r.retryAfter=status==429?retrySeconds(c.getHeaderField("Retry-After")):0;
+            if(status==429||status==503){GroupReport r=new GroupReport(1);r.states[0]=status==429?"rate_limit":"unavailable";r.retryAfter=SearchResults.WAITS.observe(base,null,status,c.getHeaderField("Retry-After"));
                 if(status==429)throw new LocalRateLimit(r);throw new LocalServiceUnavailable(r);}
             if(status!=200)throw new IOException();
             JSONArray rows;
@@ -93,7 +94,12 @@ final class ParserSearch {
     /** Bounded local API outcomes, in the order of requested groups, never remote HTTP statuses. */
     static final class GroupReport {
         final String[] states;
-        int retryAfter,groupRetry=-1;
+        int retryAfter,groupRetry=-1,serviceRetry;
+        String serviceStatus="";boolean sourceGroups;
+        String groupStatus(){
+            boolean rate=count("rate_limit")>0,down=count("unavailable")>0;
+            return rate&&down?"mixed":rate?"429":down?"503":"";
+        }
         GroupReport(int n){states=new String[n];Arrays.fill(states,"busy");}
         int count(String state){int n=0;for(String x:states)if(state.equals(x))n++;return n;}
         String label(){
@@ -117,7 +123,7 @@ final class ParserSearch {
             rows=r;status=s;groups=g;responded=ok;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;this.accounting=accounting;this.continuation=continuation;this.enabledSources=enabledSources;this.pausedSources=pausedSources;
         }
         boolean groupsPartial(){return responded<groups;}
-        boolean partial(){return groupsPartial()||accounting.resolverLimited();}
+        boolean partial(){return groupsPartial()||accounting.resolverLimited()||(report!=null&&!report.serviceStatus.isEmpty());}
         String resolverStatus(){return accounting.resolverCode==429?"local_rate_limit":accounting.resolverCode==503?"local_service_unavailable":"";}
         String outcome(int selectable){return accounting.resolverLimited()&&selectable==0?resolverStatus():partial()?"partial":selectable==0?"empty":"ready";}
     }
@@ -238,13 +244,19 @@ final class ParserSearch {
     // providers; pinned status service filters IsDisabled() before mapping.
     // The API omits null fields; timestamps can expire during the HTTP request.
     // Respect that state. Do not modify source config, retest, or retry.
-    private static Set<Integer> blocked(String base,String key,Sources sources,int stage){
+    private static Set<Integer> blocked(String base,String key,Sources sources,int stage)throws GroupFailure{
         Set<Integer> result=null;
         HttpURLConnection c=null;
         try{
             long deadline=ReadBudget.deadline(900);
+            requireServiceReady(base);
             c=open(base+"/api/v1/indexerstatus",key,900);
-            if(c.getResponseCode()!=200)throw new IOException();
+            int status=c.getResponseCode();
+            if(status==429||status==503){
+                int seconds=SearchResults.WAITS.observe(base,null,status,c.getHeaderField("Retry-After"));
+                if(seconds>0)requireServiceReady(base);
+            }
+            if(status!=200)throw new IOException();
             JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),128*1024,deadline));
             if(rows.length()>1024)throw new IOException();
             Set<Integer> found=new HashSet<>();
@@ -261,7 +273,8 @@ final class ParserSearch {
                 }
             }
             result=found;
-        }catch(Exception unavailable){/* Unknown is not zero blocked. */}
+        }catch(GroupFailure wait){throw wait;}
+        catch(Exception unavailable){/* Unknown is not zero blocked. */}
         finally{if(c!=null)c.disconnect();}
         PhoneTrace.log("phone.search_health",sources.enabled,result==null?-1:result.size(),stage);
         return result;
@@ -278,7 +291,7 @@ final class ParserSearch {
         final JSONArray rows;
         Batch(int index,JSONArray rows){this.index=index;this.rows=rows;}
     }
-    private static JSONArray request(String base,String url,String key,long deadline,int size,int ordinal)throws Exception{
+    private static JSONArray request(String base,String url,String key,long deadline,int size,int ordinal,List<Integer> members)throws Exception{
         int remaining=(int)TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
         if(remaining<=0)throw new SocketTimeoutException();
         long started=System.nanoTime();
@@ -286,9 +299,16 @@ final class ParserSearch {
         try{
             SearchResults.ResolverPause wait=SearchResults.WAITS.pending(base);
             if(wait!=null)throw new LocalGroupStatus(wait.code,Integer.toString(wait.retry));
+            for(int source:members){
+                SearchResults.ResolverPause held=SearchResults.WAITS.pending(base,source);
+                if(held!=null)throw new LocalGroupStatus(held.code,Integer.toString(held.retry));
+            }
             c=open(url,key,remaining);status=c.getResponseCode();
             if(status==401||status==403)throw new ApiAuthorization();
-            if(status!=200)throw new LocalGroupStatus(status,status==429?c.getHeaderField("Retry-After"):null);
+            if(status!=200){
+                int hold=SearchResults.WAITS.observe(base,members,status,c.getHeaderField("Retry-After"));
+                throw new LocalGroupStatus(status,Integer.toString(hold));
+            }
             try{return new JSONArray(ReadBudget.text(c.getInputStream(),size,deadline));}
             catch(JSONException invalid){throw new ApiMalformed();}
         }finally{
@@ -303,27 +323,43 @@ final class ParserSearch {
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
         for(String group:cats)for(String cat:group.split(","))if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
-        List<List<Integer>> groups=groups(ids);
+        // Group holds are independent of query text. Recheck only healthy IDs, even if the group
+        // partition changes after an indexer is enabled/removed. Never suppress a healthy sibling.
+        List<Integer> ready=new ArrayList<>();Map<Integer,List<Integer>> held=new LinkedHashMap<>();
+        Map<Integer,Integer> heldSeconds=new HashMap<>();
+        for(int id:ids){
+            SearchResults.ResolverPause wait=SearchResults.WAITS.pending(base,id);
+            if(wait==null)ready.add(id);
+            else {held.computeIfAbsent(wait.code,k->new ArrayList<>()).add(id);
+                heldSeconds.merge(wait.code,wait.retry,Math::max);}
+        }
+        List<List<Integer>> groups=groups(ready);int readyGroups=groups.size();
+        for(List<Integer> group:held.values())groups.add(group);
         int n=groups.size(),completed=0,responded=0,timedOut=0,authFailures=0,malformed=0;
         long requestDeadline=ReadBudget.deadline(queryMs);
         int size=MAX_REPLY_BYTES/n;
         CompletionService<Batch> results=new ExecutorCompletionService<>(WORKERS);
         List<Future<Batch>> futures=new ArrayList<>();
         JSONArray[] batches=new JSONArray[n];
-        GroupReport report=new GroupReport(n);
+        GroupReport report=new GroupReport(n);report.sourceGroups=true;
         Map<Future<Batch>,Integer> ordinals=new IdentityHashMap<>();
         try{
-            for(int i=0;i<n;i++){
+            int heldIndex=readyGroups;
+            for(int code:held.keySet()){
+                report.states[heldIndex++]=code==429?"rate_limit":"unavailable";
+                report.retryAfter=Math.max(report.retryAfter,heldSeconds.get(code));
+            }
+            for(int i=0;i<readyGroups;i++){
                 StringBuilder address=new StringBuilder(url);
                 for(int id:groups.get(i))address.append("&indexerIds=").append(id);
                 final int index=i;final String endpoint=address.toString();
                 try{
-                    Future<Batch> f=results.submit(()->new Batch(index,request(base,endpoint,key,requestDeadline,size,index+1)));
+                    Future<Batch> f=results.submit(()->new Batch(index,request(base,endpoint,key,requestDeadline,size,index+1,groups.get(index))));
                     futures.add(f);ordinals.put(f,index);report.states[index]="timeout";
                 }
                 catch(RejectedExecutionException e){/* no queue: report a partial response, or Busy if none started */}
             }
-            if(futures.isEmpty())throw new Busy();
+            if(futures.isEmpty()&&held.isEmpty())throw new Busy();
             while(completed<futures.size()){
                 long remaining=requestDeadline-System.nanoTime();
                 Future<Batch> future=remaining<=0?results.poll():results.poll(remaining,TimeUnit.NANOSECONDS);
@@ -381,7 +417,9 @@ final class ParserSearch {
         }
         // One local health refresh, never a repeated search. Before optional
         // downloads, revoke resolution if the status can no longer be trusted.
-        Set<Integer> after=blocked(base,key,sources,2);
+        Set<Integer> finalHealth=null;GroupFailure healthWait=null;
+        try{finalHealth=blocked(base,key,sources,2);}catch(GroupFailure e){healthWait=e;}
+        final Set<Integer> after=finalHealth;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
         SearchResults.Projection accounting=SearchResults.project(src,key,link->after!=null&&eligibleDownload(base,link)&&!after.contains(downloadSource(link)),
             (link,end)->resolve(base,key,link,end),4,deadline,System::nanoTime,row->retain&&before!=null&&
@@ -407,6 +445,10 @@ final class ParserSearch {
         if(n>1)status+=" · ответ API от "+responded+" из "+n+" групп";
         if(responded<n)status+=" · "+report.label();
         int groupRetry=report.retryAfter;report.groupRetry=groupRetry;
+        if(healthWait!=null){
+            report.serviceStatus=healthWait.code();report.serviceRetry=healthWait.report.retryAfter;
+            report.retryAfter=Math.max(report.retryAfter,report.serviceRetry);status+=" · "+healthWait.report.label();
+        }
         if(accounting.resolverLimited()){
             // A long wait outlives the original lease. Never extend URL lifetime just to resume.
             if(accounting.resolverRetry<=0||accounting.resolverRetry>=45)accounting.discardPending();
@@ -451,12 +493,15 @@ final class ParserSearch {
                 // Only the local configuration and cooldown API may be read.
                 // Unknown health or source mutation is not permission to retry.
                 SearchResults.ResolverPause wait=SearchResults.WAITS.pending(base);
+                int activeGroupWait=Math.max(0,groupRetry-(int)TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-created));
+                if(report!=null)report.groupRetry=activeGroupWait;
                 if(wait!=null){
-                    projection.stop(wait);report.retryAfter=wait.retry;
-                    Result r=new Result(projection.rows(),resolverLabel(projection),groups,responded,timedOut,authFailures,malformed,projection,this,original.enabled,-1);
+                    projection.stop(wait);report.retryAfter=Math.max(activeGroupWait,wait.retry);
+                    if(TimeUnit.SECONDS.toNanos(wait.retry)>=TTL-(System.nanoTime()-created))discard();
+                    Result r=new Result(projection.rows(),resolverLabel(projection),groups,responded,timedOut,authFailures,malformed,projection,closed?null:this,original.enabled,-1);
                     r.report=report;r.rejectedScope=rejectedScope;return r;
                 }
-                if(projection.resolverLimited()){projection.clearStop();report.retryAfter=groupRetry;}
+                if(projection.resolverLimited()){projection.clearStop();report.retryAfter=activeGroupWait;}
                 if(!Objects.equals(routeProof,routeSnapshot(route,base,currentKey))){discard();throw new ApiError();}
                 Sources now=sources(base,currentKey,true);
                 Set<Integer> blocked=blocked(base,currentKey,now,2);
@@ -477,7 +522,7 @@ final class ParserSearch {
                     " · не проверены по лимиту "+projection.skipped;
                 if(responded<groups&&report!=null)status+=" · непроверенных групп "+(groups-responded)+" · "+report.label();
                 if(projection.resolverLimited()){
-                    report.retryAfter=Math.max(groupRetry,projection.resolverRetry);status+=" · "+resolverLabel(projection);
+                    report.retryAfter=Math.max(activeGroupWait,projection.resolverRetry);status+=" · "+resolverLabel(projection);
                     if(projection.resolverRetry<=0||TimeUnit.SECONDS.toNanos(projection.resolverRetry)>=TTL-(System.nanoTime()-created))discard();
                 }
                 if(remaining()==0)discard();
@@ -522,8 +567,7 @@ final class ParserSearch {
                 requestDeadline=ReadBudget.deadline(ms);
                 c=open(link,key,ms);code=c.getResponseCode();
                 if(code==429||code==503){
-                    int retry=retrySeconds(c.getHeaderField("Retry-After"));
-                    SearchResults.WAITS.remember(base,code,retry);
+                    int retry=SearchResults.WAITS.observe(base,null,code,c.getHeaderField("Retry-After"));
                     throw new SearchResults.ResolverPause(code,retry,true);
                 }
             }

@@ -11,7 +11,7 @@ jar nano org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c
 j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
 sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$sdk"
-javac -d "$d" -cp "$cp" test/Protocol.java test/SearchMoreWindowTest.java test/SourceSetupTest.java test/SavedSourceAlternateTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/Audit39RegressionTest.java test/Extra40.java test/Retained40.java test/Review40EdgeTest.java test/Review40ScopedAdmissionTest.java test/SearchResultsTest.java test/SearchAccountingTest.java test/SearchComparisonTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/PlaybackEvidenceTest.java test/ContentPlaybackEvidenceTest.java test/ScopedProxyRouteTest.java test/ProwlarrFailureEvidenceTest.java test/ScopedRouteSlotsTest.java test/ScopedEnginePoolTest.java test/ScopedMultiRouteTest.java test/RouteMemoryTest.java test/EmbeddedByeDpiTest.java test/ScopedRelayTest.java test/ScopedChildPoolTest.java test/SourceRouteChoiceTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java test/TvFileInboxTest.java test/TvFileProtocolTest.java test/TvHubNavigationTest.java test/PlaybackProtocolTest.java test/TorrentLocalApiTest.java test/OnlineCandidatesTest.java test/OnlineOwnerSearchTest.java test/OnlineDescriptorTest.java
+javac -d "$d" -cp "$cp" test/Protocol.java test/SearchMoreWindowTest.java test/SourceSetupTest.java test/SavedSourceAlternateTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/Audit39RegressionTest.java test/Audit525.java test/Projection525.java test/Expiry525.java test/Admission525Test.java test/Extra40.java test/Retained40.java test/Review40EdgeTest.java test/Review40ScopedAdmissionTest.java test/SearchResultsTest.java test/SearchAccountingTest.java test/SearchComparisonTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/PlaybackEvidenceTest.java test/ContentPlaybackEvidenceTest.java test/ScopedProxyRouteTest.java test/ProwlarrFailureEvidenceTest.java test/ScopedRouteSlotsTest.java test/ScopedEnginePoolTest.java test/ScopedMultiRouteTest.java test/RouteMemoryTest.java test/EmbeddedByeDpiTest.java test/ScopedRelayTest.java test/ScopedChildPoolTest.java test/SourceRouteChoiceTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java test/TvFileInboxTest.java test/TvFileProtocolTest.java test/TvHubNavigationTest.java test/PlaybackProtocolTest.java test/TorrentLocalApiTest.java test/OnlineCandidatesTest.java test/OnlineOwnerSearchTest.java test/OnlineDescriptorTest.java
 java -ea -cp "$cp" dev.hck.homecinema.Protocol
 java -ea -cp "$cp" dev.hck.homecinema.PlaybackProtocolTest
 java -ea -cp "$cp" dev.hck.homecinema.TorrentLocalApiTest
@@ -40,6 +40,16 @@ for pass in 1 2 3; do
     java -ea -cp "$cp" dev.hck.homecinema.Review40EdgeTest
     java -ea -cp "$cp" dev.hck.homecinema.Review40ScopedAdmissionTest
 done
+# Original independent probes + behavioral gate (not merely stable text).
+: > "$d/audit525.txt"; : > "$d/projection525.txt"
+for pass in 1 2 3; do
+    java -ea -cp "$cp" dev.hck.homecinema.Audit525 >> "$d/audit525.txt"
+    java -ea -cp "$cp" dev.hck.homecinema.Projection525 >> "$d/projection525.txt"
+    java -ea -cp "$cp" dev.hck.homecinema.Expiry525 > "$d/expiry525-$pass.txt"
+    grep -Fx 'after 11s: pending=0 continuation=false server wait above 100s=true' "$d/expiry525-$pass.txt"
+    java -ea -cp "$cp" dev.hck.homecinema.Admission525Test
+done
+python3 test/gate525.py "$d/audit525.txt" "$d/projection525.txt"
 java -ea -cp "$cp" dev.hck.homecinema.SearchResultsTest
 java -ea -cp "$cp" dev.hck.homecinema.SearchAccountingTest
 java -ea -cp "$cp" dev.hck.homecinema.SearchComparisonTest

@@ -516,6 +516,11 @@ public class Hub extends Service {
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentSearch(id,target.key,client,query);
     }
+    static boolean ownerTorrentLeaseCurrent(Context c,String id,String client,String search,String query){
+        API a=fileGateway();ToolboxTarget t=selectedPlaybackTarget(c,id);if(a==null||t==null)return false;
+        TorrentCandidates.Lease lease=a.torrentCandidates.current(search,client,a.torrentScope(id,t.key));
+        return lease!=null&&!lease.context.isEmpty()&&lease.context.equals(a.queryContext(id,t.key,query));
+    }
     static void ownerTorrentCompareCancel(String tv,String client){
         API gateway=fileGateway();if(gateway!=null)gateway.searchComparison.cancel(tv,client);
     }
@@ -1207,14 +1212,23 @@ public class Hub extends Service {
             }
             return result;
         }
+        private String queryContext(String id,String key,String query){
+            String scope=comparisonScope(id,key);
+            try{return scope==null||query==null?"":ParserSearch.fingerprint(scope+"\n"+query.trim());}
+            catch(Exception unavailable){return "";}
+        }
         private Map<String,Object> torrentSearchRun(String id,String key,String client,String query){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
             if(query==null||query.trim().isEmpty()||query.length()>120||query.codePoints().anyMatch(Character::isISOControl))return torrentStatus("invalid_query");
             if(!parserAvailable.getAsBoolean())return torrentStatus("parser_unready");
             String localKey=p.getString("managedParserKey","");
             if(localKey.isEmpty())return torrentStatus("parser_unready");
+            String context=queryContext(id,key,query);
+            TorrentCandidates.Previous old=torrentCandidates.previous(scope,client,context);
             phoneSearchContinuations.cancelDevice(id);
-            TorrentCandidates.Lease lease=torrentCandidates.begin(scope,client);torrentSelection=null;
+            TorrentCandidates.Lease lease=torrentCandidates.begin(scope,client);
+            if(lease!=null)lease.context=context;
+            if(old==null)torrentSelection=null;
             if(lease==null)return torrentStatus("invalid_query");
             SearchContinuationRegistry.Lease retained=null;boolean offered=false;
             try{
@@ -1240,7 +1254,10 @@ public class Hub extends Service {
             }catch(ParserSearch.NoSources e){Map<String,Object> m=torrentStatus(e.sources.total==0?"no_sources":"sources_disabled");m.put("enabledSources",e.sources.enabled);return m;}
             catch(ParserSearch.SourceBackoff e){Map<String,Object> m=torrentStatus("source_backoff");m.put("enabledSources",e.enabled);m.put("pausedSources",e.blocked);return m;}
             catch(ParserSearch.PauseUnknown e){return torrentStatus("pause_unknown");}
-            catch(ParserSearch.GroupFailure e){Map<String,Object> m=torrentStatus(e.code());m.put("detail",e.report.label());m.put("retryAfterSeconds",e.report.retryAfter);return m;}
+            catch(ParserSearch.GroupFailure e){Map<String,Object> m=torrentStatus(e.code());m.put("detail",e.report.label());m.put("retryAfterSeconds",e.report.retryAfter);m.put("retryScope",e.report.sourceGroups?"groups":"service");
+                if(e.report.sourceGroups)m.put("groupRetrySeconds",e.report.retryAfter);
+                if(torrentCandidates.restore(old,lease,torrentScope(id,key),queryContext(id,key,query)))m.put("retainedSearchId",old.lease.id);
+                return m;}
             catch(ParserSearch.Busy e){return torrentStatus("busy");}
             catch(ParserSearch.ApiAuthorization e){return torrentStatus("parser_auth");}
             catch(ParserSearch.ApiMalformed e){return torrentStatus("parser_malformed");}
@@ -1291,6 +1308,8 @@ public class Hub extends Service {
             if(found.report!=null){
                 out.put("groupStates",Arrays.asList(found.report.states));out.put("groupDetail",found.report.label());
                 out.put("retryAfterSeconds",found.report.retryAfter);
+                out.put("groupLimit",found.report.groupStatus());out.put("groupRetrySeconds",Math.max(0,found.report.groupRetry));
+                out.put("serviceStatus",found.report.serviceStatus);out.put("serviceRetrySeconds",found.report.serviceRetry);
             }
             out.put("groupsPartial",found.groupsPartial());
             out.put("identityConflicts",a.identityConflicts);
@@ -1751,9 +1770,21 @@ public class Hub extends Service {
         private Response searchResponse(ParserSearch.Result result){
             Response response=json(result.rows.toString());
             if(result.groupsPartial())response.addHeader("X-Node01-Search-Partial",result.responded+"/"+result.groups);
+            if(result.report!=null){
+                String code=result.report.groupStatus();
+                if(!code.isEmpty()){
+                    response.addHeader("X-Node01-Group-Status",code);
+                    if(result.report.groupRetry>0)response.addHeader("X-Node01-Group-Retry",Integer.toString(result.report.groupRetry));
+                }
+                if(!result.report.serviceStatus.isEmpty()){
+                    response.addHeader("X-Node01-Service-Status",result.report.serviceStatus.equals("local_rate_limit")?"429":"503");
+                    if(result.report.serviceRetry>0)response.addHeader("X-Node01-Service-Retry",Integer.toString(result.report.serviceRetry));
+                }
+                if(result.report.retryAfter>0)response.addHeader("Retry-After",Integer.toString(result.report.retryAfter));
+            }
             if(result.accounting.resolverLimited()){
                 response.addHeader("X-Node01-Link-Status",Integer.toString(result.accounting.resolverCode));
-                if(result.accounting.resolverRetry>0)response.addHeader("Retry-After",Integer.toString(result.accounting.resolverRetry));
+                if(result.accounting.resolverRetry>0)response.addHeader("X-Node01-Link-Retry",Integer.toString(result.accounting.resolverRetry));
             }
             return response;
         }

@@ -60,7 +60,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     super.didUpdateWidget(oldWidget);
     if(oldWidget.tvId!=widget.tvId){
       if(client.isNotEmpty)unawaited(oldWidget.native.invokeMethod<void>('torrentOwnerCancel',{'tvId':oldWidget.tvId,'clientId':client}).catchError((_){}));
-      generation++;client='';searchBusy=false;busy=false;confirming=false;launching=false;compareBusy=false;compareAvailable=false;comparison={};searchId='';resultId='';moreToken='';searchNote='';searchStatus='';results=[];files=[];commandId=null;playback={};watch.clearSelection();note='Выбран другой телевизор. Выполните новый поиск.';
+      generation++;_answeredQuery='';_groupReadyAt=0;client='';searchBusy=false;busy=false;confirming=false;launching=false;compareBusy=false;compareAvailable=false;comparison={};searchId='';resultId='';moreToken='';searchNote='';searchStatus='';results=[];files=[];commandId=null;playback={};watch.clearSelection();note='Выбран другой телевизор. Выполните новый поиск.';
     }
   }
   @override
@@ -108,33 +108,54 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     await widget.native.invokeMapMethod<String,dynamic>(method,{'tvId':widget.tvId,'clientId':client,...args})??{'status':'unknown'};
   // No polling or timer. Read the monotonic deadline only on an explicit action.
   final _serviceClock=Stopwatch()..start();
-  int _serviceReadyAt=0;
-  bool _waitForService(){
-    final left=_serviceReadyAt-_serviceClock.elapsedMilliseconds;
+  int _serviceReadyAt=0,_groupReadyAt=0;
+  String _answeredQuery='';
+  Future<bool> _waitForService({bool more=false}) async {
+    final same=_answeredQuery==query.text.trim();
+    final ready=more||!same?_serviceReadyAt:max(_serviceReadyAt,_groupReadyAt);
+    final left=ready-_serviceClock.elapsedMilliseconds;
     if(left<=0)return false;
-    setState(()=>note='Локальный Prowlarr попросил подождать. Повторите вручную не раньше чем через ${(left+999)~/1000} с.');return true;
+    final gen=generation;
+    if(searchId.isNotEmpty){
+      bool valid=false;
+      try{valid=await widget.native.invokeMethod<bool>('torrentOwnerLeaseCurrent',{
+        'tvId':widget.tvId,'clientId':client,'searchId':searchId,'query':_answeredQuery})==true;}catch(_){}
+      if(!mounted||gen!=generation)return true;
+      if(!valid){setState((){_dropChoices();note='Срок действия вариантов истёк или подключение изменилось. Повторите поиск после паузы.';});return true;}
+    }
+    setState(()=>note='Локальный Prowlarr попросил подождать. Повторите вручную не раньше чем через ${(left+999)~/1000} с.');
+    return true;
   }
+  void _dropChoices(){results=[];files=[];searchId='';resultId='';selectedTitle='';moreToken='';searchNote='';searchStatus='';}
   Future<void> search()async{
-    if(!visible||busy||compareBusy||confirming||query.text.trim().isEmpty||_waitForService())return;
-    cancelSearch();final gen=++generation;client=token();
-    setState((){busy=true;searchBusy=true;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';searchStatus='';compareAvailable=false;compareBusy=false;comparison={};note='Ищем в подключённых источниках…';});
+    if(!visible||busy||compareBusy||confirming||query.text.trim().isEmpty)return;
+    final entered=query.text.trim(),before=generation;
+    if(await _waitForService()||!mounted||before!=generation||busy||!visible||query.text.trim()!=entered)return;
+    final keep=entered==_answeredQuery&&client.isNotEmpty&&searchId.isNotEmpty;
+    if(!keep){cancelSearch();client=token();}
+    final gen=++generation;
+    setState((){busy=true;searchBusy=true;if(!keep)_dropChoices();moreToken='';compareAvailable=false;compareBusy=false;comparison={};note='Ищем в подключённых источниках…';});
     try{
       final found=await call('torrentOwnerSearch',{'clientId':client,'query':query.text.trim()});
       if(!mounted||generation!=gen||!visible)return;
       setState((){
+        _answeredQuery=entered;
+        if(!keep||found['retainedSearchId']!=searchId)_dropChoices();
         applySearchResult(found);compareAvailable=found['compareAvailable']==true;
       });
-    }catch(_){if(mounted&&generation==gen)setState((){searchStatus='search_error';note='Не удалось выполнить поиск.';});}
+    }catch(_){if(mounted&&generation==gen)setState((){_dropChoices();searchStatus='search_error';note='Не удалось подтвердить результаты. Повторите поиск.';});}
     finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
   }
   void applySearchResult(Map<String,dynamic> found){
     searchStatus=found['status']?.toString()??'';
-    searchId=found['searchId'] as String? ?? '';results=rows(found['items']);
+    if(found['retainedSearchId']!=searchId){searchId=found['searchId'] as String? ?? '';results=rows(found['items']);}
     moreToken=found['moreToken'] is String?found['moreToken'] as String:'';
     final resolver=found['resolverStatus'],resolverWait=found['resolverRetrySeconds'];
     final limited=resolver=='local_rate_limit'||resolver=='local_service_unavailable';
-    final wait=limited?resolverWait:const {'local_rate_limit','local_service_unavailable'}.contains(searchStatus)?found['retryAfterSeconds']:null;
-    if(wait is int&&wait>0&&wait<=604800)_serviceReadyAt=_serviceClock.elapsedMilliseconds+wait*1000;
+    final groupWait=found['groupRetrySeconds']??(found['groupsPartial']==true?found['retryAfterSeconds']:null);
+    if(groupWait is int&&groupWait>0&&groupWait<=604800)_groupReadyAt=_serviceClock.elapsedMilliseconds+groupWait*1000;
+    final wait=limited?resolverWait:found['retryScope']=='groups'?null:const {'local_rate_limit','local_service_unavailable'}.contains(searchStatus)?found['retryAfterSeconds']:null;
+    for(final w in [wait,found['serviceRetrySeconds']]){if(w is int&&w>0&&w<=604800)_serviceReadyAt=max(_serviceReadyAt,_serviceClock.elapsedMilliseconds+w*1000);}
     final input=found['input'];
     if(input is num){
       final parts=<String>['Получено ${input.toInt()}. ${results.isEmpty?'Открыть пока нечего':'Доступно для выбора: ${results.length}'}'];
@@ -151,6 +172,9 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
         final why=resolver=='local_rate_limit'?'Prowlarr ограничил получение ссылок (429).':'Prowlarr временно не может выдать ссылки (503).';
         final when=wait is int&&wait>0?'Повторите вручную не раньше чем через $wait с.':'Срок не указан. Повторите вручную позже.';
         parts.insert(0,'$why $when');
+      }
+      if(found['serviceStatus']=='local_rate_limit'||found['serviceStatus']=='local_service_unavailable'){
+        parts.add('Не удалось получить состояние индексаторов. ${status(found['serviceStatus'])} Повторите вручную через ${found['serviceRetrySeconds']} с.');
       }
       if(found['pauseKnown']==false)parts.add('Статус пауз не подтверждён: обновите состояние');
       count('pausedSources','Источников на паузе');
@@ -230,7 +254,8 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     ])));
   }
   Future<void> checkMore()async{
-    if(!visible||busy||compareBusy||confirming||moreToken.isEmpty||searchId.isEmpty||resultId.isNotEmpty||_waitForService())return;
+    if(!visible||busy||compareBusy||confirming||moreToken.isEmpty||searchId.isEmpty||resultId.isNotEmpty)return;
+    final intent=generation;if(await _waitForService(more:true)||!mounted||intent!=generation||busy||!visible)return;
     final gen=generation,token=moreToken;setState((){busy=true;searchBusy=true;moreToken='';note='Проверяем оставшиеся ссылки…';});
     try{
       final found=await call('torrentOwnerMore',{'searchId':searchId,'moreToken':token});
@@ -298,7 +323,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     final issue=PlaybackIssue.from(playback);
     return Scaffold(appBar:AppBar(title:const Text('Торренты')),body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
-    TextField(controller:query,maxLength:120,enabled:!busy&&!confirming&&!compareBusy,onChanged:(_){if(compareAvailable)setState(closeComparison);},textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
+    TextField(controller:query,maxLength:120,enabled:!busy&&!confirming&&!compareBusy,onChanged:(v){if(_answeredQuery.isNotEmpty&&v.trim()!=_answeredQuery){cancelSearch();generation++;setState((){_dropChoices();closeComparison();client='';_answeredQuery='';_groupReadyAt=0;note='Нажмите «Найти» для нового названия.';});}else if(compareAvailable)setState(closeComparison);},textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
     FilledButton.icon(onPressed:busy||confirming||compareBusy?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
     if(busy||compareBusy)const LinearProgressIndicator(),
     const SizedBox(height:8),Text(note),

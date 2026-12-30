@@ -484,6 +484,10 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException busy){if(isSearch)torrentOwner.compareAndSet(owner,null);result.success(Collections.singletonMap("status","busy"));}
                 return;
             }
+            case "torrentOwnerLeaseCurrent":{
+                String tv=call.argument("tvId"),client=call.argument("clientId"),search=call.argument("searchId"),query=call.argument("query");
+                result.success(tv!=null&&client!=null&&(tv+client).equals(torrentOwner.get())&&Hub.ownerTorrentLeaseCurrent(this,tv,client,search,query));return;
+            }
             case "torrentOwnerCancel":{
                 String tv=call.argument("tvId"),client=call.argument("clientId");
                 if(tv!=null&&tv.matches("[0-9a-f]{32}")&&client!=null&&client.matches("[0-9a-f]{32}")){

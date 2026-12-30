@@ -91,7 +91,8 @@ public final class Audit39RegressionTest {
         h.start();
         try{
             for(int p:new int[]{0,2,3,4,5,6,7,8,9}){
-                checks.set(0);calls.set(0);phase.set(p);
+                // Each independent fixture transition starts a new service instance logically.
+                SearchResults.WAITS.clearForTest(base);checks.set(0);calls.set(0);phase.set(p);
                 try{
                     var r=ParserSearch.search(base,"fixture-secret","Fixture","search",Collections.emptyList(),3000);
                     assert p==0||p==3||p==8||p==9;
@@ -102,11 +103,11 @@ public final class Audit39RegressionTest {
                         assert (r.pausedSources==-1)==(p==3);
                         for(var item:items)assert reg.selected(lease.id,(String)item.get("id"),scope)!=null;
                     }else{assert r.partial()&&r.responded==1&&items.size()==1&&r.report.count(p==8?"rate_limit":"unavailable")==1;
-                        assert r.report.retryAfter==(p==8?37:0);}
+                        assert r.report.retryAfter==37;}
                 }catch(ParserSearch.PauseUnknown e){assert (p==2||p==4)&&calls.get()==0;}
                 catch(ParserSearch.SourceBackoff e){assert p==5&&calls.get()==0;}
                 catch(ParserSearch.LocalRateLimit e){assert p==6&&e.report.retryAfter==37&&e.report.count("rate_limit")==2;}
-                catch(ParserSearch.LocalServiceUnavailable e){assert p==7&&e.report.retryAfter==0&&e.report.count("unavailable")==2;}
+                catch(ParserSearch.LocalServiceUnavailable e){assert p==7&&e.report.retryAfter==37&&e.report.count("unavailable")==2;}
             }
             assert ParserSearch.retrySeconds("nonsense")==0&&ParserSearch.retrySeconds("-9")==0&&ParserSearch.retrySeconds("999999999")==0;
             System.out.println("Audit39 F1–F4: strict selectable, memory, cross-group/malformed IDs, no foreign GET, truthful pause/partial/local errors PASS");

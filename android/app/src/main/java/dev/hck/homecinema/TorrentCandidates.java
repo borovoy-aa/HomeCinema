@@ -20,7 +20,7 @@ final class TorrentCandidates {
     static final class Lease{
         final PlaybackCommandStore.Scope scope;
         final String id,client;
-        final long created;boolean committed;
+        final long created;boolean committed;String context="";
         Lease(PlaybackCommandStore.Scope scope,long created,String client){this.scope=scope;this.created=created;this.client=client;id=token();}
     }
     static List<Raw> fromSearchRows(org.json.JSONArray rows){
@@ -53,6 +53,23 @@ final class TorrentCandidates {
     synchronized Lease begin(PlaybackCommandStore.Scope scope,String client){
         long n=now();rows.clear();current=null;
         if(scope==null||n<0||client==null||!client.matches("[0-9a-f]{32}"))return null;return current=new Lease(scope,n,client);
+    }
+    /** Ephemeral rollback point for this one explicit same-query refresh. It never renews the lease. */
+    static final class Previous {
+        final Lease lease;final Map<String,Candidate> rows;
+        Previous(Lease lease,Map<String,Candidate> rows){this.lease=lease;this.rows=rows;}
+    }
+    synchronized Previous previous(PlaybackCommandStore.Scope scope,String client,String context){
+        long n=now();
+        if(current==null||!live(current,scope,n)||!current.committed||rows.isEmpty()||context.isEmpty()||
+            !current.client.equals(client)||!current.context.equals(context))return null;
+        return new Previous(current,new LinkedHashMap<>(rows));
+    }
+    synchronized boolean restore(Previous old,Lease replacing,PlaybackCommandStore.Scope scope,String context){
+        long n=now();
+        if(old==null||!live(replacing,scope,n)||replacing.committed||n<old.lease.created||n-old.lease.created>=TTL_MS||
+            !old.lease.scope.same(scope)||!old.lease.context.equals(context)||!old.lease.client.equals(replacing.client))return false;
+        rows.clear();rows.putAll(old.rows);current=old.lease;return true;
     }
     synchronized boolean clear(String tv,String client){if(current!=null&&current.scope.tv.equals(tv)&&current.client.equals(client)){clear();return true;}return false;}
     synchronized void clear(){current=null;rows.clear();}

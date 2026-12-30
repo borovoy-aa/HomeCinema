@@ -4,6 +4,9 @@ import java.util.LinkedHashMap;
 import java.util.ArrayDeque;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Collection;
 import java.nio.charset.StandardCharsets;
 import java.util.function.BooleanSupplier;
 import java.util.Arrays;
@@ -130,26 +133,43 @@ final class SearchResults {
     // Keep only local port, status & monotonic expiry; never credentials or torrent URLs.
     static final class ServiceWaits {
         private static final class Slot { final int code;final long until;Slot(int code,long until){this.code=code;this.until=until;} }
-        private final java.util.Map<Integer,Slot> slots=new java.util.HashMap<>();
+        // Key 0 is service-wide. Positive IDs are only suppressed when that source's group refused.
+        // Entries expire monotonically and contain no query, URL or credentials.
+        private final Map<Long,Slot> slots=new HashMap<>();
         private final java.util.function.LongSupplier millis;
         ServiceWaits(java.util.function.LongSupplier millis){this.millis=millis;}
-        private int port(String base){
-            try{java.net.URI u=java.net.URI.create(base);return ("http".equals(u.getScheme())&&
-                ("localhost".equals(u.getHost())||"127.0.0.1".equals(u.getHost())))?(u.getPort()<0?80:u.getPort()):-1;}
-            catch(IllegalArgumentException e){return -1;}
+        private long slot(String base,int source){
+            try{java.net.URI u=java.net.URI.create(base);int p=u.getPort()<0?80:u.getPort();
+                if(!"http".equals(u.getScheme())||!("localhost".equals(u.getHost())||"127.0.0.1".equals(u.getHost()))||
+                    p<1||p>65535||source<0)return -1;
+                return ((long)p<<32)|source;
+            }catch(IllegalArgumentException e){return -1;}
         }
-        synchronized void remember(String base,int code,int seconds){
-            int id=port(base);if(id<1||id>65535||seconds<=0)return;
+        synchronized void remember(String base,int code,int seconds){remember(base,0,code,seconds);}
+        private synchronized void remember(String base,int source,int code,int seconds){
+            long k=slot(base,source);if(k<0||seconds<=0||seconds>604800||!(code==429||code==503))return;
             long now=millis.getAsLong(),until=now+seconds*1000L;
             slots.values().removeIf(x->x.until<=now);
-            Slot old=slots.get(id);
-            if(old==null||old.until<=until)slots.put(id,new Slot(code,until));
+            Slot old=slots.get(k);
+            if(old==null||old.until<=until)slots.put(k,new Slot(code,until));
         }
-        synchronized SearchResults.ResolverPause pending(String base){
-            int id=port(base);Slot old=slots.get(id);if(old==null)return null;
+        int observe(String base,Collection<Integer> group,int code,String header){
+            int seconds=(code==429||code==503)?retrySeconds(header):0;
+            if(seconds>0){
+                if(group==null)remember(base,code,seconds);
+                else for(int id:group)remember(base,id,code,seconds);
+            }
+            return seconds;
+        }
+        synchronized SearchResults.ResolverPause pending(String base){return pending(base,0);}
+        synchronized SearchResults.ResolverPause pending(String base,int id){
+            long k=slot(base,id);Slot old=slots.get(k);if(old==null)return null;
             long left=old.until-millis.getAsLong();
-            if(left<=0){slots.remove(id);return null;}
+            if(left<=0){slots.remove(k);return null;}
             return new SearchResults.ResolverPause(old.code,(int)((left+999)/1000),false);
+        }
+        synchronized void clearForTest(String base){
+            long first=slot(base,0);slots.keySet().removeIf(k->(k>>>32)==(first>>>32));
         }
     }
     static final ServiceWaits WAITS=new ServiceWaits(()->java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));

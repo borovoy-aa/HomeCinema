@@ -149,7 +149,13 @@ final class ScopedProxyRoute {
         }
         @Override public String request(String method,String path,JSONObject body)throws Exception{
             boolean search=path.matches(V+"search\\?query=[A-Za-z0-9_.%*+\\-]{1,1800}&type=search&indexerIds=[1-9][0-9]{0,9}");
-            if(search)checkSearchAdmission();
+            int sourceId=search?Integer.parseInt(path.substring(path.lastIndexOf('=')+1)):0;
+            boolean sharedRead="GET".equals(method)&&(path.equals(INDEX)||path.equals(V+"indexerstatus"));
+            if(search||sharedRead)checkSearchAdmission();
+            if(search){
+                SearchResults.ResolverPause held=SearchResults.WAITS.pending(base,sourceId);
+                if(held!=null)throw new LocalHttpStatus(held.code,held.retry,true);
+            }
             boolean failureLog=path.equals(ProwlarrFailureEvidence.PATH);
             boolean valid="GET".equals(method)&&(failureLog||path.equals(V+"system/status")||path.equals(TAG)||path.equals(DETAIL)||path.equals(INDEX)||path.equals(PROXY)||path.equals(V+"indexerstatus")||search)
                 ||"POST".equals(method)&&(path.equals(TAG)||path.equals(PROXY)||path.equals(INDEX)||path.equals(INDEX+"/test"))
@@ -175,7 +181,8 @@ final class ScopedProxyRoute {
                     try(OutputStream out=c.getOutputStream()){out.write(bytes);}
                 }
                 int code=c.getResponseCode();
-                if(code<200||code>=300)throw new LocalHttpStatus(code,code==429?SearchResults.retrySeconds(c.getHeaderField("Retry-After")):0);
+                if(code<200||code>=300)throw new LocalHttpStatus(code,(search||sharedRead)?SearchResults.WAITS.observe(base,search?Collections.singleton(sourceId):null,code,c.getHeaderField("Retry-After")):
+                    ((code==429||code==503)?SearchResults.retrySeconds(c.getHeaderField("Retry-After")):0));
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only
                 return ReadBudget.text(c.getInputStream(),observationDeadline!=0?1024*1024:search?4*1024*1024:failureLog?ProwlarrFailureEvidence.MAX_BYTES:8*1024*1024,
                     observationDeadline!=0?observationDeadline:ReadBudget.deadline(timeout));

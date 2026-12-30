@@ -13,6 +13,10 @@ flutter --no-version-check precache --android
 flutter --no-version-check pub get
 dart analyze lib test
 flutter --no-version-check test --no-pub -r expanded
+# Full suite above includes pass one; replay the independent UI and selection controls twice.
+for pass in 2 3; do
+    flutter --no-version-check test --no-pub -r expanded test/audit525_widget_test.dart test/torrent_cinema_widget_test.dart test/retained_selection525_test.dart
+done
 command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || { echo "FFmpeg and FFprobe are required for silent diagnostic fixture"; exit 1; }
 python3 tools/prepare.py
 python3 tools/diagnostic_media.py android/binaries/assets/diagnostic-media
