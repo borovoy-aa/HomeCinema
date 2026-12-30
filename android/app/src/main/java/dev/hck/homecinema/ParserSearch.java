@@ -254,7 +254,10 @@ final class ParserSearch {
             int status=c.getResponseCode();
             if(status==429||status==503){
                 int seconds=SearchResults.WAITS.observe(base,null,status,c.getHeaderField("Retry-After"));
-                if(seconds>0)requireServiceReady(base);
+                if(stage!=0){
+                    GroupReport r=new GroupReport(1);r.states[0]=status==429?"rate_limit":"unavailable";r.retryAfter=seconds;
+                    if(status==429)throw new LocalRateLimit(r);throw new LocalServiceUnavailable(r);
+                }
             }
             if(status!=200)throw new IOException();
             JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),128*1024,deadline));
@@ -486,6 +489,17 @@ final class ParserSearch {
         synchronized int remaining(){return closed?0:projection.remaining();}
         synchronized void discard(){closed=true;projection.discardPending();}
         private boolean current(BooleanSupplier allowed){return !closed&&System.nanoTime()-created<TTL&&allowed.getAsBoolean()&&route.live();}
+        private Result serviceStop(int code,int retry,int groupWait,BooleanSupplier allowed)throws ApiError{
+            if(!current(allowed)){discard();throw new ApiError();}
+            projection.clearStop();report.serviceStatus=code==429?"local_rate_limit":"local_service_unavailable";report.serviceRetry=retry;
+            report.retryAfter=Math.max(groupWait,retry);report.groupRetry=groupWait;
+            if(retry<=0||TimeUnit.SECONDS.toNanos(retry)>=TTL-(System.nanoTime()-created))discard();
+            String reason="Локальный Prowlarr не подтвердил состояние источников ("+code+"). "+
+                (retry>0?"Повторите вручную через "+retry+" с.":"Срок повтора не указан.");
+            Result r=new Result(projection.rows(),reason,groups,responded,timedOut,authFailures,malformed,
+                projection,closed?null:this,original.enabled,-1);
+            r.report=report;r.rejectedScope=rejectedScope;return r;
+        }
         synchronized Result resume(String currentBase,String currentKey,BooleanSupplier allowed)throws Exception{
             if(!base.equals(currentBase)||!keyFingerprint.equals(fingerprint(currentKey))||!current(allowed)||remaining()==0){discard();throw new ApiError();}
             if(!SEARCHES.tryAcquire())throw new Busy();
@@ -495,13 +509,15 @@ final class ParserSearch {
                 SearchResults.ResolverPause wait=SearchResults.WAITS.pending(base);
                 int activeGroupWait=Math.max(0,groupRetry-(int)TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-created));
                 if(report!=null)report.groupRetry=activeGroupWait;
+                if(wait!=null&&!wait.link)return serviceStop(wait.code,wait.retry,activeGroupWait,allowed);
                 if(wait!=null){
                     projection.stop(wait);report.retryAfter=Math.max(activeGroupWait,wait.retry);
                     if(TimeUnit.SECONDS.toNanos(wait.retry)>=TTL-(System.nanoTime()-created))discard();
                     Result r=new Result(projection.rows(),resolverLabel(projection),groups,responded,timedOut,authFailures,malformed,projection,closed?null:this,original.enabled,-1);
                     r.report=report;r.rejectedScope=rejectedScope;return r;
                 }
-                if(projection.resolverLimited()){projection.clearStop();report.retryAfter=activeGroupWait;}
+                if(projection.resolverLimited())projection.clearStop();
+                report.retryAfter=activeGroupWait;report.serviceStatus="";report.serviceRetry=0;
                 if(!Objects.equals(routeProof,routeSnapshot(route,base,currentKey))){discard();throw new ApiError();}
                 Sources now=sources(base,currentKey,true);
                 Set<Integer> blocked=blocked(base,currentKey,now,2);
@@ -529,6 +545,10 @@ final class ParserSearch {
                 Result result=new Result(projection.rows(),status,groups,responded,timedOut,authFailures,malformed,projection,closed?null:this,now.enabled,blocked.size());
                 result.report=report;result.rejectedScope=rejectedScope;return result;
             }catch(Busy e){throw e;}
+            catch(GroupFailure refusal){
+                return serviceStop(refusal.code().equals("local_rate_limit")?429:503,refusal.report.retryAfter,
+                    Math.max(0,groupRetry-(int)TimeUnit.NANOSECONDS.toSeconds(System.nanoTime()-created)),allowed);
+            }
             catch(Exception e){discard();throw e;}
             finally{SEARCHES.release();}
         }
@@ -567,7 +587,7 @@ final class ParserSearch {
                 requestDeadline=ReadBudget.deadline(ms);
                 c=open(link,key,ms);code=c.getResponseCode();
                 if(code==429||code==503){
-                    int retry=SearchResults.WAITS.observe(base,null,code,c.getHeaderField("Retry-After"));
+                    int retry=SearchResults.WAITS.observe(base,null,code,c.getHeaderField("Retry-After"),true);
                     throw new SearchResults.ResolverPause(code,retry,true);
                 }
             }

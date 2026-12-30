@@ -181,7 +181,7 @@ final class ScopedProxyRoute {
                     try(OutputStream out=c.getOutputStream()){out.write(bytes);}
                 }
                 int code=c.getResponseCode();
-                if(code<200||code>=300)throw new LocalHttpStatus(code,(search||sharedRead)?SearchResults.WAITS.observe(base,search?Collections.singleton(sourceId):null,code,c.getHeaderField("Retry-After")):
+                if(code<200||code>=300)throw new LocalHttpStatus(code,!mutate?SearchResults.WAITS.observe(base,search?Collections.singleton(sourceId):null,code,c.getHeaderField("Retry-After")):
                     ((code==429||code==503)?SearchResults.retrySeconds(c.getHeaderField("Retry-After")):0));
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only
                 return ReadBudget.text(c.getInputStream(),observationDeadline!=0?1024*1024:search?4*1024*1024:failureLog?ProwlarrFailureEvidence.MAX_BYTES:8*1024*1024,
@@ -843,8 +843,10 @@ final class ScopedProxyRoute {
         Pause pause=pauseEvidence().get(source);
         return pause==null?-1L:pause.retrySeconds;
     }
-    private Pause verifiedPause(int source)throws PauseStatusUnavailable{
-        try{return pauseEvidence().get(source);}catch(Exception failed){throw new PauseStatusUnavailable();}
+    private Pause verifiedPause(int source)throws PauseStatusUnavailable,LocalHttpStatus{
+        try{return pauseEvidence().get(source);}catch(LocalHttpStatus refused){
+            if(refused.code==429||refused.code==503)throw refused;throw new PauseStatusUnavailable();
+        }catch(Exception failed){throw new PauseStatusUnavailable();}
     }
     private static Map<String,Object> localFailure(String state,String detail,String scope,int source,int profile,long started,boolean dispatched,int http){
         Map<String,Object> report=withDispatch(searchResult(state,detail,scope,source,profile,-1,started),dispatched);
@@ -947,7 +949,7 @@ final class ScopedProxyRoute {
                     try{if(checkRoute(source,scope,token,null,diagnostic)==profile){
                         pause=verifiedPause(source);
                         if(pause!=null)return backoffResult("Во время проверки Prowlarr приостановил источник после ошибки.",scope,source,profile,pause,started,true,diagnostic[0],currentNetwork,token);
-                    }}catch(PauseStatusUnavailable pauseUnknown){throw pauseUnknown;}catch(Exception ignored){}
+                    }}catch(PauseStatusUnavailable pauseUnknown){throw pauseUnknown;}catch(LocalHttpStatus refusal){if(refusal.code==429||refusal.code==503)throw refusal;}catch(Exception ignored){}
                     throw failure;
                 }
                 if(rows.length()>10000)throw new IOException("Search row limit");
@@ -996,7 +998,7 @@ final class ScopedProxyRoute {
                         detail="Локальный API Prowlarr не подтвердил запрос. Причина ответа внешнего источника неизвестна.";
                 }
                 if(e.locallyHeld)dispatched=false;
-                if((e.code==429||e.code==503)&&e.retry>0)detail+=" Повторить не раньше чем через "+e.retry+" сек.";
+                if(e.code==429||e.code==503)detail+=e.retry>0?" Повторить не раньше чем через "+e.retry+" сек.":" Срок повтора не указан.";
                 Map<String,Object> failure=localFailure(state,detail,scope,source,profile,started,dispatched,e.code);
                 if((e.code==429||e.code==503)&&e.retry>0)failure.put("retryAfterSeconds",e.retry);
                 return failure;

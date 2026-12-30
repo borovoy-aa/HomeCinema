@@ -38,8 +38,8 @@ final class TorrentCandidates {
     }
     static final class Candidate{
         final String id,hash,magnet,title,source;final long size,seeders;
-        Candidate(PhoneCandidateFormat.Magnet m,String title,String source,long size,long seeders){
-            id=token();hash=m.hash;magnet=m.value;this.title=title;this.source=source;this.size=size;this.seeders=seeders;
+        Candidate(String retainedId,PhoneCandidateFormat.Magnet m,String title,String source,long size,long seeders){
+            id=retainedId==null?token():retainedId;hash=m.hash;magnet=m.value;this.title=title;this.source=source;this.size=size;this.seeders=seeders;
         }
         Map<String,Object> view(){
             Map<String,Object> m=new LinkedHashMap<>();m.put("id",id);m.put("title",title);m.put("source",source);
@@ -90,6 +90,8 @@ final class TorrentCandidates {
     }
     synchronized Projection project(Lease lease,PlaybackCommandStore.Scope scope,List<Raw> input,boolean resume){
         long n=now();if(!live(lease,scope,n)||input==null||lease.committed!=resume)return null;
+        Map<List<String>,String> previousIds=new HashMap<>();
+        if(resume)for(Candidate old:rows.values())previousIds.put(Arrays.asList(old.magnet,old.title,Long.toString(old.size)),old.id);
         lease.committed=true;rows.clear();Set<List<String>> seen=new HashSet<>();
         int scanned=0,rejected=0,duplicates=0,truncated=0;
         for(Raw r:input){
@@ -97,8 +99,9 @@ final class TorrentCandidates {
             if(r==null){rejected++;continue;}PhoneCandidateFormat.Magnet m=parseMagnet(r.magnet);
             String title=safeLabel(r.title,256),source=safeLabel(r.source,96);
             if(m==null||title==null){rejected++;continue;}
-            if(!seen.add(Arrays.asList(m.value,title,Long.toString(r.size)))){duplicates++;continue;}
-            Candidate c=new Candidate(m,title,source==null?"Источник":source,r.size,r.seeders);
+            List<String> identity=Arrays.asList(m.value,title,Long.toString(r.size));
+            if(!seen.add(identity)){duplicates++;continue;}
+            Candidate c=new Candidate(previousIds.get(identity),m,title,source==null?"Источник":source,r.size,r.seeders);
             rows.put(c.id,c);
         }
         List<Map<String,Object>> result=new ArrayList<>();for(Candidate c:rows.values())result.add(c.view());

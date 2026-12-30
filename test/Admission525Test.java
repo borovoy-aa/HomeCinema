@@ -19,11 +19,24 @@ public final class Admission525Test {
         var first=r.begin(scope,client);first.context="query/network";
         var view=r.commit(first,scope,List.of(new TorrentCandidates.Raw(Audit525.M,"Film","Local",100,1)));
         String id=(String)view.get(0).get("id");
+        var resumed=r.project(first,scope,List.of(new TorrentCandidates.Raw(Audit525.M,"Film","Local",100,2)),true);
+        assert resumed.items.size()==1&&resumed.items.get(0).get("id").equals(id)&&r.selected(first.id,id,scope).seeders==2;
         assert r.previous(other,client,first.context)==null&&r.previous(scope,client,"other query")==null;
         var old=r.previous(scope,client,first.context);var next=r.begin(scope,client);
         assert r.restore(old,next,scope,first.context)&&r.selected(first.id,id,scope).magnet.equals(Audit525.M);
         old=r.previous(scope,client,first.context);next=r.begin(scope,client);r.clear();
         assert !r.restore(old,next,scope,first.context)&&r.selected(first.id,id,scope)==null;
+        // New status/headers refusal first seen inside continuation, not a fictional /download failure.
+        for(int code:new int[]{429,503})for(String mode:List.of("indexer","indexerstatus")){
+            try(var f=new Audit525.Fixture(mode,code)){
+                f.fail=false;var firstPage=f.run("before");assert firstPage.continuation.remaining()==2;
+                int downloads=f.downloads.get();f.fail=true;
+                var stopped=firstPage.continuation.resume(f.base,"fixture-secret",()->true);
+                assert stopped.rows.length()==4&&stopped.partial()&&stopped.continuation==null&&stopped.accounting.remaining()==0;
+                assert !stopped.accounting.resolverLimited()&&stopped.report.serviceRetry>115;
+                assert stopped.report.serviceStatus.equals(code==429?"local_rate_limit":"local_service_unavailable")&&downloads==f.downloads.get();
+            }
+        }
         // Read the actual server response, including the independent TV group and resolver fields.
         var serialize=Hub.API.class.getDeclaredMethod("searchResponse",ParserSearch.Result.class);
         serialize.setAccessible(true);

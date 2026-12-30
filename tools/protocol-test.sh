@@ -102,7 +102,7 @@ node test/panel_drop_client_test.js
 # failure remains gating. All endpoints are the test-owned fixtures.
 for round in 2 3; do
     echo "NODE01 targeted network/media regression round $round"
-    for suite in SourceSetupTest ScopedProxyRouteTest ScopedMultiRouteTest ProwlarrFailureEvidenceTest ScopedChildPoolTest P2pMeasureTest OnlineDescriptorTest PlaybackEvidenceTest ContentPlaybackEvidenceTest; do
+    for suite in Audit39RegressionTest SearchIsolationTest SourceSetupTest ScopedProxyRouteTest ScopedMultiRouteTest ProwlarrFailureEvidenceTest ScopedChildPoolTest P2pMeasureTest OnlineDescriptorTest PlaybackEvidenceTest ContentPlaybackEvidenceTest; do
         java -ea -cp "$cp" "dev.hck.homecinema.$suite"
     done
     node test/hls_policy_test.js

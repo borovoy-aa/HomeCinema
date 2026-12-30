@@ -25,6 +25,7 @@ void main(){
     for(var i=0;i<2;i++){await t.tap(find.text('Найти'));await t.pumpAndSettle();}
     await t.tap(find.text('Example'));await t.pumpAndSettle();await t.tap(find.text('Получить файлы'));await t.pumpAndSettle();
     expect(metadata,1);await t.enterText(find.byType(TextField),'new subject');await t.pumpAndSettle();
-    expect(find.text('Example'),findsNothing);expect(searches,2);
+    expect(find.text('Example'),findsNothing);await t.tap(find.text('Найти'));await t.pumpAndSettle();
+    expect(find.text('Example'),findsNothing);expect(find.text('Получить файлы'),findsNothing);expect(searches,2);
   });
 }

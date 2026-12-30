@@ -99,7 +99,7 @@ public final class Audit39RegressionTest {
                     var reg=new TorrentCandidates(()->100L);var scope=new PlaybackCommandStore.Scope("a".repeat(32),"b".repeat(64),1,1,1);
                     var lease=reg.begin(scope);var items=reg.commit(lease,scope,TorrentCandidates.fromSearchRows(r.rows));
                     assert downloads.get()==0;
-                    if(p==0||p==3){assert items.size()==2&&r.rows.length()==2&&!r.partial()&&r.accounting.duplicates()==1;
+                    if(p==0||p==3){assert items.size()==2&&r.rows.length()==2&&r.partial()==(p==3)&&r.accounting.duplicates()==1;
                         assert (r.pausedSources==-1)==(p==3);
                         for(var item:items)assert reg.selected(lease.id,(String)item.get("id"),scope)!=null;
                     }else{assert r.partial()&&r.responded==1&&items.size()==1&&r.report.count(p==8?"rate_limit":"unavailable")==1;
@@ -107,7 +107,7 @@ public final class Audit39RegressionTest {
                 }catch(ParserSearch.PauseUnknown e){assert (p==2||p==4)&&calls.get()==0;}
                 catch(ParserSearch.SourceBackoff e){assert p==5&&calls.get()==0;}
                 catch(ParserSearch.LocalRateLimit e){assert p==6&&e.report.retryAfter==37&&e.report.count("rate_limit")==2;}
-                catch(ParserSearch.LocalServiceUnavailable e){assert p==7&&e.report.retryAfter==37&&e.report.count("unavailable")==2;}
+                catch(ParserSearch.LocalServiceUnavailable e){assert (p==7&&e.report.retryAfter==37&&e.report.count("unavailable")==2)||(p==2&&e.report.retryAfter==0&&calls.get()==0);}
             }
             assert ParserSearch.retrySeconds("nonsense")==0&&ParserSearch.retrySeconds("-9")==0&&ParserSearch.retrySeconds("999999999")==0;
             System.out.println("Audit39 F1–F4: strict selectable, memory, cross-group/malformed IDs, no foreign GET, truthful pause/partial/local errors PASS");

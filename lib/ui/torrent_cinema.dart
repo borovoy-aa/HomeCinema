@@ -116,6 +116,9 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     final left=ready-_serviceClock.elapsedMilliseconds;
     if(left<=0)return false;
     final gen=generation;
+    if(!same&&searchId.isNotEmpty){
+      cancelSearch();_dropChoices();client='';_answeredQuery='';_groupReadyAt=0;
+    }
     if(searchId.isNotEmpty){
       bool valid=false;
       try{valid=await widget.native.invokeMethod<bool>('torrentOwnerLeaseCurrent',{
@@ -174,7 +177,8 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
         parts.insert(0,'$why $when');
       }
       if(found['serviceStatus']=='local_rate_limit'||found['serviceStatus']=='local_service_unavailable'){
-        parts.add('Не удалось получить состояние индексаторов. ${status(found['serviceStatus'])} Повторите вручную через ${found['serviceRetrySeconds']} с.');
+        final seconds=found['serviceRetrySeconds'];
+        parts.add('Не удалось получить состояние индексаторов. ${status(found['serviceStatus'])} ${seconds is int&&seconds>0?'Повторите вручную через $seconds с.':'Срок повтора не указан.'}');
       }
       if(found['pauseKnown']==false)parts.add('Статус пауз не подтверждён: обновите состояние');
       count('pausedSources','Источников на паузе');

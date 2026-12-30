@@ -33,7 +33,7 @@ public final class ScopedProxyRouteTest {
         int searchCalls,logReads,searchHttpStatus; boolean pauseUnavailable,pauseLostDuringSearch; String expiryOverride; boolean omittedPause,blockWithEmptyResponse;
         String failureAt,logPage="{\"records\":[]}";
         Runnable logHook=()->{};
-        boolean duplicateStatus;
+        boolean duplicateStatus;int pauseControlCode, pauseControlWait;
         final String fixedPauseUntil=java.time.Instant.now().plusSeconds(120).toString();
         Runnable mutationHook=()->{};
         Fake(Memory j)throws Exception{
@@ -87,6 +87,7 @@ public final class ScopedProxyRouteTest {
                     case V+"indexer":return new JSONArray(indexers.values()).toString();
                     case ProwlarrFailureEvidence.PATH:logReads++;logHook.run();return logPage;
                     case V+"indexerstatus":{
+                        if(pauseControlCode!=0)throw new ScopedProxyRoute.LocalHttpStatus(pauseControlCode,pauseControlWait);
                         if(pauseUnavailable)throw new IOException("Status unavailable");
                         if(omittedPause)return "[{\"indexerId\":1}]";
                         if(!searchBlocked&&expiryOverride==null)return "[]";
@@ -735,7 +736,14 @@ public final class ScopedProxyRouteTest {
     }
     static void localSearchFailureProof()throws Exception{
         Fake f=new Fake(new Memory());ScopedProxyRoute route=engine(f);String token=selection(route,1);
-        f.pauseUnavailable=true;
+        for(int code:new int[]{429,503})for(int wait:new int[]{0,120}){
+            f.pauseControlCode=code;f.pauseControlWait=wait;
+            Map<String,Object> stop=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
+            assert (code==429?"local_rate_limit":"local_service_unavailable").equals(stop.get("status"));
+            assert Boolean.FALSE.equals(stop.get("searchDispatched"))&&f.searchCalls==0;
+            assert wait>0?Integer.valueOf(wait).equals(stop.get("retryAfterSeconds")):!stop.containsKey("retryAfterSeconds");
+        }
+        f.pauseControlCode=0;f.pauseUnavailable=true;
         Map<String,Object> r=route.checkSearch(1,"direct",token,"NODE01 synthetic",true);
         assert "pause_unknown".equals(r.get("status"))&&Boolean.FALSE.equals(r.get("searchDispatched"))&&f.searchCalls==0;
         f.pauseUnavailable=false;f.pauseLostDuringSearch=true;

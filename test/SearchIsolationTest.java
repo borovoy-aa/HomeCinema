@@ -112,7 +112,7 @@ public final class SearchIsolationTest {
             catch(ParserSearch.SourceBackoff expected){assert expected.blocked==3;}
             seen.clear();mode.set(8);
             try{search(base,1000);throw new AssertionError("unknown health must stop search");}
-            catch(ParserSearch.PauseUnknown expected){assert seen.isEmpty();}
+            catch(ParserSearch.LocalServiceUnavailable expected){assert seen.isEmpty()&&expected.report.retryAfter==0;}
             seen.clear();mode.set(10);
             assert search(base,1000).rows.length()==3&&seen.size()==3;
             seen.clear();mode.set(11);

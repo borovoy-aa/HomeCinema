@@ -132,7 +132,7 @@ final class SearchResults {
     // Retry-After belongs to the managed LOCAL service, not an indexer or Wi-Fi.
     // Keep only local port, status & monotonic expiry; never credentials or torrent URLs.
     static final class ServiceWaits {
-        private static final class Slot { final int code;final long until;Slot(int code,long until){this.code=code;this.until=until;} }
+        private static final class Slot { final int code;final long until;final boolean link;Slot(int code,long until,boolean link){this.code=code;this.until=until;this.link=link;} }
         // Key 0 is service-wide. Positive IDs are only suppressed when that source's group refused.
         // Entries expire monotonically and contain no query, URL or credentials.
         private final Map<Long,Slot> slots=new HashMap<>();
@@ -145,19 +145,22 @@ final class SearchResults {
                 return ((long)p<<32)|source;
             }catch(IllegalArgumentException e){return -1;}
         }
-        synchronized void remember(String base,int code,int seconds){remember(base,0,code,seconds);}
-        private synchronized void remember(String base,int source,int code,int seconds){
+        synchronized void remember(String base,int code,int seconds){remember(base,0,code,seconds,true);}
+        private synchronized void remember(String base,int source,int code,int seconds,boolean link){
             long k=slot(base,source);if(k<0||seconds<=0||seconds>604800||!(code==429||code==503))return;
             long now=millis.getAsLong(),until=now+seconds*1000L;
             slots.values().removeIf(x->x.until<=now);
             Slot old=slots.get(k);
-            if(old==null||old.until<=until)slots.put(k,new Slot(code,until));
+            if(old==null||old.until<=until)slots.put(k,new Slot(code,until,link));
         }
         int observe(String base,Collection<Integer> group,int code,String header){
+            return observe(base,group,code,header,false);
+        }
+        int observe(String base,Collection<Integer> group,int code,String header,boolean link){
             int seconds=(code==429||code==503)?retrySeconds(header):0;
             if(seconds>0){
-                if(group==null)remember(base,code,seconds);
-                else for(int id:group)remember(base,id,code,seconds);
+                if(group==null)remember(base,0,code,seconds,link);
+                else for(int id:group)remember(base,id,code,seconds,false);
             }
             return seconds;
         }
@@ -166,7 +169,7 @@ final class SearchResults {
             long k=slot(base,id);Slot old=slots.get(k);if(old==null)return null;
             long left=old.until-millis.getAsLong();
             if(left<=0){slots.remove(k);return null;}
-            return new SearchResults.ResolverPause(old.code,(int)((left+999)/1000),false);
+            return new SearchResults.ResolverPause(old.code,(int)((left+999)/1000),false,old.link);
         }
         synchronized void clearForTest(String base){
             long first=slot(base,0);slots.keySet().removeIf(k->(k>>>32)==(first>>>32));
@@ -176,8 +179,9 @@ final class SearchResults {
 
     /** Status returned by the local /download API, not an external provider diagnosis. */
     static final class ResolverPause extends RuntimeException {
-        final int code,retry;final boolean dispatched;
-        ResolverPause(int code,int retry,boolean dispatched){super(null,null,false,false);this.code=code;this.retry=retry;this.dispatched=dispatched;}
+        final int code,retry;final boolean dispatched,link;
+        ResolverPause(int code,int retry,boolean dispatched){this(code,retry,dispatched,true);}
+        ResolverPause(int code,int retry,boolean dispatched,boolean link){super(null,null,false,false);this.code=code;this.retry=retry;this.dispatched=dispatched;this.link=link;}
     }
     static final class Projection {
         // Opt-in, short-lived continuation: retain only a bounded subset of
