@@ -1217,6 +1217,16 @@ public class Hub extends Service {
             try{return scope==null||query==null?"":ParserSearch.fingerprint(scope+"\n"+query.trim());}
             catch(Exception unavailable){return "";}
         }
+        private Map<String,Object> previousAfterFailure(Map<String,Object> outcome,TorrentCandidates.Previous old,
+                TorrentCandidates.Lease lease,String id,String key,String query){
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);
+            if(parserAvailable.getAsBoolean()&&searchGuard.get()==ScopedProxyRoute.SearchGuard.READY&&
+                torrentCandidates.restore(old,lease,scope,queryContext(id,key,query))){
+                outcome.put("retainedSearchId",old.lease.id);
+                outcome.put("leaseRemainingMs",torrentCandidates.remaining(old.lease,scope));
+            }
+            return outcome;
+        }
         private Map<String,Object> torrentSearchRun(String id,String key,String client,String query){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
             if(query==null||query.trim().isEmpty()||query.length()>120||query.codePoints().anyMatch(Character::isISOControl))return torrentStatus("invalid_query");
@@ -1224,10 +1234,15 @@ public class Hub extends Service {
             String localKey=p.getString("managedParserKey","");
             if(localKey.isEmpty())return torrentStatus("parser_unready");
             String context=queryContext(id,key,query);
-            TorrentCandidates.Previous old=torrentCandidates.previous(scope,client,context);
+            TorrentCandidates.Previous old;
+            TorrentCandidates.Lease lease;
             phoneSearchContinuations.cancelDevice(id);
-            TorrentCandidates.Lease lease=torrentCandidates.begin(scope,client);
-            if(lease!=null)lease.context=context;
+            synchronized(torrentCandidates){
+                // Snapshot and reserve this generation atomically. No network I/O under this lock.
+                old=torrentCandidates.previous(scope,client,context);
+                lease=torrentCandidates.begin(scope,client);
+                if(lease!=null)lease.context=context;
+            }
             if(old==null)torrentSelection=null;
             if(lease==null)return torrentStatus("invalid_query");
             SearchContinuationRegistry.Lease retained=null;boolean offered=false;
@@ -1245,6 +1260,17 @@ public class Hub extends Service {
                 ParserSearch.Result found=retained==null?ParserSearch.searchTraced(managedBase,localKey,query.trim(),"search",Collections.emptyList(),0):
                     ParserSearch.searchRetained(managedBase,localKey,query.trim(),"search",Collections.emptyList(),0,route);
                 if(!localKey.equals(p.getString("managedParserKey",""))||!parserAvailable.getAsBoolean())return torrentStatus("stale");
+                if(!context.equals(queryContext(id,key,query))||searchGuard.get()!=ScopedProxyRoute.SearchGuard.READY)return torrentStatus("stale");
+                // Only commit a new generation once its outcome is known. A partial fresh result
+                // replaces the old page, it never mixes IDs from different candidate stores.
+                if(SearchResults.readyRows(found.rows)==0&&found.partial()&&found.authFailures==0&&
+                    !found.accounting.linkAuth&&!"auth".equals(found.accounting.healthReason)&&
+                    !"paused".equals(found.accounting.failureReason())&&!"not_found".equals(found.accounting.failureReason())&&
+                    torrentCandidates.restore(old,lease,torrentScope(id,key),context)){
+                    Map<String,Object> prior=torrentStatus(found.outcome(0));
+                    prior.putAll(searchCounters(found));prior.put("retainedSearchId",old.lease.id);
+                    prior.put("leaseRemainingMs",torrentCandidates.remaining(old.lease,torrentScope(id,key)));return prior;
+                }
                 Map<String,Object> out=torrentProjection(lease,torrentScope(id,key),found,false);
                 if(retained!=null&&out.containsKey("items")&&((List<?>)out.get("items")).size()<TorrentCandidates.MAX_ROWS){
                     String token=phoneSearchContinuations.offer(retained,found);
@@ -1253,15 +1279,15 @@ public class Hub extends Service {
                 return out;
             }catch(ParserSearch.NoSources e){Map<String,Object> m=torrentStatus(e.sources.total==0?"no_sources":"sources_disabled");m.put("enabledSources",e.sources.enabled);return m;}
             catch(ParserSearch.SourceBackoff e){Map<String,Object> m=torrentStatus("source_backoff");m.put("enabledSources",e.enabled);m.put("pausedSources",e.blocked);return m;}
-            catch(ParserSearch.PauseUnknown e){return torrentStatus("pause_unknown");}
+            catch(ParserSearch.PauseUnknown e){return previousAfterFailure(torrentStatus("pause_unknown"),old,lease,id,key,query);}
             catch(ParserSearch.GroupFailure e){Map<String,Object> m=torrentStatus(e.code());m.put("detail",e.report.label());m.put("retryAfterSeconds",e.report.retryAfter);m.put("retryScope",e.report.sourceGroups?"groups":"service");
                 if(e.report.sourceGroups)m.put("groupRetrySeconds",e.report.retryAfter);
-                if(torrentCandidates.restore(old,lease,torrentScope(id,key),queryContext(id,key,query)))m.put("retainedSearchId",old.lease.id);
-                return m;}
-            catch(ParserSearch.Busy e){return torrentStatus("busy");}
+                return e.report.count("auth")==0?previousAfterFailure(m,old,lease,id,key,query):m;}
+            catch(ParserSearch.Busy e){return previousAfterFailure(torrentStatus("busy"),old,lease,id,key,query);}
             catch(ParserSearch.ApiAuthorization e){return torrentStatus("parser_auth");}
             catch(ParserSearch.ApiMalformed e){return torrentStatus("parser_malformed");}
-            catch(java.net.SocketTimeoutException e){return torrentStatus("timeout");}
+            catch(java.net.SocketTimeoutException e){return previousAfterFailure(torrentStatus("timeout"),old,lease,id,key,query);}
+            catch(ParserSearch.ApiError|ParserSearch.SearchError e){return previousAfterFailure(torrentStatus("search_error"),old,lease,id,key,query);}
             catch(Exception unavailable){return torrentStatus("search_error");}
             finally{if(retained!=null&&!offered)phoneSearchContinuations.remove(retained);}
         }
@@ -1284,6 +1310,8 @@ public class Hub extends Service {
                     if(!next.isEmpty()){out.put("moreToken",next);offered=true;}
                 }
                 return out;
+            }catch(ParserSearch.ApiAuthorization denied){
+                return torrentStatus(torrentCandidates.revoke(lease,torrentScope(id,key))?"parser_auth":"stale");
             }catch(ParserSearch.Busy busy){return torrentStatus("busy");}
             catch(Exception unavailable){return torrentStatus("stale");}
             finally{if(!offered)phoneSearchContinuations.remove(retained);}
@@ -1293,7 +1321,7 @@ public class Hub extends Service {
             TorrentCandidates.Projection selected=torrentCandidates.project(lease,scope,input,resume);
             if(selected==null)return torrentStatus("stale");
             Map<String,Object> out=torrentStatus(found.outcome(selected.items.size()));
-            out.put("searchId",lease.id);out.put("items",selected.items);
+            out.put("searchId",lease.id);out.put("leaseRemainingMs",torrentCandidates.remaining(lease,scope));out.put("items",selected.items);
             out.putAll(searchCounters(found));
             out.put("finalRejected",selected.rejected);out.put("finalDuplicates",selected.duplicates);
             out.put("truncated",selected.truncated+found.rows.length()-input.size());
@@ -1311,6 +1339,8 @@ public class Hub extends Service {
                 out.put("groupLimit",found.report.groupStatus());out.put("groupRetrySeconds",Math.max(0,found.report.groupRetry));
                 out.put("serviceStatus",found.report.serviceStatus);out.put("serviceRetrySeconds",found.report.serviceRetry);
             }
+            out.put("failureStage",a.failureStage());out.put("failureReason",a.failureReason());
+            out.put("deferred",a.deferred);out.put("linkErrors",new LinkedHashMap<>(a.linkErrors));
             out.put("groupsPartial",found.groupsPartial());
             out.put("identityConflicts",a.identityConflicts);
             if(a.resolverLimited()){
@@ -1769,6 +1799,12 @@ public class Hub extends Service {
         }
         private Response searchResponse(ParserSearch.Result result){
             Response response=json(result.rows.toString());
+            SearchResults.Projection a=result.accounting;
+            if(a.hasFailure()){
+                response.addHeader("X-Node01-Failure-Stage",a.failureStage());response.addHeader("X-Node01-Failure-Reason",a.failureReason());
+                response.addHeader("X-Node01-Deferred",Integer.toString(a.deferred));
+                response.addHeader("X-Node01-Resolve-Failed",Integer.toString(a.failed));
+            }
             if(result.groupsPartial())response.addHeader("X-Node01-Search-Partial",result.responded+"/"+result.groups);
             if(result.report!=null){
                 String code=result.report.groupStatus();

@@ -59,7 +59,7 @@ public final class Audit525 {
             catch(ParserSearch.PauseUnknown p){return "pause_unknown/0/0";}
         }
         int waitLeft(){var w=SearchResults.WAITS.pending(base);return w==null?0:w.retry;}
-        public void close(){h.stop(0);}
+        public void close(){h.stop(0);SearchResults.WAITS.clearForTest(base);SearchResults.ROUTE_WAITS.clearForTest(base);}
     }
     public static void main(String[] args)throws Exception{
         for(int code:new int[]{429,503}){

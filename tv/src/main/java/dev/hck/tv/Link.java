@@ -30,11 +30,41 @@ final class Link {
     static final class SearchApiAuthorization extends IOException {}
     static final class SearchApiMalformed extends IOException {}
     static final class SearchError extends IOException {}
+    // Whitelist the wire summary; never accept arbitrary provider text or URLs.
+    static final String[] FAILURE_STAGES={"","status_check","link"};
+    static final String[] FAILURE_REASONS={"unknown","auth","not_found","service","malformed","timeout","paused","rate_limit","unavailable","multiple"};
+    private static int code(String value,String[] allow){
+        for(int i=1;i<allow.length;i++)if(allow[i].equals(value))return i;return 0;
+    }
+    private static int countHeader(String value){
+        if(value==null||!value.matches("[0-9]{1,5}"))return 0;
+        return Math.min(20000,Integer.parseInt(value));
+    }
     static final class SearchReply {
-        final String body,continuation;final int answered,total,linkStatus,linkRetry,groupStatus,groupRetry,serviceStatus,serviceRetry;
+        final String body,continuation,failureStage,failureReason;final int deferred,resolveFailed;final int answered,total,linkStatus,linkRetry,groupStatus,groupRetry,serviceStatus,serviceRetry;
         SearchReply(String body,int[] counts){this(body,counts,"");}
         SearchReply(String body,int[] counts,String continuation){this.body=body;answered=counts[0];total=counts[1];linkStatus=counts.length>2?counts[2]:0;linkRetry=counts.length>3?counts[3]:0;groupStatus=counts.length>4?counts[4]:0;groupRetry=counts.length>5?counts[5]:0;
-            serviceStatus=counts.length>6?counts[6]:0;serviceRetry=counts.length>7?counts[7]:0;this.continuation=continuation;}
+            serviceStatus=counts.length>6?counts[6]:0;serviceRetry=counts.length>7?counts[7]:0;this.continuation=continuation;
+            failureStage=FAILURE_STAGES[counts.length>8?counts[8]:0];failureReason=FAILURE_REASONS[counts.length>9?counts[9]:0];
+            deferred=counts.length>10?counts[10]:0;resolveFailed=counts.length>11?counts[11]:0;
+        }
+        String failureNotice(){
+            if(failureStage.isEmpty())return "";
+            String reason;
+            switch(failureReason){
+                case "auth":reason="Локальный сервис не подтвердил доступ.";break;
+                case "not_found":reason="Ссылка больше не доступна.";break;
+                case "malformed":reason="Сервис вернул неожиданный ответ.";break;
+                case "timeout":reason="Сервис не ответил вовремя.";break;
+                case "multiple":reason="Получены разные ответы сервиса.";break;
+                case "paused":reason="Источник на паузе.";break;
+                case "service":case "unavailable":reason="Сервис временно недоступен.";break;
+                case "rate_limit":reason="Сервис ограничил частоту запросов.";break;
+                default:reason="Причина пока не подтверждена.";
+            }
+            return ("status_check".equals(failureStage)?"Не удалось подтвердить доступность найденных вариантов. ":"Не все найденные ссылки удалось открыть. ")
+                +reason+(deferred>0?" Отложено: "+deferred+".":"")+(resolveFailed>0?" Не получено: "+resolveFailed+".":"");
+        }
         boolean partial(){return answered>0&&answered<total;}
     }
     static final class Forbidden extends IOException {}
@@ -143,6 +173,12 @@ final class Link {
                     counts[5]=new SearchLocalFailure("",con.getHeaderField("X-Node01-Group-Retry")).retry;
                     counts[6]="429".equals(serviceCode)?429:"503".equals(serviceCode)?503:0;
                     counts[7]=new SearchLocalFailure("",con.getHeaderField("X-Node01-Service-Retry")).retry;
+                }
+                if(counts.length>=12){
+                    counts[8]=code(con.getHeaderField("X-Node01-Failure-Stage"),FAILURE_STAGES);
+                    counts[9]=code(con.getHeaderField("X-Node01-Failure-Reason"),FAILURE_REASONS);
+                    counts[10]=countHeader(con.getHeaderField("X-Node01-Deferred"));
+                    counts[11]=countHeader(con.getHeaderField("X-Node01-Resolve-Failed"));
                 }
                 String partial=con.getHeaderField("X-Node01-Search-Partial");
                 if(partial!=null&&partial.matches("[1-6]/[2-6]")){
@@ -336,7 +372,7 @@ final class Link {
             if(!command.equals(claim.getString("commandId"))||!binding.getString("id").equals(claim.getString("tvId"))||
                 !session.matches("[0-9a-f]{32}")||!("personal".equals(kind)||"torrent".equals(kind)||"online".equals(kind))||
                 (!"online".equals(kind)&&(!mime.startsWith("video/")||mime.length()>80||bytes<=0))||
-                ("online".equals(kind)&&(bytes!=0||startPosition!=0||!java.util.Arrays.asList(0,360,480,720,1080,1440,2160).contains(quality)))||
+                ("online".equals(kind)&&(bytes!=0||startPosition!=0||!java.util.Arrays.asList(0,144,240,360,480,720,1080,1440,2160).contains(quality)))||
                 startPosition<0||startPosition>86400000L||title.isEmpty()||title.length()>256)throw new IOException("Invalid playback offer");
         }
     }
@@ -532,7 +568,7 @@ final class Link {
     }
     SearchReply search(String query,int trace)throws Exception{return search(home(),query,trace);}
     private static SearchReply search(JSONObject cfg,String query,int trace)throws Exception{
-        int[] counts=new int[8];
+        int[] counts=new int[12];
         String body=new String(requestBytes(cfg,"/search?"+query,-1,"",null,6291456,counts,trace),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts);
     }
@@ -558,7 +594,7 @@ final class Link {
     }
     private static SearchReply searchWithContinuation(JSONObject cfg,String query,int trace,int revision,String group)throws Exception{
         if(revision<=0||group==null||!group.matches("[a-f0-9]{32}")||!cfg.has("key")||cfg.has("ticket"))throw new IOException("Search context unavailable");
-        int[] counts=new int[8];String[] responseToken={""};
+        int[] counts=new int[12];String[] responseToken={""};
         String body=new String(requestBytes(cfg,"/search?"+query,revision,"",null,6291456,counts,trace,group,responseToken),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts,responseToken[0]);
     }
@@ -567,7 +603,7 @@ final class Link {
     }
     private static SearchReply searchMore(JSONObject cfg,int revision,String token)throws Exception{
         if(revision<=0||token==null||!token.matches("[a-f0-9]{32}")||!cfg.has("key")||cfg.has("ticket"))throw new IOException("Search context unavailable");
-        int[] counts=new int[8];String[] responseToken={token};
+        int[] counts=new int[12];String[] responseToken={token};
         String body=new String(requestBytes(cfg,"/search-more",revision,"",null,6291456,counts,0,null,responseToken),java.nio.charset.StandardCharsets.UTF_8);
         return new SearchReply(body,counts,responseToken[0]);
     }

@@ -123,9 +123,9 @@ final class ParserSearch {
             rows=r;status=s;groups=g;responded=ok;this.timedOut=timedOut;this.authFailures=authFailures;this.malformed=malformed;this.accounting=accounting;this.continuation=continuation;this.enabledSources=enabledSources;this.pausedSources=pausedSources;
         }
         boolean groupsPartial(){return responded<groups;}
-        boolean partial(){return groupsPartial()||accounting.resolverLimited()||(report!=null&&!report.serviceStatus.isEmpty());}
+        boolean partial(){return accounting.hasFailure()||groupsPartial()||accounting.resolverLimited()||(report!=null&&!report.serviceStatus.isEmpty());}
         String resolverStatus(){return accounting.resolverCode==429?"local_rate_limit":accounting.resolverCode==503?"local_service_unavailable":"";}
-        String outcome(int selectable){return accounting.resolverLimited()&&selectable==0?resolverStatus():partial()?"partial":selectable==0?"empty":"ready";}
+        String outcome(int selectable){if(selectable==0&&accounting.hasFailure()&&!accounting.resolverLimited())return accounting.deferred>0?"source_status_unconfirmed":"links_unavailable";return accounting.resolverLimited()&&selectable==0?resolverStatus():partial()?"partial":selectable==0?"empty":"ready";}
     }
     static final class Busy extends IOException {}
     static final class NoSources extends IOException {
@@ -206,8 +206,13 @@ final class ParserSearch {
         HttpURLConnection c=null;
         try{
             long deadline=ReadBudget.deadline(600);
-            c=open(base+"/api/v1/indexerproxy",key,600);
-            if(c.getResponseCode()!=200)return false;
+            synchronized(SearchResults.ROUTE_WAITS){
+                if(SearchResults.ROUTE_WAITS.pending(base)!=null)return false;
+                c=open(base+"/api/v1/indexerproxy",key,600);
+                int code=c.getResponseCode();if(code!=200){
+                    SearchResults.ROUTE_WAITS.observe(base,null,code,c.getHeaderField("Retry-After"));return false;
+                }
+            }
             JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),128*1024,deadline));
             return rows.length()==0;
         }catch(Exception unavailable){return false;}
@@ -231,8 +236,8 @@ final class ParserSearch {
             if(sources.ids.size()!=sources.enabled||sources.enabled>MAX_SOURCES)throw new ApiError();
             // Match the exact health predicate used by pinned Prowlarr's
             // IndexerFactory.Enabled(): enabled does not mean available.
-            Set<Integer> blocked=blocked(base,key,sources,1);
-            if(blocked==null)throw new PauseUnknown();
+            String[] firstHealth={"unknown"};Set<Integer> blocked=blocked(base,key,sources,1,firstHealth);
+            if(blocked==null){if("auth".equals(firstHealth[0]))throw new ApiAuthorization();throw new PauseUnknown();}
             if(blocked.size()==sources.enabled)
                 throw new SourceBackoff(sources.enabled,blocked.size());
             List<Integer> usable=new ArrayList<>(sources.ids);
@@ -245,6 +250,9 @@ final class ParserSearch {
     // The API omits null fields; timestamps can expire during the HTTP request.
     // Respect that state. Do not modify source config, retest, or retry.
     private static Set<Integer> blocked(String base,String key,Sources sources,int stage)throws GroupFailure{
+        return blocked(base,key,sources,stage,null);
+    }
+    private static Set<Integer> blocked(String base,String key,Sources sources,int stage,String[] reason)throws GroupFailure{
         Set<Integer> result=null;
         HttpURLConnection c=null;
         try{
@@ -259,7 +267,7 @@ final class ParserSearch {
                     if(status==429)throw new LocalRateLimit(r);throw new LocalServiceUnavailable(r);
                 }
             }
-            if(status!=200)throw new IOException();
+            if(status!=200){if(reason!=null)reason[0]=failureReason(status);throw new IOException();}
             JSONArray rows=new JSONArray(ReadBudget.text(c.getInputStream(),128*1024,deadline));
             if(rows.length()>1024)throw new IOException();
             Set<Integer> found=new HashSet<>();
@@ -277,6 +285,8 @@ final class ParserSearch {
             }
             result=found;
         }catch(GroupFailure wait){throw wait;}
+        catch(SocketTimeoutException timeout){if(reason!=null)reason[0]="timeout";}
+        catch(JSONException malformed){if(reason!=null)reason[0]="malformed";}
         catch(Exception unavailable){/* Unknown is not zero blocked. */}
         finally{if(c!=null)c.disconnect();}
         PhoneTrace.log("phone.search_health",sources.enabled,result==null?-1:result.size(),stage);
@@ -390,7 +400,8 @@ final class ParserSearch {
             for(Future<Batch> future:futures)if(!future.isDone())future.cancel(true);
         }
         if(responded==0){
-            if(authFailures==n)throw new ApiAuthorization();
+            // A mixed auth/transport failure must not resurrect access from an older search.
+            if(authFailures>0)throw new ApiAuthorization();
             if(malformed==n)throw new ApiMalformed();
             if(report.count("rate_limit")==n)throw new LocalRateLimit(report);
             if(report.count("unavailable")==n)throw new LocalServiceUnavailable(report);
@@ -421,12 +432,16 @@ final class ParserSearch {
         // One local health refresh, never a repeated search. Before optional
         // downloads, revoke resolution if the status can no longer be trusted.
         Set<Integer> finalHealth=null;GroupFailure healthWait=null;
-        try{finalHealth=blocked(base,key,sources,2);}catch(GroupFailure e){healthWait=e;}
+        String[] healthReason={"unknown"};
+        try{finalHealth=blocked(base,key,sources,2,healthReason);}catch(GroupFailure e){healthWait=e;}
         final Set<Integer> after=finalHealth;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
-        SearchResults.Projection accounting=SearchResults.project(src,key,link->after!=null&&eligibleDownload(base,link)&&!after.contains(downloadSource(link)),
+        SearchResults.Projection accounting=SearchResults.project(src,key,link->eligibleDownload(base,link),
             (link,end)->resolve(base,key,link,end),4,deadline,System::nanoTime,row->retain&&before!=null&&
-                ids.contains(row.optInt("indexerId",-1))&&sources.identities.containsKey(row.optInt("indexerId",-1)));
+                ids.contains(row.optInt("indexerId",-1))&&sources.identities.containsKey(row.optInt("indexerId",-1)),
+            row->after==null||after.contains(row.optInt("indexerId",-1)));
+        accounting.healthReason=after!=null?"paused":healthWait!=null?"service":healthReason[0];
+        if(accounting.linkAuth)accounting.discardPending();
         int torrents=accounting.torrents;
         JSONArray safe=accounting.rows();
         // Each numeric aggregate has the same short-lived correlation label,
@@ -442,7 +457,8 @@ final class ParserSearch {
         if(accounting.duplicates()>0)status+=" · дублей "+accounting.duplicates();
         if(accounting.invalid>0)status+=" · непригодных "+accounting.invalid;
         if(accounting.failed>0)status+=" · преобразование не удалось "+accounting.failed;
-        if(accounting.skipped>0)status+=" · не проверены по лимиту "+accounting.skipped;
+        if(accounting.deferred>0)status+=" · проверка состояния не разрешила получение ссылок: "+accounting.deferred;
+        if(accounting.skipped>accounting.deferred)status+=" · не проверены: "+(accounting.skipped-accounting.deferred);
         if(after!=null&&!after.isEmpty())status+=" · временно приостановлено "+after.size()+" из "+sources.enabled+" источников";
         if(after==null)status+=" · статус пауз не подтверждён: обновите состояние";
         if(n>1)status+=" · ответ API от "+responded+" из "+n+" групп";
@@ -520,7 +536,9 @@ final class ParserSearch {
                 report.retryAfter=activeGroupWait;report.serviceStatus="";report.serviceRetry=0;
                 if(!Objects.equals(routeProof,routeSnapshot(route,base,currentKey))){discard();throw new ApiError();}
                 Sources now=sources(base,currentKey,true);
-                Set<Integer> blocked=blocked(base,currentKey,now,2);
+                String[] health={"unknown"};
+                Set<Integer> blocked=blocked(base,currentKey,now,2,health);
+                if(blocked==null&&"auth".equals(health[0]))throw new ApiAuthorization();
                 Set<Integer> candidates=projection.pendingSources();
                 if(blocked==null||!now.ids.equals(original.ids)||!now.identities.equals(original.identities)||
                    candidates.stream().anyMatch(id->blocked.contains(id)||!now.identities.containsKey(id))||!current(allowed)){
@@ -528,6 +546,7 @@ final class ParserSearch {
                 }
                 int processed=SearchResults.resume(projection,currentKey,link->eligibleDownload(base,link),
                     (link,end)->resolve(base,currentKey,link,end),4,ReadBudget.deadline(4000),System::nanoTime,()->current(allowed));
+                if(projection.linkAuth)throw new ApiAuthorization();
                 if(!current(allowed)||(!projection.resolverLimited()&&!Objects.equals(routeProof,routeSnapshot(route,base,currentKey)))){discard();throw new ApiError();}
                 if(processed==0&&!projection.resolverLimited())throw new ApiTimeout();
                 // Log only numeric aggregate, using the original correlation.
@@ -567,13 +586,13 @@ final class ParserSearch {
                 u.getPort()==origin.getPort()&&u.getRawPath().matches("/[1-9][0-9]*/download");
         }catch(Exception invalid){return false;}
     }
-    private static int downloadSource(String link){
-        try{return Integer.parseInt(new URI(link).getPath().split("/")[1]);}catch(Exception invalid){return -1;}
-    }
     // At most two searches run. Serialize only local /download admission through
     // response headers; body conversion remains independent. Thus a second request
     // never slips between observing 429/503 and registering its Retry-After.
     private static final Object DOWNLOAD_HEADERS=new Object();
+    private static String failureReason(int code){
+        return code==401||code==403?"auth":code==404||code==410?"not_found":code>=500?"service":"unknown";
+    }
     private static String resolve(String base,String key,String link,long deadline){
         HttpURLConnection c=null;
         try{
@@ -592,10 +611,15 @@ final class ParserSearch {
                 }
             }
             if(code>=300&&code<400){
-                String to=c.getHeaderField("Location");return to!=null&&to.startsWith("magnet:?")?to:"";
+                String to=c.getHeaderField("Location");if(to!=null&&to.startsWith("magnet:?"))return to;
+                throw new SearchResults.LinkFailure("malformed");
             }
-            if(code!=200)return "";
-            return TorrentMagnet.from(ReadBudget.read(c.getInputStream(),1024*1024,requestDeadline));
-        }catch(SearchResults.ResolverPause pause){throw pause;}catch(Exception e){return "";}finally{if(c!=null)c.disconnect();}
+            if(code!=200)throw new SearchResults.LinkFailure(failureReason(code));
+            String target=TorrentMagnet.from(ReadBudget.read(c.getInputStream(),1024*1024,requestDeadline));
+            if(!SearchResults.validTarget(target))throw new SearchResults.LinkFailure("malformed");
+            return target;
+        }catch(SearchResults.ResolverPause|SearchResults.LinkFailure known){throw known;}
+        catch(SocketTimeoutException timeout){throw new SearchResults.LinkFailure("timeout");}
+        catch(Exception e){throw new SearchResults.LinkFailure("malformed");}finally{if(c!=null)c.disconnect();}
     }
 }

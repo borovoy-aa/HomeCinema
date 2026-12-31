@@ -36,9 +36,10 @@ final class TorrentLocalApi {
         Map<String,Object> view(){Map<String,Object> m=new LinkedHashMap<>();m.put("index",index);m.put("bytes",bytes);m.put("title",title);m.put("type",mime);return m;}
     }
     static final class Snapshot{
-        final String hash,status;final List<FileChoice> files;final long peers,useful;
-        Snapshot(String hash,String status,List<FileChoice> files,long peers,long useful){this.hash=hash;this.status=status;this.files=Collections.unmodifiableList(files);this.peers=peers;this.useful=useful;}
-        Map<String,Object> view(){Map<String,Object> m=new HashMap<>();m.put("status",status);List<Map<String,Object>> v=new ArrayList<>();for(FileChoice f:files)v.add(f.view());m.put("files",v);if(peers>=0)m.put("peers",peers);if(useful>=0)m.put("usefulBytes",useful);return m;}
+        final String hash,status;final List<FileChoice> files;final long peers,useful;final int total;
+        Snapshot(String hash,String status,List<FileChoice> files,long peers,long useful){this(hash,status,files,peers,useful,files.size());}
+        Snapshot(String hash,String status,List<FileChoice> files,long peers,long useful,int total){this.total=total;this.hash=hash;this.status=status;this.files=Collections.unmodifiableList(files);this.peers=peers;this.useful=useful;}
+        Map<String,Object> view(){Map<String,Object> m=new HashMap<>();m.put("status",status);List<Map<String,Object>> v=new ArrayList<>();for(FileChoice f:files)v.add(f.view());m.put("files",v);m.put("eligibleFiles",total);m.put("truncated",total>v.size());if(peers>=0)m.put("peers",peers);if(useful>=0)m.put("usefulBytes",useful);return m;}
         FileChoice choice(int index){for(FileChoice f:files)if(f.index==index)return f;return null;}
     }
     private static boolean hash(String v){return v!=null&&v.matches("[0-9a-f]{40}");}
@@ -68,16 +69,19 @@ final class TorrentLocalApi {
         JSONArray array=r.optJSONArray("file_stats");List<FileChoice> files=new ArrayList<>();
         if(array==null||array.length()==0)return new Snapshot(expected,"metadata_pending",files,peers,useful);
         if(array.length()>512)throw new IOException("too many files");
-        Set<Integer> seen=new HashSet<>();
+        int total=0;Set<Integer> seen=new HashSet<>();Map<String,Integer> names=new HashMap<>();
         for(int i=0;i<array.length();i++){
             JSONObject f=array.optJSONObject(i);if(f==null)throw new IOException("invalid file");
             long id=number(f,"id"),size=number(f,"length");
             if(id<=0||id>100000||!seen.add((int)id)||size<0)throw new IOException("invalid file");
             if(size==0)continue;
             String path=f.optString("path","").replace('\\','/');String title=TorrentCandidates.safeLabel(path.substring(path.lastIndexOf('/')+1),256);
-            if(title==null)continue;String mime=mime(title);if(mime!=null&&files.size()<128)files.add(new FileChoice((int)id,size,title,mime));
+            if(title==null)continue;String mime=mime(title);if(mime!=null){total++;names.merge(title,1,Integer::sum);
+                if(files.size()<128)files.add(new FileChoice((int)id,size,title,mime));}
         }
-        return new Snapshot(expected,files.isEmpty()?"no_video":"files_ready",files,peers,useful);
+        for(int i=0;i<files.size();i++){FileChoice f=files.get(i);if(names.get(f.title)>1)
+            files.set(i,new FileChoice(f.index,f.bytes,f.title+" · № "+f.index,f.mime));}
+        return new Snapshot(expected,files.isEmpty()?"no_video":"files_ready",files,peers,useful,total);
     }
     private static long number(JSONObject obj,String key){Object v=obj.opt(key);if(!(v instanceof Number))return -1;Number n=(Number)v;long l=n.longValue();return l>=0&&n.doubleValue()==l?l:-1;}
     private static String mime(String title){String n=title.toLowerCase(Locale.ROOT);if(n.endsWith(".mp4")||n.endsWith(".m4v"))return "video/mp4";if(n.endsWith(".mkv"))return "video/x-matroska";if(n.endsWith(".webm"))return "video/webm";if(n.endsWith(".mov"))return "video/quicktime";if(n.endsWith(".ts"))return "video/mp2t";return null;}

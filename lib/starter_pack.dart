@@ -27,10 +27,17 @@ function id(row){
 }
 function seeds(row){var n=row.Seeders==null?row.seeders:row.Seeders;return n==null||n===''||!isFinite(Number(n))?-1:Number(n);}
 function merge(rows){
+  var shared=window.Node01SearchMore;
+  if(shared&&typeof shared.merge==='function'){
+    var compatible=shared.merge([],rows),live=compatible.filter(function(row){return seeds(row)!==0;});
+    return live.length?live:compatible;
+  }
   var out=[],seen=Object.create(null);
   rows.forEach(function(row){
     if(!row||typeof row!=='object')return;
-    var key=id(row);
+    var url=String(row.MagnetUri||row.Link||row.downloadUrl||'');
+    var key=JSON.stringify([row.Node01IndexerId||row.Tracker||'',id(row),url]);
+    if(!url&&!id(row)){out.push(row);return;}
     if(!key){out.push(row);return;}
     if(seen[key]===undefined){seen[key]=out.length;out.push(row);}
     else if(seeds(row)>seeds(out[seen[key]]))out[seen[key]]=row;

@@ -1652,7 +1652,7 @@ public class MainActivity extends FlutterActivity {
         final Number resumePosition=playbackLaunch?call.argument("positionMs"):null;
         final Number onlineQuality=onlineLaunch?call.argument("quality"):null;
         if(onlineLaunch&&(onlineQuality==null||onlineQuality.doubleValue()!=onlineQuality.intValue()||
-            !Arrays.asList(0,360,480,720,1080,1440,2160).contains(onlineQuality.intValue()))){
+            !Arrays.asList(0,144,240,360,480,720,1080,1440,2160).contains(onlineQuality.intValue()))){
             result.error("playback","Выберите качество",null);return;
         }
 

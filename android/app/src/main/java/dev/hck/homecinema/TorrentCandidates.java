@@ -72,6 +72,10 @@ final class TorrentCandidates {
         rows.clear();rows.putAll(old.rows);current=old.lease;return true;
     }
     synchronized boolean clear(String tv,String client){if(current!=null&&current.scope.tv.equals(tv)&&current.client.equals(client)){clear();return true;}return false;}
+    synchronized boolean revoke(Lease observed,PlaybackCommandStore.Scope scope){
+        if(!live(observed,scope,now()))return false;
+        clear();return true;
+    }
     synchronized void clear(){current=null;rows.clear();}
     static final class Projection {
         final List<Map<String,Object>> items;
@@ -83,6 +87,9 @@ final class TorrentCandidates {
     synchronized Lease current(String search,String client,PlaybackCommandStore.Scope scope){
         long n=now();
         return current!=null&&current.committed&&current.id.equals(search)&&current.client.equals(client)&&live(current,scope,n)?current:null;
+    }
+    synchronized long remaining(Lease lease,PlaybackCommandStore.Scope scope){
+        long n=now();return live(lease,scope,n)?TTL_MS-(n-lease.created):0;
     }
     synchronized boolean current(Lease lease,PlaybackCommandStore.Scope scope){return live(lease,scope,now());}
     synchronized List<Map<String,Object>> commit(Lease lease,PlaybackCommandStore.Scope scope,List<Raw> input){

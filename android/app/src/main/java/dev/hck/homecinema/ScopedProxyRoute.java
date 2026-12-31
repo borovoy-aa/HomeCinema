@@ -151,6 +151,9 @@ final class ScopedProxyRoute {
             boolean search=path.matches(V+"search\\?query=[A-Za-z0-9_.%*+\\-]{1,1800}&type=search&indexerIds=[1-9][0-9]{0,9}");
             int sourceId=search?Integer.parseInt(path.substring(path.lastIndexOf('=')+1)):0;
             boolean sharedRead="GET".equals(method)&&(path.equals(INDEX)||path.equals(V+"indexerstatus"));
+            boolean routeRead="GET".equals(method)&&path.equals(PROXY);
+            if(routeRead){SearchResults.ResolverPause held=SearchResults.ROUTE_WAITS.pending(base);
+                if(held!=null)throw new LocalHttpStatus(held.code,held.retry,true);}
             if(search||sharedRead)checkSearchAdmission();
             if(search){
                 SearchResults.ResolverPause held=SearchResults.WAITS.pending(base,sourceId);
@@ -180,7 +183,13 @@ final class ScopedProxyRoute {
                     c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");c.setFixedLengthStreamingMode(bytes.length);
                     try(OutputStream out=c.getOutputStream()){out.write(bytes);}
                 }
-                int code=c.getResponseCode();
+                int code;
+                if(routeRead){synchronized(SearchResults.ROUTE_WAITS){
+                    SearchResults.ResolverPause held=SearchResults.ROUTE_WAITS.pending(base);
+                    if(held!=null)throw new LocalHttpStatus(held.code,held.retry,true);
+                    code=c.getResponseCode();
+                    if(code<200||code>=300)throw new LocalHttpStatus(code,SearchResults.ROUTE_WAITS.observe(base,null,code,c.getHeaderField("Retry-After")));
+                }}else code=c.getResponseCode();
                 if(code<200||code>=300)throw new LocalHttpStatus(code,!mutate?SearchResults.WAITS.observe(base,search?Collections.singleton(sourceId):null,code,c.getHeaderField("Retry-After")):
                     ((code==429||code==503)?SearchResults.retrySeconds(c.getHeaderField("Retry-After")):0));
                 if(mutate){try(InputStream ignored=c.getInputStream()){}return "";} // authoritative readback only

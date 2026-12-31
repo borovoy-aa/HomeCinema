@@ -184,6 +184,9 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                 if TITLE in urllib.parse.parse_qs(parsed.query).get('q',[]) and chain_link.is_file():
                     link=html.escape(chain_link.read_text(),quote=True)
                 body=('<table><tr class="fixture"><td><a class="title" href="/details">'+TITLE+'</a><a class="download" href="'+link+'">fake</a></td></tr></table>').encode()
+                if chain_link.is_file() and TITLE in urllib.parse.parse_qs(parsed.query).get('q',[]):
+                    # Independent second BTIH; it is selectable but deliberately not seeded.
+                    body=body.replace(b'</table>',('<tr class="fixture"><td><a class="title" href="/other">'+TITLE+' alternate</a><a class="download" href="magnet:?xt=urn:btih:'+'9'*40+'">fixture</a></td></tr></table>').encode())
                 code=200;kind='text/html'
         else:body=b'no external or content request';code=404;kind='text/plain'
         self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));

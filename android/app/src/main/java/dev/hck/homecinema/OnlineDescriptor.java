@@ -11,6 +11,20 @@ final class OnlineDescriptor {
     final Set<Integer> qualities;
     private OnlineDescriptor(String json,Set<Integer> qualities){this.json=json;this.qualities=Collections.unmodifiableSet(qualities);}
     interface Resolve {JSONObject fetch(String path,String query)throws Exception;}
+    static Set<Integer> qualityOptions(JSONObject row)throws JSONException{
+        JSONObject quality=row.optJSONObject("quality");Set<Integer> supported=new TreeSet<>();
+        if(quality!=null){
+            if(quality.length()>16)throw new JSONException("qualities");
+            Iterator<String> keys=quality.keys();
+            while(keys.hasNext()){
+                String key=keys.next();
+                if(!OnlineCandidates.remoteHttps(quality.optString(key)))throw new JSONException("unsupported quality");
+                if(key.matches("(144|240|360|480|720|1080|1440|2160)p?")&&!supported.add(Integer.parseInt(key.replace("p",""))))
+                    throw new JSONException("ambiguous quality");
+            }
+        }else if(row.has("quality"))throw new JSONException("quality shape");
+        return supported;
+    }
     static OnlineDescriptor resolve(OnlineCandidates.Candidate candidate,Resolve resolver)throws Exception{
         if(candidate==null)throw new JSONException("selection");
         JSONObject row;
@@ -25,16 +39,7 @@ final class OnlineDescriptor {
                 if(candidate.privateRow.has(key)&&!row.has(key))row.put(key,candidate.privateRow.get(key));
         }else row=new JSONObject(candidate.privateRow.toString());
         if(!"play".equals(row.optString("method"))||!OnlineCandidates.remoteHttps(row.optString("url")))throw new JSONException("unsupported source");
-        JSONObject quality=row.optJSONObject("quality");Set<Integer> supported=new LinkedHashSet<>();
-        if(quality!=null){
-            if(quality.length()>16)throw new JSONException("qualities");
-            Iterator<String> keys=quality.keys();
-            while(keys.hasNext()){
-                String key=keys.next();
-                if(!OnlineCandidates.remoteHttps(quality.optString(key)))throw new JSONException("unsupported quality");
-                if(key.matches("(360|480|720|1080|1440|2160)p?"))supported.add(Integer.parseInt(key.replace("p","")));
-            }
-        }else if(row.has("quality"))throw new JSONException("quality shape");
+        Set<Integer> supported=qualityOptions(row);
         // Exact pinned DTO-shaped properties. Preserve only these, never
         // allow a provider to set JS bridge tokens, player launch overrides
         // or executable data from a foreign JSON row.

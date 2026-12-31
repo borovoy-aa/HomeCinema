@@ -12,6 +12,18 @@ j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
 sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-35/android.jar}"
 cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$sdk"
 javac -d "$d" -cp "$cp" test/Protocol.java test/SearchMoreWindowTest.java test/SourceSetupTest.java test/SavedSourceAlternateTest.java test/OnlineRelayTest.java test/UpdateReleaseTest.java test/ProfileHistoryTest.java test/ProfileProjectionTest.java test/ProfileBackupTest.java test/Audit39RegressionTest.java test/Audit525.java test/Projection525.java test/Expiry525.java test/Admission525Test.java test/Extra40.java test/Retained40.java test/Review40EdgeTest.java test/Review40ScopedAdmissionTest.java test/SearchResultsTest.java test/SearchAccountingTest.java test/SearchComparisonTest.java test/SearchGateTest.java test/SearchIsolationTest.java test/BoundedHttpRunnerTest.java test/PanelSessionsTest.java test/PanelCertificatesTest.java test/PanelHttpTest.java test/PanelRemoteTest.java test/PanelHistoryTest.java test/GithubReportTest.java test/TvAppInfoTest.java test/PanelTvOverviewTest.java test/LanWatchdogTest.java test/P2pMeasureTest.java test/RuntimeReadinessTest.java test/PlaybackEvidenceTest.java test/ContentPlaybackEvidenceTest.java test/ScopedProxyRouteTest.java test/ProwlarrFailureEvidenceTest.java test/ScopedRouteSlotsTest.java test/ScopedEnginePoolTest.java test/ScopedMultiRouteTest.java test/RouteMemoryTest.java test/EmbeddedByeDpiTest.java test/ScopedRelayTest.java test/ScopedChildPoolTest.java test/SourceRouteChoiceTest.java test/PanelCastTest.java test/PanelCastBrowserFixture.java test/RootPreflightTest.java test/TvFileInboxTest.java test/TvFileProtocolTest.java test/TvHubNavigationTest.java test/PlaybackProtocolTest.java test/TorrentLocalApiTest.java test/OnlineCandidatesTest.java test/OnlineOwnerSearchTest.java test/OnlineDescriptorTest.java
+# Broad review of build 40: the four genuine host contracts and browser-state JS.
+# The same directory later receives the Flutter and real-browser observations.
+mkdir -p build/broad40
+javac -d "$d" -cp "$cp" test/broad40/*.java
+for pass in 1 2 3; do
+    for pair in network:NetworkMatrix repeat:RepeatHub tv:TvProjection media:MediaMatrix; do
+        java -ea -cp "$cp" "dev.hck.homecinema.${pair#*:}" > "build/broad40/${pair%:*}$pass"
+    done
+    java -ea -cp "$cp" dev.hck.homecinema.ConcurrentScope
+    node test/broad40_merge_test.js
+    node test/broad40/tv_more.js > "build/broad40/js$pass"
+done
 java -ea -cp "$cp" dev.hck.homecinema.Protocol
 java -ea -cp "$cp" dev.hck.homecinema.PlaybackProtocolTest
 java -ea -cp "$cp" dev.hck.homecinema.TorrentLocalApiTest

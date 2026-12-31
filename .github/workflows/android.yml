@@ -8,7 +8,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,6 +74,16 @@ jobs:
           python3 test/playback_smoke.py
           python3 test/hls_transport_smoke.py
           python3 test/search_more_browser.py
+          for pass in 1 2 3; do
+            flutter --no-version-check test --no-pub -r expanded test/broad40/broad_test.dart > "build/broad40/flutter$pass"
+            grep '^OBS ' "build/broad40/flutter$pass" > "build/broad40/ui$pass"
+            echo 0 > "build/broad40/ui$pass.rc"
+            python3 test/broad40/lampa_edge.py > "build/broad40/lampa$pass"
+          done
+          cmp build/broad40/lampa1 build/broad40/lampa2
+          cmp build/broad40/lampa1 build/broad40/lampa3
+          cp build/broad40/lampa3 build/broad40/lampa_edge
+          python3 test/broad40/gate.py build/broad40 | tee build/broad40/acceptance.txt
           python3 test/panel_cast_smoke.py
           python3 test/panel_queue_smoke.py
       - uses: actions/upload-artifact@v4
@@ -90,6 +100,13 @@ jobs:
           name: HomeCinema-test-arm64
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+      - name: Preserve broad audit observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NODE01-40-broad-checks
+          path: build/broad40/
+          if-no-files-found: warn
       - name: Android release lint (phone and TV)
         run: |
           cd android

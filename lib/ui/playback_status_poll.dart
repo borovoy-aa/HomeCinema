@@ -12,18 +12,21 @@ class PlaybackStatusPoll {
   Timer? _timer, _deadline;
   Map<String,dynamic>? _pendingRow;
   String? _lastStage;
+  Map<String,dynamic>? _lastActive;
+  int _misses=0;
+  static const _recoverySeconds=[2,5,15];
 
   static bool pending(Object? state)=>const ['offered','accepted','loading'].contains(state);
   static bool active(Object? state)=>const ['playing','paused'].contains(state);
   void select(String command) {
     if(_disposed||_command==command)return;
     _command=command;_generation++;_checks=0;_expired=false;_queued=false;_observed=false;
-    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;_lastStage=null;
+    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;_lastStage=null;_lastActive=null;_misses=0;
   }
   void clearSelection(){
     if(_disposed)return;
     _command=null;_generation++;_checks=0;_expired=false;_queued=false;_observed=false;
-    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;_lastStage=null;
+    _timer?.cancel();_deadline?.cancel();_deadline=null;_pendingRow=null;_lastStage=null;_lastActive=null;_misses=0;
   }
   void setVisible(bool visible){
     if(_disposed||_visible==visible)return;
@@ -49,6 +52,10 @@ class PlaybackStatusPoll {
     if(candidate is String&&stages.indexOf(candidate)>stages.indexOf(_lastStage??''))_lastStage=candidate;
     if(_lastStage!=null)row={...row,'lastStage':_lastStage};
     _timer?.cancel();
+    if (state!='unknown' && state!=null) {
+      _misses=0;
+      _lastActive=active(state)?row:null;
+    }
     if(pending(state)){
       _pendingRow=row;
       if(_checks>=45||_expired){
@@ -66,6 +73,14 @@ class PlaybackStatusPoll {
       if((state=='unknown'||state==null)&&_pendingRow!=null){
         if(_expired||_checks>=45){_expired=true;_deadline?.cancel();_deadline=null;onStatus({..._pendingRow!,'status':'launch_unconfirmed'});}
         else {_timer=Timer(const Duration(seconds:2),()=>unawaited(refresh()));}
+        return;
+      }
+      if((state=='unknown'||state==null)&&_lastActive!=null){
+        // Report the LAST observation as stale, not current progress.
+        onStatus({..._lastActive!, 'playerFresh':false}..remove('playerAgeMs'));
+        if(_misses<_recoverySeconds.length){
+          _timer=Timer(Duration(seconds:_recoverySeconds[_misses++]),()=>unawaited(refresh()));
+        }
         return;
       }
       _pendingRow=null;_deadline?.cancel();_deadline=null;

@@ -219,7 +219,8 @@ public class Cinema extends Activity {
         return seconds>0?" Повторить вручную через "+seconds+" с.":" Срок повтора не указан.";
     }
     private void noticeLinkWait(Link.SearchReply r){
-        StringBuilder text=new StringBuilder();
+        StringBuilder text=new StringBuilder(r.failureNotice());
+        if(text.length()>0)text.append(" ");
         if(r.partial())text.append("Ответили ").append(r.answered).append(" из ").append(r.total).append(" групп. ");
         if(r.groupStatus!=0)text.append("Часть источников временно недоступна (")
             .append(r.groupStatus<0?"429/503":Integer.toString(r.groupStatus)).append(").").append(retryHint(r.groupRetry));
@@ -229,7 +230,7 @@ public class Cinema extends Activity {
     }
     private WebResourceResponse searchPage(Link.SearchReply reply,String handle)throws JSONException{
         JSONObject page=new JSONObject().put("rows",new JSONArray(reply.body)).put("more",handle)
-            .put("answered",reply.answered).put("total",reply.total);
+            .put("answered",reply.answered).put("total",reply.total).put("notice",reply.failureNotice());
         return text("application/json",page.toString());
     }
     FrameLayout root;

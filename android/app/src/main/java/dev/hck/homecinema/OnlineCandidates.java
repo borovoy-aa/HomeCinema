@@ -48,9 +48,13 @@ final class OnlineCandidates {
         if(s==null||n<0||client==null||!client.matches("[0-9a-f]{32}"))return null;
         return current=new Lease(s,client,n);
     }
+    synchronized void abandon(Lease lease){if(current==lease){current=null;rows.clear();}}
     synchronized boolean clear(String tv,String client){if(current==null||!current.scope.tv.equals(tv)||!current.client.equals(client))return false;current=null;rows.clear();return true;}
     private boolean live(Lease lease,PlaybackCommandStore.Scope scope,long n){
         return current!=null&&current==lease&&scope!=null&&lease.scope.same(scope)&&n>=lease.created&&n-lease.created<TTL_MS;
+    }
+    synchronized long remaining(Lease lease,PlaybackCommandStore.Scope scope){
+        long n=now();return live(lease,scope,n)?TTL_MS-(n-lease.created):0;
     }
     synchronized List<Map<String,Object>> commit(Lease lease,PlaybackCommandStore.Scope s,List<Candidate> input){
         if(!live(lease,s,now())||lease.committed||input==null)return null;
@@ -71,12 +75,18 @@ final class OnlineCandidates {
     /** Parse only explicit pinned schema. Empty successful JSON is different
      * from an authorization or error-shaped payload. */
     static List<Candidate> project(Source source,JSONObject result)throws Exception{
+        return project(source,result,new int[3]);
+    }
+    // Counts describe the bounded input envelope only: inspected, rejected, uninspected.
+    static List<Candidate> project(Source source,JSONObject result,int[] counts)throws Exception{
         if(source==null||!"application/json".equals(result.optString("mime")))throw new JSONException("not JSON");
         JSONObject root=new JSONObject(result.getString("body"));
         if(root.length()==0)return Collections.emptyList();
         if(!"movie".equals(root.optString("type"))||root.optJSONArray("data")==null)throw new JSONException("not movie response");
         JSONArray array=root.getJSONArray("data");List<Candidate> out=new ArrayList<>();
-        for(int i=0;i<Math.min(array.length(),128)&&out.size()<MAX_ROWS;i++){
+        Set<String> seen=new HashSet<>();int i=0;
+        for(;i<Math.min(array.length(),128)&&out.size()<MAX_ROWS;i++){
+            counts[0]++;counts[1]++;
             JSONObject row=array.optJSONObject(i);if(row==null||row.toString().length()>MAX_PRIVATE_CHARS)continue;
             String title=TorrentCandidates.safeLabel(row.optString("translate"),256);
             if(title==null)title=TorrentCandidates.safeLabel(row.optString("title"),256);if(title==null)continue;
@@ -84,16 +94,15 @@ final class OnlineCandidates {
             if(source==Source.RUTUBE&&"call".equals(method)){callId=callId(url);if(callId==null)continue;}
             else if(source!=Source.VK||!"play".equals(method)||!remoteHttps(url))continue;
             List<String> qualities=new ArrayList<>();
-            JSONObject q=row.optJSONObject("quality");
-            Set<String> keys=new TreeSet<>();if(q!=null)q.keys().forEachRemaining(keys::add);
-            if(q!=null)for(String key:keys){
-                if(qualities.size()>=12)break;
-                if(key.matches("(?:144|240|360|480|720|1080|1440|2160)p")&&remoteHttps(q.optString(key)))qualities.add(key);
-            }
+            try{for(int height:OnlineDescriptor.qualityOptions(row))qualities.add(height+"p");}
+            catch(JSONException invalid){continue;}
             if(qualities.isEmpty())qualities.add("auto");
+            counts[1]--;
+            // Identity includes private descriptor and options, never just display title.
+            if(!seen.add(row.toString()))continue;
             out.add(new Candidate(title,source,callId,new JSONObject(row.toString()),qualities));
         }
-        return out;
+        counts[2]=array.length()-i;return out;
     }
     static String callId(String raw){
         try{

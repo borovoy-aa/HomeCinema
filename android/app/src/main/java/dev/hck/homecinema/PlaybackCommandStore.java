@@ -51,7 +51,7 @@ final class PlaybackCommandStore {
             this.qualities=Collections.unmodifiableSet(new HashSet<>(qualities));
         }
     }
-    private static boolean quality(int q){return q==360||q==480||q==720||q==1080||q==1440||q==2160;}
+    private static boolean quality(int q){return q==144||q==240||q==360||q==480||q==720||q==1080||q==1440||q==2160;}
     private static final class Result {
         final Scope scope;final Media media;final String id;final long created;
         Result(Scope scope,Media media,String id,long now){this.scope=scope;this.media=media;this.id=id;created=now;}

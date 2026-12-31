@@ -172,8 +172,13 @@ def main():
             signal(state,"f"*32,"seek",7000)
             with state.lock:assert any(r[0]=="paused" and abs(r[1]-7000)<=2000 for r in state.reports),state.reports
             signal(state,"1"*32,"play")
+            def foreground():
+                return next((line for line in adb("shell","dumpsys","activity","activities").splitlines()
+                             if ("mResumedActivity" in line or "topResumedActivity" in line) and "ActivityRecord{" in line),"")
+            wait_for(lambda:"TvPlayback" in foreground(),"player is not actually foreground")
             adb("shell","input","keyevent","4")
             wait_for(lambda:state.reported("ended"),"No native terminal report",15)
+            wait_for(lambda:bool((a:=foreground())) and "TvPlayback" not in a,"player Activity did not leave foreground",15)
             print("TV native pinned playback: actual 360p first frame, pause, seek, resume and exit PASSED")
             # Same generated transport clip in each phase. Serve chunked-time
             # fixed Content-Length 512 KiB ranges through the actual pinned

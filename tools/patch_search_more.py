@@ -32,7 +32,11 @@ def patch_search_more(js):
       } else {
         onerror(Lang.translate('torrent_parser_request_error')'''
     if updated.count(old)!=1: raise ValueError("Pinned adapter map end")
-    replace(adapter,updated.replace(old,new))
+    updated=updated.replace(old,new)
+    marker='Tracker: e.indexer,'
+    if updated.count(marker)!=1: raise ValueError("Pinned adapter source identity")
+    updated=updated.replace(marker,marker+"\n              Node01IndexerId: e.indexerId,")
+    replace(adapter,updated)
     start=js.index("  function component$j(object) {")
     end=js.index("  function component$i(object) {",start)
     original=js[start:end]
@@ -65,6 +69,8 @@ def patch_search_more(js):
       if (filtered.length) {''','''      total_pages = Math.ceil(filtered.length / 20);
       var component = this, currentMore = node01More;
       if (currentMore && currentMore.relevant()) {
+        var detail = currentMore.detail();
+        if (detail) scroll.append($('<div class="node01-search-notice"></div>').text(detail));
         var button = $('<div class="simple-button node01-more"><span></span></div>');
         button.find('span').text(currentMore.label());
         if (currentMore.available()) button.addClass('selector').on('hover:enter', function () {
@@ -82,7 +88,7 @@ def patch_search_more(js):
           })) return;
           button.removeClass('selector').find('span').text(currentMore.label());
         });
-        scroll.append(button);
+        if(currentMore.label()) scroll.append(button);
       }
 
       if (filtered.length) {''')

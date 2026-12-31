@@ -13,6 +13,8 @@ public final class OnlineCandidatesTest {
         JSONObject row=new JSONObject().put("translate","Synthetic movie").put("method","play").put("url",media)
             .put("quality",new JSONObject().put("1080p",media).put("2160p","http://insecure.example.invalid/a"))
             .put("headers",new JSONObject().put("Referer","https://example.invalid/")).put("vast",new JSONObject().put("url","https://ad.example.invalid/fixture"));
+        check(OnlineCandidates.project(OnlineCandidates.Source.VK,reply(row)).isEmpty());
+        row.getJSONObject("quality").remove("2160p");
         var vk=OnlineCandidates.project(OnlineCandidates.Source.VK,reply(row));check(vk.size()==1&&vk.get(0).qualities.equals(List.of("1080p")));
         check(vk.get(0).privateRow.has("vast")&&vk.get(0).privateRow.has("headers"));
         var rt=OnlineCandidates.project(OnlineCandidates.Source.RUTUBE,reply(new JSONObject().put("title","Synthetic fixture").put("method","call")

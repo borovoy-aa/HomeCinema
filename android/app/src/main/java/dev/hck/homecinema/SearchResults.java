@@ -175,6 +175,7 @@ final class SearchResults {
             long first=slot(base,0);slots.keySet().removeIf(k->(k>>>32)==(first>>>32));
         }
     }
+    static final ServiceWaits ROUTE_WAITS=new ServiceWaits(()->java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
     static final ServiceWaits WAITS=new ServiceWaits(()->java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()));
 
     /** Status returned by the local /download API, not an external provider diagnosis. */
@@ -182,6 +183,10 @@ final class SearchResults {
         final int code,retry;final boolean dispatched,link;
         ResolverPause(int code,int retry,boolean dispatched){this(code,retry,dispatched,true);}
         ResolverPause(int code,int retry,boolean dispatched,boolean link){super(null,null,false,false);this.code=code;this.retry=retry;this.dispatched=dispatched;this.link=link;}
+    }
+    static final class LinkFailure extends RuntimeException {
+        final String reason;
+        LinkFailure(String reason){super(null,null,false,false);this.reason=reason;}
     }
     static final class Projection {
         // Opt-in, short-lived continuation: retain only a bounded subset of
@@ -193,6 +198,13 @@ final class SearchResults {
         final SearchResults distinct=new SearchResults();
         final int input;
         int torrents,inline,converted,invalid,failed,skipped,attempted,identityConflicts;
+        int deferred;boolean linkAuth;
+        final Map<String,Integer> linkErrors=new LinkedHashMap<>();
+        String healthReason="";
+        String failureStage(){return deferred>0?"status_check":!linkErrors.isEmpty()?"link":"";}
+        String failureReason(){return deferred>0?healthReason:linkErrors.size()==1?linkErrors.keySet().iterator().next():linkErrors.isEmpty()?"":"multiple";}
+        void noteLink(String reason){linkErrors.merge(reason,1,Integer::sum);if("auth".equals(reason))linkAuth=true;}
+        boolean hasFailure(){return deferred>0||!linkErrors.isEmpty();}
         int resolverCode,resolverRetry;
         boolean resolverLimited(){return resolverCode!=0;}
         void stop(ResolverPause pause){resolverCode=pause.code;resolverRetry=pause.retry;}
@@ -236,6 +248,10 @@ final class SearchResults {
     }
     static Projection project(JSONArray items,String sensitiveKey,Predicate<String> eligible,
         Resolver resolver,int limit,long deadline,LongSupplier clock,Predicate<JSONObject> retain)throws Exception{
+        return project(items,sensitiveKey,eligible,resolver,limit,deadline,clock,retain,row->false);
+    }
+    static Projection project(JSONArray items,String sensitiveKey,Predicate<String> eligible,
+        Resolver resolver,int limit,long deadline,LongSupplier clock,Predicate<JSONObject> retain,Predicate<JSONObject> notAuthorized)throws Exception{
         Projection output=new Projection(items.length());
         String key=sensitiveKey.toLowerCase(Locale.ROOT);
         for(int i=0;i<items.length();i++){
@@ -247,6 +263,8 @@ final class SearchResults {
             if(!target.startsWith("magnet:?")){
                 String link=downloadLink(row);
                 if(!eligible.test(link)){output.invalid++;continue;}
+                if(notAuthorized.test(row)){output.skipped++;output.deferred++;continue;}
+                if(output.linkAuth){output.skipped++;continue;}
                 if(output.resolverLimited()){output.skipped++;if(retain.test(row))output.retain(row);continue;}
                 if(output.attempted>=limit||clock.getAsLong()>=deadline){
                     output.skipped++;
@@ -254,7 +272,9 @@ final class SearchResults {
                     continue;
                 }
                 output.attempted++;
-                try{target=resolver.resolve(link,deadline);}catch(ResolverPause pause){
+                try{target=resolver.resolve(link,deadline);}catch(LinkFailure failure){
+                    output.failed++;output.noteLink(failure.reason);continue;
+                }catch(ResolverPause pause){
                     if(pause.dispatched)output.failed++;else{
                         output.attempted--;output.skipped++;if(retain.test(row))output.retain(row);
                     }
@@ -285,6 +305,9 @@ final class SearchResults {
             try{
                 String target=resolver.resolve(link,deadline);
                 output.take();consumed++;output.attempted++;account(output,row,target,key,true);
+            }catch(LinkFailure failure){
+                output.take();consumed++;output.attempted++;output.failed++;output.noteLink(failure.reason);
+                if(output.linkAuth){output.discardPending();break;}
             }catch(ResolverPause pause){
                 if(pause.dispatched){output.take();consumed++;output.attempted++;output.failed++;}
                 // On an already-known pause the head has not been consumed.
@@ -327,6 +350,7 @@ final class SearchResults {
             return;
         }
         JSONObject result=new JSONObject().put("downloadUrl",target).put("protocol","torrent");
+        if(row.optInt("indexerId",-1)>0)result.put("indexerId",row.getInt("indexerId"));
         for(String field:new String[]{"title","indexer","size","publishDate","seeders","leechers"})
             if(row.has(field))result.put(field,row.get(field));
         if(!key.isEmpty()&&result.toString().toLowerCase(Locale.ROOT).contains(key)){

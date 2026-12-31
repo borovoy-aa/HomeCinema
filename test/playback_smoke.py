@@ -194,4 +194,16 @@ with tempfile.TemporaryDirectory(prefix="node01-silent-video-") as tmp:
             print("Owner online source leg: three measured non-overlapping complete HLS fragment windows and observed forward-buffer time")
             assert page.evaluate("token=>ownerTimingEvents.some(v=>v[0]===token&&v[1]==='pause')",token)
             print("Owner online command: real bundled Lampa decoded 360p program, exact token, no external network")
+            # New selections must use the requested rendition AND present a real frame.
+            for height, fresh in [(1080,"b"*32),(2160,"c"*32)]:
+                before=sum(v for k,v in requests.items() if k.startswith(str(height)+"_") and k.endswith(".ts"))
+                assert page.evaluate("""p=>window.hcStartOwnerOnline(p[1],{
+                    title:'Synthetic owner rendition',method:'play',isonline:true,
+                    node01_media_format:'hls',url:'http://localhost/hc-diag/'+p[0]+'.m3u8',
+                    quality:{[p[0]]:'http://localhost/hc-diag/'+p[0]+'.m3u8'},hls_type:'hlsjs'
+                })""",[height,fresh])
+                check_video(height)
+                page.wait_for_function("p=>ownerProof.some(v=>v[0]===p[1]&&v[1]==='playing'&&v[4]===p[0]&&v[5]===1)",arg=[height,fresh],timeout=15000)
+                assert sum(v for k,v in requests.items() if k.startswith(str(height)+"_") and k.endswith(".ts"))>before
+                print(f"Owner command: selected {height}p, local HLS fragment fetched, presented first frame at {height}p")
             print("Real bundled Lampa quality callbacks, HLS and playback telemetry passed; no external media")
