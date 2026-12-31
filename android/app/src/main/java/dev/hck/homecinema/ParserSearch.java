@@ -458,7 +458,10 @@ final class ParserSearch {
         if(accounting.invalid>0)status+=" · непригодных "+accounting.invalid;
         if(accounting.failed>0)status+=" · преобразование не удалось "+accounting.failed;
         if(accounting.deferred>0)status+=" · проверка состояния не разрешила получение ссылок: "+accounting.deferred;
-        if(accounting.skipped>accounting.deferred)status+=" · не проверены: "+(accounting.skipped-accounting.deferred);
+        if(accounting.skipped>accounting.deferred){
+            String skipReason=accounting.linkAuth?"после отказа доступа":accounting.resolverLimited()?"из-за паузы":"по лимиту";
+            status+=" · не проверены "+skipReason+" "+(accounting.skipped-accounting.deferred);
+        }
         if(after!=null&&!after.isEmpty())status+=" · временно приостановлено "+after.size()+" из "+sources.enabled+" источников";
         if(after==null)status+=" · статус пауз не подтверждён: обновите состояние";
         if(n>1)status+=" · ответ API от "+responded+" из "+n+" групп";
