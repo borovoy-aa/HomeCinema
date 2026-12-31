@@ -1,0 +1,67 @@
+name: NODE01 40 broad baseline
+on:
+  workflow_dispatch:
+  push:
+    branches: ['audit/node01-40-broad-baseline']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - name: Check Android SDK
+        run: |
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ] || [ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: command -v aarch64-linux-gnu-strip || (sudo apt-get update && sudo apt-get install -y binutils-aarch64-linux-gnu)
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Set up pinned Rust and Android NDK
+        run: |
+          rustup toolchain install 1.85.1 --profile minimal --target aarch64-linux-android
+          if [ ! -x "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018"
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - run: python3 test/fetch_pinned_test.py
+      - name: Verify locked Flutter dependencies from a clean cache
+        run: |
+          export PUB_CACHE="$(mktemp -d)"
+          flutter --no-version-check pub get --enforce-lockfile
+          git diff --exit-code -- pubspec.lock
+      - run: bash tools/build.sh
+      - name: Confirm baseline production source
+        run: |
+          git diff --exit-code 1ccf6aed2fdf6762573d01ad6f984ea49457d475 HEAD -- android tv lib rust tools test pubspec.yaml pubspec.lock
+      - run: bash tools/protocol-test.sh
+      - name: Reproduce six independent matrices three times
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
+          bash audit/broad40-baseline/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-40-broad-baseline-evidence
+          path: build/broad40-baseline-evidence
+          if-no-files-found: error
