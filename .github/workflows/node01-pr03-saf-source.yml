@@ -17,3 +17,61 @@ jobs:
           mkdir "$d"
           javac -d "$d" "$j"/{TvFileShare,PlaybackContent,MediaRange,NodeDrop}.java shared/src/main/java/dev/hck/diag/TvFileFormat.java test/Pr03SafCopySourceTest.java
           java -ea -cp "$d" dev.hck.homecinema.Pr03SafCopySourceTest
+  widget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.4', channel: stable }
+      - run: flutter --no-version-check pub get --enforce-lockfile
+      - run: dart analyze lib test
+      - run: |
+          set -euo pipefail
+          for mode in false true; do
+            flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=$mode test/personal_media_widget_test.dart test/pr03_saf_copy_widget_test.dart
+          done
+  wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.4', channel: stable }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.11.1' }
+      - name: Confirm bounded product delta; build host protocol classes
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 0fb5028c8dd58440d74adbedc75b12876eba23a5 HEAD
+          mkdir -p build/pr03-jvm
+          javac -d build/pr03-jvm shared/src/main/java/dev/hck/diag/TvFileFormat.java tv/src/main/java/dev/hck/tv/TvFileInbox.java test/TvFileInboxTest.java test/TvFileInboxBoundariesTest.java
+          for i in 1 2 3; do java -ea -cp build/pr03-jvm dev.hck.tv.TvFileInboxTest; java -ea -cp build/pr03-jvm dev.hck.tv.TvFileInboxBoundariesTest; done
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" </dev/null
+          export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          flutter --no-version-check precache --android
+          python3 tools/prepare.py
+          (cd android && gradle --no-daemon :app:compileReleaseJavaWithJavac :tv:compileReleaseJavaWithJavac)
+          d=build/java-test; mkdir -p "$d"
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$d/json.jar"
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c9acb36df0c47d7bf15b7ff48c90610f3eb4e5df0e58 "$d/nano.jar"
+          j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
+          cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$ANDROID_HOME/platforms/android-35/android.jar"
+          javac -d "$d" -cp "$cp" test/Protocol.java test/TvFileProtocolTest.java test/TvFileWireBoundariesTest.java
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            sudo -u "$1" "$2" -ea -cp "$3" dev.hck.homecinema.TvFileProtocolTest
+            exec sudo -u "$1" "$2" -ea -cp "$3" dev.hck.homecinema.TvFileWireBoundariesTest
+          ' -- "$USER" "$JAVA_HOME/bin/java" "$cp" | tee build/pr03-jvm/tls.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-PR03-wire
+          path: build/pr03-jvm/tls.txt
+          if-no-files-found: warn

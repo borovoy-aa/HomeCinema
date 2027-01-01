@@ -173,6 +173,41 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
     );
   }
 
+  Future<void> saveOnTv(Map<String,dynamic> row) async {
+    final tv=widget.tvId, selection=revision;
+    if(!canPlay||tv==null||!screenVisible)return;
+    setState(()=>awaitingConfirmation=true);
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text('Сохранить на $tvName?'),
+      content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(row['name'] as String? ?? 'Видео'),
+        Text(size(row['bytes'])),
+        const SizedBox(height:8),
+        const Text('На ТВ откройте «Файлы». Перед началом будет видно свободное место и потребуется подтверждение. Выключать телефон можно после успешного сохранения и открытия копии на ТВ. Отключение папки не удалит уже сохранённую копию.'),
+      ])),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Предложить файл'))],
+    ));
+    if(!mounted)return;
+    setState(()=>awaitingConfirmation=false);
+    if(confirmed!=true||!screenVisible||!canPlay||selection!=revision||tv!=widget.tvId)return;
+    setState(()=>playBusy=true);
+    String message;
+    try{
+      final answer=await widget.native.invokeMapMethod<String,dynamic>('personalMediaOfferToTv',
+        {'revision':selection,'id':row['id'],'tvId':tv,'confirmed':true});
+      message=switch(answer?['status']){
+        'offered' => 'Предложение ждёт подтверждения. Откройте «Файлы» на ТВ. Для отмены откройте «Файлы» на телефоне.',
+        'tv_unready' => 'Проверьте выбранный ТВ и запустите сервер NODE01.',
+        'unsupported' => 'Этот файл не подходит для сохранения на ТВ. Проверьте формат, имя и размер (до 8 ГБ).',
+        _ => 'Не удалось предложить файл. Проверьте разрешение папки, связь с ТВ и предыдущую передачу.',
+      };
+    }catch(_){message='Выбранный файл или разрешение папки недоступны. Обновите список.';}
+    if(!mounted)return;
+    setState((){playBusy=false;note=message;});
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));
+  }
+
   String playbackLabel(String? value) => switch (value) {
     'offered' => 'Команда отправлена',
     'accepted' => 'Телевизор принял команду',
@@ -480,7 +515,9 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
       )),
       SliverList(delegate: SliverChildBuilderDelegate((context, index) {
         final row = shown[index], mime = row['mime'] as String? ?? '';
-        return ListTile(
+        final video=mime.startsWith('video/');
+        return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        ListTile(
           leading: Icon(mime.startsWith('video/') ? Icons.movie_outlined : mime.startsWith('audio/') ? Icons.audiotrack : Icons.image_outlined),
           title: Text(row['name'] as String? ?? 'Без имени', maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text(row['resumePositionMs'] is num?'${size(row['bytes'])} · продолжить с ${playbackDuration(row['resumePositionMs'])}':size(row['bytes'])),
@@ -490,10 +527,6 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
                     tooltip: 'Проверить видео',
                     onPressed: busy || !permission || revision.isEmpty ? null : () => inspect(row),
                     icon: const Icon(Icons.info_outline)),
-                  if(widget.tvId!=null)IconButton(
-                    tooltip:'Смотреть на ТВ',
-                    onPressed:canPlay?()=>playOnTv(row):null,
-                    icon:const Icon(Icons.tv_outlined)),
                   if(row['resumePositionMs'] is num)IconButton(tooltip:'Удалить сохранённую позицию',onPressed:busy||playBusy?null:()=>clearHistory(row),icon:const Icon(Icons.delete_outline))
                   else const Icon(Icons.open_in_new),
                 ])
@@ -502,7 +535,18 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
           onTap: () => run(() async {
             await widget.native.invokeMethod('personalMediaOpen', {'revision': revision, 'id': row['id']});
           }),
-        );
+        ),
+        if(video&&widget.tvId!=null)Padding(
+          padding:const EdgeInsets.symmetric(horizontal:12),
+          child:Wrap(spacing:8,runSpacing:4,children:[
+            Tooltip(message:'Смотреть на ТВ',child:TextButton.icon(
+              onPressed:canPlay?()=>playOnTv(row):null,
+              icon:const Icon(Icons.tv_outlined),label:const Text('Смотреть с телефона'))),
+            TextButton.icon(onPressed:canPlay&&row['bytes'] is num&&(row['bytes'] as num)>=16&&(row['bytes'] as num)<=8589934592?()=>saveOnTv(row):null,
+              icon:const Icon(Icons.download_outlined),label:const Text('Сохранить на ТВ')),
+          ]),
+        ),
+        ]);
       }, childCount: shown.length)),
     ]),
   );

@@ -169,7 +169,7 @@ public class MainActivity extends FlutterActivity {
             if(outcome!=RESULT_OK||data==null||data.getData()==null){pending.success(null);return;}
             final android.net.Uri folder=data.getData();final int flags=data.getFlags();
             if(!PersonalMediaLibrary.localTree(folder)){pending.error("media","Выберите обычную локальную папку на телефоне/карте памяти, не облачное хранилище.",null);return;}
-            mediaTask(pending,library->{library.select(folder,flags);Hub.forgetPersonalPlayback();return library.status();});
+            mediaTask(pending,library->{library.select(folder,flags);Hub.cancelPersonalFile();Hub.forgetPersonalPlayback();return library.status();});
             return;
         }
         BackupJob job=backupJob;
@@ -390,7 +390,7 @@ public class MainActivity extends FlutterActivity {
             case "personalMediaStatus":mediaTask(result,PersonalMediaLibrary::status);return;
             case "personalMediaChoose":chooseMedia(result);return;
             case "personalMediaScan":mediaTask(result,this::scanMedia);return;
-            case "personalMediaForget":mediaTask(result,library->{library.forget();Hub.forgetPersonalPlayback();return library.status();});return;
+            case "personalMediaForget":mediaTask(result,library->{library.forget();Hub.cancelPersonalFile();Hub.forgetPersonalPlayback();return library.status();});return;
             case "personalHistoryEnable":{
                 boolean enabled=Boolean.TRUE.equals(call.argument("enabled")),confirmed=Boolean.TRUE.equals(call.argument("confirmed"));
                 mediaTask(result,library->{if(!library.enableHistory(enabled,confirmed))throw new IOException();return library.status();});return;
@@ -497,6 +497,14 @@ public class MainActivity extends FlutterActivity {
                     Hub.ownerTorrentCancel(tv,client);
                 }
                 result.success(true);return;
+            }
+            case "personalMediaOfferToTv":{
+                String revision=call.argument("revision"),tvId=call.argument("tvId");Number index=call.argument("id");
+                if(!Boolean.TRUE.equals(call.argument("confirmed"))||revision==null||tvId==null||!tvId.matches("[0-9a-f]{32}")||index==null||
+                    index.longValue()<0||index.longValue()>=PersonalMediaIndex.MAX_SCAN||index.doubleValue()!=index.longValue()){
+                    result.error("media","Подтвердите выбранный файл и телевизор",null);return;
+                }
+                mediaTask(result,library->Hub.offerPersonalFile(this,tvId,library.copyFile(revision,index.intValue())));return;
             }
             case "personalPlaybackPrepare":{
                 String revision=call.argument("revision"),tvId=call.argument("tvId");Number index=call.argument("id");
