@@ -1,0 +1,66 @@
+name: NODE01 phone and local search preflight
+on:
+  push:
+    branches: ['test/node01-latency-sanity-*']
+permissions:
+  contents: read
+jobs:
+  phone:
+    if: github.ref == format('refs/heads/test/node01-latency-sanity-{0}', github.sha)
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - name: Verify real widget entry, polls, identity and actual result
+        run: |
+          set -euo pipefail
+          flutter --no-version-check pub get --enforce-lockfile
+          mkdir -p build/search-sanity
+          flutter --version > build/search-sanity/flutter-version.txt
+          flutter --no-version-check test --no-pub -r expanded test/drop_queue_idle_test.dart | tee build/search-sanity/queue.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-phone-latency-preflight
+          path: build/search-sanity/
+          if-no-files-found: error
+  real-search:
+    if: github.ref == format('refs/heads/test/node01-latency-sanity-{0}', github.sha)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg
+      - name: One isolated Prowlarr/TorrServer + short search block
+        run: |
+          set -euo pipefail
+          python3 -B test/acceptance/latency_search/test_summary.py
+          mkdir -p build/search-sanity
+          git rev-parse HEAD > build/search-sanity/sha.txt
+          bash tools/real-prowlarr-fixture.sh "$PWD/build/search-sanity" paired | tee build/search-sanity/fixture.log
+          grep -F 'identical bytes -> first decoded reference frame PASS' build/search-sanity/fixture.log
+          python3 -B - <<'PY'
+          import json,pathlib,sys
+          sys.path.insert(0,"test/acceptance/latency_search")
+          from summary import read_block,distribution
+          p=pathlib.Path("build/search-sanity")
+          print(distribution(read_block(json.loads((p/"search-summary.json").read_text()),(p/"search.log").read_text().splitlines())))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-real-search-preflight
+          path: build/search-sanity/
+          if-no-files-found: error
