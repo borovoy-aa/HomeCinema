@@ -80,8 +80,18 @@ final class TorrentLocalApi {
                 if(files.size()<128)files.add(new FileChoice((int)id,size,title,mime));}
         }
         for(int i=0;i<files.size();i++){FileChoice f=files.get(i);if(names.get(f.title)>1)
-            files.set(i,new FileChoice(f.index,f.bytes,f.title+" · № "+f.index,f.mime));}
+            files.set(i,new FileChoice(f.index,f.bytes,distinctTitle(f.title,f.index),f.mime));}
         return new Snapshot(expected,files.isEmpty()?"no_video":"files_ready",files,peers,useful,total);
+    }
+    // PlaybackCommandStore and the TV both cap the UTF-16 label at 256 units.
+    // Keep the file id and extension intact. Never forward directory names.
+    private static String distinctTitle(String title,int index){
+        String suffix=" · № "+index;
+        if(title.length()+suffix.length()<=256)return title+suffix;
+        String tail=title.substring(title.lastIndexOf('.'))+suffix;
+        int end=256-tail.length();
+        if(Character.isHighSurrogate(title.charAt(end-1)))end--;
+        return title.substring(0,end)+tail;
     }
     private static long number(JSONObject obj,String key){Object v=obj.opt(key);if(!(v instanceof Number))return -1;Number n=(Number)v;long l=n.longValue();return l>=0&&n.doubleValue()==l?l:-1;}
     private static String mime(String title){String n=title.toLowerCase(Locale.ROOT);if(n.endsWith(".mp4")||n.endsWith(".m4v"))return "video/mp4";if(n.endsWith(".mkv"))return "video/x-matroska";if(n.endsWith(".webm"))return "video/webm";if(n.endsWith(".mov"))return "video/quicktime";if(n.endsWith(".ts"))return "video/mp2t";return null;}

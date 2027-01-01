@@ -97,6 +97,9 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     'sources_disabled'=>'Все источники выключены. Включите нужные в настройках поиска.',
     'parser_malformed'=>'Локальный поиск вернул неверный формат. Проверьте состояние сервера.',
     'source_backoff'=>'Поиск приостановлен Prowlarr после ошибок. Откройте состояние источников, чтобы узнать срок и причину паузы.',
+    'source_status_unconfirmed'=>'Не удалось проверить доступность найденных вариантов.',
+    'links_unavailable'=>'Не удалось получить ссылки на найденные варианты.',
+    'identity_conflict'=>'Идентификаторы раздачи не совпали. Ссылка отклонена.',
     'pause_unknown'=>'Не удалось проверить паузы. Запрос не отправлен. Обновите состояние источников.',
     'local_rate_limit'=>'Локальный Prowlarr ограничил частоту запросов. Повторите позже.',
     'local_service_unavailable'=>'Локальный Prowlarr временно недоступен. Проверьте состояние сервера.',
@@ -185,9 +188,11 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       void count(String field,String label){final value=found[field];if(value is num&&value>0)parts.add('$label: ${value.toInt()}');}
       if(found['retainedSearchId'] is String)parts.insert(0,'Предыдущие результаты. Обновить выдачу не удалось.');
       final why=switch(found['failureReason']){
+        'transport'=>'ответ локального сервиса не получен полностью',
         'auth'=>'Prowlarr отказал в доступе', 'not_found'=>'ссылка больше не доступна',
         'service'=>'локальный сервис не ответил успешно', 'malformed'=>'неожиданный формат ответа',
         'timeout'=>'истекло время ожидания', 'paused'=>'источник временно приостановлен', _=>'нет подтверждённого ответа'};
+      if(searchStatus=='identity_conflict')parts.add(status(searchStatus));
       if(found['failureStage']=='status_check')parts.add('Источник вернул варианты. Не удалось проверить их доступность: $why');
       if(found['failureStage']=='link')parts.add('Не все ссылки получены: $why');
       count('deferred','Отложены до проверки состояния');

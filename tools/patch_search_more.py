@@ -92,7 +92,15 @@ def patch_search_more(js):
       }
 
       if (filtered.length) {''')
-    cr('''        if (results.Results.length) this.listEmpty();else this.empty(Lang.translate('search_nofound'), true);''','''        if (results.Results.length || currentMore && currentMore.relevant()) this.listEmpty();else this.empty(Lang.translate('search_nofound'), true);''')
+    cr('''        if (results.Results.length) this.listEmpty();else this.empty(Lang.translate('search_nofound'), true);''','''        if (!results.Results.length && currentMore && currentMore.relevant() && currentMore.detail()) {
+          scroll.body().removeClass('torrent-list');
+          if (!currentMore.available()) {
+            var back = $('<div class="simple-button selector node01-back"></div>').text('Назад');
+            back.on('hover:enter', function () {component.back();});
+            scroll.append(back);
+          }
+        } else if (results.Results.length || currentMore && currentMore.relevant()) this.listEmpty();
+        else this.empty(Lang.translate('search_nofound'), true);''')
     cr('''    this.destroy = function () {
       network.clear();
       Parser.clear();''','''    this.destroy = function () {

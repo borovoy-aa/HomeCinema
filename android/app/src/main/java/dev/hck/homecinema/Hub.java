@@ -1800,7 +1800,10 @@ public class Hub extends Service {
         private Response searchResponse(ParserSearch.Result result){
             Response response=json(result.rows.toString());
             SearchResults.Projection a=result.accounting;
-            if(a.hasFailure()){
+            if(result.identityRejected()){
+                response.addHeader("X-Node01-Failure-Stage","link");
+                response.addHeader("X-Node01-Failure-Reason","identity_conflict");
+            }else if(a.hasFailure()){
                 response.addHeader("X-Node01-Failure-Stage",a.failureStage());response.addHeader("X-Node01-Failure-Reason",a.failureReason());
                 response.addHeader("X-Node01-Deferred",Integer.toString(a.deferred));
                 response.addHeader("X-Node01-Resolve-Failed",Integer.toString(a.failed));

@@ -62,6 +62,8 @@ jobs:
           path: build/*.png
           if-no-files-found: error
       - run: bash tools/protocol-test.sh
+      - name: Follow-up review 40 · real host entries (three runs)
+        run: bash test/review40_followup/host.sh
       - run: bash test/online-probe.sh
       - run: bash tools/runtime-test.sh
       - run: |
@@ -74,6 +76,11 @@ jobs:
           python3 test/playback_smoke.py
           python3 test/hls_transport_smoke.py
           python3 test/search_more_browser.py
+          set -o pipefail
+          for pass in 1 2 3; do
+            python3 test/review40_followup/NoticeBrowser.py > "build/review40-followup/browser$pass"
+            python3 test/review40_followup/gate.py "build/review40-followup/host$pass" "build/review40-followup/browser$pass" | tee "build/review40-followup/gate$pass"
+          done
           for pass in 1 2 3; do
             flutter --no-version-check test --no-pub -r expanded test/broad40/broad_test.dart > "build/broad40/flutter$pass"
             grep '^OBS ' "build/broad40/flutter$pass" > "build/broad40/ui$pass"
@@ -100,6 +107,13 @@ jobs:
           name: HomeCinema-test-arm64
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+      - name: Preserve follow-up observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NODE01-40-followup-checks
+          path: build/review40-followup/
+          if-no-files-found: warn
       - name: Preserve broad audit observations
         if: always()
         uses: actions/upload-artifact@v4

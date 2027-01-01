@@ -118,6 +118,7 @@ jobs:
               if [ -f test/tv-native-playback-emulator.py ]; then
                 python3 test/tv-native-playback-emulator.py || native_status=$?
               fi
+              bash test/review40-transport/android.sh candidate
               echo "Hub smoke status: $hub_status; native playback status: $native_status"
               test "$hub_status" -eq 0 && test "$native_status" -eq 0
             '

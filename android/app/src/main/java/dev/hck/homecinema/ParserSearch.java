@@ -125,7 +125,12 @@ final class ParserSearch {
         boolean groupsPartial(){return responded<groups;}
         boolean partial(){return accounting.hasFailure()||groupsPartial()||accounting.resolverLimited()||(report!=null&&!report.serviceStatus.isEmpty());}
         String resolverStatus(){return accounting.resolverCode==429?"local_rate_limit":accounting.resolverCode==503?"local_service_unavailable":"";}
-        String outcome(int selectable){if(selectable==0&&accounting.hasFailure()&&!accounting.resolverLimited())return accounting.deferred>0?"source_status_unconfirmed":"links_unavailable";return accounting.resolverLimited()&&selectable==0?resolverStatus():partial()?"partial":selectable==0?"empty":"ready";}
+        // A rejected identity is not a transient service error. Do not change
+        // partial()/retry or restore a previous selection on this signal alone.
+        boolean identityRejected(){
+            return rows.length()==0&&accounting.identityConflicts>0&&!partial();
+        }
+        String outcome(int selectable){if(identityRejected())return "identity_conflict";if(selectable==0&&accounting.hasFailure()&&!accounting.resolverLimited())return accounting.deferred>0?"source_status_unconfirmed":"links_unavailable";return accounting.resolverLimited()&&selectable==0?resolverStatus():partial()?"partial":selectable==0?"empty":"ready";}
     }
     static final class Busy extends IOException {}
     static final class NoSources extends IOException {
@@ -607,7 +612,11 @@ final class ParserSearch {
                 int ms=(int)Math.min(1200,TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime()));
                 if(ms<=0)return "";
                 requestDeadline=ReadBudget.deadline(ms);
-                c=open(link,key,ms);code=c.getResponseCode();
+                c=open(link,key,ms);
+                try{code=c.getResponseCode();}
+                catch(SocketTimeoutException timeout){throw timeout;}
+                catch(IOException unavailable){throw new SearchResults.LinkFailure("transport");}
+                if(code<0)throw new SearchResults.LinkFailure("transport");
                 if(code==429||code==503){
                     int retry=SearchResults.WAITS.observe(base,null,code,c.getHeaderField("Retry-After"),true);
                     throw new SearchResults.ResolverPause(code,retry,true);
@@ -618,7 +627,22 @@ final class ParserSearch {
                 throw new SearchResults.LinkFailure("malformed");
             }
             if(code!=200)throw new SearchResults.LinkFailure(failureReason(code));
-            String target=TorrentMagnet.from(ReadBudget.read(c.getInputStream(),1024*1024,requestDeadline));
+            // Only raw, fixed-length bodies have a comparable wire and decoded byte count.
+            long expected=c.getContentEncoding()==null&&c.getHeaderField("Transfer-Encoding")==null
+                    ?c.getContentLengthLong():-1;
+            byte[] body;
+            try{body=ReadBudget.read(c.getInputStream(),1024*1024,requestDeadline);}
+            catch(SocketTimeoutException timeout){throw timeout;}
+            catch(SocketException|EOFException closed){throw new SearchResults.LinkFailure("transport");}
+            catch(ProtocolException framing){
+                // Android's fixed-length source reports a premature EOF as ProtocolException.
+                // Do not turn malformed chunks, complete bad payloads or budget failures into disconnects.
+                if(expected>=0&&"unexpected end of stream".equals(framing.getMessage()))
+                    throw new SearchResults.LinkFailure("transport");
+                throw framing;
+            }
+            if(expected>=0&&body.length<expected)throw new SearchResults.LinkFailure("transport");
+            String target=TorrentMagnet.from(body);
             if(!SearchResults.validTarget(target))throw new SearchResults.LinkFailure("malformed");
             return target;
         }catch(SearchResults.ResolverPause|SearchResults.LinkFailure known){throw known;}

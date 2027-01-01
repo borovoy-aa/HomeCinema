@@ -17,7 +17,9 @@ final class SearchComparison {
     };
     private static final Set<String> OUTCOMES=Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "ready","empty","partial","parser_unready","route_pending","no_sources","sources_disabled",
-        "source_backoff","busy","parser_auth","parser_malformed","timeout","search_error")));
+        "source_backoff","busy","parser_auth","parser_malformed","timeout","search_error",
+        "source_status_unconfirmed","links_unavailable","local_rate_limit",
+        "local_service_unavailable","pause_unknown","identity_conflict")));
     private final LongSupplier clock;
     private Window current;
     SearchComparison(LongSupplier clock){this.clock=clock;}

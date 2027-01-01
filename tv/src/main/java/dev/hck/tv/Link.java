@@ -32,7 +32,7 @@ final class Link {
     static final class SearchError extends IOException {}
     // Whitelist the wire summary; never accept arbitrary provider text or URLs.
     static final String[] FAILURE_STAGES={"","status_check","link"};
-    static final String[] FAILURE_REASONS={"unknown","auth","not_found","service","malformed","timeout","paused","rate_limit","unavailable","multiple"};
+    static final String[] FAILURE_REASONS={"unknown","auth","not_found","service","malformed","timeout","paused","rate_limit","unavailable","multiple","transport","identity_conflict"};
     private static int code(String value,String[] allow){
         for(int i=1;i<allow.length;i++)if(allow[i].equals(value))return i;return 0;
     }
@@ -54,6 +54,8 @@ final class Link {
             switch(failureReason){
                 case "auth":reason="Локальный сервис не подтвердил доступ.";break;
                 case "not_found":reason="Ссылка больше не доступна.";break;
+                case "transport":reason="Ответ локального сервиса не получен полностью.";break;
+                case "identity_conflict":reason="Идентификаторы раздачи не совпали. Ссылка отклонена.";break;
                 case "malformed":reason="Сервис вернул неожиданный ответ.";break;
                 case "timeout":reason="Сервис не ответил вовремя.";break;
                 case "multiple":reason="Получены разные ответы сервиса.";break;
