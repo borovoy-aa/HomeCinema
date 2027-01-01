@@ -16,4 +16,5 @@ jobs:
           mkdir "$d"
           j=android/app/src/main/java/dev/hck/homecinema
           javac -d "$d" "$j"/{TvFileShare,PlaybackContent,MediaRange,NodeDrop}.java shared/src/main/java/dev/hck/diag/TvFileFormat.java test/Pr03SafCopySourceTest.java test/Pr03CopyCancelScopeTest.java
+          java -ea -cp "$d" dev.hck.homecinema.Pr03SafCopySourceTest
           java -ea -cp "$d" dev.hck.homecinema.Pr03CopyCancelScopeTest

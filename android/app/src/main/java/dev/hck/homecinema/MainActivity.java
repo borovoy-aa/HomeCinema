@@ -734,7 +734,7 @@ public class MainActivity extends FlutterActivity {
             case "dropCancelTv":
                 Hub.cancelFile();result.success(true);return;
             case "dropDelete":
-                worker.execute(()->{Hub.cancelFile();boolean ok=PanelManager.drop(this).deleteReceipt();ui.post(()->{if(ok)result.success(true);else result.error("drop","Не удалось удалить принятый файл.",null);});});return;
+                worker.execute(()->{Hub.cancelReceiptFile();boolean ok=PanelManager.drop(this).deleteReceipt();ui.post(()->{if(ok)result.success(true);else result.error("drop","Не удалось удалить принятый файл.",null);});});return;
             case "dropShare":
                 try{
                     File f=PanelManager.drop(this).receipt();

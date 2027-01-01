@@ -119,12 +119,14 @@ final class TvFileShare {
         current=null;receivedHash=null;confirmUntil=0;state=match?"verified":"failed";
         return match;
     }
-    void cancel(){cancel(false);}
-    void cancelPersonal(){cancel(true);}
-    private void cancel(boolean onlyPersonal){
+    private enum CancelScope { ALL, PERSONAL, RECEIPT }
+    void cancel(){cancel(CancelScope.ALL);}
+    void cancelPersonal(){cancel(CancelScope.PERSONAL);}
+    void cancelReceipt(){cancel(CancelScope.RECEIPT);}
+    private void cancel(CancelScope scope){
         Body body;
         synchronized(this){
-            if(onlyPersonal&&(current==null||!current.source.personal))return;
+            if(scope!=CancelScope.ALL&&(current==null||current.source.personal!=(scope==CancelScope.PERSONAL)))return;
             body=active;active=null;current=null;receivedHash=null;confirmUntil=0;state="idle";
         }
         if(body!=null)body.abort();

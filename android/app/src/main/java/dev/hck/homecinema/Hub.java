@@ -661,6 +661,7 @@ public class Hub extends Service {
         return Collections.singletonMap("status",ok?"offered":"not_offered");
     }
     static void cancelPersonalFile(){API gateway=fileGateway();if(gateway!=null)gateway.tvFiles.cancelPersonal();}
+    static void cancelReceiptFile(){API gateway=fileGateway();if(gateway!=null)gateway.tvFiles.cancelReceipt();PhoneTrace.log("phone.tv_file",2,0,0);}
     static void cancelFile(){API gateway=fileGateway();if(gateway!=null)gateway.tvFiles.cancel();PhoneTrace.log("phone.tv_file",2,0,0);}
     static File panelCertificate(){
         Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.certificate();
