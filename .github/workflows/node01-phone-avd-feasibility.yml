@@ -33,18 +33,27 @@ jobs:
           "$S" "platform-tools" emulator "system-images;android-34;google_apis;x86_64" </dev/null
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/node01-phone-avd-home"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n node01_phone -k "system-images;android-34;google_apis;x86_64" -d pixel_4 --force
       - name: Isolated emulator boot and exact app smoke
         run: |
           set -euo pipefail
-          sudo unshare --net env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" bash -euc '
-            ip link set lo up
+          sudo ip netns add node01-phone
+          sudo ip -n node01-phone link set lo up
+          trap 'sudo ip netns del node01-phone || true' EXIT
+          sudo ip netns exec node01-phone sudo -u "$USER" env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" bash -euc '
             test -z "$(ip route show default)"
             test -z "$(ip -6 route show default)"
+            emulator -list-avds | grep -Fx node01_phone
+            adb start-server
             mkdir -p build/phone-avd
             emulator -avd node01_phone -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 4096 >build/phone-avd/emulator.log 2>&1 &
             emu=$!
             trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+            sleep 5
+            kill -0 "$emu" || { cat build/phone-avd/emulator.log; exit 1; }
             timeout 180 adb wait-for-device
             timeout 240 bash -ec "until [[ \$(adb shell getprop sys.boot_completed | tr -d '\''\\r'\'') == 1 ]]; do sleep 2; done"
             adb shell input keyevent KEYCODE_WAKEUP
