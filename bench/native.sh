@@ -7,19 +7,10 @@ out="$PWD/build/bench-native"
 mkdir -p "$out"
 case "${1:-}" in
   rust)
-    # Supply a crate-local entry point without exposing private parsers or
-    # adding a dependency to the shipped staticlib. Never edit the originals.
-    src=$(mktemp -d "$out/src.XXXXXXXX")
-    trap 'rm -rf "$src"' EXIT
-    cp native/metrics/src/*.rs "$src/"
-    printf '\n' >> "$src/lib.rs"
-    cat bench/metrics.rs >> "$src/lib.rs"
-    rustc --edition=2021 --crate-name node01_bench --crate-type bin \
-        -C opt-level=s -C codegen-units=1 -C lto -C panic=abort -C debuginfo=1 \
-        "$src/lib.rs" -o "$out/metrics"
-    for case_name in uid-stream uid-fast proc-stat metadata pulse; do
-      "$out/metrics" "$case_name"
-    done
+    # Instrument just this separate Cargo project, never the Android staticlib.
+    RUSTFLAGS="--cfg codspeed" cargo build --manifest-path bench/rust/Cargo.toml \
+      --release --locked --target-dir "$out/cpu"
+    CODSPEED_CARGO_WORKSPACE_ROOT="$PWD" "$out/cpu/release/metrics"
     ;;
   jni)
     : "${JAVA_HOME:?Set JAVA_HOME to JDK 21}"
