@@ -359,14 +359,13 @@ public class Hub extends Service {
             if(rev<=0){session.closeToolkit();return Collections.emptyMap();}
             long now=Presence.now();
             Presence.ToolkitWatch watch=session.watchToolkit(id,target.key,target.host,target.port,rev,epoch,phoneVersion,now);
-            Map<String,Object> inbound=session.toolkitProfileAt(id,target.key,target.host,rev,epoch,now);
             if(current!=h||!h.ready||h.destroyed||session!=h.session||epoch!=NetworkDoctor.stamp(c)||
                 !NetworkDoctor.toolkitLan(epoch,h.observedNetwork)||!target.same(toolboxTarget(c,id))||
                 !config.equals(p.getString("config","{}"))){session.closeToolkit();return Collections.emptyMap();}
-            Map<String,Object> out=new HashMap<>();
-            out.put("id",id);out.put("generation",session.generation);out.put("scope",watch.token);
+            Map<String,Object> out=session.readToolkit(watch,Presence.now());
+            if(out==null)return Collections.emptyMap();
+            out.put("id",id);out.put("generation",session.generation);
             out.put("epoch",epoch);out.put("revision",rev);out.put("phoneVersion",phoneVersion);
-            if(inbound!=null)out.put("inbound",inbound);
             return out;
         }catch(Exception unavailable){session.closeToolkit();return Collections.emptyMap();}
     }
@@ -1789,7 +1788,9 @@ public class Hub extends Service {
                 int searchTrace=searchTraceHeader.matches("[1-9][0-9]{0,8}")?Integer.parseInt(searchTraceHeader):0;
                 long searchArrived=System.nanoTime();
                 if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,1,0);
-                if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
+                if(watch!=null){
+                    watch=presence.recordProfileAndWatch(watch,id,key,req.getRemoteIpAddress(),req.getHeaders().get("x-node01-client-code"),received);
+                }else if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
                     presence.record(id,key,req.getRemoteIpAddress(),req.getHeaders().get("x-node01-client-code"));
                 // Capture one exact preferences value. Status, ACK, and search
                 // do not need to allocate the complete plugin tree on every call.

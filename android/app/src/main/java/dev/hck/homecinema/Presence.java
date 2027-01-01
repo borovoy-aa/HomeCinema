@@ -197,6 +197,15 @@ final class Presence {
         ToolkitWatch w=toolkitWatch;
         return w!=null&&now<=w.deadline&&w.id.equals(id)&&w.key.equals(key)&&w.peer.equals(peer)?w:null;
     }
+    // A matched /profile is itself allowed to advance the current client
+    // version. Transfer its admission only to the lease created by that very
+    // record, never to a replacement already made by an unrelated ACK/visit.
+    synchronized ToolkitWatch recordProfileAndWatch(ToolkitWatch expected,String id,String key,String peer,String version,long received){
+        boolean admitted=expected!=null&&expected==toolkitWatch&&received<=expected.deadline&&
+            now()<=expected.deadline&&expected.id.equals(id)&&expected.key.equals(key)&&expected.peer.equals(peer);
+        record(id,key,peer,version);
+        return admitted?toolkitWatch:null;
+    }
     synchronized void observeToolkit(ToolkitWatch w,String version,int revision,int epoch,long started){
         if(w==null||w!=toolkitWatch||now()>w.deadline||w.revision!=revision||w.epoch!=epoch)return;
         toolkitProfile(w.id,w.key,w.peer,version,revision,epoch,started,System.currentTimeMillis());
@@ -217,6 +226,17 @@ final class Presence {
             !latest.ip.equals(peer)||latest.clientCode!=r.code)return null;
         Map<String,Object> out=new HashMap<>();
         out.put("observedAt",r.wall);out.put("tvCode",r.code);out.put("source","authenticated_profile");
+        return out;
+    }
+    /** Capture the opaque lease and its receipt under the same lock. A
+     * request which captured a replaced lease must not label a new receipt
+     * with the previous token. Holding this lock involves local data only. */
+    synchronized Map<String,Object> readToolkit(ToolkitWatch expected,long now){
+        if(expected==null||expected!=toolkitWatch||now>expected.deadline)return null;
+        Map<String,Object> out=new HashMap<>();
+        out.put("scope",expected.token);
+        Map<String,Object> inbound=toolkitProfileAt(expected.id,expected.key,expected.peer,expected.revision,expected.epoch,now);
+        if(inbound!=null)out.put("inbound",inbound);
         return out;
     }
     private static final class PlaybackCapability {

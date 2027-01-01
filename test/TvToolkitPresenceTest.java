@@ -1,6 +1,7 @@
 package dev.hck.homecinema;
 
 import java.lang.reflect.Method;
+import java.util.Map;
 
 /** Exercises the production Presence (not a fake network or a parallel model).
  * Reflection permits this same test to execute and report an assertion on U. */
@@ -82,6 +83,47 @@ public final class TvToolkitPresenceTest {
         pending.observeToolkit(fresh,"40",2,7,started);
         assert pending.toolkitProfileAt(a,key,ip,2,7,Presence.now())!=null :
             "fresh profile after round trip did not recover";
+        // A Hub snapshot may capture a lease, then read its evidence after a
+        // new observation has arrived on a replacement lease. The bare ID/key
+        // read is insufficient: never label the new row with the old token.
+        Method readToolkit=null;
+        try{readToolkit=Presence.class.getDeclaredMethod("readToolkit",Presence.ToolkitWatch.class,long.class);}
+        catch(NoSuchMethodException absent){} // exercise the previous split projection for RED
+        long sampledAt=Presence.now();
+        Map oldProjection=readToolkit==null?
+            pending.toolkitProfileAt(a,key,ip,2,7,sampledAt):
+            (Map)readToolkit.invoke(pending,old,sampledAt);
+        assert oldProjection==null : "authentic new receipt projected with captured stale token";
+        Map newProjection=(Map)readToolkit.invoke(pending,fresh,sampledAt);
+        assert newProjection!=null&&Long.valueOf(fresh.token).equals(newProjection.get("scope"));
+        assert newProjection.get("inbound") instanceof Map &&
+            "authenticated_profile".equals(((Map)newProjection.get("inbound")).get("source"));
+        // A genuine first /profile may itself change the observed version
+        // from unknown to 40. It is the one admitted request allowed to move
+        // into the lease rotated by *its own* record (not an unrelated ACK).
+        Presence firstProfile=new Presence();
+        firstProfile.record(a,key,ip,null);
+        long ingress=Presence.now();
+        firstProfile.watchToolkit(a,key,ip,5555,2,7,"phone-40",ingress);
+        Presence.ToolkitWatch captured=firstProfile.toolkitRequest(a,key,ip,ingress);
+        Method recordProfile=null;
+        try{recordProfile=Presence.class.getDeclaredMethod("recordProfileAndWatch",Presence.ToolkitWatch.class,
+            String.class,String.class,String.class,String.class,long.class);}
+        catch(NoSuchMethodException absent){} // exercise the previous real call order for RED
+        Presence.ToolkitWatch own;
+        if(recordProfile==null){firstProfile.record(a,key,ip,"40");own=captured;}
+        else own=(Presence.ToolkitWatch)recordProfile.invoke(firstProfile,captured,a,key,ip,"40",ingress);
+        firstProfile.observeToolkit(own,"40",2,7,ingress);
+        assert firstProfile.toolkitProfileAt(a,key,ip,2,7,Presence.now())!=null :
+            "valid first profile invalidated by its own client-version update";
+        // An older request may still update ordinary presence, but cannot take
+        // ownership of an observation window replaced by another event.
+        Presence.ToolkitWatch prior=firstProfile.toolkitRequest(a,key,ip,ingress);
+        firstProfile.record(a,key,ip,"41");firstProfile.record(a,key,ip,"40");
+        Presence.ToolkitWatch wrong=(Presence.ToolkitWatch)recordProfile.invoke(firstProfile,prior,a,key,ip,"40",ingress);
+        assert wrong==null : "stale admission recaptured a different lease";
+        firstProfile.observeToolkit(wrong,"40",2,7,ingress);
+        assert firstProfile.toolkitProfileAt(a,key,ip,2,7,Presence.now())==null;
         System.out.println("PR02 scoped authenticated inbound receipt: PASS (one-way only)");
     }
 }
