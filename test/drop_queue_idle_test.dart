@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,7 +35,7 @@ void main() {
     }
     print('NODE01_QUEUE_IDLE polls=${calls-before} rebuilt_rows=$replacements');
     expect(calls-before,10);
-    expect(replacements,0,reason:'rebuilding identical income queue on every timer tick');
+    expect(replacements,0,reason:'rebuilding identical receive queue on every timer tick');
     capacity*=2;
     await poll();
     expect(tester.widget<Text>(label).data,contains('2.0 МиБ'));
@@ -45,4 +46,27 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     final stopped=calls;await tester.pump(const Duration(seconds:10));expect(calls,stopped);
   });
+  testWidgets('A late queue reply cannot wake the hidden screen or overwrite resumed state', (tester) async {
+    const channel=MethodChannel('queue-lifecycle-fixture');
+    final lateReply=Completer<Map<String,Object>>();
+    int calls=0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,(call) async {
+      calls++;
+      if(calls==2)return lateReply.future;
+      return {'available':true,'capacity':calls==1?1048576:3145728,'items':[],'receipts':[]};
+    });
+    addTearDown(()=>tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,null));
+    await tester.pumpWidget(const MaterialApp(home:DropQueueScreen(native:channel)));await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds:2));expect(calls,2);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    lateReply.complete({'available':true,'capacity':2097152,'items':[],'receipts':[]});
+    await tester.pump();await tester.pump(const Duration(seconds:12));
+    expect(calls,2);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();await tester.pump();
+    expect(calls,3);expect(find.textContaining('3.0 МиБ'),findsOneWidget);
+    expect(find.textContaining('2.0 МиБ'),findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());expect(tester.takeException(),isNull);
+  });
+
 }

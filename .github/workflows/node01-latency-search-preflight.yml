@@ -1,12 +1,12 @@
 name: NODE01 phone and local search preflight
 on:
   push:
-    branches: ['test/node01-latency-sanity-*']
+    branches: ['test/node01-latency-sanity-*','test/node01-latency-phone-green-*']
 permissions:
   contents: read
 jobs:
   phone:
-    if: github.ref == format('refs/heads/test/node01-latency-sanity-{0}', github.sha)
+    if: github.ref == format('refs/heads/test/node01-latency-sanity-{0}', github.sha) || github.ref == format('refs/heads/test/node01-latency-phone-green-{0}', github.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 16
     steps:
@@ -23,7 +23,7 @@ jobs:
           flutter --no-version-check pub get --enforce-lockfile
           mkdir -p build/search-sanity
           flutter --version > build/search-sanity/flutter-version.txt
-          flutter --no-version-check test --no-pub -r expanded test/drop_queue_idle_test.dart | tee build/search-sanity/queue.txt
+          flutter --no-version-check test --no-pub -r expanded test/drop_queue_idle_test.dart test/drop_queue_widget_test.dart | tee build/search-sanity/queue.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
