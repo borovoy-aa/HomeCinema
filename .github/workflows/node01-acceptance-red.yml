@@ -1,0 +1,92 @@
+name: NODE01 expected RED evidence (not acceptance)
+on:
+  push:
+    branches: ['test/node01-acceptance-red-*']
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  hub:
+    if: startsWith(github.ref, 'refs/heads/test/node01-acceptance-red-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm baseline product (only test/doc/build wiring allowed)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${EXPECTED_SHA:-$GITHUB_SHA}"
+          git merge-base --is-ancestor 3b6f77a592c7ab371701c1224099471164049c53 HEAD
+          git diff --exit-code 3b6f77a592c7ab371701c1224099471164049c53 HEAD -- android lib shared tv native pubspec.yaml pubspec.lock
+          mkdir -p build/acceptance-red
+          git rev-parse HEAD >build/acceptance-red/hub-revision.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Compile real gateway release classes only (no APK/signing/full Flutter suite)
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          flutter --no-version-check precache --android
+          python3 tools/prepare.py
+          (cd android && gradle --no-daemon :app:compileReleaseJavaWithJavac :tv:compileReleaseJavaWithJavac)
+          mkdir -p build/java-test
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 build/java-test/json.jar
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c9acb36df0c47d7bf15b7ff48c90610f3eb4e5df0e58 build/java-test/nano.jar
+      - name: Reproduce exactly one defect and verify five safe negative controls
+        run: bash test/acceptance_lifecycle/run-gateway.sh --red
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-red-gateway-evidence
+          path: build/acceptance-red
+          if-no-files-found: warn
+  daemon:
+    if: startsWith(github.ref, 'refs/heads/test/node01-acceptance-red-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify missing-hash contract of pinned real daemon only, in network namespace
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${EXPECTED_SHA:-$GITHUB_SHA}"
+          mkdir -p build/acceptance-red
+          git rev-parse HEAD >build/acceptance-red/daemon-revision.txt
+          python3 tools/fetch_pinned.py https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64 0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb build/acceptance-red/TorrServer
+          chmod +x build/acceptance-red/TorrServer
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            exec sudo -u "$1" python3 test/acceptance_lifecycle/real-missing-only.py "$PWD/build/acceptance-red/TorrServer" "$PWD/build/acceptance-red"
+          ' -- "$USER" | tee build/acceptance-red/daemon-contract.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-red-daemon-contract
+          path: |
+            build/acceptance-red/daemon-revision.txt
+            build/acceptance-red/daemon-contract.txt
+            build/acceptance-red/daemon.log
+          if-no-files-found: warn

@@ -1,0 +1,195 @@
+name: NODE01 local acceptance soak
+on:
+  push:
+    branches: ['test/node01-acceptance-soak-*']
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  tv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Record exact source and harness revisions
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          EXPECTED_SHA="${EXPECTED_SHA:-$GITHUB_SHA}"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p build/acceptance-soak
+          printf 'tested_sha=%s\n' "$(git rev-parse HEAD)" > build/acceptance-soak/revisions.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install isolated local fixture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg openssl
+      - name: Prepare synthetic video fixture tools
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg openssl
+          fi
+      - name: Prepare exact TV app and test APK
+        run: |
+          python3 tools/prepare.py --lampa-only
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator"
+          (cd android && gradle --no-daemon :tv:assembleRelease :tv:assembleDebug :tv:assembleDebugAndroidTest -x lintVitalRelease)
+          python3 test/tv_hub_contract.py
+          if [ -f test/TvPhotoPlanTest.java ]; then
+            mkdir -p build/tv-photo-plan
+            javac -d build/tv-photo-plan tv/src/main/java/dev/hck/tv/TvPhotoPlan.java test/TvPhotoPlanTest.java
+            java -ea -cp build/tv-photo-plan dev.hck.tv.TvPhotoPlanTest
+          fi
+      - name: Verify actual TV build artifacts
+        run: |
+          set -euo pipefail
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          d=build/acceptance-soak
+          for apk in tv/build/outputs/apk/debug/tv-debug.apk tv/build/outputs/apk/androidTest/debug/tv-debug-androidTest.apk; do
+            test -s "$apk"
+            "$aapt" dump badging "$apk" > "$d/$(basename "$apk").badging"
+          done
+          grep -q "^package: name='dev.hck.tv'" "$d/tv-debug.apk.badging"
+          grep -q "^package: name='dev.hck.tv.test'" "$d/tv-debug-androidTest.apk.badging"
+          # No native-code line is valid for a JVM-only TV APK. If present,
+          # require support for the runner's selected x86 image family.
+          for badging in "$d/tv-debug.apk.badging" "$d/tv-debug-androidTest.apk.badging"; do
+            if grep -q '^native-code:' "$badging"; then grep -Eq "^native-code:.*'x86(_64)?'" "$badging"; fi
+          done
+          mapfile -t release < <(find tv/build/outputs/apk/release -type f -name '*.apk')
+          test "${#release[@]}" -ge 1
+          for apk in "${release[@]}"; do
+            test -s "$apk"
+            "$aapt" dump badging "$apk" > "$d/$(basename "$apk").badging"
+            grep -q "^package: name='dev.hck.tv'" "$d/$(basename "$apk").badging"
+          done
+          find tv/build/outputs/apk -type f -name '*.apk' -exec sha256sum {} + > "$d/apk-sha256.txt"
+          test -s "$d/apk-sha256.txt"
+      - name: Select official Android TV emulator image
+        run: |
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" --list | awk -F'|' '{print $1}' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' > "$RUNNER_TEMP/sdk-packages.txt"
+          # Use only already accepted SDK terms. Never answer a separate license prompt.
+          image=; kind=
+          for tag in android-tv default google_apis; do
+            for api in 35 34 33 32 31 30; do
+              for abi in x86_64 x86; do
+                candidate="system-images;android-$api;$tag;$abi"
+                grep -Fxq "$candidate" "$RUNNER_TEMP/sdk-packages.txt" || continue
+                p="$ANDROID_HOME/system-images/android-$api/$tag/$abi/package.xml"
+                if [ ! -f "$p" ]; then
+                  "$S" "$candidate" </dev/null > "$RUNNER_TEMP/tv-image-install.log" 2>&1 || true
+                fi
+                if [ -f "$p" ]; then
+                  image="$candidate"
+                  if [ "$tag" = android-tv ]; then kind=tv; else kind=aosp; fi
+                  break 3
+                fi
+                echo "Image unavailable under existing SDK licenses: $candidate"
+              done
+            done
+          done
+          test -n "$image" || { echo "No suitable emulator image available under existing SDK terms"; exit 1; }
+          echo "Emulator proof image: $image ($kind)"
+          echo "NODE01_EMULATOR_KIND=$kind" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/node01-avd" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/node01-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          A="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          "$A" list device -c > "$RUNNER_TEMP/avd-devices.txt"
+          device=
+          if [ "$kind" = tv ]; then candidates="tv_1080p tv_720p"; else candidates="pixel_2 pixel_3 pixel_4 pixel"; fi
+          for candidate in $candidates; do
+            if grep -Fxq "$candidate" "$RUNNER_TEMP/avd-devices.txt"; then device="$candidate"; break; fi
+          done
+          test -n "$device" || { echo "Required official AVD device preset missing"; exit 1; }
+          echo no | "$A" create avd --force --name node01_tv --package "$image" --device "$device"
+          if [ "$kind" = aosp ]; then
+            sed -i '/^hw.initialOrientation=/d; /^hw.dPad=/d' "$ANDROID_AVD_HOME/node01_tv.avd/config.ini"
+            printf 'hw.initialOrientation=landscape\nhw.dPad=yes\n' >> "$ANDROID_AVD_HOME/node01_tv.avd/config.ini"
+          fi
+
+      - name: Combined isolated 60-minute active soak and local search
+        timeout-minutes: 98
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          mkdir -p build/acceptance-soak/smoke build/acceptance-classes build/tv-hub-emulator
+          test -z "$(find build/acceptance-soak -type f -name '*.jsonl' -o -name '*.ok' -o -name '*-summary.json')"
+          python3 -B test/acceptance/test_overlap_gate.py
+          javac -d build/acceptance-classes android/app/src/main/java/dev/hck/homecinema/TvRemoteSession.java test/acceptance/RemoteSoak.java
+          # Each suite owns a separate loopback-only namespace; run genuine
+          # Prowlarr/TorrServer setup in parallel with emulator initialization.
+          (
+            if ! bash tools/real-prowlarr-fixture.sh "$PWD/build/acceptance-soak" both >build/acceptance-soak/prowlarr.log 2>&1; then
+              if [[ ! -e build/acceptance-soak/search-smoke.ok ]]; then touch build/acceptance-soak/search-smoke.failed; else touch build/acceptance-soak/search-full.failed; fi
+              exit 1
+            fi
+          ) &
+          searches=$!
+          sudo ip netns add node01-soak-tv
+          sudo ip -n node01-soak-tv link set lo up
+          trap 'kill "$searches" 2>/dev/null || true; sudo ip netns del node01-soak-tv || true; sudo chown -R "$USER":"$(id -gn)" build/acceptance-soak' EXIT
+          tv_status=0
+          sudo ip netns exec node01-soak-tv sudo -u "$USER" env             HOME="$HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"             ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" NODE01_EMULATOR_KIND="$NODE01_EMULATOR_KIND"             bash -c '
+              set -euo pipefail
+              adb start-server
+              emulator -avd node01_tv -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 2048 >build/acceptance-soak/emulator.log 2>&1 &
+              emu=$!
+              trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+              timeout 180 adb wait-for-device
+              timeout 180 python3 test/acceptance/boot_wait.py
+              adb shell input keyevent 82
+              adb install -r -t tv/build/outputs/apk/debug/tv-debug.apk
+              adb install -r -t tv/build/outputs/apk/androidTest/debug/tv-debug-androidTest.apk
+              adb shell dumpsys package dev.hck.tv >build/acceptance-soak/installed-tv-package.txt
+              adb shell dumpsys package dev.hck.tv.test >build/acceptance-soak/installed-tv-test-package.txt
+              # Existing measured transport rate and pause/seek proof once.
+              if ! python3 test/tv-native-playback-emulator.py || ! python3 test/acceptance/tv_soak.py smoke; then
+                touch build/acceptance-soak/tv-smoke.failed
+                exit 1
+              fi
+              touch build/acceptance-soak/tv-smoke.ok
+              timeout 600 python3 test/acceptance/smoke_wait.py
+              python3 test/acceptance/tv_soak.py full
+            ' || tv_status=$?
+          if [[ $tv_status != 0 ]]; then
+            if [[ ! -e build/acceptance-soak/tv-smoke.ok ]]; then touch build/acceptance-soak/tv-smoke.failed; else touch build/acceptance-soak/tv-full.failed; fi
+          fi
+          search_status=0
+          wait "$searches" || search_status=$?
+          sudo chown -R "$USER":"$(id -gn)" build/acceptance-soak
+          python3 test/acceptance/summarize.py
+          test "$tv_status" = 0 && test "$search_status" = 0
+      - name: Preserve source hashes and evidence
+        if: always()
+        run: |
+          mkdir -p build/acceptance-soak
+          if [[ -d tv/build/outputs/apk ]]; then find tv/build/outputs/apk -type f -name '*.apk' -exec sha256sum {} + >build/acceptance-soak/apk-sha256-partial.txt; fi
+          find build/acceptance-soak -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >build/acceptance-soak/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-acceptance-soak-evidence
+          path: |
+            build/acceptance-soak
+            build/tv-hub-emulator
+          if-no-files-found: warn

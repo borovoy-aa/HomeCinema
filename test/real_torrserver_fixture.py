@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 
 PEER_IP = "11.255.255.254"
@@ -113,6 +114,19 @@ def main():
                             if response.status==200:break
                     except OSError:time.sleep(.25)
                 else:raise RuntimeError("daemon did not start")
+                # Verify the exact pinned service's missing-hash contract before any ADD.
+                # A nonempty router 404 or a 401/503/transport error is NOT equivalent.
+                missing=urllib.request.Request(f"http://127.0.0.1:{port}/torrents",
+                    data=json.dumps({"action":"get","hash":HASH.hex()}).encode(),
+                    headers={"Authorization":"Basic aG9tZTpmaXh0dXJl","Content-Type":"application/json"})
+                try:
+                    with urllib.request.urlopen(missing,timeout=3):
+                        raise AssertionError("unadded fixture hash should not be found")
+                except urllib.error.HTTPError as e:
+                    with e:
+                        body=e.read(1)
+                        assert e.code==404 and body==b"", (e.code,len(body))
+                print("TorrServer MatriX.152 before ADD: authenticated exact hash lookup HTTP 404 with empty body PASS",flush=True)
                 if CHAIN:
                     received=d/'received.mp4'
                     subprocess.run(['java','-ea','-cp',sys.argv[2],'dev.hck.homecinema.RealSearchSelection',HASH.hex(),str(port),str(d/'payload.bin'),str(received)],check=True,timeout=75)
