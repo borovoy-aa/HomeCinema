@@ -71,3 +71,14 @@ def paired(rows,left,right,field,cold):
             'medianPairedDifferenceMs':statistics.median(delta) if delta else None,
             'differenceOfMediansMs':statistics.median(R[k][field] for k in both)-statistics.median(L[k][field] for k in both) if delta else None,
             'deltaMs':distribution(delta),'faster':sum(v<0 for v in delta),'slower':sum(v>0 for v in delta),'equal':sum(v==0 for v in delta)}
+
+def diagnostic_schedule(primary_blocks):
+    """Trace-only run (0), smoke (1), full (10). Test import and sequence explicitly."""
+    if not 0 <= primary_blocks <= 10:
+        raise ValueError('unexpected primary block count')
+    profiles=[('fresh',360,0,0),('resume',360,3000,0),('slow',1080,0,.125)]
+    if 0 < primary_blocks < 10:
+        profiles=profiles[:1]
+    for p,(scenario,h,pos,delay) in enumerate(profiles):
+        for i,v in enumerate(ROTATIONS[p]):
+            yield 1000+p*3+i,v,scenario,h,pos,delay

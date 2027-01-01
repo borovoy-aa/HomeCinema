@@ -2,9 +2,14 @@ import io
 import unittest
 from collections import Counter
 from PIL import Image
-from matrix_rules import blocks, distribution, markers, parse_gfx, paired
+from matrix_rules import blocks, distribution, markers, parse_gfx, paired, diagnostic_schedule
 
 class MatrixTest(unittest.TestCase):
+    def test_diagnostic_only(self):
+        full=list(diagnostic_schedule(10)); self.assertEqual(list(diagnostic_schedule(0)),full)
+        self.assertEqual(len(full),9); self.assertEqual(len(set(row[0] for row in full)),9)
+        self.assertEqual(len(list(diagnostic_schedule(1))),3)
+        for v in 'ABC': self.assertEqual({s[2] for s in full if s[1]==v},{'fresh','resume','slow'})
     def test_balanced(self):
         for v in 'ABC':
             runs=[s for _,ver,b in blocks() if v==ver for s in b]

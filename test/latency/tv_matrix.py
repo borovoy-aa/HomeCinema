@@ -4,7 +4,7 @@ Do not run against an owner device. Instrumentation overhead and observations ar
 import argparse, contextlib, hashlib, http.server, importlib.util, io, json, os, re, ssl, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from PIL import Image
-from matrix_rules import blocks, distribution, markers, parse_gfx, paired
+from matrix_rules import blocks, distribution, markers, parse_gfx, paired, diagnostic_schedule
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('native',ROOT/'test/tv-native-playback-emulator.py')
 n=importlib.util.module_from_spec(spec);spec.loader.exec_module(n)
@@ -204,7 +204,9 @@ def trial(srv,payload,h,token,root,desired_cold,traced=False, resume_ms=0, throt
 def main():
     p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--blocks',type=int,default=10);p.add_argument('--diagnostic',action='store_true')
-    a=p.parse_args();verify_target()
+    a=p.parse_args()
+    if not 0 <= a.blocks <= 10 or (a.blocks == 0 and not a.diagnostic):p.error('zero blocks requires --diagnostic; otherwise 1..10')
+    verify_target()
     a.out.mkdir(parents=True,exist_ok=False)
     manifest=json.loads(a.manifest.read_text())
     for k in 'ABC':
@@ -222,7 +224,7 @@ def main():
         with Lab(ctx) as srv:
             th=threading.Thread(target=srv.serve_forever,daemon=True);th.start();ADB('reverse','tcp:18761','tcp:18761')
             try:
-                for b,v,steps in blocks(a.blocks):
+                for b,v,steps in (blocks(a.blocks) if a.blocks else []):
                     ADB('install','-r','-t',manifest[v]['apk'],timeout=90);n.set_preferences(pin)
                     for j,(cold,h) in enumerate(steps):
                         token=(b*3+'ABC'.index(v))*5+j+1
@@ -232,15 +234,13 @@ def main():
                         emit(a.out/'samples.jsonl',row);print(json.dumps(row),flush=True)
                 if a.diagnostic:
                     # An extra traced cold run per version, never included in sample counts.
-                    profiles=[('fresh',360,0,0),('resume',360,3000,0),('slow',1080,0,.125)]
-                    if a.blocks<10:profiles=profiles[:1]
-                    for p,(scenario,h,pos,delay) in enumerate(profiles):
-                        for i,v in enumerate(ROTATIONS[p]):
-                            ADB('install','-r','-t',manifest[v]['apk'],timeout=90);n.set_preferences(pin)
-                            obs=trial(srv,data[h],h,1000+p*3+i,a.out/('trace-'+v+'-'+scenario),True,True,pos,delay)
-                            emit(a.out/'traced.jsonl',dict(version=v,scenario=scenario,**obs))
+                    for token,v,scenario,h,pos,delay in diagnostic_schedule(a.blocks):
+                        ADB('install','-r','-t',manifest[v]['apk'],timeout=90);n.set_preferences(pin)
+                        obs=trial(srv,data[h],h,token,a.out/('trace-'+v+'-'+scenario),True,True,pos,delay)
+                        emit(a.out/'traced.jsonl',dict(version=v,scenario=scenario,**obs))
             finally:
                 srv.shutdown();ADB('reverse','--remove','tcp:18761')
+    if not a.blocks:return
     result={}
     for v in 'ABC':
         for cold in (True,False):

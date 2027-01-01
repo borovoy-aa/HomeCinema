@@ -12,3 +12,6 @@ A/B/C identify **application** revisions. The lab commit is separate, fixed and 
 - Primary trial raw evidence, including failures, is scoped under each labelled directory. `wire.json` only includes synthetic local fixture labels, individual TLS handshake intervals, command/range receipts and sanitized states, no host credentials. At least 20 observations for nearest-rank p95, 100 for p99; multiple samples in a process are not independent devices. Tail on exactly 20 is descriptive, not proof of 95th percentile in the population.
 - Capture CLI and SDK behavior against immutable branches. A 4K failure on software AVD is an observed AVD failure, not a TCL failure. Unobserved buffering recovery is not evidence of successful recovery.
 - `recount_baseline.py NODE01-6f7a59b-soak-evidence.zip` independently collapses repeated snapshots of the old soak across 50 TvPlayback windows. Includes flagged frames for window-origin only, never as duration samples.
+
+## Diagnostic-only continuation
+A matrix job must retain the original raw results even when a separate trace collection fails. The test-only continuation mode takes zero primary blocks and schedules only the original nine diagnostic trials. It cannot supply or replace primary timing data. A missing trace ledger is a lab failure, not an app failure.

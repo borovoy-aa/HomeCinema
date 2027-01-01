@@ -1,7 +1,7 @@
 name: NODE01 TV latency three-revision lab
 on:
   push:
-    branches: ['test/node01-tv-matrix-smoke-*', 'test/node01-tv-matrix-full-*']
+    branches: ['test/node01-tv-matrix-smoke-*', 'test/node01-tv-matrix-full-*', 'test/node01-tv-matrix-trace-*']
 permissions:
   contents: read
 jobs:
@@ -26,6 +26,7 @@ jobs:
           case "$ref" in
             test/node01-tv-matrix-smoke-*) mode=1;;
             test/node01-tv-matrix-full-*) mode=10;;
+            test/node01-tv-matrix-trace-*) mode=0;;
             *) exit 1;;
           esac
           echo "BLOCKS=$mode" >> "$GITHUB_ENV"
