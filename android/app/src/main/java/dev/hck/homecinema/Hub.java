@@ -732,7 +732,7 @@ public class Hub extends Service {
     }
 
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("hc",MODE_PRIVATE);}
-    private static boolean physicalLan(android.net.NetworkCapabilities cap){
+    static boolean physicalLan(android.net.NetworkCapabilities cap){
         return cap!=null&&!cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)&&
             (cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)||cap.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET));
     }

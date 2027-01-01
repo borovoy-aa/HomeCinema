@@ -61,7 +61,7 @@ final class TvRemoteSession<R,K> {
     TvRemoteSession(BiPredicate<R,R> same,LongSupplier clock,Consumer<Link<K>> closer){
         this.same=same;this.clock=clock;this.closer=closer;
     }
-    private static IOException invalid(){return new IOException("Сеанс пульта закрыт или телевизор изменился. Откройте пульт снова.");}
+    private static IOException invalid(){return new IOException("Сеанс пульта закрыт либо изменился телевизор или сеть. Откройте пульт снова.");}
     private static <R,K> Link<K> detach(Lease<R,K> lease){
         if(lease==null)return null;
         Link<K> previous=lease.link;lease.link=null;return previous;
@@ -100,9 +100,15 @@ final class TvRemoteSession<R,K> {
         }
         release(previous);
     }
-    private synchronized void require(Lease<R,K> lease,Guard guard)throws IOException{
-        // Guard itself is read-only and is checked immediately before dispatch.
-        if(active!=lease||Thread.currentThread().isInterrupted()||!guard.current())throw invalid();
+    private synchronized void requireOwner(Lease<R,K> lease)throws IOException{
+        if(active!=lease||Thread.currentThread().isInterrupted())throw invalid();
+    }
+    private void require(Lease<R,K> lease,Guard guard)throws IOException{
+        requireOwner(lease);
+        // The target/network check may enter Binder. Never hold the lease lock
+        // across that call: screen dismissal and a new TV choice must remain immediate.
+        if(!guard.current())throw invalid();
+        requireOwner(lease);
     }
     Map<String,Object> send(String token,R route,K key,Factory<K> factory,Guard guard)throws Exception{
         final long start=clock.getAsLong();
