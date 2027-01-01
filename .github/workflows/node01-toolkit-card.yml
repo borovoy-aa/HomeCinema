@@ -1,0 +1,36 @@
+name: NODE01 TV Toolkit phone-card cost
+on:
+  push:
+    branches: ['lab/node01-toolkit-card-smoke-*','lab/node01-toolkit-card-full-*']
+permissions: { contents: read }
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.50.4', channel: stable}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.11.1'}
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: '10.0.x'}
+      - name: Pin product inputs and build three release-mode test APKs; one TV build
+        run: bash test/toolkit_card/build-inputs.sh
+      - name: Configure isolated Android phone and TV AVD
+        run: bash test/toolkit_card/run-avd.sh
+      - name: Preserve partial evidence
+        if: always()
+        run: |
+          cd build/toolkit-card
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0r sha256sum > SHA256SUMS
+          test -s SHA256SUMS && sha256sum -c SHA256SUMS >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-toolkit-card-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/toolkit-card/
+          if-no-files-found: error
