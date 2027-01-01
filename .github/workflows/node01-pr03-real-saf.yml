@@ -1,0 +1,88 @@
+name: NODE01 PR03 real SAF to offline TV
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr03-saf-android-e2e']
+permissions: { contents: read }
+jobs:
+  saf_tv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.4', channel: stable }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.11.1' }
+      - name: Build test-only phone harness and actual TV APKs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 267862d3ced9f750b6d1be2c797aa1b1e85081a3
+          test -z "$(git diff --name-only HEAD^ HEAD -- android lib shared native tv/src/main tools pubspec.yaml pubspec.lock)"
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-34;android-tv;x86" "system-images;android-34;google_apis;x86_64" </dev/null
+          export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          flutter --no-version-check precache --android
+          python3 tools/prepare.py
+          # Test-only checkout changes: x86_64 ABI and explicit fixture Activity.
+          # Never part of the parent commit or product release.
+          cp test/toolkit-saf/Pr03SafFixtureActivity.java android/app/src/main/java/dev/hck/homecinema/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('android/app/build.gradle');s=p.read_text();assert s.count("abiFilters 'arm64-v8a'")==1;p.write_text(s.replace("abiFilters 'arm64-v8a'","abiFilters 'x86_64'"))
+          p=Path('android/app/src/main/AndroidManifest.xml');s=p.read_text();assert s.count('</application>')==1;p.write_text(s.replace('</application>','<activity android:name=".Pr03SafFixtureActivity" android:exported="true"/></application>'))
+          PY
+          (cd android && gradle --no-daemon :app:assembleDebug :tv:assembleDebug :tv:assembleDebugAndroidTest -x lintVitalRelease)
+          mkdir -p build/pr03-real-saf
+          sha256sum android/app/build/outputs/apk/debug/app-debug.apk tv/build/outputs/apk/debug/tv-debug.apk tv/build/outputs/apk/androidTest/debug/tv-debug-androidTest.apk >build/pr03-real-saf/apk.sha256
+          git restore android/app/build.gradle android/app/src/main/AndroidManifest.xml
+          rm -- android/app/src/main/java/dev/hck/homecinema/Pr03SafFixtureActivity.java
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/pr03-real-saf-avd" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/pr03-real-saf-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name node01_saf_phone --package "system-images;android-34;google_apis;x86_64" --device pixel_2
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name node01_saf_tv --package "system-images;android-34;android-tv;x86" --device tv_1080p
+      - name: Real DocumentsUI and persisted read grant to TV pinned receipt; source deletion and offline TV reboot
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sudo ip netns add node01-saf
+          sudo ip -n node01-saf link set lo up
+          trap 'sudo ip netns del node01-saf || true' EXIT
+          sudo ip netns exec node01-saf sudo -u "$USER" env HOME="$HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" NODE01_PR03_DISPOSABLE=1 bash -c '
+            set -euo pipefail
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            adb start-server
+            emulator -avd node01_saf_phone -port 5554 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data -accel on -memory 2048 -cores 2 >build/pr03-real-saf/phone-emulator.log 2>&1 &
+            phone=$!
+            trap "kill $phone 2>/dev/null || true; adb kill-server" EXIT
+            timeout 180 adb -s emulator-5554 wait-for-device
+            timeout 180 bash -c '"'"'until test "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" = 1; do sleep 2; done'"'"'
+            adb -s emulator-5554 shell input keyevent 82
+            emulator -avd node01_saf_tv -port 5556 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data -accel on -memory 2048 -cores 2 >build/pr03-real-saf/tv-emulator.log 2>&1 &
+            tv=$!
+            trap "kill $phone $tv 2>/dev/null || true; adb kill-server" EXIT
+            timeout 180 adb -s emulator-5556 wait-for-device
+            timeout 180 bash -c '"'"'until test "$(adb -s emulator-5556 shell getprop sys.boot_completed | tr -d "\r")" = 1; do sleep 2; done'"'"'
+            for serial in emulator-5554 emulator-5556; do
+              test "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d "\r")" = 1
+              adb -s "$serial" shell input keyevent 82
+            done
+            adb -s emulator-5556 shell wm size 1280x720
+            adb -s emulator-5556 shell wm density 213
+            adb -s emulator-5556 shell settings put system font_scale 1.3
+            adb -s emulator-5554 install -r -t android/app/build/outputs/apk/debug/app-debug.apk
+            adb -s emulator-5556 install -r -t tv/build/outputs/apk/debug/tv-debug.apk
+            adb -s emulator-5556 install -r -t tv/build/outputs/apk/androidTest/debug/tv-debug-androidTest.apk
+            python3 test/toolkit-saf/real_saf_to_tv.py build/pr03-real-saf
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-PR03-real-SAF
+          path: build/pr03-real-saf/
+          if-no-files-found: warn
