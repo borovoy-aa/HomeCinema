@@ -1,0 +1,23 @@
+name: NODE01 PR03 status and prompt contract
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr03-saf-status']
+permissions: { contents: read }
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/pr03-status"
+          mkdir "$d"
+          j=android/app/src/main/java/dev/hck/homecinema
+          javac -d "$d" "$j"/{TvFileShare,PlaybackContent,MediaRange,NodeDrop}.java shared/src/main/java/dev/hck/diag/TvFileFormat.java test/Pr03SafCopySourceTest.java test/Pr03CopyCancelScopeTest.java test/Pr03FileStatusSnapshotTest.java
+          java -ea -cp "$d" dev.hck.homecinema.Pr03SafCopySourceTest
+          java -ea -cp "$d" dev.hck.homecinema.Pr03CopyCancelScopeTest
+          java -ea -cp "$d" dev.hck.homecinema.Pr03FileStatusSnapshotTest
+      - if: always()
+        run: python3 test/pr03_tv_copy_prompts.py
