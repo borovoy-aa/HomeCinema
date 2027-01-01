@@ -25,7 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/toolkit-card
-          flutter --no-version-check test --no-pub -r expanded test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart test/home_navigation_test.dart > build/toolkit-card/D0.txt 2>&1 || { cat build/toolkit-card/D0.txt; exit 1; }
+          d0rc=0
+          flutter --no-version-check test --no-pub -r expanded test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart test/home_navigation_test.dart > build/toolkit-card/D0.txt 2>&1 || d0rc=$?
           cat build/toolkit-card/D0.txt
           set +e
           flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=true test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart test/home_navigation_test.dart > build/toolkit-card/D1.txt 2>&1
@@ -40,6 +41,7 @@ jobs:
           else
             test "$rc" = 0
           fi
+          test "$d0rc" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -66,6 +68,8 @@ jobs:
           export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
           flutter --no-version-check precache --android
           python3 tools/prepare.py
+          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          python3 tools/diagnostic_media.py android/binaries/assets/diagnostic-media
           (cd android && gradle --no-daemon :app:compileReleaseJavaWithJavac :tv:compileReleaseJavaWithJavac)
           d=build/java-test; mkdir -p "$d"
           python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$d/json.jar"

@@ -63,6 +63,25 @@ public final class TvToolkitPresenceTest {
         assert p.toolkitProfileAt(a,key,ip,2,7,now)==null;
         p.closeToolkit();p.observeToolkit(wa2,"40",2,7,now+1);
         assert p.toolkitProfileAt(a,key,ip,2,7,now+1)==null;
+        // A first profile can be in flight while an authenticated ACK reports
+        // a different client code and then the original code. Even when no
+        // receipt exists yet, the old in-flight observation has lost scope.
+        Presence pending=new Presence();
+        long started=Presence.now();
+        pending.watchToolkit(a,key,ip,5555,2,7,"phone-40",started);
+        Presence.ToolkitWatch old=pending.toolkitRequest(a,key,ip,started);
+        assert old!=null;
+        pending.record(a,key,ip,"40");pending.record(a,key,ip,"41");
+        pending.record(a,key,ip,"40");
+        pending.observeToolkit(old,"40",2,7,started);
+        assert pending.toolkitProfileAt(a,key,ip,2,7,Presence.now())==null :
+            "late first receipt crossed a version round trip";
+        Presence.ToolkitWatch fresh=pending.toolkitRequest(a,key,ip,started);
+        assert fresh!=null&&fresh!=old : "version change did not invalidate the admitted request";
+        // Same millisecond timestamp is legal: generation, not delay, is the barrier.
+        pending.observeToolkit(fresh,"40",2,7,started);
+        assert pending.toolkitProfileAt(a,key,ip,2,7,Presence.now())!=null :
+            "fresh profile after round trip did not recover";
         System.out.println("PR02 scoped authenticated inbound receipt: PASS (one-way only)");
     }
 }

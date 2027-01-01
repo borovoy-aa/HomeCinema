@@ -12,6 +12,17 @@ Map<String, dynamic> scoped(String id, int time) => {
   'inbound':{'source':'authenticated_profile','tvCode':40,'observedAt':time},
 };
 
+// Scrollable.ensureVisible can jump the scroll position before the render
+// viewport has had its next layout. A tap at the old coordinate is not proof
+// of an unreachable control; wait for layout, assert hit testing, then tap.
+Future<void> revealAndTap(WidgetTester tester, Finder finder) async {
+  await tester.ensureVisible(finder);
+  await tester.pumpAndSettle();
+  expect(finder.hitTestable(),findsOneWidget);
+  await tester.tap(finder);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   test('only attributable historical inbound is displayed, never generic ACK or ADB', () {
     final t = DateTime.utc(2027,1,1);
@@ -45,17 +56,17 @@ void main() {
     expect(find.textContaining('Файл сохранён'),findsNothing);
     expect(find.textContaining('Видео идёт'),findsNothing);
     for (final text in ['Пульт','Отправить файл','Проверить работу','Подробнее']) {
-      await tester.ensureVisible(find.text(text)); await tester.tap(find.text(text));await tester.pumpAndSettle();
+      await revealAndTap(tester,find.text(text));
     }
     expect(find.text('Приложения'),findsOneWidget);expect(find.text('Подключение'),findsOneWidget);
     expect(find.text('История и восстановление'),findsOneWidget);
-    await tester.ensureVisible(find.text('Настроить источники'));await tester.tap(find.text('Настроить источники'));
+    await revealAndTap(tester,find.text('Настроить источники'));
     expect(pressed,['help','files','check','sources']);expect(tester.takeException(),isNull);
   });
 
   testWidgets('actual dashboard separates a delayed card read from a new TV selection', (tester) async {
     final messenger=tester.binding.defaultBinaryMessenger;
-    final calls=<String>[], reads=<String>[];
+    final calls=<String>[], reads=<String>[], remoteHistory=<String>[];
     final delayed=Completer<Map>();
     final waitingForA=Completer<void>();
     final base={'ready':true,'active':true,'version':'40','linked.$a':true,'linked.$b':true};
@@ -68,6 +79,10 @@ void main() {
         return '';
       }
       if(call.method=='save'||call.method=='saveNavigation')return true;
+      if(call.method=='tvChangeHistory'){
+        remoteHistory.add(call.arguments['id'] as String);
+        return <String,Object>{};
+      }
       if(call.method=='state'){
         final args=call.arguments;
         final id=args is Map?args['toolkitTv']:null;
@@ -87,22 +102,24 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('omni:television')));await tester.pumpAndSettle();
     if(tvToolkitEnabled){
       expect(waitingForA.isCompleted,isTrue);
-      await tester.tap(find.text('Сменить'));await tester.pumpAndSettle();
+      await revealAndTap(tester,find.text('Сменить'));
       expect(find.textContaining('Запись 1 из 2'),findsWidgets);
       expect(find.textContaining('Запись 2 из 2'),findsOneWidget);
       final second=find.byType(ListTile).evaluate().where((e){
         final w=e.widget as ListTile;
         return w.title is Text&&(w.title as Text).data=='TCL'&&!w.selected;
       }).single;
-      await tester.tap(find.byWidget(second.widget));await tester.pumpAndSettle();
+      await revealAndTap(tester,find.byWidget(second.widget));
       delayed.complete({...base,'toolkit':scoped(a,DateTime.now().millisecondsSinceEpoch)});
       await tester.pumpAndSettle();
       expect(reads,containsAllInOrder([a,b]));
       expect(find.textContaining('телевизор обратился к приложению'),findsNothing);
       final card=find.byKey(const ValueKey('tv-toolkit-card'));
       final remote=find.descendant(of:card,matching:find.text('Пульт'));
-      await tester.ensureVisible(remote);await tester.tap(remote);await tester.pumpAndSettle();
-      expect(find.text('Настроить подключение'),findsOneWidget);
+      await revealAndTap(tester,remote);
+      expect(find.byKey(const ValueKey('remote-$b')),findsOneWidget);
+      expect(find.byKey(const ValueKey('remote-$a')),findsNothing);
+      expect(remoteHistory,[b]);
     }else{
       expect(reads,isEmpty);expect(calls, isNot(contains('toolkitClose')));
     }

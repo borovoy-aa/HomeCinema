@@ -2532,7 +2532,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return TvToolkitCard(key:const ValueKey('tv-toolkit-card'),id:id,name:tv['name']?.toString()??'Телевизор',duplicateLabel:sameNameNote(tv),
       state:state, fresh:stateFresh&&foreground&&!toolkitCovered,
       onChoose:tvs.length>1&&available?()=>chooseTelevision():null,
-      onRemote:!available?null:()=>toolkitRoute(()async{
+      // Same gate as the existing saved-TV section. Entering the old
+      // RemotePad renders controls only; it sends no ADB request by itself.
+      onRemote:!available?null:linked?()=>toolkitRoute(()=>tvToolbox(tv,initialSection:3)):()=>toolkitRoute(()async{
         // Opening this shortcut never sends a key. An authenticated inbound
         // profile does not bind the reverse ADB transport to this physical TV.
         final settings=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(scrollable:true,

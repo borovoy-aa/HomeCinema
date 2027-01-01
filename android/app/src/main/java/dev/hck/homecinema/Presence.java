@@ -79,10 +79,16 @@ final class Presence {
         long code=-1;
         if(clientCode!=null&&clientCode.matches("[1-9][0-9]{0,8}"))code=Long.parseLong(clientCode);
         long at=now();
-        seen.put(id,new Seen(key,ip,at,code));
-        ProfileReceipt r=receipt;
-        if(r!=null&&r.id.equals(id)&&(r.code!=code||!r.key.equals(key)||!r.peer.equals(ip))){
-            invalidateToolkit(r,at);
+        Seen next=new Seen(key,ip,at,code);
+        ToolkitWatch w=toolkitWatch;
+        if(w!=null&&w.id.equals(id)){
+            recordToolkit(id,next);
+        }else{
+            seen.put(id,next);
+            ProfileReceipt r=receipt;
+            if(r!=null&&r.id.equals(id)&&(r.code!=code||!r.key.equals(key)||!r.peer.equals(ip))){
+                invalidateToolkit(r,at);
+            }
         }
     }
     static final class TvEvidence {
@@ -158,6 +164,18 @@ final class Presence {
     private volatile ToolkitWatch toolkitWatch;
     private long watchSerial;
     private volatile ProfileReceipt receipt;
+    // Serialize only the selected evidence row. Rotate the observation lease
+    // on a change even before the first profile receipt exists. A previously
+    // admitted request can no longer publish, irrespective of clock granularity.
+    private synchronized void recordToolkit(String id,Seen next){
+        ToolkitWatch w=toolkitWatch;
+        Seen prev=seen.put(id,next);
+        if(w==null||!w.id.equals(id)||prev==null)return;
+        if(prev.clientCode==next.clientCode&&prev.key.equals(next.key)&&prev.ip.equals(next.ip))return;
+        receipt=null;newestProfile=Long.MIN_VALUE;
+        ToolkitWatch replacement=new ToolkitWatch(w.id,w.key,w.peer,w.port,w.revision,w.epoch,w.phoneVersion,++watchSerial);
+        replacement.deadline=w.deadline;toolkitWatch=replacement;
+    }
     private synchronized void invalidateToolkit(ProfileReceipt expected,long at){
         if(receipt!=expected)return;
         receipt=null;newestProfile=Math.max(newestProfile,at);
