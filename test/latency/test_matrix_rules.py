@@ -2,7 +2,7 @@ import io
 import unittest
 from collections import Counter
 from PIL import Image
-from matrix_rules import blocks, distribution, markers, parse_gfx
+from matrix_rules import blocks, distribution, markers, parse_gfx, paired
 
 class MatrixTest(unittest.TestCase):
     def test_balanced(self):
@@ -14,6 +14,12 @@ class MatrixTest(unittest.TestCase):
         self.assertIsNone(distribution([1,1,400])['p95'])
         self.assertIsNone(distribution(range(50))['p99'])
         self.assertEqual(distribution(range(1,101))['p99'],99)
+    def test_pairs_not_difference_of_medians(self):
+        rows=[dict(block=i,index=0,height=360,scheduledCold=True,outcome='ok',version=k,time=v) for k,x in
+              [('A',[1097,865,1079]),('B',[361,877,1065])] for i,v in enumerate(x)]
+        r=paired(rows,'A','B','time',True);self.assertEqual(r['medianPairedDifferenceMs'],-14)
+        self.assertEqual(r['differenceOfMediansMs'],-202)
+        rows[3]['outcome']='error';self.assertEqual(paired(rows,'A','B','time',True)['usablePairs'],2)
     def test_markers(self):
         im=Image.new("RGB",(320,180),"cyan")
         self.assertFalse(markers(im))

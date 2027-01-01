@@ -81,12 +81,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          for trace in build/lab/evidence/trace-*/startup.pftrace; do
-            test -s "$trace"; dir=$(dirname "$trace")
-            for query in frames slices scheduler loss; do
-              "$RUNNER_TEMP/node01-trace-processor" -q "test/latency/$query.sql" "$trace" > "$dir/$query.csv"
-            done
-          done
+          /usr/bin/python3 -B test/latency/analyze_trace.py --processor "$RUNNER_TEMP/node01-trace-processor" --evidence build/lab/evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:

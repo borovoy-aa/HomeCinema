@@ -4,7 +4,7 @@ Do not run against an owner device. Instrumentation overhead and observations ar
 import argparse, contextlib, hashlib, http.server, importlib.util, io, json, os, re, ssl, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from PIL import Image
-from matrix_rules import blocks, distribution, markers, parse_gfx
+from matrix_rules import blocks, distribution, markers, parse_gfx, paired
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('native',ROOT/'test/tv-native-playback-emulator.py')
 n=importlib.util.module_from_spec(spec);spec.loader.exec_module(n)
@@ -36,20 +36,27 @@ class Timed(n.Handler):
         lo=mono()
         self.request=self.server.ctx.wrap_socket(self.request,server_side=True)
         hi=mono()
-        with self.test_state.lock:self.test_state.events.append(dict(t='tls',start=lo,end=hi))
+        with self.test_state.lock:
+            self.test_state.connseq=getattr(self.test_state,'connseq',0)+1
+            self.cid=self.test_state.connseq
+            self.test_state.events.append(dict(t='tls',connection=self.cid,start=lo,end=hi))
         super().setup()
     @property
     def state(self):return self.test_state
     def do_GET(self):
         lo=mono()
-        with self.state.lock:self.state.events.append(dict(t='get',path=self.path,ns=lo))
+        with self.state.lock:self.state.events.append(dict(t='get',connection=self.cid,path=self.path,ns=lo))
         return super().do_GET()
+    def end_headers(self):
+        super().end_headers()
+        if self.path=='/playback/media':
+            with self.state.lock:self.state.events.append(dict(t='media-headers-written',connection=self.cid,ns=mono()))
     def respond(self,code,body,typ,extra=None,delay=0):
         ss=self.state;start=mono()
-        if code==206 and getattr(ss,'throttle',0) and len(ss.ranges)>=2:
+        if code==206 and getattr(ss,'throttle',0) and 2<=len(ss.ranges)<=4:
             delay=ss.throttle
         ret=super().respond(code,body,typ,extra,delay)
-        with ss.lock:ss.events.append(dict(t='response',path=self.path,status=code,bytes=len(body),start=start,end=mono()))
+        with ss.lock:ss.events.append(dict(t='response',connection=self.cid,path=self.path,status=code,bytes=len(body),start=start,end=mono()))
         return ret
 
 class TrialState(n.State):
@@ -81,6 +88,17 @@ def start_trace(d):
     if res.returncode:raise RuntimeError('Perfetto setup failed: '+res.stdout.decode(errors='replace')[:400])
     return remote
 
+def clock_brackets():
+    # /proc/uptime is quantized to 10 ms. Store intervals, not guessed exact cross-clock offsets.
+    rows=[]
+    for i in range(5):
+        lo=mono(); value=shell('cat','/proc/uptime').split()[0];hi=mono()
+        from decimal import Decimal
+        device=int(Decimal(value)*1_000_000_000)
+        rows.append({'hostSendNs':lo,'hostRecvNs':hi,'deviceBootLowNs':device,'deviceBootHighNs':device+10_000_000,
+                     'hostMinusDeviceLo':lo-device-10_000_000,'hostMinusDeviceHi':hi-device})
+    return rows
+
 def pid():return subprocess.run(['adb','shell','pidof',n.APP],text=True,capture_output=True,timeout=10).stdout.strip()
 def shell(*args):return ADB('shell',*args)
 def verify_target():
@@ -88,21 +106,23 @@ def verify_target():
         raise RuntimeError('Expected exactly one test emulator')
     if not any(shell('getprop',p)=='1' for p in ('ro.boot.qemu','ro.kernel.qemu')):
         raise RuntimeError('Refusing a physical device')
-    if {p.name for p in Path('/sys/class/net').iterdir()}!={'lo'}:
+    if {d['ifname'] for d in json.loads(subprocess.check_output(['ip','-j','link','show']))}!={'lo'}:
         raise RuntimeError('Expected a loopback-only host network namespace')
 
-def trial(srv,payload,h,token,root,desired_cold,traced=False):
+def trial(srv,payload,h,token,root,desired_cold,traced=False, resume_ms=0, throttle=0):
     n.COMMAND=f'{token:032x}';n.SESSION=f'{token+10000:032x}'
-    state=TrialState(payload);state.start_position=3000 if traced else 0;state.reports=Reports();state.events=[];state.throttle=0
+    state=TrialState(payload);state.start_position=resume_ms;state.reports=Reports();state.events=[];state.throttle=throttle
     srv.state=state
     root.mkdir();remote=None
     if desired_cold:shell('am','force-stop',n.APP)
     before=pid()
-    row={'scheduledCold':desired_cold,'processBefore':before,'height':h,'traced':traced,'startPositionMs':state.start_position}
+    row={'scheduledCold':desired_cold,'processBefore':before,'height':h,'traced':traced,'startPositionMs':state.start_position,'controlledRangeDelayPer64KiB':throttle}
     # Separate diagnostic traces from metric trials. --latency / screenshot / dumps do not run before the timing report.
     start_ns=None
     try:
-        if traced:remote=start_trace(root)
+        if traced:
+            dump(root/'clock-before.json',clock_brackets())
+            remote=start_trace(root)
         if bool(before)==desired_cold:raise RuntimeError('cold/warm precondition failed')
         if before:shell('dumpsys','gfxinfo',n.APP,'reset')
         start_ns=mono()
@@ -125,9 +145,12 @@ def trial(srv,payload,h,token,root,desired_cold,traced=False):
         # Decode not inferred from command success. Bound the visible synthetic pattern by a real framebuffer snapshot.
         for attempt in range(4):
             raw=subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=15); capture_done=mono()
-            if markers(Image.open(io.BytesIO(raw))):
+            image=Image.open(io.BytesIO(raw))
+            if markers(image):
                 row['hostToConfirmedPixelsUpperMs']=(capture_done-start_ns)/1e6
-                if traced or token%5==0:(root/'screen.png').write_bytes(raw)
+                row['framebufferSize']=list(image.size)
+                row['framebufferSha256']=hashlib.sha256(raw).hexdigest()
+                (root/'screen.png').write_bytes(raw)
                 break
         else:
             (root/'no-expected-pixels.png').write_bytes(raw);raise AssertionError('callback without expected visible video pixels')
@@ -137,6 +160,20 @@ def trial(srv,payload,h,token,root,desired_cold,traced=False):
         gfx=shell('dumpsys','gfxinfo',n.APP,'framestats');(root/'startup-gfx.txt').write_text(gfx)
         frames=parse_gfx(gfx);dump(root/'ui-frames.json',frames)
         row['validUIFrames']=len(frames)
+        if not desired_cold and not traced:
+            # Exactly the warm-input window, no screenshot/dump/telemetry during its commands.
+            # After 2s of playback/startup settle; these are not the remote-transport pilot.
+            time.sleep(2.2)
+            shell('dumpsys','gfxinfo',n.APP,'reset')
+            for key in ('22','21')*8:
+                shell('input','keyevent',key);time.sleep(.10)
+            time.sleep(.2)
+            keyraw=shell('dumpsys','gfxinfo',n.APP,'framestats')
+            (root/'warm-navigation-gfx.txt').write_text(keyraw)
+            keyframes=parse_gfx(keyraw);dump(root/'warm-navigation-ui.json',keyframes)
+            # gfxinfo's aggregate can include other windows; use window-level completed valid rows.
+            row['warmNavigationRows']=len(keyframes)
+            if not keyframes:raise AssertionError('no UI frames observed for warm D-pad input')
         if traced:
             layers=shell('dumpsys','SurfaceFlinger','--list');(root/'layers.txt').write_text(layers)
             # Avoid interpolating layer names in adb shell; use shlex.quote.
@@ -159,6 +196,7 @@ def trial(srv,payload,h,token,root,desired_cold,traced=False):
         with state.lock:
             dump(root/'wire.json',{'events':list(state.events),'ranges':list(state.ranges),'reports':list(zip(state.reports.ns,state.reports)),'timings':list(state.timings),'controls':dict(state.finished)})
         if remote:
+            dump(root/'clock-after.json',clock_brackets())
             time.sleep(13)
             subprocess.run(['adb','pull',remote,str(root/'startup.pftrace')],check=True,timeout=30)
     return row
@@ -194,9 +232,13 @@ def main():
                         emit(a.out/'samples.jsonl',row);print(json.dumps(row),flush=True)
                 if a.diagnostic:
                     # An extra traced cold run per version, never included in sample counts.
-                    for i,v in enumerate('ABC'):
-                        ADB('install','-r','-t',manifest[v]['apk'],timeout=90);n.set_preferences(pin)
-                        emit(a.out/'traced.jsonl',dict(version=v,**trial(srv,data[360],360,1000+i,a.out/('trace-'+v),True,True)))
+                    profiles=[('fresh',360,0,0),('resume',360,3000,0),('slow',1080,0,.125)]
+                    if a.blocks<10:profiles=profiles[:1]
+                    for p,(scenario,h,pos,delay) in enumerate(profiles):
+                        for i,v in enumerate(ROTATIONS[p]):
+                            ADB('install','-r','-t',manifest[v]['apk'],timeout=90);n.set_preferences(pin)
+                            obs=trial(srv,data[h],h,1000+p*3+i,a.out/('trace-'+v+'-'+scenario),True,True,pos,delay)
+                            emit(a.out/'traced.jsonl',dict(version=v,scenario=scenario,**obs))
             finally:
                 srv.shutdown();ADB('reverse','--remove','tcp:18761')
     result={}
@@ -206,6 +248,9 @@ def main():
             ok=[r for r in group if r['outcome']=='ok']
             result[v+'-'+('cold' if cold else 'warm')]={'scheduled':len(group),'errors':len(group)-len(ok),**{k:distribution([r[k] for r in ok]) for k in ('hostToPlayingReportMs','nativeSessionToRenderingCallbackMs','hostToConfirmedPixelsUpperMs')}}
     dump(a.out/'summary.json',result)
+    comparisons=[dict(field=f,cold=cold,**paired(rows,left,right,f,cold)) for left,right in [('A','B'),('B','C'),('A','C')]
+                 for f in ('hostToPlayingReportMs','nativeSessionToRenderingCallbackMs','hostToConfirmedPixelsUpperMs') for cold in (True,False)]
+    dump(a.out/'paired.json',comparisons)
     if any(r['outcome']!='ok' for r in rows):raise SystemExit('Some trials failed; inspect all outcomes (unsupported != passed)')
 
 if __name__=='__main__':main()

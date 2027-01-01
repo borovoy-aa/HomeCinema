@@ -16,9 +16,10 @@ def distribution(values):
     """Never present the largest of a handful of samples as a stable tail."""
     x=sorted(values)
     if not x: return {'n':0}
-    return {'n':len(x),'p50':statistics.median(x),'p95':x[math.ceil(len(x)*.95)-1] if len(x)>=20 else None,
+    med=statistics.median(x)
+    return {'n':len(x),'p50':med,'p95':x[math.ceil(len(x)*.95)-1] if len(x)>=20 else None,
             'p99':x[math.ceil(len(x)*.99)-1] if len(x)>=100 else None,
-            'min':x[0],'max':x[-1],'mad':statistics.median(abs(v-statistics.median(x)) for v in x)}
+            'min':x[0],'max':x[-1],'mad':statistics.median(abs(v-med) for v in x)}
 
 def markers(im):
     """Strong paired cyan and magenta at separate positions, in synthetic video only."""
@@ -50,9 +51,23 @@ def parse_gfx(raw):
             def delta(a,b):
                 x,y=value(a),value(b)
                 return (y-x)/1e6 if x and y and x<=y<2**62 else None
+            deadline=value('FrameDeadline')
             rows.append(dict(ts=begin,frameMs=(end-begin)/1e6,
+                             missedDeadline=end>deadline if deadline and begin<deadline<2**62 else None,
+                             vsyncId=value('FrameTimelineVsyncId'),
                              vsyncToDrawMs=delta('IntendedVsync','DrawStart'),
                              drawToSyncQueuedMs=delta('DrawStart','SyncQueued'),
                              swapToCompleteMs=delta('SwapBuffers','FrameCompleted'),
                              intendedToVsyncMs=delta('IntendedVsync','Vsync')))
     return rows
+
+def paired(rows,left,right,field,cold):
+    L={(r['block'],r['index'],r['height']):r for r in rows if r['version']==left and r['scheduledCold']==cold}
+    R={(r['block'],r['index'],r['height']):r for r in rows if r['version']==right and r['scheduledCold']==cold}
+    keys=sorted(L.keys()&R.keys())
+    both=[k for k in keys if L[k]['outcome']==R[k]['outcome']=='ok' and field in L[k] and field in R[k]]
+    delta=[R[k][field]-L[k][field] for k in both]
+    return {'left':left,'right':right,'scheduledPairs':len(keys),'usablePairs':len(both),
+            'medianPairedDifferenceMs':statistics.median(delta) if delta else None,
+            'differenceOfMediansMs':statistics.median(R[k][field] for k in both)-statistics.median(L[k][field] for k in both) if delta else None,
+            'deltaMs':distribution(delta),'faster':sum(v<0 for v in delta),'slower':sum(v>0 for v in delta),'equal':sum(v==0 for v in delta)}
