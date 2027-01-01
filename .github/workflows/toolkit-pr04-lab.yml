@@ -1,0 +1,25 @@
+name: PR04 explicit remote lab
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr04-explicit-remote']
+permissions:
+  contents: read
+jobs:
+  navigation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - run: flutter --no-version-check pub get --enforce-lockfile
+      - name: Existing dashboard D0 and explicit route D1
+        run: |
+          set -euo pipefail
+          for flag in false true; do
+            flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=$flag test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart
+          done

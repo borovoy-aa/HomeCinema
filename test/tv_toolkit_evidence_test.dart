@@ -117,6 +117,18 @@ void main() {
       final card=find.byKey(const ValueKey('tv-toolkit-card'));
       final remote=find.descendant(of:card,matching:find.text('Пульт'));
       await revealAndTap(tester,remote);
+      expect(find.byKey(const ValueKey('remote-$b')),findsNothing,
+          reason:'Opening the Toolkit remote choice must not silently enter legacy ADB.');
+      expect(remoteHistory,isEmpty);
+      final legacy=find.descendant(of:card,matching:find.text('Открыть пульт ADB'));
+      expect(legacy, findsOneWidget);
+      expect(find.textContaining('Личность ТВ не проверена'),findsOneWidget);
+      // Collapse without choosing a route, then select the explicitly labelled one.
+      await revealAndTap(tester,remote);
+      expect(legacy,findsNothing);
+      expect(remoteHistory,isEmpty);
+      await revealAndTap(tester,remote);
+      await revealAndTap(tester,legacy);
       expect(find.byKey(const ValueKey('remote-$b')),findsOneWidget);
       expect(find.byKey(const ValueKey('remote-$a')),findsNothing);
       expect(remoteHistory,[b]);
