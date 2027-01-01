@@ -1,0 +1,67 @@
+name: NODE01 exact ARM64 phone emulator feasibility
+on:
+  push:
+    branches: ['test/node01-phone-avd-feasibility-*']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  phone-smoke:
+    if: github.ref == format('refs/heads/test/node01-phone-avd-feasibility-{0}', github.sha)
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact independent B Android CI artifact and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$PWD/build/phone-avd"
+          mkdir -p "$d"
+          gh api repos/borovoy-aa/HomeCinema/actions/artifacts/18401531634/zip > "$d/B.zip"
+          echo "4d76f8434d9b128738060f90d706d1ace72c4e274d81153fedc98fecc4237da1  $d/B.zip" | sha256sum -c
+          unzip -j "$d/B.zip" '*.apk' -d "$d"
+          test -f "$d/app-release.apk"
+          sha256sum "$d/app-release.apk" > "$d/APK.sha256"
+      - name: Install single official phone Google APIs image
+        run: |
+          set -euo pipefail
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" "platform-tools" emulator "system-images;android-34;google_apis;x86_64" </dev/null
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n node01_phone -k "system-images;android-34;google_apis;x86_64" -d pixel_4 --force
+      - name: Isolated emulator boot and exact app smoke
+        run: |
+          set -euo pipefail
+          sudo unshare --net env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            mkdir -p build/phone-avd
+            emulator -avd node01_phone -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 4096 >build/phone-avd/emulator.log 2>&1 &
+            emu=$!
+            trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+            timeout 180 adb wait-for-device
+            timeout 240 bash -ec "until [[ \$(adb shell getprop sys.boot_completed | tr -d '\''\\r'\'') == 1 ]]; do sleep 2; done"
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard || true
+            read -r digest name < build/phone-avd/APK.sha256
+            python3 test/acceptance/phone_avd/smoke.py build/phone-avd build/phone-avd/app-release.apk "$digest" bf8ff98972111dbf9a067d75a2721cecb2d533e1
+          '
+      - name: Preserve all observed evidence, not the downloaded APK
+        if: always()
+        run: |
+          sudo chown -R "$USER:$(id -gn)" build/phone-avd
+          find build/phone-avd -type f ! -name 'B.zip' ! -name '*.apk' ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > build/phone-avd/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-exact-phone-avd-evidence
+          path: |
+            build/phone-avd/
+            !build/phone-avd/B.zip
+            !build/phone-avd/*.apk
