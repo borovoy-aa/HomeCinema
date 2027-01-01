@@ -143,7 +143,7 @@ public final class TvFiles extends Activity {
             final Link.TvFileOffer result=next;final String reason=error;
             runOnUiThread(()->{if(!current(request))return;task=null;offered=result;
                 log(2,reason==null?(result==null?2:1):3,0);
-                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. В «Личных медиа» или NODE Drop нажмите «Сохранить на ТВ», затем проверьте предложение.":null);
+                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. Откройте на телефоне «Личные медиа» или NODE Drop, нажмите «Сохранить на ТВ», затем проверьте предложение.":null);
             });
         });
     }
