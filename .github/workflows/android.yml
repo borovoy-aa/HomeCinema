@@ -50,6 +50,12 @@ jobs:
       - run: bash tools/build.sh
         env:
           NODE01_ACCEPTANCE_UI: '1'
+      - name: TV Toolkit gated D1 behavior alongside default D0 (three passes)
+        run: |
+          set -euo pipefail
+          for pass in 1 2 3; do
+            flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=true test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart test/home_navigation_test.dart
+          done
       - name: Capture UI review fixtures
         run: |
           export FLUTTER_ROOT="${FLUTTER_ROOT:-$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")}"

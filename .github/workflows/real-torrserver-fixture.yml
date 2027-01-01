@@ -1,7 +1,7 @@
 name: Real TorrServer isolated fixture
 on:
   push:
-    branches: ['fix/node01-stage34-ordinary', 'fix/node01-cinema-pdf', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40']
+    branches: ['fix/node01-stage34-ordinary', 'fix/node01-cinema-pdf', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40', 'fix/node01-tv-toolkit-p0']
   workflow_dispatch:
 permissions:
   contents: read

@@ -78,7 +78,18 @@ final class Presence {
     void record(String id,String key,String ip,String clientCode){
         long code=-1;
         if(clientCode!=null&&clientCode.matches("[1-9][0-9]{0,8}"))code=Long.parseLong(clientCode);
-        seen.put(id,new Seen(key,ip,now(),code));
+        long at=now();
+        Seen next=new Seen(key,ip,at,code);
+        ToolkitWatch w=toolkitWatch;
+        if(w!=null&&w.id.equals(id)){
+            recordToolkit(id,next);
+        }else{
+            seen.put(id,next);
+            ProfileReceipt r=receipt;
+            if(r!=null&&r.id.equals(id)&&(r.code!=code||!r.key.equals(key)||!r.peer.equals(ip))){
+                invalidateToolkit(r,at);
+            }
+        }
     }
     static final class TvEvidence {
         final boolean gateway;final long ageMs,clientCode,ackAgeMs;
@@ -126,6 +137,108 @@ final class Presence {
         if(freshProfile)out.put("profileAge",Math.max(0,now-p.at)/1000);
         return out;
     }
+    // PR02: one volatile, read-only observation window for the visible phone
+    // card; session lifetime, no disk, network queries, scheduler or TV code.
+    static final class ToolkitWatch {
+        final String id, key, peer, phoneVersion;
+        final int port, revision, epoch;
+        final long token;
+        volatile long deadline;
+        ToolkitWatch(String id,String key,String peer,int port,int rev,int epoch,String version,long token) {
+            this.id=id;this.key=key;this.peer=peer;this.port=port;this.revision=rev;
+            this.epoch=epoch;this.phoneVersion=version;this.token=token;
+        }
+        boolean same(String id,String key,String peer,int port,int rev,int epoch,String version) {
+            return this.id.equals(id)&&this.key.equals(key)&&this.peer.equals(peer)&&this.port==port
+                &&this.revision==rev&&this.epoch==epoch&&this.phoneVersion.equals(version);
+        }
+    }
+    private static final class ProfileReceipt {
+        final String id,key,peer; final int revision,epoch;
+        final long code,when,wall;
+        ProfileReceipt(String id,String key,String peer,int revision,int epoch,long code,long when,long wall) {
+            this.id=id;this.key=key;this.peer=peer;this.revision=revision;this.epoch=epoch;
+            this.code=code;this.when=when;this.wall=wall;
+        }
+    }
+    private volatile ToolkitWatch toolkitWatch;
+    private long watchSerial;
+    private volatile ProfileReceipt receipt;
+    // Serialize only the selected evidence row. Rotate the observation lease
+    // on a change even before the first profile receipt exists. A previously
+    // admitted request can no longer publish, irrespective of clock granularity.
+    private synchronized void recordToolkit(String id,Seen next){
+        ToolkitWatch w=toolkitWatch;
+        Seen prev=seen.put(id,next);
+        if(w==null||!w.id.equals(id)||prev==null)return;
+        if(prev.clientCode==next.clientCode&&prev.key.equals(next.key)&&prev.ip.equals(next.ip))return;
+        receipt=null;newestProfile=Long.MIN_VALUE;
+        ToolkitWatch replacement=new ToolkitWatch(w.id,w.key,w.peer,w.port,w.revision,w.epoch,w.phoneVersion,++watchSerial);
+        replacement.deadline=w.deadline;toolkitWatch=replacement;
+    }
+    private synchronized void invalidateToolkit(ProfileReceipt expected,long at){
+        if(receipt!=expected)return;
+        receipt=null;newestProfile=Math.max(newestProfile,at);
+    }
+    private long newestProfile=Long.MIN_VALUE;
+    synchronized ToolkitWatch watchToolkit(String id,String key,String peer,int port,int rev,int epoch,String version,long now) {
+        ToolkitWatch w=toolkitWatch;
+        if(w==null||now>w.deadline||!w.same(id,key,peer,port,rev,epoch,version)){
+            receipt=null;newestProfile=Long.MIN_VALUE;
+            w=new ToolkitWatch(id,key,peer,port,rev,epoch,version,++watchSerial);
+            toolkitWatch=w;
+        }
+        w.deadline=now+30000; // renewed only by existing foreground dashboard reads
+        return w;
+    }
+    synchronized void closeToolkit(){toolkitWatch=null;receipt=null;newestProfile=Long.MIN_VALUE;}
+    boolean toolkitWatching(){return toolkitWatch!=null;}
+    ToolkitWatch toolkitRequest(String id,String key,String peer,long now){
+        ToolkitWatch w=toolkitWatch;
+        return w!=null&&now<=w.deadline&&w.id.equals(id)&&w.key.equals(key)&&w.peer.equals(peer)?w:null;
+    }
+    // A matched /profile is itself allowed to advance the current client
+    // version. Transfer its admission only to the lease created by that very
+    // record, never to a replacement already made by an unrelated ACK/visit.
+    synchronized ToolkitWatch recordProfileAndWatch(ToolkitWatch expected,String id,String key,String peer,String version,long received){
+        boolean admitted=expected!=null&&expected==toolkitWatch&&received<=expected.deadline&&
+            now()<=expected.deadline&&expected.id.equals(id)&&expected.key.equals(key)&&expected.peer.equals(peer);
+        record(id,key,peer,version);
+        return admitted?toolkitWatch:null;
+    }
+    synchronized void observeToolkit(ToolkitWatch w,String version,int revision,int epoch,long started){
+        if(w==null||w!=toolkitWatch||now()>w.deadline||w.revision!=revision||w.epoch!=epoch)return;
+        toolkitProfile(w.id,w.key,w.peer,version,revision,epoch,started,System.currentTimeMillis());
+    }
+    // Called after authentication; key, peer and exact network never leave the native ledger.
+    synchronized void toolkitProfile(String id,String key,String peer,String version,int revision,int epoch,long started,long wall){
+        if(started<=newestProfile)return;
+        newestProfile=started;
+        if(version==null||!version.matches("[1-9][0-9]{0,8}")||revision<=0||epoch<=0||wall<=0){
+            receipt=null;return;
+        }
+        receipt=new ProfileReceipt(id,key,peer,revision,epoch,Long.parseLong(version),started,wall);
+    }
+    synchronized Map<String,Object> toolkitProfileAt(String id,String key,String peer,int revision,int epoch,long now){
+        ProfileReceipt r=receipt;Seen latest=seen.get(id);
+        if(r==null||!r.id.equals(id)||!r.key.equals(key)||!r.peer.equals(peer)||r.revision!=revision||
+            r.epoch!=epoch||now<r.when||now-r.when>TTL_MS||latest==null||!latest.key.equals(key)||
+            !latest.ip.equals(peer)||latest.clientCode!=r.code)return null;
+        Map<String,Object> out=new HashMap<>();
+        out.put("observedAt",r.wall);out.put("tvCode",r.code);out.put("source","authenticated_profile");
+        return out;
+    }
+    /** Capture the opaque lease and its receipt under the same lock. A
+     * request which captured a replaced lease must not label a new receipt
+     * with the previous token. Holding this lock involves local data only. */
+    synchronized Map<String,Object> readToolkit(ToolkitWatch expected,long now){
+        if(expected==null||expected!=toolkitWatch||now>expected.deadline)return null;
+        Map<String,Object> out=new HashMap<>();
+        out.put("scope",expected.token);
+        Map<String,Object> inbound=toolkitProfileAt(expected.id,expected.key,expected.peer,expected.revision,expected.epoch,now);
+        if(inbound!=null)out.put("inbound",inbound);
+        return out;
+    }
     private static final class PlaybackCapability {
         final String key;final int revision,epoch;final boolean torrent,online;long reported=-1;
         PlaybackCapability(String key,int revision,int epoch,boolean torrent,boolean online){this.key=key;this.revision=revision;this.epoch=epoch;this.torrent=torrent;this.online=online;}
@@ -162,5 +275,6 @@ final class Presence {
         return c!=null&&c.key.equals(key)&&c.revision==revision&&c.epoch==epoch&&c.reported>=0&&
             now>=c.reported&&now-c.reported<=TTL_MS;
     }
-    synchronized void forget(String id){playbackCapabilities.remove(id);seen.remove(id);lan.remove(id);playback.remove(id);contentPlayback.remove(id);profiles.remove(id);acks.remove(id);}
+    synchronized void forget(String id){if(toolkitWatch!=null&&id.equals(toolkitWatch.id))closeToolkit();
+        if(receipt!=null&&id.equals(receipt.id))receipt=null;playbackCapabilities.remove(id);seen.remove(id);lan.remove(id);playback.remove(id);contentPlayback.remove(id);profiles.remove(id);acks.remove(id);}
 }

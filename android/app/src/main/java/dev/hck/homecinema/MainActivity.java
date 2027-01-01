@@ -240,7 +240,9 @@ public class MainActivity extends FlutterActivity {
         reportWorker.execute(()->{try{DotCardExport.clear(getApplicationContext());}catch(IOException ignored){}});
     }
     private static long number(Map<String,Object> m,String key){Object v=m.get(key);return v instanceof Number?Math.round(((Number)v).doubleValue()):-1;}
-    Map<String,Object> state(){
+    private boolean toolkitWatching;
+    Map<String,Object> state(){return state(null,null,0);}
+    private Map<String,Object> state(String toolkitId,String host,int port){
         SharedPreferences p=Hub.prefs(this);
         Map<String,Object> s=new HashMap<>();
         try{s.put("version",getPackageManager().getPackageInfo(getPackageName(),0).versionName);}catch(Exception ignored){}
@@ -298,6 +300,11 @@ public class MainActivity extends FlutterActivity {
                 s.put("wifiFrequency",w.getFrequency());s.put("wifiRssi",w.getRssi());s.put("wifiLink",w.getLinkSpeed());
             }
         }catch(Exception ignored){}
+        if(toolkitId!=null&&searchVisit!=null){
+            s.put("toolkit",Hub.toolkitSnapshot(this,toolkitId,host,port,String.valueOf(s.getOrDefault("version",""))));
+            s.put("toolkitSourceCount",sources.total);
+            toolkitWatching=true;
+        }else if(toolkitWatching){Hub.closeToolkitWatch();toolkitWatching=false;}
         return s;
     }
     private void handle(MethodCall call,MethodChannel.Result result){
@@ -762,7 +769,11 @@ public class MainActivity extends FlutterActivity {
             case "pulse":metricsWorker.execute(()->{
                 Map<String,Object> report=PhoneTrace.pulse(this);ui.post(()->result.success(report));
             });return;
-            case "state":result.success(state());return;
+            case "toolkitClose":if(toolkitWatching){Hub.closeToolkitWatch();toolkitWatching=false;}result.success(null);return;
+            case "state":{if(!(call.arguments instanceof Map)){result.success(state());return;}
+                Object id=call.argument("toolkitTv"),host=call.argument("toolkitHost"),port=call.argument("toolkitPort");
+                result.success(id instanceof String&&host instanceof String&&port instanceof Integer?
+                    state((String)id,(String)host,(Integer)port):state());return;}
             case "viewingCheckSnapshot":{
                 String target=call.argument("id");
                 if(target!=null&&!target.matches("[a-f0-9]{32}")){result.error("viewing","Некорректный выбор ТВ",null);return;}
@@ -1912,6 +1923,6 @@ public class MainActivity extends FlutterActivity {
             result.success(new HashMap<>(found));},5200);
     }
     @Override protected void onResume(){searchVisit=new Object();super.onResume();PhoneTrace.log("phone.lifecycle",2,0,0);}
-    @Override protected void onPause(){searchVisit=null;dotPreview.clear();stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
+    @Override protected void onPause(){if(toolkitWatching){Hub.closeToolkitWatch();toolkitWatching=false;}searchVisit=null;dotPreview.clear();stopRemote();setOledScreen(false,false);PhoneTrace.log("phone.lifecycle",3,0,0);super.onPause();}
     @Override protected void onDestroy(){stopRemote();remoteWorker.shutdownNow();remoteCleanup.shutdown();setOledScreen(false,false);if(mediaPicker!=null){mediaPicker.error("media","Экран закрыт",null);mediaPicker=null;}CancellationSignal scan=mediaCancel;if(scan!=null)timers.execute(scan::cancel);mediaWorker.shutdownNow();torrentOwner.set(null);torrentWorker.shutdownNow();onlineOwner.set(null);onlineSearchWorker.shutdownNow();if(backupJob!=null){backupJob.clear();backupJob.result.error("backup","Экран закрыт. Повторите операцию.",null);backupJob=null;}PhoneTrace.cancelActions();PhoneTrace.log("phone.lifecycle",4,0,0);AdbJob j=adbJob;if(j!=null){j.interrupt("Экран закрыт");timers.execute(j::disconnect);}worker.shutdownNow();metricsWorker.shutdownNow();reportWorker.shutdownNow();networkDoctorWorker.shutdownNow();byeStopWorker.shutdownNow();timers.shutdown();super.onDestroy();}
 }

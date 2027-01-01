@@ -31,6 +31,7 @@ import 'ui/setup_journey.dart';
 import 'ui/network_routes.dart';
 import 'ui/remote_pad.dart';
 import 'omni_navigation.dart';
+import 'ui/tv_toolkit_card.dart';
 import 'dashboard_refresh.dart';
 
 typedef DashboardAction = ({String label, IconData icon, VoidCallback press});
@@ -152,6 +153,34 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   int oledRequest = 0;
   bool get motion => !reduceMotion && !MediaQuery.disableAnimationsOf(context);
 
+  int toolkitVisit = 0;
+  bool toolkitCovered = false;
+  String? toolkitConnectionId, toolkitFileTarget;
+  String? sameNameNote(Json tv) {
+    final names=tvs.where((x)=>x['name']==tv['name']).toList(growable:false);
+    if(names.length<2)return null;
+    final n=names.indexWhere((x)=>x['id']==tv['id']);
+    return n<0?null:'Запись ${n+1} из ${names.length} с таким именем';
+  }
+  void closeToolkit() {
+    if (!tvToolkitEnabled) return;
+    toolkitVisit++;
+    state.remove('toolkit');
+    state.remove('toolkitSourceCount');
+    unawaited(native.invokeMethod<void>('toolkitClose').catchError((_) {}));
+  }
+  Future<void> toolkitRoute(Future<void> Function() open) async {
+    if (operation.isNotEmpty || !foreground || toolkitCovered) return;
+    toolkitCovered = true;
+    closeToolkit();
+    try { await open(); } finally {
+      toolkitCovered = false;
+      if (mounted && foreground && currentPage == OmniPage.televisions) {
+        render();
+        unawaited(refresh());
+      }
+    }
+  }
   final List<Json> tvs = [];
   String? selectedTvId;
   bool allTvDefaults = true;
@@ -208,7 +237,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   child: ListTile(
                     leading: Icon(Icons.tv, color: tvRecentlyConnected(id) ? successColor : dim),
                     title: Text(item['name'].toString()),
-                    subtitle: Text(tvReplyTitle(item)),
+                    subtitle: Text(tvToolkitEnabled&&sameNameNote(item)!=null?
+                      '${sameNameNote(item)} · ${tvReplyTitle(item)}':tvReplyTitle(item)),
                     trailing: chosen ? const Icon(Icons.check_circle, color: accent) : null,
                     selected: chosen,
                     onTap: () => Navigator.pop(ctx, id),
@@ -231,10 +261,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       return;
     }
     setState(() {
+      if (tvToolkitEnabled && selectedTvId != pick && currentPage == OmniPage.televisions) {toolkitConnectionId=null;closeToolkit();}
       selectedTvId = pick;
       if (forExtensions) allTvDefaults = false;
     });
     await persistDeviceScope();
+    if (tvToolkitEnabled && mounted && foreground && currentPage == OmniPage.televisions) unawaited(refresh());
   }
 
   Widget extensionScopePicker() {
@@ -373,6 +405,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   void afterNavigation(OmniPage previous) {
     if (previous == currentPage) return;
+    if(tvToolkitEnabled && previous==OmniPage.files)toolkitFileTarget=null;
+    if (tvToolkitEnabled && previous == OmniPage.televisions) {toolkitConnectionId=null;closeToolkit();}
     native.invokeMethod('tracePage', {'page': currentPage.traceCode, 'detail': currentPage.index + 1})
         .catchError((_) => null);
     saveNavigation();
@@ -400,6 +434,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   void backPage() {
+    if(tvToolkitEnabled&&currentPage==OmniPage.televisions&&toolkitConnectionId!=null){
+      setState(()=>toolkitConnectionId=null);unawaited(refresh());return;
+    }
     if (navigation.backTarget == null) return;
     final previous = currentPage;
     setState(() { navigation.back(); });
@@ -751,10 +788,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final epoch=visibilityEpoch;
     bool current()=>mounted&&foreground&&epoch==visibilityEpoch;
     try {
-      final raw=await native.invokeMethod('state');
+      final visit=toolkitVisit;
+      final tv=tvToolkitEnabled && !toolkitCovered && toolkitConnectionId==null && currentPage==OmniPage.televisions ? selectedTv : null;
+      final targetId=tv?['id'], host=tv?['host'], port=tv?['port'];
+      final raw=await native.invokeMethod('state',tv==null ? null : {
+        'toolkitTv':targetId,'toolkitHost':host,'toolkitPort':port,
+      });
       if(!current())return;
       if(raw is! Map||raw['ready'] is! bool)throw const FormatException('Состояние недоступно');
       final next=normalizeDashboardState(raw);
+      if(tvToolkitEnabled&&(tv==null||visit!=toolkitVisit||toolkitCovered||toolkitConnectionId!=null||currentPage!=OmniPage.televisions||
+          selectedTv?['id']!=targetId||selectedTv?['host']!=host||selectedTv?['port']!=port)){
+        next.remove('toolkit');next.remove('toolkitSourceCount');
+      }
       final recovered=!stateFresh;
       bool changed=recovered;
       if(currentPage.needsMetrics&&!metricsFresh)await collectMonitorMetrics();
@@ -789,6 +835,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if(tvToolkitEnabled&&currentPage==OmniPage.televisions)closeToolkit();
     timer?.cancel();
     metricsTimer?.cancel();
     native.setMethodCallHandler(null);
@@ -2468,6 +2515,43 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]);
   }
 
+  Widget myTelevision(Json tv) {
+    final id=tv['id'] as String;
+    final available=foreground&&operation.isEmpty&&!toolkitCovered;
+    final linked=available&&stateFresh&&state['linked.$id']==true;
+    void connection(){
+      if(!mounted||!foreground||selectedTv?['id']!=id)return;
+      closeToolkit();setState(()=>toolkitConnectionId=id);
+    }
+    if(toolkitConnectionId==id)return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+        onPressed:(){setState(()=>toolkitConnectionId=null);unawaited(refresh());},
+        icon:const Icon(Icons.arrow_back),label:const Text('Мой телевизор'))),
+      televisionCard(tv),
+    ]);
+    return TvToolkitCard(key:const ValueKey('tv-toolkit-card'),id:id,name:tv['name']?.toString()??'Телевизор',duplicateLabel:sameNameNote(tv),
+      state:state, fresh:stateFresh&&foreground&&!toolkitCovered,
+      onChoose:tvs.length>1&&available?()=>chooseTelevision():null,
+      // Same gate as the existing saved-TV section. Entering the old
+      // RemotePad renders controls only; it sends no ADB request by itself.
+      onRemote:!available?null:linked?()=>toolkitRoute(()=>tvToolbox(tv,initialSection:3)):()=>toolkitRoute(()async{
+        // Opening this shortcut never sends a key. An authenticated inbound
+        // profile does not bind the reverse ADB transport to this physical TV.
+        final settings=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(scrollable:true,
+          title:const Text('Управление телевизором'),
+          content:const Text('Пульт использует ADB. Ответ приложения на ТВ сам по себе не подтверждает этот канал. Для настройки откройте «Подробнее → Подключение». Кнопки на ТВ не отправлялись.'),
+          actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Закрыть')),
+            FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Настроить подключение'))]));
+        if(settings==true)connection();
+      }),
+      onFiles:available?(){toolkitFileTarget=id;openPage(OmniPage.files,rememberOrigin:true);}:null,
+      onCheck:available?()=>toolkitRoute(openViewingCheck):null,
+      onApps:linked?()=>toolkitRoute(()=>tvToolbox(tv,initialSection:2)):null,
+      onHistory:linked?()=>toolkitRoute(()=>tvToolbox(tv,initialSection:1)):null,
+      onConnect:available?connection:null,
+      onSources:available?openSourceSettings:null);
+  }
+
   List<Widget> televisions() => [
     if (tvs.isEmpty) firstSetupCard(),
     if(tvs.isNotEmpty&&selectedTv==null)nodeCard([
@@ -2476,7 +2560,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       nodeButton('Выбрать телевизор',Icons.tv,operation.isEmpty?()=>chooseTelevision():null),
     ]),
     if (selectedTv != null) ...[
-      televisionCard(selectedTv!),
+      if(tvToolkitEnabled) myTelevision(selectedTv!) else televisionCard(selectedTv!),
       if (tvs.length == 1)
         TextButton.icon(
           onPressed: operation.isEmpty ? () => run('Ищем ТВ…', discover) : null,
@@ -2883,7 +2967,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   bool tvReceivableFile(String name) => RegExp(r'\.(png|jpe?g|mp4|mov|mkv|webm)$', caseSensitive: false).hasMatch(name);
   Future<void> offerDropToTv() async {
-    final choices=pairedFileTvs;
+    final target=tvToolkitEnabled?toolkitFileTarget:null;
+    final choices=target==null?pairedFileTvs:pairedFileTvs.where((tv)=>tv['id']==target).toList();
+    if(target!=null&&(currentPage!=OmniPage.files||selectedTv?['id']!=target)){
+      message('Выбран другой телевизор. Вернитесь в его карточку.');return;
+    }
     if (!stateFresh || state['ready'] != true || choices.isEmpty) {
       message('Запустите NODE01 и подключите телевизор.'); return;
     }
@@ -2901,6 +2989,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       ],
     ));
     if(!mounted||chosen==null)return;
+    if(target!=null&&(target!=toolkitFileTarget||selectedTv?['id']!=target||currentPage!=OmniPage.files))return;
     if(!stateFresh||state['dropName']!=currentName||!pairedFileTvs.any((tv)=>tv['id']==chosen['id'])){
       message('Файл или телевизор изменился. Выберите повторно.');return;
     }
@@ -3749,6 +3838,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   List<Widget> filesPage() => [
+    if(tvToolkitEnabled&&toolkitFileTarget!=null&&selectedTv?['id']==toolkitFileTarget)
+      nodeNote('Файлы для ${selectedTv?['name']??'выбранного ТВ'}. Если файла ещё нет, примите его через NODE Drop.'),
     if (stateFresh && state['dropState'] is String) dropCard()
     else nodeCard([
       nodeSection(Icons.folder_outlined, 'Приём файлов'),
@@ -4349,7 +4440,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: navigation.backTarget == null,
+    canPop: navigation.backTarget == null && !(tvToolkitEnabled && currentPage==OmniPage.televisions && toolkitConnectionId!=null),
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) backPage();
     },

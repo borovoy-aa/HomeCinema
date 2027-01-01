@@ -338,6 +338,37 @@ public class Hub extends Service {
         }catch(Exception ignored){}
         return null;
     }
+    static void closeToolkitWatch(){
+        Hub h=current;Presence session=h==null?null:h.session;
+        if(session!=null)session.closeToolkit();
+    }
+    // Read existing authenticated observations and register interest in the
+    // next ordinary /profile. No request is sent to the TV or to any source.
+    static Map<String,Object> toolkitSnapshot(Context c,String id,String host,int port,String phoneVersion){
+        Hub h=current;Presence session=h==null?null:h.session;
+        if(!live(h)||!h.ready||session==null)return Collections.emptyMap();
+        try{
+            ToolboxTarget target=toolboxTarget(c,id);
+            int epoch=NetworkDoctor.stamp(c);
+            if(target==null||!target.host.equals(host)||target.port!=port||phoneVersion.isEmpty()||!NetworkDoctor.toolkitLan(epoch,h.observedNetwork)){
+                session.closeToolkit();return Collections.emptyMap();
+            }
+            SharedPreferences p=prefs(c);
+            String config=p.getString("config","{}");
+            int rev=profileReads.header(config).revision;
+            if(rev<=0){session.closeToolkit();return Collections.emptyMap();}
+            long now=Presence.now();
+            Presence.ToolkitWatch watch=session.watchToolkit(id,target.key,target.host,target.port,rev,epoch,phoneVersion,now);
+            if(current!=h||!h.ready||h.destroyed||session!=h.session||epoch!=NetworkDoctor.stamp(c)||
+                !NetworkDoctor.toolkitLan(epoch,h.observedNetwork)||!target.same(toolboxTarget(c,id))||
+                !config.equals(p.getString("config","{}"))){session.closeToolkit();return Collections.emptyMap();}
+            Map<String,Object> out=session.readToolkit(watch,Presence.now());
+            if(out==null)return Collections.emptyMap();
+            out.put("id",id);out.put("generation",session.generation);
+            out.put("epoch",epoch);out.put("revision",rev);out.put("phoneVersion",phoneVersion);
+            return out;
+        }catch(Exception unavailable){session.closeToolkit();return Collections.emptyMap();}
+    }
     static void cacheToolbox(String id,String key,Map<String,Object> data){
         Hub h=current;if(h!=null&&h.active&&!h.destroyed&&key.equals(prefs(h).getString("key."+id,"")))
             h.toolboxCache.put(id,key,data,SystemClock.elapsedRealtime());
@@ -1619,6 +1650,12 @@ public class Hub extends Service {
                 int authority=Enrollment.authorize(p,id,key,System.currentTimeMillis());
                 if(authority==0)return deny();
                 if(authority==2){presence.forget(id);searchContinuations.cancelDevice(id);phoneSearchContinuations.cancelDevice(id);searchComparison.cancelTv(id);playbackStreams.invalidate(id);synchronized(playback){playback.invalidate(id,Presence.now());}}
+                // Capture identity of the selected watch before processing this
+                // request, so a response from an earlier A→B→A visit cannot win.
+                Presence.ToolkitWatch watch=null;long received=0;
+                if(req.getUri().equals("/profile")&&presence.toolkitWatching()){
+                    received=Presence.now();watch=presence.toolkitRequest(id,key,req.getRemoteIpAddress(),received);
+                }
                 if(req.getUri().startsWith("/playback/"))return playbackRequest(req,id,key);
                 if(req.getUri().startsWith("/tv-file/")){
                     if(req.getMethod()!=Method.GET||!req.getParms().isEmpty()||(req.getQueryParameterString()!=null&&!req.getQueryParameterString().isEmpty())||!key.equals(p.getString("key."+id,"")))return deny();
@@ -1751,7 +1788,9 @@ public class Hub extends Service {
                 int searchTrace=searchTraceHeader.matches("[1-9][0-9]{0,8}")?Integer.parseInt(searchTraceHeader):0;
                 long searchArrived=System.nanoTime();
                 if(searchTrace>0)PhoneTrace.log("phone.search_trace",searchTrace,1,0);
-                if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
+                if(watch!=null){
+                    watch=presence.recordProfileAndWatch(watch,id,key,req.getRemoteIpAddress(),req.getHeaders().get("x-node01-client-code"),received);
+                }else if(Arrays.asList("/profile","/ack","/search").contains(req.getUri()))
                     presence.record(id,key,req.getRemoteIpAddress(),req.getHeaders().get("x-node01-client-code"));
                 // Capture one exact preferences value. Status, ACK, and search
                 // do not need to allocate the complete plugin tree on every call.
@@ -1802,7 +1841,9 @@ public class Hub extends Service {
                 }
                 if(!req.getUri().equals("/profile"))return deny();
                 presence.profile(id,key,req.getRemoteIpAddress());
-                presence.playbackCapability(id,key,header.revision,diagnosticEpoch.getAsInt(),
+                int profileEpoch=diagnosticEpoch.getAsInt();
+                if(watch!=null)presence.observeToolkit(watch,req.getHeaders().get("x-node01-client-code"),header.revision,profileEpoch,received);
+                presence.playbackCapability(id,key,header.revision,profileEpoch,
                     "1".equals(req.getHeaders().get("x-node01-playback-capability")),"1".equals(req.getHeaders().get("x-node01-torrent-capability")),
                     "1".equals(req.getHeaders().get("x-node01-online-capability")));
                 boolean torr=torrAvailable.getAsBoolean();
