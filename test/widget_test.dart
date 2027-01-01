@@ -824,15 +824,19 @@ void main() {
     expect(serviceCalls,0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
-  testWidgets('TV file offer requires selecting a paired TV and can be revoked', (tester) async {
+  for (final scale in [1.0,1.3]) {
+  testWidgets('TV file copy requires explicit paired TV and can be revoked at ${scale}x', (tester) async {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    tester.platformDispatcher.textScaleFactorTestValue=scale;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     const a='0123456789abcdef0123456789abcdef', b='11111111111111111111111111111111', c='22222222222222222222222222222222';
     final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
       {'id':a,'name':'Гостиная','host':'192.168.1.20','port':5555,'installed':true},
       {'id':b,'name':'Спальня','host':'192.168.1.21','port':5555,'installed':true},
       {'id':c,'name':'Не привязан','host':'192.168.1.22','port':5555,'installed':false},
     ])};
-    final calls=<String>[];String offered='idle';int services=0;
+    final calls=<String>[];String offered='verified';int services=0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async {
       switch(call.method){
         case 'load':return storage[call.arguments['key']]??'';
@@ -851,17 +855,21 @@ void main() {
       await tester.ensureVisible(f);await tester.pumpAndSettle();expect(f.hitTestable(),findsOneWidget);
       await tester.tap(f);await tester.pumpAndSettle();
     }
-    await tapVisible('Отправить на телевизор');expect(calls,isEmpty);
-    expect(find.text('Куда отправить файл?'),findsOneWidget);
+    expect(find.textContaining('Отзыв предложения не удаляет уже сохранённую копию.'),findsOneWidget);
+    expect(find.textContaining('Сохранение и открытие проверьте на самом ТВ.'),findsOneWidget);
+    expect(find.textContaining('Воспроизведение подтверждено'),findsNothing);
+    await tapVisible('Сохранить на ТВ');expect(calls,isEmpty);
+    expect(find.text('Куда сохранить файл?'),findsOneWidget);
     expect(find.text('Не привязан'),findsNothing);
     await tester.binding.handlePopRoute();await tester.pumpAndSettle();expect(calls,isEmpty);
-    await tapVisible('Отправить на телевизор');
+    await tapVisible('Сохранить на ТВ');
     await tester.tap(find.text('Спальня'));await tester.pumpAndSettle();expect(calls,[b]);
     expect(find.textContaining('Предложение ждёт подтверждения'),findsOneWidget);
-    expect(find.text('Отправить на телевизор'),findsNothing);
+    expect(find.text('Сохранить на ТВ'),findsNothing);
     await tapVisible('Отменить передачу на ТВ');expect(calls,[b,'cancel']);
-    expect(services,0);await tester.pumpWidget(const SizedBox.shrink());
+    expect(services,0);expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
+  }
   testWidgets('Unchanged phone status does not rebuild dashboard; pause has no polls', (tester) async {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
     const id='0123456789abcdef0123456789abcdef';

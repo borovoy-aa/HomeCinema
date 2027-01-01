@@ -2978,10 +2978,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final currentName=state['dropName'] as String? ?? '';
     if (!tvReceivableFile(currentName)) return;
     final chosen=await showDialog<Json>(context:context,builder:(ctx)=>SimpleDialog(
-      title:const Text('Куда отправить файл?'),
+      title:const Text('Куда сохранить файл?'),
       children:[
         Padding(padding:const EdgeInsets.fromLTRB(24,4,24,12),
-          child:Text('$currentName\nТолько выбранный телевизор получит предложение. Подтвердите приём на самом ТВ.')),
+          child:Text('$currentName\nПодтвердите сохранение отдельной копии на выбранном ТВ.')),
         for(final tv in choices) SimpleDialogOption(
           onPressed:()=>Navigator.pop(ctx,tv),child:ListTile(
             contentPadding:EdgeInsets.zero,leading:const Icon(Icons.tv_rounded),title:Text(tv['name'].toString()),
@@ -3029,6 +3029,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         nodeNote('Выберите передачу, чтобы сохранить или отправить файл через системное меню. Проверьте содержимое перед открытием.'),
         button('Передать файл', Icons.share_outlined, () => run('Готовим передачу…', () async { await native.invokeMethod('dropShare'); })),
         if(tvReceivableFile(state['dropName'] as String? ?? '')) ...[
+          nodeNote('Сохранение создаёт отдельную копию на ТВ. Отзыв предложения не удаляет уже сохранённую копию.'),
           if(tvFileBusy) ...[
             nodeNote(tvFileState=='offered'?'Предложение ждёт подтверждения: $targetName (до 5 минут). Откройте «Файлы» на ТВ.'
               :tvFileState=='sending'?'Телевизор принимает файл. Не выключайте NODE01.':'Телевизор проверяет целостность файла.'),
@@ -3036,10 +3037,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               await native.invokeMethod('dropCancelTv');await refresh();
             })),
           ] else ...[
-            if(tvFileState=='verified')nodeNote('Переданные байты подтверждены телевизором. Сохранение и открытие показаны на самом ТВ.'),
+            if(tvFileState=='verified')nodeNote('Переданные байты подтверждены телевизором. Сохранение и открытие проверьте на самом ТВ.'),
             if(tvFileState=='expired'||tvFileState=='failed')nodeNote('Предыдущая передача не подтверждена. Предложите файл заново.'),
             if(state['ready']==true&&pairedFileTvs.isNotEmpty)
-              button('Отправить на телевизор',Icons.tv_rounded,offerDropToTv)
+              button('Сохранить на ТВ',Icons.tv_rounded,offerDropToTv)
             else nodeNote('Для передачи на ТВ запустите NODE01 и подключите телевизор.'),
           ],
         ],
@@ -3856,11 +3857,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     connectionShortcut(),
     nodeCard([
       nodeSection(Icons.video_library_outlined, 'Личные медиа'),
-      nodeNote('Личная папка: проверка формата, открытие на телефоне или выбранном ТВ без полной копии.'),
+      nodeNote('Личная папка: просмотр через телефон, без полной копии на ТВ. Для просмотра на ТВ NODE01 должен оставаться включённым.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? openPersonalMedia : null,
         icon: const Icon(Icons.folder_open),
-        label: const Text('Открыть личную медиапапку'),
+        label: const Text('Смотреть с телефона'),
       ),
     ]),
   ];

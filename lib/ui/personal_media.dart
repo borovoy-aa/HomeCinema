@@ -237,7 +237,7 @@ class _PersonalMediaScreenState extends State<PersonalMediaScreen> with WidgetsB
         Text(selectedTitle,style:const TextStyle(fontWeight:FontWeight.w600)),
         const SizedBox(height:8),
         Text('${size(offer['bytes'])} · исходное качество файла'),
-        const Text('Видео будет читаться с телефона по Wi-Fi без полной копии на ТВ.'),
+        const Text('Видео будет читаться с телефона по Wi-Fi без полной копии на ТВ. Оставьте телефон и NODE01 включёнными.'),
         if(replacement.isNotEmpty)const Padding(padding:EdgeInsets.only(top:8),child:Text('Текущий просмотр будет остановлен после подтверждения новой команды.')),
       ])),
       actions:[
