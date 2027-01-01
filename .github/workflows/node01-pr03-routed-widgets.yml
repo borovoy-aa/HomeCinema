@@ -1,0 +1,43 @@
+name: NODE01 PR03 routed widget regression
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr03-management-routes-0fb5028']
+permissions: { contents: read }
+jobs:
+  widgets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.4', channel: stable }
+      - name: Baseline D1 - verify exact failing cases on untouched D
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/PR03-D" 0fb5028c8dd58440d74adbedc75b12876eba23a5
+          cd "$RUNNER_TEMP/PR03-D"
+          flutter --no-version-check pub get --enforce-lockfile
+          if flutter --no-version-check test --no-pub --dart-define=NODE01_TV_TOOLKIT=true --reporter=json test/widget_test.dart test/personal_media_widget_test.dart >"$RUNNER_TEMP/d.jsonl"; then echo "Expected obsolete navigation failures missing"; exit 1; fi
+          python3 - "$RUNNER_TEMP/d.jsonl" <<'PY'
+          import sys,json
+          names={}; failures=set(); done=False
+          for line in open(sys.argv[1]):
+              try: e=json.loads(line)
+              except ValueError: continue
+              if e.get('type')=='testStart': names[e['test']['id']]=e['test']['name']
+              if e.get('type')=='testDone' and e.get('result') not in ('success','skipped'): failures.add(names[e['testID']])
+              if e.get('type')=='done': done=True
+          expected=set(["TV Toolbox uses saved ID, diagnostic snapshot and fixed remote commands","TV change requires confirmation and can restore from journal","TV Toolbox first snapshot distinguishes unknown disk and zero candidates on narrow screen","Edit one TV extension without restarting or changing global flags","TV installation, connection and acknowledgement are distinct; stale state is not live","TV action follows verified package state and never updates unknown/current client","ADB installation keeps scroll and cancel available"])
+          print('Baseline actual failures:',sorted(failures))
+          assert done and failures==expected, (done,failures^expected)
+          PY
+      - name: Verify routed test actions D0 and D1; keep all original assertions
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          flutter --no-version-check pub get --enforce-lockfile
+          dart analyze lib test
+          for mode in false true; do
+            flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=$mode test/widget_test.dart test/personal_media_widget_test.dart test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart
+          done

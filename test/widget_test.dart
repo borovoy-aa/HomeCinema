@@ -26,6 +26,25 @@ Future<void> selectOmniTab(WidgetTester tester, String tab) async {
   }
 }
 
+// Existing management scenarios start from the real entry in each configuration.
+Future<void> openTvManagement(WidgetTester tester) async {
+  await selectOmniTab(tester, 'television');
+  if (!const bool.fromEnvironment('NODE01_TV_TOOLKIT')) return;
+  final card = find.byKey(const ValueKey('tv-toolkit-card'));
+  expect(card, findsOneWidget);
+  Future<void> tapEntry(String label) async {
+    final item = find.descendant(of: card, matching: find.text(label));
+    await tester.ensureVisible(item);
+    await tester.pumpAndSettle();
+    expect(item.hitTestable(), findsOneWidget);
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+  }
+  await tapEntry('Подробнее');
+  await tapEntry('Подключение');
+  expect(card, findsNothing);
+}
+
 Future<void> goServerSection(WidgetTester tester, String title) async {
   if (title == 'Обзор') { await selectOmniTab(tester, 'cinema'); return; }
   if (title == 'Файлы') { await selectOmniTab(tester, 'files'); return; }
@@ -969,7 +988,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final quickRemote=find.byKey(const ValueKey('tv-remote-entry'));
     await tester.scrollUntilVisible(quickRemote,180,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(quickRemote);await tester.pumpAndSettle();
@@ -1069,7 +1088,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
@@ -1130,7 +1149,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
@@ -1556,7 +1575,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final target = find.text('Расширения для этого ТВ').first;
     await tester.scrollUntilVisible(target, 350, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(target);
@@ -1684,7 +1703,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final client = find.textContaining('Клиент: ранее установлен через NODE01');
     await tester.scrollUntilVisible(client, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(client);
@@ -1739,7 +1758,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     Future<void> tapClient(String text) async {
       final target = find.text(text);
       if (target.evaluate().isEmpty) {
@@ -1927,7 +1946,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final check=find.text('Проверить состояние клиента');
     await tester.scrollUntilVisible(check,180,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(check);await tester.pumpAndSettle();
