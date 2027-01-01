@@ -2,7 +2,7 @@ name: TV hub emulator proof
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery']
+    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-review40-0101-red']
 permissions:
   contents: read
 jobs:
@@ -118,6 +118,7 @@ jobs:
               if [ -f test/tv-native-playback-emulator.py ]; then
                 python3 test/tv-native-playback-emulator.py || native_status=$?
               fi
+              bash test/review40-transport/android.sh baseline
               echo "Hub smoke status: $hub_status; native playback status: $native_status"
               test "$hub_status" -eq 0 && test "$native_status" -eq 0
             '
