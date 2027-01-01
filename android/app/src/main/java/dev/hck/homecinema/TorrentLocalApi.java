@@ -43,23 +43,52 @@ final class TorrentLocalApi {
         FileChoice choice(int index){for(FileChoice f:files)if(f.index==index)return f;return null;}
     }
     private static boolean hash(String v){return v!=null&&v.matches("[0-9a-f]{40}");}
-    Snapshot add(TorrentCandidates.Candidate c)throws Exception{
+    /** MatriX.152 reports an absent exact hash with an empty 404 from /torrents get.
+     * Never infer absence from an ambiguous ADD/transport/authorization failure. */
+    static final class MissingTorrent extends IOException{
+        private static final long serialVersionUID=1L;
+        MissingTorrent(){super("torrent not present");}
+    }
+    Snapshot add(TorrentCandidates.Candidate c)throws Exception{return add(c,()->true);}
+    Snapshot add(TorrentCandidates.Candidate c,BooleanSupplier current)throws Exception{
         if(c==null||!hash(c.hash))throw new IOException("invalid selected result");
-        return post(new JSONObject().put("action","add").put("link",c.magnet).put("save_to_db",false),c.hash);
+        return post(new JSONObject().put("action","add").put("link",c.magnet).put("save_to_db",false),c.hash,current);
     }
     Snapshot read(String hash)throws Exception{
         if(!hash(hash))throw new IOException("invalid selected result");
-        return post(new JSONObject().put("action","get").put("hash",hash),hash);
+        return post(new JSONObject().put("action","get").put("hash",hash),hash,()->true);
     }
-    private Snapshot post(JSONObject data,String expected)throws Exception{
+    private boolean current(BooleanSupplier guard){
+        try{return !Thread.currentThread().isInterrupted()&&allowed()&&guard!=null&&guard.getAsBoolean();}
+        catch(RuntimeException denied){return false;}
+    }
+    private static boolean emptyError(HttpURLConnection c)throws IOException{
+        long length=c.getContentLengthLong();
+        if(length>0)return false;
+        InputStream error=c.getErrorStream();
+        // Missing stream without a declared zero length is ambiguous. With a
+        // stream read only one byte, never echo a router error or credentials.
+        if(error==null)return length==0;
+        try(InputStream in=error){return in.read()==-1;}
+    }
+    private Snapshot post(JSONObject data,String expected,BooleanSupplier guard)throws Exception{
+        if(!current(guard))throw new IOException("local server changed");
         HttpURLConnection c=connect("/torrents",3000);
         try{
             c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
             byte[] payload=data.toString().getBytes(StandardCharsets.UTF_8);c.setFixedLengthStreamingMode(payload.length);
-            try(OutputStream out=c.getOutputStream()){out.write(payload);}
-            int code=c.getResponseCode();if(code!=200||!allowed())throw new IOException("torrent unavailable");
+            if(!current(guard))throw new IOException("local server changed");
+            try(OutputStream out=c.getOutputStream()){
+                if(!current(guard))throw new IOException("local server changed");
+                out.write(payload);
+            }
+            int code=c.getResponseCode();
+            if(!current(guard))throw new IOException("torrent unavailable");
+            if(code==404&&"get".equals(data.optString("action"))&&expected.equals(data.optString("hash"))&&
+                emptyError(c)&&current(guard))throw new MissingTorrent();
+            if(code!=200)throw new IOException("torrent unavailable");
             JSONObject response=new JSONObject(ReadBudget.text(c.getInputStream(),512*1024,ReadBudget.deadline(3500)));
-            if(!allowed())throw new IOException("torrent unavailable");
+            if(!current(guard))throw new IOException("torrent unavailable");
             return project(response,expected);
         }finally{c.disconnect();}
     }

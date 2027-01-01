@@ -33,6 +33,9 @@ javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" $(find "$d/stubs" -name '
 printf '%s\n' 'package dev.hck.homecinema; final class PhoneTrace { static void log(String e,long a,long b,long c){} }' >"$d/PhoneTrace.java"
 a=android/app/src/main/java/dev/hck/homecinema
 javac -cp "$d/classes:$d/json.jar" -d "$d/classes" "$d/PhoneTrace.java" "$a"/{ParserSearch,TorrentMagnet,NativeTorrent,TorrentCandidates,TorrentLocalApi,MediaRange,PlaybackContent,PlaybackCommandStore,QualityAdvisor}.java shared/src/main/java/dev/hck/diag/PlaybackTiming.java test/{RealTorrServerFixture,RealSearchSelection}.java
+if [[ -n "${1:-}" ]]; then
+    javac -cp "$d/classes:$d/json.jar" -d "$d/classes" test/acceptance/SearchSoak.java
+fi
 python3 tools/fetch_pinned.py https://github.com/YouROK/TorrServer/releases/download/MatriX.152/TorrServer-linux-amd64 0bb8209079ce8a4babe0ff07f3b92cea01bfe93c8741ecdc1b62d6e250e457bb "$d/TorrServer"
 chmod +x "$d/TorrServer"
 # No default route, no physical NIC, localhost-only fixture hosts.
@@ -44,5 +47,7 @@ sudo unshare --net --mount --propagation private bash -euc '
   test -z "$(ip route show default)"
   test -z "$(ip -6 route show default)"
   mount --bind "$1" /etc/hosts
+  export NODE01_SEARCH_SOAK_DIR="$5"
+  export NODE01_SEARCH_SOAK_MODE="$6"
   exec python3 test/real_prowlarr_fixture.py "$2" "$3" "$4"
-' -- "$d/hosts" "$exe" "$d/classes:$d/json.jar" "$native"
+' -- "$d/hosts" "$exe" "$d/classes:$d/json.jar" "$native" "${1:-}" "${2:-full}"

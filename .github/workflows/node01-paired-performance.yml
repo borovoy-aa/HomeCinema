@@ -1,0 +1,69 @@
+name: NODE01 paired performance
+on:
+  push:
+    branches: ['test/node01-acceptance-soak-*']
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  paired:
+    if: github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/test/node01-acceptance-soak-{0}', github.sha)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: '1.85.1'
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with:
+          gradle-version: '8.11.1'
+      - name: Pinned CLI and baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "${EXPECTED_SHA:-$GITHUB_SHA}"
+          mkdir -p build/paired-performance
+          git fetch --no-tags --depth=1 origin ed25a7ed94cdb3316bea58381a53baca0677e0c6
+          git worktree add --detach "$RUNNER_TEMP/node01-perf-A" ed25a7ed94cdb3316bea58381a53baca0677e0c6
+          rustup toolchain install 1.85.1 --profile minimal
+          # Identical version + installer SHA as the project's pinned CodSpeed Action.
+          curl -fsSL --retry 3 https://codspeed.io/v5.8.3/install.sh -o "$RUNNER_TEMP/codspeed-installer.sh"
+          echo "4caae47433db30b62081e63f792d2749eec935b06b5b5f5ce1727f4bb062a35d  $RUNNER_TEMP/codspeed-installer.sh" | sha256sum -c
+          bash "$RUNNER_TEMP/codspeed-installer.sh" --quiet
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: One runner, immutable A/B, CodSpeed instruments only
+        timeout-minutes: 25
+        run: |
+          python3 -B test/acceptance/perf_pair/test_report.py
+          bash test/acceptance/perf_pair/run.sh "$RUNNER_TEMP/node01-perf-A" "$PWD" "$GITHUB_SHA" "$PWD/build/paired-performance"
+      - name: Verify raw walltime JSON and produce paired descriptive values
+        if: always()
+        run: |
+          mkdir -p build/paired-performance
+          sudo chown -R "$USER":"$(id -gn)" build/paired-performance
+          python3 -B test/acceptance/perf_pair/report.py build/paired-performance
+      - name: Preserve partial evidence and hashes
+        if: always()
+        run: |
+          mkdir -p build/paired-performance
+          sudo chown -R "$USER":"$(id -gn)" build/paired-performance
+          find build/paired-performance -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > build/paired-performance/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-paired-performance-evidence
+          path: build/paired-performance
+          if-no-files-found: warn

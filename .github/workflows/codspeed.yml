@@ -5,6 +5,7 @@ on:
     branches: [main, fix/node01-build32-physical-recovery, 'perf/**']
     paths:
       - '.github/workflows/codspeed.yml'
+      - '.github/workflows/node01-acceptance-soak.yml'
       - 'bench/**'
       - 'native/metrics/**'
       - 'android/app/src/main/java/dev/hck/homecinema/AdbWire.java'
@@ -17,6 +18,7 @@ on:
     branches: [main, fix/node01-build32-physical-recovery]
     paths:
       - '.github/workflows/codspeed.yml'
+      - '.github/workflows/node01-acceptance-soak.yml'
       - 'bench/**'
       - 'native/metrics/**'
       - 'android/app/src/main/java/dev/hck/homecinema/AdbWire.java'

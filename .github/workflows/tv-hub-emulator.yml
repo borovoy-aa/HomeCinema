@@ -102,6 +102,7 @@ jobs:
           sudo ip netns exec node01-tv sudo -u "$USER" env \
             HOME="$HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" \
             ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" NODE01_EMULATOR_KIND="$NODE01_EMULATOR_KIND" \
+            NODE01_UI_RUN="run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT" \
             bash -c '
               set -euo pipefail
               adb start-server
@@ -114,17 +115,31 @@ jobs:
               if [ -f build/tv-memory-baseline.apk ]; then python3 test/tv-memory-benchmark.py; fi
               hub_status=0
               python3 test/tv-hub-emulator-smoke.py || hub_status=$?
+              ui_status=0
+              if [ "$hub_status" -eq 0 ]; then
+                sha=$(git rev-parse HEAD)
+                export NODE01_UI_OUT="$PWD/build/acceptance-ui/$sha/$NODE01_UI_RUN"
+                python3 test/fullaccept_ui/tv_large_font.py || ui_status=$?
+                if [ "$ui_status" -eq 0 ]; then
+                  python3 test/fullaccept_ui/verify_bundle.py "$NODE01_UI_OUT" --sha "$sha" --surface tv > "$NODE01_UI_OUT/tv-evidence.json" || ui_status=$?
+                fi
+              else
+                echo "Large-font proof not attempted after primary TV smoke failure"
+                ui_status=1
+              fi
               native_status=0
               if [ -f test/tv-native-playback-emulator.py ]; then
                 python3 test/tv-native-playback-emulator.py || native_status=$?
               fi
               bash test/review40-transport/android.sh candidate
-              echo "Hub smoke status: $hub_status; native playback status: $native_status"
-              test "$hub_status" -eq 0 && test "$native_status" -eq 0
+              echo "Hub smoke status: $hub_status; native playback status: $native_status; large-font UI status: $ui_status"
+              test "$hub_status" -eq 0 && test "$native_status" -eq 0 && test "$ui_status" -eq 0
             '
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: NODE01-TV-hub-emulator
-          path: build/tv-hub-emulator
+          path: |
+            build/tv-hub-emulator
+            build/acceptance-ui/
           if-no-files-found: warn

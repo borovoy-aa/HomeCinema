@@ -48,6 +48,8 @@ jobs:
           flutter --no-version-check pub get --enforce-lockfile
           git diff --exit-code -- pubspec.lock
       - run: bash tools/build.sh
+        env:
+          NODE01_ACCEPTANCE_UI: '1'
       - name: Capture UI review fixtures
         run: |
           export FLUTTER_ROOT="${FLUTTER_ROOT:-$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")}"
@@ -62,6 +64,18 @@ jobs:
           path: build/*.png
           if-no-files-found: error
       - run: bash tools/protocol-test.sh
+      - name: Comprehensive functional edges and recovered gateway contract (three runs)
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p build/acceptance-lifecycle
+          printf '%s\n' "$GITHUB_SHA" > build/acceptance-lifecycle/sha.txt
+          for pass in 1 2 3; do
+            bash test/acceptance_lifecycle/run-host.sh build/java-test/json.jar | tee "build/acceptance-lifecycle/host-$pass.txt"
+            test "$(grep -c '^OBS ' "build/acceptance-lifecycle/host-$pass.txt")" = 36
+            bash test/acceptance_lifecycle/run-gateway.sh | tee "build/acceptance-lifecycle/gateway-$pass.txt"
+            test "$(grep -c '^OBS hub-metadata|.*|PASS$' "build/acceptance-lifecycle/gateway-$pass.txt")" = 15
+          done
       - name: Follow-up review 40 · real host entries (three runs)
         run: bash test/review40_followup/host.sh
       - run: bash test/online-probe.sh
@@ -86,6 +100,9 @@ jobs:
             grep '^OBS ' "build/broad40/flutter$pass" > "build/broad40/ui$pass"
             echo 0 > "build/broad40/ui$pass.rc"
             python3 test/broad40/lampa_edge.py > "build/broad40/lampa$pass"
+            ui="$PWD/build/acceptance-ui/$GITHUB_SHA/pass-$pass"
+            NODE01_UI_OUT="$ui" python3 test/fullaccept_ui/panel_reader.py
+            python3 test/fullaccept_ui/verify_bundle.py "$ui" --sha "$GITHUB_SHA" --surface phone panel > "$ui/phone-panel-evidence.json"
           done
           cmp build/broad40/lampa1 build/broad40/lampa2
           cmp build/broad40/lampa1 build/broad40/lampa3
@@ -107,6 +124,15 @@ jobs:
           name: HomeCinema-test-arm64
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+      - name: Preserve comprehensive functional/UI observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NODE01-comprehensive-functional-ui
+          path: |
+            build/acceptance-lifecycle/*.txt
+            build/acceptance-ui/
+          if-no-files-found: warn
       - name: Preserve follow-up observations
         if: always()
         uses: actions/upload-artifact@v4

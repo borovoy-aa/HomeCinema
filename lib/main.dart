@@ -4283,6 +4283,70 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                       )));
   }
 
+  Widget stationHeader() => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 18, 18, 12),
+    child: LayoutBuilder(builder: (context, constraints) {
+      // Give the brand and full server status separate rows when the scaled
+      // text no longer has room side by side. Keep the system font scale.
+      final compact = constraints.maxWidth <
+          260 * MediaQuery.textScalerOf(context).scale(14) / 14;
+      const mark = SizedBox(
+        width: 32, height: 32,
+        child: CustomPaint(painter: NodeMark()),
+      );
+      const brand = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('NODE01', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: -.7)),
+            Text('MEDIA HUB', style: TextStyle(color: dim, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1.7)),
+          ],
+      );
+      final monitor = InkWell(
+        key: const ValueKey('station-monitor-entry'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => openPage(OmniPage.phoneResources,
+          rememberOrigin: ![OmniPage.phoneResources,OmniPage.resourceCharts,OmniPage.resourceModules].contains(currentPage)),
+        child: Semantics(
+          button: true, excludeSemantics: true,
+          label: 'Открыть монитор станции. $headline',
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Row(
+              mainAxisAlignment: compact ? MainAxisAlignment.start : MainAxisAlignment.end,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(10)),
+                  child: Icon(Icons.monitor_heart_rounded,
+                    color: !stateFresh ? Colors.amber : running ? cyan : dim, size: 19),
+                ),
+                const SizedBox(width: 6),
+                Flexible(child: Column(
+                  crossAxisAlignment: compact ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Монитор', style: TextStyle(color: accent, fontWeight: FontWeight.w700, fontSize: 14)),
+                    Text(headline, textAlign: compact ? TextAlign.start : TextAlign.end,
+                      style: const TextStyle(color: dim, fontSize: 11)),
+                  ],
+                )),
+              ],
+            ),
+          ),
+        ),
+      );
+      return compact
+          ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Row(children: [mark, SizedBox(width: 8), Expanded(child: brand)]),
+              const SizedBox(height: 4), monitor,
+            ])
+          : Row(children: [
+              mark, const SizedBox(width: 8), const Expanded(child: brand), Flexible(child: monitor),
+            ]);
+    }),
+  );
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: navigation.backTarget == null,
@@ -4296,57 +4360,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           constraints: const BoxConstraints(maxWidth: 620),
           child: Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 18, 12),
-                child: Row(
-                  children: [
-                    const SizedBox(
-                      width: 32,
-                      height: 32,
-                      child: CustomPaint(painter: NodeMark()),
-                    ),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text('NODE01', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: -.7)),
-                          Text('MEDIA HUB', style: TextStyle(color: dim, fontSize: 9, fontWeight: FontWeight.w700, letterSpacing: 1.7)),
-                        ],
-                      ),
-                    ),
-                    Flexible(
-                      child: InkWell(
-                        key:const ValueKey('station-monitor-entry'),
-                        borderRadius:BorderRadius.circular(12),
-                        onTap: () => openPage(OmniPage.phoneResources,
-                          rememberOrigin: ![OmniPage.phoneResources,OmniPage.resourceCharts,OmniPage.resourceModules].contains(currentPage)),
-                        child: Semantics(
-                          button:true,excludeSemantics:true,label:'Открыть монитор станции. $headline',
-                          child:ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
-                            child:Row(mainAxisAlignment:MainAxisAlignment.end,children:[
-                              Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: BoxDecoration(color: surface, borderRadius: BorderRadius.circular(10)),
-                                child: Icon(Icons.monitor_heart_rounded,
-                                  color: !stateFresh ? Colors.amber : running ? cyan : dim, size: 19),
-                              ),
-                              const SizedBox(width:6),
-                              Flexible(child:Column(crossAxisAlignment:CrossAxisAlignment.end,
-                                mainAxisSize:MainAxisSize.min,children:[
-                                  const Text('Монитор',style:TextStyle(color:accent,fontWeight:FontWeight.w700,fontSize:14)),
-                                  Text(headline,textAlign:TextAlign.end,maxLines:2,overflow:TextOverflow.ellipsis,
-                                    style:const TextStyle(color:dim,fontSize:11)),
-                                ])),
-                            ]),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              stationHeader(),
               if (operation.isNotEmpty) ...[
                 if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
                   LinearProgressIndicator(

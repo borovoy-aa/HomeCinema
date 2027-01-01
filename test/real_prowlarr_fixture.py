@@ -14,6 +14,7 @@ assert socket.if_nameindex()==[(1,'lo')],socket.if_nameindex()
 SOURCE='authorized.example.org'; OTHER='independent.example.org'; VALID='prowlarr.servarr.com'
 KEY=secrets.token_hex(16); USER='node01-'+secrets.token_hex(16); PASS=secrets.token_hex(32)
 hits=[]; proxy_hits=[]; blocked=False
+soak_hits={}; extra_hits={}
 native_hits=[]; native_pid_file=None; native_profile=None
 LOCK=threading.Lock()
 route_evidence=None
@@ -181,10 +182,18 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                 body=b'fixture network unavailable';code=503;kind='text/plain'
             else:
                 link='/never-download'
-                if TITLE in urllib.parse.parse_qs(parsed.query).get('q',[]) and chain_link.is_file():
+                queries=urllib.parse.parse_qs(parsed.query).get('q',[])
+                matched=[(m.group(1),int(m.group(2))) for q in queries if (m:=re.fullmatch(re.escape(TITLE)+r' (smoke|soak|extra)([1-9][0-9]{0,2})',q))] if os.environ.get('NODE01_SEARCH_SOAK_DIR') else []
+                if matched:
+                    with LOCK:
+                        for phase,seq in matched:
+                            target=extra_hits if phase=="extra" else soak_hits
+                            target[seq]=target.get(seq,0)+1
+                chain_query=TITLE in queries or bool(matched)
+                if chain_query and chain_link.is_file():
                     link=html.escape(chain_link.read_text(),quote=True)
                 body=('<table><tr class="fixture"><td><a class="title" href="/details">'+TITLE+'</a><a class="download" href="'+link+'">fake</a></td></tr></table>').encode()
-                if chain_link.is_file() and TITLE in urllib.parse.parse_qs(parsed.query).get('q',[]):
+                if chain_link.is_file() and chain_query:
                     # Independent second BTIH; it is selectable but deliberately not seeded.
                     body=body.replace(b'</table>',('<tr class="fixture"><td><a class="title" href="/other">'+TITLE+' alternate</a><a class="download" href="magnet:?xt=urn:btih:'+'9'*40+'">fixture</a></td></tr></table>').encode())
                 code=200;kind='text/html'
@@ -454,6 +463,85 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
         # the magnet used by this source, then Java selects the real search result.
         subprocess.run(['/usr/bin/python3','test/real_torrserver_fixture.py',str(pathlib.Path(NATIVE).parent/'TorrServer'),CP],
                        env=dict(env,NODE01_CHAIN_LINK=str(chain_link),NODE01_CHAIN_KEY=KEY),check=True,timeout=140)
+        soak_path=os.environ.get('NODE01_SEARCH_SOAK_DIR')
+        if soak_path:
+            # One long-lived JVM, genuine API and two local indexers. Unique
+            # queries defeat cache reuse; each operation has at least one source hit.
+            dest=pathlib.Path(soak_path).resolve()
+            assert dest.is_dir()
+            mode=os.environ.get('NODE01_SEARCH_SOAK_MODE','full')
+            assert mode in ('smoke','full','both')
+            def run_soak(mode,output_dir):
+                assert mode in ('smoke','full')
+                output_dir.mkdir(exist_ok=True)
+                expected=2 if mode=='smoke' else 100
+                required_seconds=0 if mode=='smoke' else 3600
+                with LOCK:soak_hits.clear();extra_hits.clear()
+                (output_dir/'search-ready').touch()
+                if mode=='full':
+                    (dest/'search-full-prepared.ok').touch()
+                    deadline=time.monotonic()+300
+                    while not (dest/'tv-full-prepared.ok').exists():
+                        if (dest/'tv-full.failed').exists() or time.monotonic()>=deadline:
+                            raise AssertionError('TV full preparation failed')
+                        time.sleep(.2)
+                before=count(SOURCE,443)+count(OTHER,443)
+                command=['java','-ea','-cp',CP,'dev.hck.homecinema.SearchSoak',str(chain_link),mode,str(dest)]
+                start=time.monotonic()
+                with (output_dir/'search.log').open('w',encoding='utf-8') as output:
+                    child=subprocess.Popen(command,env=dict(env,NODE01_CHAIN_KEY=KEY),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+                    def capture():
+                        with (output_dir/'search-events.jsonl').open('w',encoding='utf-8') as events:
+                            for raw in child.stdout:
+                                output.write(raw);output.flush()
+                                match=re.fullmatch(r'(SEARCH|EXTRA)(_BEGIN)? (\d+) (\d+)(?: (\d+) (\d+) (PASS|FAIL)(?: .*)?)?\n?',raw)
+                                if match:
+                                    events.write(json.dumps({'mono':time.monotonic(),'phase':match[1],'kind':'begin' if match[2] else 'end','seq':int(match[3]),'jvmElapsedMs':int(match[4]),'result':match[7]})+'\n');events.flush()
+                    reader=threading.Thread(target=capture);reader.start()
+                    try:
+                        while child.poll() is None:
+                            with (output_dir/'search-service-proc.jsonl').open('a') as trace:
+                                entry={'elapsed':time.monotonic()-start,'provider_hits':count(SOURCE,443)+count(OTHER,443)-before}
+                                for name,pid in [('prowlarr',proc.pid),('jvm',child.pid)]:
+                                    status=pathlib.Path(f'/proc/{pid}/status')
+                                    try:
+                                        entry[name]={'status':{k:v.strip() for line in status.read_text().splitlines() if ':' in line for k,v in [line.split(':',1)] if k in ('VmRSS','VmHWM','Threads','VmSize')},'fds':len(list(pathlib.Path(f'/proc/{pid}/fd').iterdir()))}
+                                        for probe in ('stat','io','smaps_rollup'):
+                                            try:entry[name][probe]=pathlib.Path(f'/proc/{pid}/{probe}').read_text()
+                                            except OSError as err:entry[name][probe+'_unavailable']=type(err).__name__
+                                    except OSError:entry[name]={'unavailable':True}
+                                trace.write(json.dumps(entry)+'\n')
+                            time.sleep(2 if mode=='smoke' else 20)
+                        assert child.returncode==0
+                    finally:
+                        if child.poll() is None:
+                            child.terminate();child.wait(8)
+                        reader.join(8)
+                        assert not reader.is_alive()
+                physical=count(SOURCE,443)+count(OTHER,443)-before
+                lines=(output_dir/'search.log').read_text().splitlines()
+                passed=[line for line in lines if re.fullmatch(r'SEARCH [0-9]+ [0-9]+ [0-9]+ [0-9]+ PASS',line)]
+                info={'mode':mode,'operations':len(passed),'physical_search_requests':physical,'physicalBySequence':soak_hits,'supplementalPhysicalBySequence':extra_hits,'startMono':start,'endMono':time.monotonic(),'seconds':time.monotonic()-start}
+                (output_dir/'search-summary.json').write_text(json.dumps(info))
+                assert len(passed)==expected and physical>=expected and set(soak_hits)==set(range(1,expected+1)) and info['seconds']>=required_seconds,info
+                extras=[line for line in lines if re.fullmatch(r'EXTRA [0-9]+ [0-9]+ [0-9]+ [0-9]+ PASS',line)]
+                assert set(extra_hits)==set(range(1,len(extras)+1))
+                if mode=='smoke':assert not extras
+                print('Dedicated local search '+mode+':',info,flush=True)
+            if mode in ('smoke','both'):
+                run_soak('smoke',dest/'smoke')
+                (dest/'search-smoke.ok').touch()
+            if mode=='both':
+                # Independent emulator smoke must pass before any long phase.
+                deadline=time.monotonic()+600
+                while not (dest/'tv-smoke.ok').exists():
+                    if (dest/'tv-smoke.failed').exists() or time.monotonic()>=deadline:
+                        raise AssertionError('TV smoke failed or did not finish in time')
+                    time.sleep(1)
+            if mode in ('full','both'):
+                run_soak('full',dest)
+            # Remaining ordinary regressions run separately in mandatory CI.
+            sys.exit(0)
         chain_link.unlink()
         print('Pinned real Prowlarr direct synthetic search: selected and independent indexes return one legal fixture item',flush=True)
         java('check-direct',i,proxy.server_address[1],journal)

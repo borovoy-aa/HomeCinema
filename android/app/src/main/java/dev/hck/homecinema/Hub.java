@@ -1088,6 +1088,7 @@ public class Hub extends Service {
         final SearchComparison searchComparison=new SearchComparison(()->System.nanoTime()/1000000);
         final OnlineCandidates onlineCandidates=new OnlineCandidates(Presence::now);
         private volatile TorrentSelection torrentSelection;
+        private final java.util.concurrent.atomic.AtomicBoolean torrentMetadataBusy=new java.util.concurrent.atomic.AtomicBoolean();
         private static final class TorrentSelection{
             final PlaybackCommandStore.Scope scope;final String search,result;
             final TorrentLocalApi api;final TorrentCandidates.Candidate candidate;
@@ -1360,26 +1361,65 @@ public class Hub extends Service {
                 return TvFitAdvisor.assess(media,null,null,relay);
             return TvFitAdvisor.assess(media,clip,active,relay);
         }
+        private boolean currentTorrentSelection(TorrentSelection selection,String id,String key){
+            if(Thread.currentThread().isInterrupted()||torrentSelection!=selection||!torrAvailable.getAsBoolean())return false;
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);
+            return selection.scope.same(scope)&&torrentCandidates.selected(selection.search,selection.result,scope)==selection.candidate;
+        }
         Map<String,Object> torrentMetadata(String id,String key,String search,String result,boolean start){
-            PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
-            if(!torrAvailable.getAsBoolean())return torrentStatus("torrent_unready");
-            TorrentCandidates.Candidate selected=torrentCandidates.selected(search,result,scope);
-            if(selected==null)return torrentStatus("stale");
+            // Single in-flight metadata action; a duplicate confirmation may not
+            // race a missing-proof/re-add or first explicit ADD. No blocking UI lock.
+            if(!torrentMetadataBusy.compareAndSet(false,true))return torrentStatus("busy");
             try{
+                PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");
+                if(!torrAvailable.getAsBoolean())return torrentStatus("torrent_unready");
+                TorrentCandidates.Candidate selected=torrentCandidates.selected(search,result,scope);
+                if(selected==null)return torrentStatus("stale");
                 TorrentSelection s=torrentSelection;
+                TorrentLocalApi.Snapshot fresh;
                 if(s==null||!s.matches(scope,search,result)){
                     if(!start)return torrentStatus("stale");
                     String pass=p.getString("tsPass","");
                     TorrentLocalApi api=new TorrentLocalApi(boundHost,18090,pass,()->accepting.getAsBoolean()&&
                         key.equals(p.getString("key."+id,""))&&pass.equals(p.getString("tsPass","")));
                     s=new TorrentSelection(scope,search,result,api,selected);torrentSelection=s;
-                    s.snapshot=api.add(selected); // explicit selection, no DB save
-                }else s.snapshot=s.api.read(selected.hash); // repeated click only gets existing hash
-                if(torrentSelection!=s||torrentCandidates.selected(search,result,torrentScope(id,key))!=selected)return torrentStatus("stale");
-                Map<String,Object> meta=s.snapshot.view();
+                    // Retain attempted selection even on ambiguous lost ACK;
+                    // a later operation will reconcile by read, not blind ADD.
+                    final TorrentSelection attempt=s;
+                    if(!currentTorrentSelection(attempt,id,key))return torrentStatus("stale");
+                    fresh=api.add(selected,()->currentTorrentSelection(attempt,id,key));
+                }else{
+                    // Continuation can recreate the object while preserving its
+                    // exact scoped ID, canonical magnet, title and size. Rebind
+                    // that equivalent choice without issuing an initial ADD.
+                    if(s.candidate!=selected){
+                        if(torrentSelection!=s||torrentCandidates.selected(search,result,scope)!=selected||
+                            !s.candidate.id.equals(selected.id)||!s.candidate.hash.equals(selected.hash)||
+                            !s.candidate.magnet.equals(selected.magnet)||!s.candidate.title.equals(selected.title)||
+                            s.candidate.size!=selected.size)return torrentStatus("stale");
+                        TorrentSelection rebound=new TorrentSelection(scope,search,result,s.api,selected);
+                        rebound.snapshot=s.snapshot;s=rebound;torrentSelection=rebound;
+                    }
+                    if(!currentTorrentSelection(s,id,key))return torrentStatus("stale");
+                    try{fresh=s.api.read(selected.hash);}
+                    catch(TorrentLocalApi.MissingTorrent missing){
+                        if(torrentSelection==s)s.snapshot=null;
+                        if(!start)return torrentStatus("metadata_error"); // refresh is read-only
+                        if(!torrAvailable.getAsBoolean())return torrentStatus("torrent_unready");
+                        final TorrentSelection attempt=s;
+                        if(!currentTorrentSelection(attempt,id,key))return torrentStatus("stale");
+                        // One new user-confirmed ADD only after this fresh exact
+                        // lookup proved absence (not 401/503/nonempty 404/timeout).
+                        fresh=s.api.add(selected,()->currentTorrentSelection(attempt,id,key));
+                    }
+                }
+                if(!currentTorrentSelection(s,id,key))return torrentStatus("stale");
+                s.snapshot=fresh;
+                Map<String,Object> meta=fresh.view();
                 if("files_ready".equals(meta.get("status")))meta.put("tvFit",tvFit(scope,id,key,null,true));
                 return meta;
             }catch(Exception unavailable){return torrentStatus("metadata_error");}
+            finally{torrentMetadataBusy.set(false);}
         }
         Map<String,Object> torrentPrepare(String id,String key,String search,String result,int index){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);if(scope==null)return torrentStatus("tv_upgrade");

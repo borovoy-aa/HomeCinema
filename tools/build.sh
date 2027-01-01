@@ -12,10 +12,17 @@ fi
 flutter --no-version-check precache --android
 flutter --no-version-check pub get
 dart analyze lib test
-flutter --no-version-check test --no-pub -r expanded
-# Replay every Flutter test, not just the new acceptance cases.
-for pass in 2 3; do
-    flutter --no-version-check test --no-pub -r expanded
+# Replay every Flutter test three times; acceptance snapshots are collected
+# during those same complete runs, not a second invocation of the UI suite.
+for pass in 1 2 3; do
+    if [[ "${NODE01_ACCEPTANCE_UI:-0}" == 1 ]]; then
+        acceptance_sha="$(git rev-parse HEAD)"
+        test "${GITHUB_SHA:-$acceptance_sha}" = "$acceptance_sha"
+        NODE01_UI_OUT="$PWD/build/acceptance-ui/$acceptance_sha/pass-$pass" GITHUB_SHA="$acceptance_sha" \
+            flutter --no-version-check test --no-pub -r expanded
+    else
+        flutter --no-version-check test --no-pub -r expanded
+    fi
 done
 command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || { echo "FFmpeg and FFprobe are required for silent diagnostic fixture"; exit 1; }
 python3 tools/prepare.py

@@ -24,6 +24,10 @@ public final class RealTorrServerFixture {
     static void checkMedia(TorrentCandidates.Candidate candidate,int port,byte[] expected,Path received)throws Exception{
         AtomicBoolean allowed=new AtomicBoolean(true);
         TorrentLocalApi api=new TorrentLocalApi("127.0.0.1",port,"fixture",allowed::get);
+        // The freshly started, authenticated real pinned service has not seen
+        // this generated candidate. Verify adapter classification before ADD.
+        try{api.read(candidate.hash);throw new AssertionError("unadded real fixture hash should be absent");}
+        catch(TorrentLocalApi.MissingTorrent expectedMissing){System.out.println("Real TorrServer adapter: exact empty-404 hash absence classified PASS");}
         var snapshot=api.add(candidate);
         long end=System.nanoTime()+30_000_000_000L;
         while(!snapshot.status.equals("files_ready")&&System.nanoTime()<end){
