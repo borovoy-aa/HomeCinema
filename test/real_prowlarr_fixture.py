@@ -14,7 +14,7 @@ assert socket.if_nameindex()==[(1,'lo')],socket.if_nameindex()
 SOURCE='authorized.example.org'; OTHER='independent.example.org'; VALID='prowlarr.servarr.com'
 KEY=secrets.token_hex(16); USER='node01-'+secrets.token_hex(16); PASS=secrets.token_hex(32)
 hits=[]; proxy_hits=[]; blocked=False
-soak_hits={}; extra_hits={}
+soak_hits={}; extra_hits={}; paired_hosts={}
 native_hits=[]; native_pid_file=None; native_profile=None
 LOCK=threading.Lock()
 route_evidence=None
@@ -189,6 +189,9 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                         for phase,seq in matched:
                             target=extra_hits if phase=="extra" else soak_hits
                             target[seq]=target.get(seq,0)+1
+                            if os.environ.get("NODE01_SEARCH_SOAK_MODE")=="paired":
+                                seen=paired_hosts.setdefault(seq,{})
+                                seen[host]=seen.get(host,0)+1
                 chain_query=TITLE in queries or bool(matched)
                 if chain_query and chain_link.is_file():
                     link=html.escape(chain_link.read_text(),quote=True)
@@ -470,13 +473,13 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             dest=pathlib.Path(soak_path).resolve()
             assert dest.is_dir()
             mode=os.environ.get('NODE01_SEARCH_SOAK_MODE','full')
-            assert mode in ('smoke','full','both')
+            assert mode in ('smoke','full','both','paired')
             def run_soak(mode,output_dir):
-                assert mode in ('smoke','full')
+                assert mode in ('smoke','full','paired')
                 output_dir.mkdir(exist_ok=True)
-                expected=2 if mode=='smoke' else 100
-                required_seconds=0 if mode=='smoke' else 3600
-                with LOCK:soak_hits.clear();extra_hits.clear()
+                expected={'smoke':2,'paired':55,'full':100}[mode]
+                required_seconds=3600 if mode=='full' else 0
+                with LOCK:soak_hits.clear();extra_hits.clear();paired_hosts.clear()
                 (output_dir/'search-ready').touch()
                 if mode=='full':
                     (dest/'search-full-prepared.ok').touch()
@@ -511,7 +514,7 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
                                             except OSError as err:entry[name][probe+'_unavailable']=type(err).__name__
                                     except OSError:entry[name]={'unavailable':True}
                                 trace.write(json.dumps(entry)+'\n')
-                            time.sleep(2 if mode=='smoke' else 20)
+                            time.sleep(.5 if mode=='paired' else 2 if mode=='smoke' else 20)
                         assert child.returncode==0
                     finally:
                         if child.poll() is None:
@@ -522,12 +525,16 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
                 lines=(output_dir/'search.log').read_text().splitlines()
                 passed=[line for line in lines if re.fullmatch(r'SEARCH [0-9]+ [0-9]+ [0-9]+ [0-9]+ PASS',line)]
                 info={'mode':mode,'operations':len(passed),'physical_search_requests':physical,'physicalBySequence':soak_hits,'supplementalPhysicalBySequence':extra_hits,'startMono':start,'endMono':time.monotonic(),'seconds':time.monotonic()-start}
+                if mode=='paired':info['modelSourceHits']=paired_hosts
                 (output_dir/'search-summary.json').write_text(json.dumps(info))
                 assert len(passed)==expected and physical>=expected and set(soak_hits)==set(range(1,expected+1)) and info['seconds']>=required_seconds,info
                 extras=[line for line in lines if re.fullmatch(r'EXTRA [0-9]+ [0-9]+ [0-9]+ [0-9]+ PASS',line)]
                 assert set(extra_hits)==set(range(1,len(extras)+1))
-                if mode=='smoke':assert not extras
+                if mode in ('smoke','paired'):assert not extras
+                if mode=='paired':
+                    assert physical==expected*2 and all(paired_hosts.get(i)=={SOURCE:1,OTHER:1} for i in range(1,expected+1))
                 print('Dedicated local search '+mode+':',info,flush=True)
+            if mode=='paired':run_soak('paired',dest)
             if mode in ('smoke','both'):
                 run_soak('smoke',dest/'smoke')
                 (dest/'search-smoke.ok').touch()

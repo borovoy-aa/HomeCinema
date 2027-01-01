@@ -127,11 +127,6 @@ public class MainActivity extends FlutterActivity {
     private final ExecutorService remoteWorker=new ThreadPoolExecutor(0,1,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(1));
     private final ExecutorService remoteCleanup=new ThreadPoolExecutor(0,2,10,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8));
     private ScheduledFuture<?> remoteExpiry;
-    private static final class RemoteRoute{
-        final String id;final Hub.ToolboxTarget target;
-        RemoteRoute(String id,Hub.ToolboxTarget target){this.id=id;this.target=target;}
-        boolean same(RemoteRoute other){return other!=null&&id.equals(other.id)&&target.same(other.target);}
-    }
     private static final class RemoteKey{
         final TvToolbox.Key key;final boolean nativeEnabled;
         RemoteKey(TvToolbox.Key key,boolean nativeEnabled){this.key=key;this.nativeEnabled=nativeEnabled;}
@@ -1611,7 +1606,10 @@ public class MainActivity extends FlutterActivity {
                 if(adbJob!=null){result.error("busy","Дождитесь завершения операции ADB",null);return;}
                 String id=call.argument("id");Hub.ToolboxTarget target=Hub.toolboxTarget(this,id);
                 if(target==null){result.error("adb","Требуется сохранённый привязанный ТВ",null);return;}
-                String token=Identity.token();remoteSession.begin(token,new RemoteRoute(id,target));
+                final RemoteRoute route;
+                try{route=new RemoteRoute(id,target,RemoteRoute.networkPath(this));}
+                catch(java.io.IOException unavailable){result.error("adb",unavailable.getMessage(),null);return;}
+                String token=Identity.token();remoteSession.begin(token,route);
                 if(remoteExpiry!=null){remoteExpiry.cancel(false);remoteExpiry=null;}
                 result.success(token);return;
             }
@@ -1796,7 +1794,6 @@ public class MainActivity extends FlutterActivity {
         if(key==null||target==null||token==null||!token.matches("[0-9a-f]{64}")){
             result.error("adb","Откройте пульт сохранённого привязанного ТВ",null);return;
         }
-        final RemoteRoute route=new RemoteRoute(id,target);
         final RemoteKey command=new RemoteKey(key,Hub.prefs(this).getBoolean("nativeMetrics",true));
         final AdbJob j=new AdbJob();j.remoteToken=token;
         j.remoteDisconnect=()->remoteSession.end(token);
@@ -1813,6 +1810,8 @@ public class MainActivity extends FlutterActivity {
                     j.interrupt("ТВ не подтвердил кнопку вовремя; повтор не отправлен");
                     j.disconnect();
                 },8,TimeUnit.SECONDS);
+                final Context app=getApplicationContext();
+                final RemoteRoute route=new RemoteRoute(id,target,RemoteRoute.networkPath(app));
                 reply=remoteSession.send(token,route,command,()->{
                     final Installer installer=new Installer(getApplicationContext());
                     return new TvRemoteSession.Link<RemoteKey>(){
@@ -1832,7 +1831,7 @@ public class MainActivity extends FlutterActivity {
                             if(closed.compareAndSet(false,true))installer.closeRemote();
                         }
                     };
-                },()->j.stop.get()==null&&target.same(Hub.toolboxTarget(getApplicationContext(),id)));
+                },()->j.stop.get()==null&&route.matches(RemoteRoute.networkPath(app),Hub.toolboxTarget(app,id)));
                 reply.put("workerQueueMs",Math.max(0,workerAt-requestAt));
                 reply.put("nativeDispatchMs",Math.max(0,readyAt-requestAt));
             }catch(Exception ex){

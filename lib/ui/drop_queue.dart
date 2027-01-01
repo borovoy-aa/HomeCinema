@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import '../dashboard_refresh.dart' show dashboardDataEqual;
 import 'package:material_ui/material_ui.dart';
 
 /// Phone-only confirmation and private receipt management. No persistent polling
@@ -38,8 +39,13 @@ class _DropQueueScreenState extends State<DropQueueScreen> with WidgetsBindingOb
     loading=true;final token=epoch;
     try{
       final reply=await widget.native.invokeMapMethod<dynamic,dynamic>('dropQueueInfo');
-      if(mounted&&visible&&token==epoch)setState((){data=reply??{};error=null;});
-    }catch(_){if(mounted&&visible&&token==epoch)setState(()=>error='Не удалось получить очередь. Обновите состояние.');}
+      if(!mounted||!visible||token!=epoch)return;
+      final next=reply??const {};
+      if(error!=null||!dashboardDataEqual(data,next))setState((){data=next;error=null;});
+    }catch(_){
+      const message='Не удалось получить очередь. Обновите состояние.';
+      if(mounted&&visible&&token==epoch&&error!=message)setState(()=>error=message);
+    }
     finally{loading=false;}
   }
   List<Map<dynamic,dynamic>> list(String key)=>(data[key] is List?(data[key] as List):const []).whereType<Map>().take(10).toList();
