@@ -26,7 +26,7 @@ family=smoke; [[ "$mode" != full ]] || family=both
 setsid bash tools/real-prowlarr-fixture.sh "$PWD/build/acceptance-soak" "$family" > "$LAB/search-$leg.log" 2>&1 &
 search_pid=$!
 # Suppress inherited credentials/environment in the isolated TV namespace.
-setsid sudo ip netns exec "$ns" sudo -u "$USER" env -i HOME="$HOME" USER="$USER" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" JAVA_HOME="$JAVA_HOME" NODE01_EMULATOR_KIND=tv NODE01_FIXED_CLIP="$LAB/fixed.mp4" NODE01_FIXED_SHA="$(cut -d' ' -f1 "$OUT/media.sha256")" TRACE_CONFIG="$LAB/trace/startup.pbtxt" MODE="$mode" bash "$GITHUB_WORKSPACE/test/toolkit_ac/tv-leg.sh" >"$LAB/tv-$leg.log" 2>&1 &
+setsid sudo ip netns exec "$ns" sudo -u "$USER" env -i HOME="$HOME" USER="$USER" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" JAVA_HOME="$JAVA_HOME" NODE01_EMULATOR_KIND=tv NODE01_FIXED_CLIP="$LAB/fixed.mp4" NODE01_FIXED_SHA="$(cut -d' ' -f1 "$OUT/media.sha256")" TRACE_CONFIG="$LAB/trace/startup.pbtxt" MODE="$mode" bash "$GITHUB_WORKSPACE/test/toolkit_ac/tv-leg.sh" >"$LAB/tv-$leg.log" 2>&1 &
 tv_pid=$!
 # If one side fails, stop its partner, do not wait an hour for a doomed leg.
 rc=0; wait -n -p done_pid "$search_pid" "$tv_pid" || rc=$?
