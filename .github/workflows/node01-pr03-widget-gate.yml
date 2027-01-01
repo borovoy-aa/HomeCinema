@@ -1,0 +1,44 @@
+name: NODE01 PR03 differential analysis and widgets
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr03-widget-gate-0fb5028']
+permissions: { contents: read }
+jobs:
+  widgets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.4', channel: stable }
+      - name: Compare all analyzer findings against the exact D baseline
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/PR03-D" 0fb5028c8dd58440d74adbedc75b12876eba23a5
+          for variant in D P; do
+            p="$GITHUB_WORKSPACE"; if test "$variant" = D; then p="$RUNNER_TEMP/PR03-D"; fi
+            ( cd "$p"; flutter --no-version-check pub get --enforce-lockfile; dart analyze lib test; dart analyze --format=machine lib test > "$RUNNER_TEMP/$variant.analysis" )
+          done
+          python3 - <<'PY'
+          import collections,os,pathlib
+          def facts(label):
+              rows=collections.Counter()
+              for s in pathlib.Path(os.environ['RUNNER_TEMP'],label+'.analysis').read_text().splitlines():
+                  if not s.strip(): continue
+                  a=s.split('|',7); assert len(a)==8 and a[0] in ('INFO','WARNING','ERROR'),s
+                  root=os.environ['GITHUB_WORKSPACE'] if label=='P' else os.path.join(os.environ['RUNNER_TEMP'],'PR03-D')
+                  rows[(a[0],a[1],a[2],os.path.relpath(a[3],root),a[7])]+=1
+              return rows
+          a,b=facts('D'),facts('P')
+          print('Base',sum(a.values()),'candidate',sum(b.values()),'new',b-a)
+          assert not b-a, 'new findings'
+          PY
+      - name: Actual Flutter widget tests for both Toolkit configurations
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          flutter --no-version-check pub get --enforce-lockfile
+          for mode in false true; do
+            flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=$mode test/widget_test.dart test/personal_media_widget_test.dart
+          done
