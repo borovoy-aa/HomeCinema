@@ -1,0 +1,108 @@
+name: NODE01 TV Toolkit PR03 autonomy baseline
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr03-baseline-*']
+permissions: { contents: read }
+jobs:
+  wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.4', channel: stable }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.11.1' }
+      - name: Confirm baseline product, build host protocol classes
+        run: |
+          set -euo pipefail
+          git diff --exit-code e34c2c25e86955ffb0373f0b60f49b9e2bd7db18 HEAD -- android lib shared tv/src/main native tools pubspec.yaml pubspec.lock
+          mkdir -p build/pr03-jvm
+          javac -d build/pr03-jvm shared/src/main/java/dev/hck/diag/TvFileFormat.java tv/src/main/java/dev/hck/tv/TvFileInbox.java test/TvFileInboxTest.java test/TvFileInboxBoundariesTest.java
+          for i in 1 2 3; do java -ea -cp build/pr03-jvm dev.hck.tv.TvFileInboxTest; java -ea -cp build/pr03-jvm dev.hck.tv.TvFileInboxBoundariesTest; done
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" </dev/null
+          export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          flutter --no-version-check precache --android
+          python3 tools/prepare.py
+          (cd android && gradle --no-daemon :app:compileReleaseJavaWithJavac :tv:compileReleaseJavaWithJavac)
+          d=build/java-test; mkdir -p "$d"
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 "$d/json.jar"
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/nanohttpd/nanohttpd/2.3.1/nanohttpd-2.3.1.jar de864c47818157141a24c9acb36df0c47d7bf15b7ff48c90610f3eb4e5df0e58 "$d/nano.jar"
+          j=build/intermediates/javac/release/compileReleaseJavaWithJavac/classes
+          cp="$d:android/app/$j:tv/$j:$d/json.jar:$d/nano.jar:android/binaries/bcprov-jdk15to18-1.81.jar:$ANDROID_HOME/platforms/android-35/android.jar"
+          javac -d "$d" -cp "$cp" test/Protocol.java test/TvFileProtocolTest.java test/TvFileWireBoundariesTest.java
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            test -z "$(ip -4 route show default)"
+            test -z "$(ip -6 route show default)"
+            exec sudo -u "$1" "$2" -ea -cp "$3" dev.hck.homecinema.TvFileWireBoundariesTest
+          ' -- "$USER" "$JAVA_HOME/bin/java" "$cp" | tee build/pr03-jvm/tls.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-PR03-wire
+          path: build/pr03-jvm/tls.txt
+          if-no-files-found: warn
+  tv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.11.1' }
+      - name: Build exact TV app and test APK
+        run: |
+          set -euo pipefail
+          git diff --exit-code e34c2c25e86955ffb0373f0b60f49b9e2bd7db18 HEAD -- android lib shared tv/src/main native tools pubspec.yaml pubspec.lock
+          command -v ffmpeg >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          python3 tools/prepare.py --lampa-only
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator" "system-images;android-34;android-tv;x86" </dev/null
+          (cd android && gradle --no-daemon :tv:assembleDebug :tv:assembleDebugAndroidTest -x lintVitalRelease)
+          mkdir -p build/tv-offline-files
+          sha256sum tv/build/outputs/apk/debug/tv-debug.apk tv/build/outputs/apk/androidTest/debug/tv-debug-androidTest.apk >build/tv-offline-files/apk.sha256
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/node01-pr03-avd" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/node01-pr03-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name node01_tv --package "system-images;android-34;android-tv;x86" --device tv_1080p
+      - name: Real isolated file receive, reopen without source, actual reboot
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sudo ip netns add node01-pr03
+          sudo ip -n node01-pr03 link set lo up
+          trap 'sudo ip netns del node01-pr03 || true' EXIT
+          sudo ip netns exec node01-pr03 sudo -u "$USER" env HOME="$HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" NODE01_PR03_DISPOSABLE=1 bash -c '
+            set -euo pipefail
+            test -z "$(ip -4 route show default)"
+            adb start-server
+            emulator -avd node01_tv -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 2048 >build/tv-offline-files/emulator.log 2>&1 &
+            emu=$!
+            trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+            timeout 180 adb wait-for-device
+            timeout 180 python3 test/acceptance/boot_wait.py
+            test "$(adb shell getprop ro.kernel.qemu | tr -d "\r")" = 1
+            adb shell input keyevent 82
+            adb shell wm size 1280x720; adb shell wm density 213
+            adb install -r -t tv/build/outputs/apk/debug/tv-debug.apk
+            adb install -r -t tv/build/outputs/apk/androidTest/debug/tv-debug-androidTest.apk
+            python3 test/tv-offline-receipt-emulator.py --out build/tv-offline-files
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-PR03-offline
+          path: |
+            build/tv-offline-files/apk.sha256
+            build/tv-offline-files/proof.json
+            build/tv-offline-files/receive.txt
+            build/tv-offline-files/offline_process_restart.txt
+            build/tv-offline-files/offline_reboot.txt
+          if-no-files-found: warn
