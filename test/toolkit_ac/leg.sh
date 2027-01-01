@@ -25,6 +25,12 @@ trap cleanup EXIT
 family=smoke; [[ "$mode" != full ]] || family=both
 setsid bash tools/real-prowlarr-fixture.sh "$PWD/build/acceptance-soak" "$family" > "$LAB/search-$leg.log" 2>&1 &
 search_pid=$!
+# As in the accepted C soak, grant access on this disposable CI runner
+# immediately before the VM launch (the SDK/apt preparation happened earlier).
+test -c /dev/kvm
+printf 'before %s\n' "$(stat -c 'mode=%a owner_uid=%u owner_gid=%g' /dev/kvm)" > build/acceptance-soak/boot-stages.txt
+sudo chmod a+rw /dev/kvm
+printf 'after %s\n' "$(stat -c 'mode=%a owner_uid=%u owner_gid=%g' /dev/kvm)" >> build/acceptance-soak/boot-stages.txt
 # Suppress inherited credentials/environment in the isolated TV namespace.
 setsid sudo ip netns exec "$ns" sudo -u "$USER" env -i HOME="$HOME" USER="$USER" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" JAVA_HOME="$JAVA_HOME" NODE01_EMULATOR_KIND=tv NODE01_FIXED_CLIP="$LAB/fixed.mp4" NODE01_FIXED_SHA="$(cut -d' ' -f1 "$OUT/media.sha256")" TRACE_CONFIG="$LAB/trace/startup.pbtxt" MODE="$mode" bash "$GITHUB_WORKSPACE/test/toolkit_ac/tv-leg.sh" >"$LAB/tv-$leg.log" 2>&1 &
 tv_pid=$!

@@ -17,6 +17,8 @@ if ! grep -Fxq node01_pair "$dir/avd-list.local"; then stage "avd-not-visible"; 
 stage "avd-visible"
 test -r "$ANDROID_SDK_ROOT/system-images/android-34/android-tv/x86/package.xml"
 stage "sdk-image-present"
+stage "namespace-kvm uid=$(id -u) $(stat -c 'mode=%a owner_uid=%u owner_gid=%g' /dev/kvm)"
+if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then stage "namespace-kvm-rw=yes"; else stage "namespace-kvm-rw=no"; exit 11; fi
 if emulator -accel-check >"$dir/accel-check.local" 2>&1; then stage "accel-check-exit=0"; else rc=$?; stage "accel-check-exit=$rc"; exit "$rc";fi
 adb start-server
 stage "adb-server-started"
