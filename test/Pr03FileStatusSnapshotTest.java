@@ -91,14 +91,14 @@ public final class Pr03FileStatusSnapshotTest {
         s.cancelPersonal();must("idle".equals(state(s))&&!s.info().containsKey("tvFileTarget"),"explicit cancel snapshot");
 
         must(s.issueCopy(ID,KEY,"fixture.mp4",c,current::get,c::route),"successful snapshot offer");
-        token=ticket(s);opened=s.open(ID,KEY,token,()->{});must(opened!=null,"successful snapshot open");
-        String digest=Pr03SafCopySourceTest.drain(opened);
+        token=ticket(s);TvFileShare.Open successful=s.open(ID,KEY,token,()->{});must(successful!=null,"successful snapshot open");
+        String digest=Pr03SafCopySourceTest.drain(successful);
         must("verifying".equals(state(s)),"full body snapshot");
         must(s.verify(ID,KEY,token,digest),"hash authorization");
         must("verified".equals(state(s))&&!s.info().containsKey("tvFileTarget"),"verified status means confirmed bytes only");
         must(s.issueCopy(ID,KEY,"fixture.mp4",c,current::get,c::route),"confirm timeout offer");
-        token=ticket(s);opened=s.open(ID,KEY,token,()->{});must(opened!=null,"confirm timeout open");
-        digest=Pr03SafCopySourceTest.drain(opened);
+        token=ticket(s);TvFileShare.Open timed=s.open(ID,KEY,token,()->{});must(timed!=null,"confirm timeout open");
+        digest=Pr03SafCopySourceTest.drain(timed);
         mono.addAndGet(TimeUnit.MINUTES.toNanos(3));
         must("expired".equals(state(s))&&!s.verify(ID,KEY,token,digest),"verify deadline still enforced");
         must(polls==0&&routePolls==0&&expiryPolls==0&&!blocked,"dashboard status performed provider IO or waited on stream monitor");
