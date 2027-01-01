@@ -36,8 +36,10 @@ public final class HubInstrumentation extends Instrumentation {
     private final StringBuilder memoryProof=new StringBuilder();
     private boolean memoryChecked;
     private long rateSize;
+    private RemoteFrameProbe remoteProbe;
     @Override public void onCreate(Bundle args){
         super.onCreate(args);tvImage=args==null||!"aosp".equals(args.getString("node01Kind"));
+        if(args!=null&&args.containsKey("node01RemoteToken"))remoteProbe=new RemoteFrameProbe(args.getString("node01RemoteToken"),Integer.parseInt(args.getString("node01RemoteRows")));
         if(args!=null&&args.getString("node01RateSize")!=null)rateSize=Long.parseLong(args.getString("node01RateSize"));start();
     }
     private String launcherCategory(){return tvImage?Intent.CATEGORY_LEANBACK_LAUNCHER:Intent.CATEGORY_LAUNCHER;}
@@ -396,6 +398,16 @@ public final class HubInstrumentation extends Instrumentation {
         return min;
     }
     @Override public void onStart(){
+        if(remoteProbe!=null){
+            Bundle result=new Bundle();
+            try {
+                Activity hub=openHub();
+                runOnMainSync(()->remoteProbe.attach(hub));
+                try{remoteProbe.await();}finally{runOnMainSync(()->remoteProbe.detach(hub));}
+                result.putString("remoteFocusProof","PASS");finish(Activity.RESULT_OK,result);
+            }catch(Throwable e){result.putString("remoteFocusFailure",String.valueOf(e));finish(Activity.RESULT_CANCELED,result);}
+            return;
+        }
         Bundle result=new Bundle();
         try {
             if(rateSize>0){result.putString("stream","\n"+checkRate());finish(Activity.RESULT_OK,result);return;}
