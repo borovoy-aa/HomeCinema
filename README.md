@@ -2,6 +2,8 @@
 
 # HomeCinema
 
+[![CodSpeed](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://app.codspeed.io/borovoy-aa/HomeCinema?utm_source=badge)
+
 Один APK на Android-телефоне запускает домашний сервер, устанавливает **Lampa • HomeCinema** на выбранные Android TV и синхронизирует их настройки. На телевизоре остаётся привычный пульт.
 
 **0.1.5 · серверная альфа.** Телефон с 64-битным Android 8+ (ARM64), телевизор или приставка с Android TV / Google TV 8+, актуальным WebView и доступной сетевой отладкой ADB. На Xiaomi Mi 8 и TCL C635 в 0.1.4 подтверждены запуск Prowlarr и установка Lampa; поиск и воспроизведение ещё требуют проверки. Tizen, webOS и iPhone пока не поддерживаются.
