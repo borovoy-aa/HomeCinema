@@ -1,0 +1,43 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import '../lib/ui/tv_toolkit_card.dart';
+
+void main() {
+  testWidgets('shared PR04 host work, no real ADB calls or TV', (t) async {
+    const variant = String.fromEnvironment('PR04_VARIANT');
+    expect(['D', 'P'], contains(variant));
+    await t.binding.setSurfaceSize(const Size(400, 1000));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    var calls = 0;
+    final build = <int>[], choice = <int>[];
+    Widget subject() => MaterialApp(home: Scaffold(body: SingleChildScrollView(child: TvToolkitCard(
+        name: 'TCL', id: 'b', state: const {'linked.b': true}, fresh: true,
+        onRemote: () { calls++; }, onFiles: null, onCheck: null, onApps: null,
+        onHistory: null, onSources: null, onConnect: null))));
+    for (var i = 0; i < 40; i++) {
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      final clock = Stopwatch()..start();
+      await t.pumpWidget(subject());
+      await t.pumpAndSettle();
+      final b = clock.elapsedMicroseconds;
+      expect(calls, i);
+      clock.reset();
+      await t.tap(find.text('Пульт'));
+      await t.pumpAndSettle();
+      if (variant == 'P') {
+        expect(calls, i);
+        final ok = find.text('Открыть пульт ADB');
+        await t.ensureVisible(ok);
+        await t.tap(ok);
+        await t.pumpAndSettle();
+      }
+      final c = clock.elapsedMicroseconds;
+      expect(calls,i+1);
+      if (i >= 5) { build.add(b); choice.add(c); }
+    }
+    // Raw single-observation elapsed host microseconds in a widget-test process.
+    print('PR04_RAW $variant BUILD ${build.join(",")}');
+    print('PR04_RAW $variant CHOICE ${choice.join(",")}');
+  });
+}

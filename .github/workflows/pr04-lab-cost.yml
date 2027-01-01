@@ -1,0 +1,38 @@
+name: PR04 paired phone card host work
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr04-cost-0024deff']
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - name: Three pairs on one runner, exact product revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in D P; do
+            if [ "$v" = D ]; then sha=0fb5028c8dd58440d74adbedc75b12876eba23a5; else sha=0024deffac81495a1554523a4992f2f24a0c8c1e; fi
+            git fetch --depth=1 origin "$sha"
+            git worktree add --detach "$RUNNER_TEMP/work-$v" "$sha"
+            (cd "$RUNNER_TEMP/work-$v"; test "$(git rev-parse HEAD)" = "$sha"; flutter --no-version-check pub get --enforce-lockfile)
+            cp test/pr04_lab/paired_card.template "$RUNNER_TEMP/work-$v/test/pr04_cost_test.dart"
+          done
+          n=0; mkdir -p "$RUNNER_TEMP/pr04-cost"
+          for v in D P P D D P; do
+            n=$((n+1))
+            (cd "$RUNNER_TEMP/work-$v"; flutter --no-version-check test --no-pub -r expanded --dart-define=PR04_VARIANT="$v" --dart-define=NODE01_TV_TOOLKIT=true test/pr04_cost_test.dart) | tee "$RUNNER_TEMP/pr04-cost/$n-$v.txt"
+          done
+          python3 test/pr04_lab/summarize_cost.py "$RUNNER_TEMP/pr04-cost"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pr04-card-host-work
+          path: ${{ runner.temp }}/pr04-cost
+          if-no-files-found: error
