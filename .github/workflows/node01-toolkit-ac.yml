@@ -1,0 +1,73 @@
+name: NODE01 TV Toolkit same-runner A/C
+on:
+  push:
+    branches: ['lab/node01-toolkit-ac-smoke-*', 'lab/node01-toolkit-ac-full-*']
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        options: [smoke, full]
+        default: smoke
+permissions: { contents: read }
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 295
+    env:
+      CONTROL_A: 6f7a59b3ab1a161266c6886a45f1c08f8800a3a6
+      CONTROL_C: e34c2c25e86955ffb0373f0b60f49b9e2bd7db18
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.11.1' }
+      - name: Choose lab mode; no production refs
+        env: { DISPATCH_PHASE: "${{ inputs.phase }}" }
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF_NAME" in
+            lab/node01-toolkit-ac-smoke-*) phase=smoke;;
+            lab/node01-toolkit-ac-full-*) phase=full;;
+            *) [[ "$GITHUB_EVENT_NAME" = workflow_dispatch && "$GITHUB_REF_NAME" = lab/node01-toolkit-* ]] || exit 1; phase="$DISPATCH_PHASE";;
+          esac
+          [[ "$phase" = smoke || "$phase" = full ]]
+          echo "LAB_PHASE=$phase" >> "$GITHUB_ENV"
+          echo "LAB=$RUNNER_TEMP/toolkit-ac" >> "$GITHUB_ENV"
+          echo "OUT=$GITHUB_WORKSPACE/build/toolkit-ac" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/toolkit-ac-avd" >> "$GITHUB_ENV"
+      - name: Prepare identical host/AVD and exact product inputs
+        run: bash test/toolkit_ac/prepare.sh
+      - name: Controlled short pairs before full workload
+        run: |
+          set -euo pipefail
+          for leg in 01-A 02-C 03-C 04-A 05-A 06-C; do
+            bash test/toolkit_ac/leg.sh "$leg" smoke
+          done
+          python3 test/toolkit_ac/recount.py "$OUT" smoke > "$OUT/smoke-comparison.json"
+      - name: Separate paired diagnostic traces; do not pool with timed samples
+        run: |
+          bash test/toolkit_ac/leg.sh 09-A trace
+          bash test/toolkit_ac/leg.sh 10-C trace
+      - name: Two full workloads on this same runner (one pair only)
+        if: env.LAB_PHASE == 'full'
+        run: |
+          set -euo pipefail
+          for leg in 07-C 08-A; do
+            timeout --kill-after=90s 110m bash test/toolkit_ac/leg.sh "$leg" full
+          done
+          python3 test/toolkit_ac/recount.py "$OUT" full > "$OUT/full-comparison.json"
+      - name: Verify evidence checksums
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"; cd "$OUT"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0r sha256sum > SHA256SUMS
+          test -s SHA256SUMS && sha256sum -c SHA256SUMS >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-toolkit-ac-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/toolkit-ac/
+          if-no-files-found: error
