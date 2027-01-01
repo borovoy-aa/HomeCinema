@@ -1,0 +1,93 @@
+name: NODE01 exact A B C phone AVD
+on:
+  push:
+    branches: ['test/node01-phone-avd-comparison-*']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  phone-smoke:
+    if: github.ref == format('refs/heads/test/node01-phone-avd-comparison-{0}', github.sha)
+    runs-on: ubuntu-latest
+    timeout-minutes: 48
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download exact three Android CI artifacts and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$PWD/build/phone-avd"
+          mkdir -p "$d"
+          cat >"$d/input.tsv" <<'ROWS'
+          A 53124004452 6f7a59b3ab1a161266c6886a45f1c08f8800a3a6 18398991284 ec492a89b84cd2386e4e46c777e7d3be3c56ab827cf4233b0bdd771b93c58204
+          B 53136708823 bf8ff98972111dbf9a067d75a2721cecb2d533e1 18401531634 4d76f8434d9b128738060f90d706d1ace72c4e274d81153fedc98fecc4237da1
+          C 53154423601 e34c2c25e86955ffb0373f0b60f49b9e2bd7db18 18409201554 d70d75c63e1973c9f7dc016a0e49f0beb4eb49320a169a4ee47e7add9113869d
+          ROWS
+          while read -r label run sha artifact digest; do
+            gh api repos/borovoy-aa/HomeCinema/actions/runs/"$run" > "$d/$label-run.json"
+            test "$(jq -r .head_sha "$d/$label-run.json")" = "$sha"
+            test "$(jq -r .conclusion "$d/$label-run.json")" = success
+            gh api repos/borovoy-aa/HomeCinema/actions/artifacts/"$artifact"/zip > "$d/$label.zip"
+            echo "$digest  $d/$label.zip" | sha256sum -c
+            unzip -p "$d/$label.zip" '*.apk' > "$d/$label.apk"
+            test -s "$d/$label.apk"
+          done < "$d/input.tsv"
+          python3 - "$d" <<'PYTHON'
+          import sys,json,hashlib
+          from pathlib import Path
+          d=Path(sys.argv[1]);m={}
+          for r in (d/'input.tsv').read_text().splitlines():
+             label,run,sha,artifact,digest=r.split()
+             m[label]={'sourceSha':sha,'androidCI':run,'artifactId':artifact,'artifactSha256':digest,'apkSha256':hashlib.sha256((d/(label+'.apk')).read_bytes()).hexdigest()}
+          (d/'manifest.json').write_text(json.dumps(m,indent=2))
+          PYTHON
+      - name: Install single official phone Google APIs image
+        run: |
+          set -euo pipefail
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" "platform-tools" emulator "system-images;android-34;google_apis;x86_64" </dev/null
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/node01-phone-avd-home"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n node01_phone -k "system-images;android-34;google_apis;x86_64" -d pixel_4 --force
+      - name: Isolated AVD exact three revision comparison
+        run: |
+          set -euo pipefail
+          sudo ip netns add node01-phone
+          sudo ip -n node01-phone link set lo up
+          trap 'sudo ip netns del node01-phone || true' EXIT
+          sudo ip netns exec node01-phone sudo -u "$USER" env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" bash -euc '
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            emulator -list-avds | grep -Fx node01_phone
+            adb start-server
+            mkdir -p build/phone-avd
+            emulator -avd node01_phone -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on -memory 4096 >build/phone-avd/emulator.log 2>&1 &
+            emu=$!
+            trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+            sleep 5
+            kill -0 "$emu" || { cat build/phone-avd/emulator.log; exit 1; }
+            timeout 180 adb wait-for-device
+            timeout 240 bash -ec "until [[ \$(adb shell getprop sys.boot_completed | tr -d '\''\\r'\'') == 1 ]]; do sleep 2; done"
+            adb shell input keyevent KEYCODE_WAKEUP
+            adb shell wm dismiss-keyguard || true
+            python3 test/acceptance/phone_avd/compare.py build/phone-avd
+          '
+      - name: Preserve all observed evidence, not the downloaded APK
+        if: always()
+        run: |
+          sudo chown -R "$USER:$(id -gn)" build/phone-avd
+          find build/phone-avd -type f ! -name '*.zip' ! -name '*.apk' ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > build/phone-avd/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-ABC-physical-ABI-translated-phone-evidence
+          path: |
+            build/phone-avd/
+            !build/phone-avd/*.zip
+            !build/phone-avd/*.apk
