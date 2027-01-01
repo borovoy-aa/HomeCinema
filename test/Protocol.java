@@ -284,6 +284,24 @@ public class Protocol {
             assert api.presence.linkEvidence(id,key,12,Presence.now()+10000).isEmpty();
             assert api.presence.peer(id,key).equals("127.0.0.1");
             assert api.presence.age(id,"other-key")==-1;
+            // Real pinned HTTPS /profile and enrollment authorization, not a
+            // fabricated dashboard flag or an ADB/connectivity check.
+            api.diagnosticEpoch=()->7;
+            try{
+                api.presence.watchToolkit(id,key,"127.0.0.1",5555,12,7,"phone-40",Presence.now());
+                denied(oldCfg,"/profile");
+                assert api.presence.toolkitProfileAt(id,key,"127.0.0.1",12,7,Presence.now())==null;
+                Method connect=Class.forName("dev.hck.tv.Link").getDeclaredMethod("connect",JSONObject.class,String.class,int.class,String.class,int.class);
+                connect.setAccessible(true);
+                HttpsURLConnection prof=(HttpsURLConnection)connect.invoke(null,cfg,"/profile",12,"ok",6500);
+                try{prof.setRequestProperty("X-Node01-Client-Code","40");assert prof.getResponseCode()==200;
+                    try(InputStream body=prof.getInputStream()){body.readAllBytes();}
+                }finally{prof.disconnect();}
+                Map<String,Object> observed=api.presence.toolkitProfileAt(id,key,"127.0.0.1",12,7,Presence.now());
+                assert observed!=null&&"authenticated_profile".equals(observed.get("source"))&&Long.valueOf(40).equals(observed.get("tvCode"));
+                assert !observed.containsKey("playback")&&!observed.containsKey("remote")&&!observed.containsKey("file");
+                assert api.presence.toolkitProfileAt(id,key,"127.0.0.1",12,8,Presence.now())==null;
+            }finally{api.presence.closeToolkit();api.diagnosticEpoch=()->0;}
             assert new Presence().age(id,key)==-1;
             assert !profile.contains(secret)&&!profile.contains("legacy-secret")&&!profile.contains("invalid.example")&&new JSONObject(profile).getInt("rev")==12;
             assert !profile.contains("must-not-send") && new JSONObject(profile).getJSONArray("plugins").length()==1;

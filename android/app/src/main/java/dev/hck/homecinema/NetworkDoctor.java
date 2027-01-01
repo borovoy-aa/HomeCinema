@@ -29,6 +29,14 @@ final class NetworkDoctor {
         }
         return epoch;
     }
+    // Only the specific physical network hosting this gateway can describe
+    // the inbound path. An ambiguous route, VPN/mobile default or a replaced
+    // stamp is not evidence that the TV can reach this phone.
+    static synchronized boolean toolkitLan(int observed,String gatewayLan) {
+        return observed>0&&observed==epoch&&lastStamp!=null&&lastStamp.network!=null&&
+            (lastStamp.flags&(1|64))==0&&(lastStamp.flags&(16|32))!=0&&
+            lastStamp.network.toString().equals(gatewayLan);
+    }
     static Map<String,Object> run(Context context,ManagedRuntime runtime){
         List<Map<String,Object>> rows=new ArrayList<>();Map<String,Object> report=new LinkedHashMap<>();
         report.put("rows",rows);
