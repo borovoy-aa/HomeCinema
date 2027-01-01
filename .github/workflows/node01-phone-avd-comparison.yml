@@ -6,80 +6,25 @@ permissions:
   actions: read
   contents: read
 jobs:
-  source-verify:
-    if: github.ref == format('refs/heads/test/node01-phone-avd-comparison-{0}', github.sha)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Download exact three Android CI artifacts and verify
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          d="$PWD/build/phone-avd"
-          mkdir -p "$d"
-          cat >"$d/input.tsv" <<'ROWS'
-          A 53124004452 6f7a59b3ab1a161266c6886a45f1c08f8800a3a6 18398991284 ec492a89b84cd2386e4e46c777e7d3be3c56ab827cf4233b0bdd771b93c58204
-          B 53136708823 bf8ff98972111dbf9a067d75a2721cecb2d533e1 18401531634 4d76f8434d9b128738060f90d706d1ace72c4e274d81153fedc98fecc4237da1
-          C 53154423601 e34c2c25e86955ffb0373f0b60f49b9e2bd7db18 18409613144 cb469fad3be3eb71d8d7aed922154abfa1112cf584865737afaddebf0b760f65
-          ROWS
-          while read -r label run sha artifact digest; do
-            run_ref="$run"; if [[ "$label" == C ]]; then run_ref="$run/attempts/2"; fi
-            gh api repos/borovoy-aa/HomeCinema/actions/runs/"$run_ref" > "$d/$label-run.json"
-            test "$(jq -r .head_sha "$d/$label-run.json")" = "$sha"
-            test "$(jq -r .conclusion "$d/$label-run.json")" = success
-            gh api repos/borovoy-aa/HomeCinema/actions/artifacts/"$artifact"/zip > "$d/$label.zip"
-            echo "$digest  $d/$label.zip" | sha256sum -c
-            unzip -tq "$d/$label.zip"
-            zip_entry=$(unzip -Z1 "$d/$label.zip" | grep -E '\.apk$')
-            test "$(printf '%s\n' "$zip_entry" | wc -l)" = 1
-            test "${zip_entry##*/}" = app-release.apk
-            unzip -p "$d/$label.zip" "$zip_entry" > "$d/$label.apk"
-            test -s "$d/$label.apk"
-          done < "$d/input.tsv"
-          python3 - "$d" <<'PYTHON'
-          import sys,json,hashlib
-          from pathlib import Path
-          d=Path(sys.argv[1]);m={}
-          for r in (d/'input.tsv').read_text().splitlines():
-             label,run,sha,artifact,digest=r.split()
-             m[label]={'sourceSha':sha,'androidCI':run,'artifactId':artifact,'artifactSha256':digest,'apkSha256':hashlib.sha256((d/(label+'.apk')).read_bytes()).hexdigest()}
-          (d/'manifest.json').write_text(json.dumps(m,indent=2))
-          PYTHON
-      - name: Verify package/version and APK certificates
-        run: |
-          set -euo pipefail
-          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$S" "build-tools;35.0.0" </dev/null
-          for label in A B C; do
-            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "build/phone-avd/$label.apk" > "build/phone-avd/$label-certificate.txt"
-            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "build/phone-avd/$label.apk" > "build/phone-avd/$label-badging.txt"
-            grep -F "package: name='dev.hck.homecinema'" "build/phone-avd/$label-badging.txt"
-            grep -E "^native-code:.*arm64-v8a" "build/phone-avd/$label-badging.txt"
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: NODE01-ABC-verified-apk-inputs
-          retention-days: 1
-          path: |
-            build/phone-avd/
-            !build/phone-avd/*.zip
-          if-no-files-found: error
   phone-smoke:
-    needs: source-verify
+    if: github.ref == format('refs/heads/test/node01-phone-avd-comparison-{0}', github.sha)
     runs-on: ubuntu-latest
     timeout-minutes: 48
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: NODE01-ABC-verified-apk-inputs
-          path: build/phone-avd
+      - name: Restore immutable verified mirror inputs from previous source job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          d="$PWD/build/phone-avd"
+          mkdir -p "$d"
+          gh api repos/borovoy-aa/HomeCinema/actions/artifacts/18410660565/zip > "$RUNNER_TEMP/mirror.zip"
+          echo "94be2902407a4de63e3dfbada0e5f4e23f556151560eb26a95d4797cabf3d04f  $RUNNER_TEMP/mirror.zip" | sha256sum -c
+          unzip -tq "$RUNNER_TEMP/mirror.zip"
+          unzip -q "$RUNNER_TEMP/mirror.zip" -d "$d"
       - name: Confirm mirrored three exact APKs before measuring
         run: |
           python3 - <<'PYTHON'

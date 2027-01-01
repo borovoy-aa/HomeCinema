@@ -64,12 +64,15 @@ def pack_sample(d,label,n=4,spacing=10):
   snapshot(d,f'{label}-{i}');time.sleep(spacing)
 def check_launch(text,kind):
  assert 'Status: ok'in text and 'Activity: '+PKG+'/.MainActivity'in text,text
- m=re.search(r'^TotalTime: (\d+)$',text,re.M)
+ # Existing-task hot returns no TotalTime on API34. WaitTime is the
+ # same Android am -W command completion metric on every warm sample.
+ metric='TotalTime' if kind=='cold' else 'WaitTime'
+ m=re.search(r'^'+metric+r': (\d+)$',text,re.M)
  assert m,text
- mode=re.search(r'^LaunchState: (\w+)$',text,re.M)
+ mode=re.search(r'^LaunchState: (.+)$',text,re.M)
  if kind=='cold':assert mode and mode[1]=='COLD',text
- # Same PID and activity reported by am are a separate warm proof.
- return {'ms':int(m[1]),'launchState':mode[1] if mode else 'unreported','raw':text}
+ # Warm same PID + foreground task identity are checked separately.
+ return {'ms':int(m[1]),'metric':metric,'launchState':mode[1] if mode else 'unreported','raw':text}
 def summary(v):
  t=sorted(v);assert len(t)==30
  def q(p):return t[math.ceil(len(t)*p)-1]
@@ -95,6 +98,8 @@ for serial,k in enumerate('ABCCBA',1):
        time.sleep(1)
        adb('shell','input','keyevent','KEYCODE_HOME');time.sleep(1)
        w=check_launch(action_start(),'warm');assert require_pid()==p
+       resumed=adb('shell','dumpsys','activity','activities')
+       assert any(PKG in line for line in resumed.splitlines() if 'topResumedActivity' in line or 'mResumedActivity' in line), 'warm task not confirmed resumed'
        records[k]['warm'].append(w['ms'])
        with (out/'launches.jsonl').open('a') as f:f.write(json.dumps({'seq':i+1,'pid':p,'cold':c,'warm':w})+'\n')
     # Only after timing. Official userdebug AVD read-only app/proc inspection.
@@ -128,4 +133,4 @@ for serial,k in enumerate('ABCCBA',1):
     (out/'logcat.txt').write_text(adb('logcat','-d','-s','AndroidRuntime','flutter','ActivityManager',check=False))
     adb('shell','am','force-stop',PKG);adb('uninstall',PKG)
     adb('unroot',check=False);adb('wait-for-device')
-save_json(D/'summary.json',{'coldWarm':{k:{kind:summary(v) for kind,v in d.items()} for k,d in records.items()},'order':'ABCCBA','semantics':'am -W Activity TotalTime; cold process not cold device; warm same process; n=30 each empirical p99 descriptive; offline only'})
+save_json(D/'summary.json',{'coldWarm':{k:{kind:summary(v) for kind,v in d.items()} for k,d in records.items()},'order':'ABCCBA','semantics':'cold am -W TotalTime (process, not cold device); warm am -W WaitTime (same PID and confirmed resumed task, not first-frame time); n=30 each empirical p99 descriptive; offline only'})
