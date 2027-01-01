@@ -1,0 +1,70 @@
+name: NODE01 exact A-B-C CodSpeed profiles
+on:
+  push:
+    branches: ['test/node01-latency-measure-*']
+permissions:
+  contents: read
+jobs:
+  profiles:
+    # Applying/committing this test-only harness is NOT permission to run it.
+    # Create this ref only after freezing C, setting test/latency_perf/C.sha and approving its exact controller commit.
+    if: github.ref == format('refs/heads/test/node01-latency-measure-{0}', github.sha)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: '1.85.1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c
+        with:
+          gradle-version: '8.11.1'
+      - name: Verify exact immutable sources, prepare ordinary Linux runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          C="$(cat test/latency_perf/C.sha)"
+          [[ "$C" =~ ^[0-9a-f]{40}$ ]]
+          A=6f7a59b3ab1a161266c6886a45f1c08f8800a3a6
+          B=bf8ff98972111dbf9a067d75a2721cecb2d533e1
+          trees="$RUNNER_TEMP/trees"; mkdir -p "$trees"
+          for v in A B C; do
+            git fetch --no-tags --depth=1 origin "${!v}"
+            git worktree add --detach "$trees/$v" "${!v}"
+          done
+          rustup toolchain install 1.85.1 --profile minimal
+          curl -fsSL --retry 3 https://codspeed.io/v5.8.3/install.sh -o "$RUNNER_TEMP/codspeed-installer.sh"
+          echo "4caae47433db30b62081e63f792d2749eec935b06b5b5f5ce1727f4bb062a35d  $RUNNER_TEMP/codspeed-installer.sh" | sha256sum -c
+          bash "$RUNNER_TEMP/codspeed-installer.sh" --quiet
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          python3 -m venv "$RUNNER_TEMP/profiles-py"
+          "$RUNNER_TEMP/profiles-py/bin/pip" install --only-binary=:all: msgpack==1.1.1 zstandard==0.25.0
+          "$RUNNER_TEMP/profiles-py/bin/python" -B test/latency_perf/test_gate.py
+          "$RUNNER_TEMP/profiles-py/bin/python" -B test/latency_perf/test_heap.py
+      - name: No parallel measurements on this runner
+        run: bash test/latency_perf/abc.sh "$(cat test/latency_perf/C.sha)" "$RUNNER_TEMP/trees" "$RUNNER_TEMP/evidence"
+      - name: Parse profiles, preserve failures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          "$RUNNER_TEMP/profiles-py/bin/python" test/latency_perf/gate.py "$RUNNER_TEMP/evidence"
+      - name: Hash all raw evidence
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/evidence"
+          printf '%s\n' "$GITHUB_SHA" > harness.sha
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: NODE01-latency-ABC-CodSpeed
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 14
