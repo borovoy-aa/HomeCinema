@@ -54,7 +54,20 @@ class TvToolkitCard extends StatelessWidget {
       nodeNote(time == null ? 'ТВ сохранён. Связь с приложением на телефоне не проверена.'
           : 'В $time телевизор обратился к приложению на телефоне.'),
       const Divider(),
-      action(Icons.gamepad_outlined, 'Пульт', onRemote, 'Проверить способ управления'),
+      if (onRemote != null && fresh && state['linked.$id'] == true)
+        ExpansionTile(
+          key: ValueKey('toolkit-remote-choice:$id'),
+          tilePadding: EdgeInsets.zero,
+          leading: const Icon(Icons.gamepad_outlined, color: accent),
+          title: const Text('Пульт'),
+          subtitle: const Text('Управление через отладку ТВ'),
+          children: [
+            nodeNote('Личность ТВ не проверена. Если адрес в сети изменился, команды могут попасть на другой телевизор.'),
+            action(Icons.chevron_right, 'Открыть пульт ADB', onRemote),
+          ],
+        )
+      else
+        action(Icons.gamepad_outlined, 'Пульт', onRemote, 'Проверить способ управления'),
       action(Icons.folder_outlined, 'Отправить файл', onFiles, 'Выбор файла и получателя. На ТВ потребуется подтверждение.'),
       action(Icons.fact_check_outlined, 'Проверить работу', onCheck, 'Поиск, передача данных и видео проверяются отдельно.'),
       ExpansionTile(
