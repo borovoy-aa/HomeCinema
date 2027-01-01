@@ -1,0 +1,95 @@
+name: NODE01 TV latency three-revision lab
+on:
+  push:
+    branches: ['test/node01-tv-matrix-smoke-*', 'test/node01-tv-matrix-full-*']
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build exact immutable A, B, C APKs before going offline
+        run: |
+          set -euo pipefail
+          ref="$GITHUB_REF_NAME"; C="${ref##*-}"; [[ "$C" =~ ^[0-9a-f]{40}$ ]]
+          case "$ref" in
+            test/node01-tv-matrix-smoke-*) mode=1;;
+            test/node01-tv-matrix-full-*) mode=10;;
+            *) exit 1;;
+          esac
+          echo "BLOCKS=$mode" >> "$GITHUB_ENV"
+          A=6f7a59b3ab1a161266c6886a45f1c08f8800a3a6; B=bf8ff98972111dbf9a067d75a2721cecb2d533e1
+          mkdir -p build/lab/manifests
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-pil ffmpeg
+          /usr/bin/python3 -B test/latency/test_matrix_rules.py
+          S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$S" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools' 'emulator'
+          image='system-images;android-34;android-tv;x86'
+          "$S" "$image" </dev/null
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/node01-avd" >> "$GITHUB_ENV"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/node01-avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name node01_tv --package "$image" --device tv_1080p
+          python3 tools/prepare.py --lampa-only
+          for name in A B C; do
+            rev="${!name}"; dir="$RUNNER_TEMP/code-$name"
+            git fetch --depth=1 origin "$rev"
+            git worktree add -f --detach "$dir" "$rev"
+            test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
+            # Verify vendor definitions and cached web inputs before sharing generated assets.
+            for src in tools/prepare.py tools/patch_hls.py tools/patch_search_more.py tools/fetch_pinned.py; do
+              test "$(git -C "$dir" rev-parse HEAD:$src)" = "$(git rev-parse HEAD:$src)"
+            done
+            mkdir -p "$dir/tv/generated/assets"; cp -a tv/generated/assets/. "$dir/tv/generated/assets/"
+            (cd "$dir/android" && gradle --no-daemon :tv:assembleDebug)
+            apk="$dir/tv/build/outputs/apk/debug/tv-debug.apk"
+            /usr/bin/python3 -c 'import sys,json,hashlib,pathlib; n,s,p=sys.argv[1:];print(json.dumps({n:{"sha":s,"apk":p,"apkSha256":hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()}}))' "$name" "$rev" "$apk" > "build/lab/manifests/$name.json"
+          done
+          jq -s add build/lab/manifests/*.json > build/lab/products.json
+          curl --fail --silent --show-error --location 'https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v47.0/linux-amd64/trace_processor_shell' -o "$RUNNER_TEMP/node01-trace-processor"
+          echo "832425c3c7934904d1e0ec1721beb51423de7dbcf399a899973f2b6b464603fa  $RUNNER_TEMP/node01-trace-processor" | sha256sum -c -
+          chmod u+x "$RUNNER_TEMP/node01-trace-processor"
+      - name: Run on one 2 GiB offline TV AVD, separate native and pixels observations
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm; sudo chmod a+rw /dev/kvm
+          sudo ip netns add node01-tv-lat; sudo ip -n node01-tv-lat link set lo up
+          trap 'sudo ip netns del node01-tv-lat' EXIT
+          sudo ip netns exec node01-tv-lat sudo -u "$USER" env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" BLOCKS="$BLOCKS" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" bash -c '
+            set -euo pipefail
+            adb start-server
+            emulator -avd node01_tv -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 2048 -no-snapshot -accel on > build/lab/emulator.log 2>&1 &
+            emu=$!; trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+            timeout 180 adb wait-for-device
+            timeout 210 python3 test/acceptance/boot_wait.py
+            adb shell input keyevent 82
+            adb shell wm size 1280x720
+            /usr/bin/python3 -B test/latency/tv_matrix.py --manifest build/lab/products.json --blocks "$BLOCKS" --out build/lab/evidence --diagnostic
+          '
+      - name: Export FrameTimeline, media/compositor slices and task scheduling independently
+        if: always()
+        run: |
+          set -euo pipefail
+          for trace in build/lab/evidence/trace-*/startup.pftrace; do
+            test -s "$trace"; dir=$(dirname "$trace")
+            for query in frames slices scheduler loss; do
+              "$RUNNER_TEMP/node01-trace-processor" -q "test/latency/$query.sql" "$trace" > "$dir/$query.csv"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: node01-tv-matrix-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/lab
+          if-no-files-found: error
