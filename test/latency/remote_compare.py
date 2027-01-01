@@ -79,13 +79,14 @@ def trial(a):
         raise RuntimeError("Refusing non-emulator target")
     for apk in (a.apk,a.test_apk):
         sp.run(adb+["install","-r","-t",str(apk.resolve())],check=True,timeout=120)
-    tag=secrets.token_hex(8);proc=[]; samples=[]; shots=[]; errors=[]
+    tag=secrets.token_hex(8);proc=[]; samples=[]; shots=[]; errors=[];previous_readback=False;focused_rgb=None
     ident={"source":sp.check_output(["git","-C",str(src),"rev-parse","HEAD"],text=True).strip(),
            "apkSha256":hashlib.sha256(a.apk.read_bytes()).hexdigest(),"probeApkSha256":hashlib.sha256(a.test_apk.read_bytes()).hexdigest(),
            "transport":"host platform-tools adb, not Android Installer/libadb. Clock domains NOT subtracted.",
            "observation":"TvHome in debug test APK process; swap submitted is NOT display presentation; host observation includes logcat delivery.",
            "serial":avd,"sdk":sp.check_output(adb+["shell","getprop","ro.build.version.sdk"],text=True).strip(),
-           "plannedCommands":a.count,"plannedReconnects":a.reconnect}
+           "plannedCommands":a.count,"plannedReconnects":a.reconnect,
+           "sparseReadbackEvery":a.capture_every,"readbackMetric":"Upper bound to seeing expected focus colour in emulator compositor after screenshot returns; includes observation cost, NOT hardware display time."}
     (out/"manifest.json").write_text(json.dumps(ident,indent=2))
     start=time.monotonic()
     try:
@@ -126,11 +127,26 @@ def trial(a):
                          hostIssueNs=sent,hostAckNs=ack,hostObservedNs=observed,
                          tvDispatchNs=dispatch,tvFocusNs=focus,tvCommitNs=commit)
                 if row["warm"]==row["epochStart"]: raise AssertionError("unexpected reuse/reconnect classification")
+                row["previousCommandSampledFramebuffer"]=previous_readback
+                previous_readback=(i in (1,2) or bool(a.capture_every and i%a.capture_every==0 and i<a.count))
+                if previous_readback:
+                    t0=time.monotonic_ns();image=capture(adb);t1=time.monotonic_ns()
+                    colour=pixel(image,(x,y))
+                    if i in (1,2):
+                        shots.append((image,(x,y)))
+                        save_capture(image,out/f"focus-{i}.png")
+                        if i==2:
+                            first=pixel(shots[0][0],shots[0][1]);second=pixel(shots[1][0],shots[1][1])
+                            if max(abs(u-v) for u,v in zip(first,second))>3:raise AssertionError("inconsistent focus swatch")
+                            focused_rgb=first
+                    elif max(abs(u-v) for u,v in zip(focused_rgb,colour))>3:
+                        # The frame was committed, but a compositor screenshot can still contain the prior buffer.
+                        # Observe once more; never repeat the user's key.
+                        time.sleep(.025);image=capture(adb);t1=time.monotonic_ns();colour=pixel(image,(x,y))
+                        row["readbackRepeated"]=True
+                        if max(abs(u-v) for u,v in zip(focused_rgb,colour))>3:raise AssertionError(f"missing focus pixel on observation {i}")
+                    row.update(hostIssueToObservedFocusPixelUpperMs=(t1-sent)/NS,readbackObservationCostMs=(t1-t0)/NS,focusRgb=colour)
                 record.write(json.dumps(row,separators=(",",":"))+"\n");samples.append(row)
-                # Outside timing interval. Opposite-focus screenshots corroborate render changes; not optical timing.
-                if i in (1,2):
-                    image=capture(adb);shots.append((image,(x,y)))
-                    save_capture(image,out/f"focus-{i}.png")
             send("quit")
             if cli.wait(timeout=8)!=0 or instr.wait(timeout=12)!=0: raise RuntimeError("nonzero observer or driver exit")
         result=(out/"am-instrument.txt").read_text(errors="replace")
@@ -159,5 +175,6 @@ def trial(a):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for k in ("checkout","apk","test-apk","out"):p.add_argument("--"+k,required=True,type=pathlib.Path)
+    p.add_argument("--capture-every",type=int,default=0)
     p.add_argument("--count",type=int,default=1000);p.add_argument("--reconnect",type=int,default=30)
     trial(p.parse_args())
