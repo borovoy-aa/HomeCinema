@@ -27,7 +27,8 @@ jobs:
           C 53154423601 e34c2c25e86955ffb0373f0b60f49b9e2bd7db18 18409201554 d70d75c63e1973c9f7dc016a0e49f0beb4eb49320a169a4ee47e7add9113869d
           ROWS
           while read -r label run sha artifact digest; do
-            gh api repos/borovoy-aa/HomeCinema/actions/runs/"$run" > "$d/$label-run.json"
+            run_ref="$run"; if [[ "$label" == C ]]; then run_ref="$run/attempts/1"; fi
+            gh api repos/borovoy-aa/HomeCinema/actions/runs/"$run_ref" > "$d/$label-run.json"
             test "$(jq -r .head_sha "$d/$label-run.json")" = "$sha"
             test "$(jq -r .conclusion "$d/$label-run.json")" = success
             gh api repos/borovoy-aa/HomeCinema/actions/artifacts/"$artifact"/zip > "$d/$label.zip"
