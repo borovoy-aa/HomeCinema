@@ -1,0 +1,45 @@
+plugins {
+    id 'java'
+    id 'me.champeau.jmh' version '0.7.2'
+}
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+// The benchmarks share the package of the phone classes they measure, which are
+// package-private. Only classes that do not need the Android SDK are compiled.
+sourceSets {
+    jmh {
+        java {
+            srcDir '../android/app/src/main/java'
+            include 'dev/hck/homecinema/TorrentMagnet.java'
+            include 'dev/hck/homecinema/NativeTorrent.java'
+            include 'dev/hck/homecinema/AdbWire.java'
+            include 'dev/hck/homecinema/GuestTar.java'
+            include 'dev/hck/homecinema/*Benchmark.java'
+        }
+    }
+}
+
+jmh {
+    jmhVersion = '0.2.1'
+    benchmarkMode = ['avgt']
+    timeUnit = 'us'
+    failOnError = true
+    warmupIterations = 3
+    warmup = '1s'
+    iterations = 5
+    timeOnIteration = '1s'
+    fork = 1
+    forceGC = true
+    jvmArgsAppend = ['-Djava.library.path=' + file('../build/bench-native').absolutePath]
+    def filter = System.getenv('BENCH_FILTER')
+    if (filter) includes = [filter]
+}
