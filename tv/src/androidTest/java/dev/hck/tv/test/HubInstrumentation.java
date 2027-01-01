@@ -36,8 +36,10 @@ public final class HubInstrumentation extends Instrumentation {
     private final StringBuilder memoryProof=new StringBuilder();
     private boolean memoryChecked;
     private long rateSize;
+    private String offlineFileMode;
     @Override public void onCreate(Bundle args){
         super.onCreate(args);tvImage=args==null||!"aosp".equals(args.getString("node01Kind"));
+        if(args!=null)offlineFileMode=args.getString("node01OfflineFileMode");
         if(args!=null&&args.getString("node01RateSize")!=null)rateSize=Long.parseLong(args.getString("node01RateSize"));start();
     }
     private String launcherCategory(){return tvImage?Intent.CATEGORY_LEANBACK_LAUNCHER:Intent.CATEGORY_LAUNCHER;}
@@ -398,6 +400,7 @@ public final class HubInstrumentation extends Instrumentation {
     @Override public void onStart(){
         Bundle result=new Bundle();
         try {
+            if(offlineFileMode!=null){result.putString("stream","\n"+new TvOfflineFileProbe(this).run(offlineFileMode)+"\n");finish(Activity.RESULT_OK,result);return;}
             if(rateSize>0){result.putString("stream","\n"+checkRate());finish(Activity.RESULT_OK,result);return;}
             checkRoutes();
             result.putString("stream","\nNODE01 TV hub real Activity/D-pad/exit tests PASSED\n"+

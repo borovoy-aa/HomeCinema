@@ -637,6 +637,31 @@ public class Hub extends Service {
         boolean ok=gateway.tvFiles.issue(id,key,receipt,()->fileGateway()==gateway&&receipt!=null&&inbox.receipt()==receipt&&key.equals(bindings.getString("key."+id,"")));
         PhoneTrace.log("phone.tv_file",1,ok?1:0,0);return ok;
     }
+    /** Phone owner only, selected saved TV. No new endpoint or listener.
+     * Gateway/key, selection and network changes retire this personal offer. */
+    static Map<String,Object> offerPersonalFile(Context c,String id,PersonalMediaLibrary.CopyFile file){
+        API gateway=fileGateway();Context app=c.getApplicationContext();
+        SharedPreferences bindings=prefs(app);
+        if(id==null||!id.equals(playbackSelected(bindings))||gateway==null)
+            return Collections.singletonMap("status","tv_unready");
+        ToolboxTarget target=toolboxTarget(app,id);
+        if(target==null)return Collections.singletonMap("status","tv_unready");
+        if(file==null||!dev.hck.diag.TvFileFormat.size(file.size())||
+            !file.mime().equals(dev.hck.diag.TvFileFormat.mime(file.name)))
+            return Collections.singletonMap("status","unsupported");
+        String savedScope=bindings.getString("deviceScope","{}"),savedTvs=bindings.getString("tvs","[]");
+        int epoch=NetworkDoctor.stamp(app);
+        if(epoch<=0||!id.equals(playbackSelected(bindings))||!target.same(toolboxTarget(app,id)))
+            return Collections.singletonMap("status","tv_unready");
+        boolean ok=gateway.tvFiles.issueCopy(id,target.key,file.name,file,
+            ()->fileGateway()==gateway&&file.currentGrant()&&target.key.equals(bindings.getString("key."+id,""))&&
+                savedScope.equals(bindings.getString("deviceScope","{}"))&&savedTvs.equals(bindings.getString("tvs","[]")),
+            ()->NetworkDoctor.stamp(app)==epoch);
+        PhoneTrace.log("phone.tv_file",1,ok?1:0,0);
+        return Collections.singletonMap("status",ok?"offered":"not_offered");
+    }
+    static void cancelPersonalFile(){API gateway=fileGateway();if(gateway!=null)gateway.tvFiles.cancelPersonal();}
+    static void cancelReceiptFile(){API gateway=fileGateway();if(gateway!=null)gateway.tvFiles.cancelReceipt();PhoneTrace.log("phone.tv_file",2,0,0);}
     static void cancelFile(){API gateway=fileGateway();if(gateway!=null)gateway.tvFiles.cancel();PhoneTrace.log("phone.tv_file",2,0,0);}
     static File panelCertificate(){
         Hub h=current;return h==null||h.destroyed||h.panel==null?null:h.panel.certificate();

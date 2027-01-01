@@ -26,6 +26,25 @@ Future<void> selectOmniTab(WidgetTester tester, String tab) async {
   }
 }
 
+// Existing management scenarios start from the real entry in each configuration.
+Future<void> openTvManagement(WidgetTester tester) async {
+  await selectOmniTab(tester, 'television');
+  if (!const bool.fromEnvironment('NODE01_TV_TOOLKIT')) return;
+  final card = find.byKey(const ValueKey('tv-toolkit-card'));
+  expect(card, findsOneWidget);
+  Future<void> tapEntry(String label) async {
+    final item = find.descendant(of: card, matching: find.text(label));
+    await tester.ensureVisible(item);
+    await tester.pumpAndSettle();
+    expect(item.hitTestable(), findsOneWidget);
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+  }
+  await tapEntry('Подробнее');
+  await tapEntry('Подключение');
+  expect(card, findsNothing);
+}
+
 Future<void> goServerSection(WidgetTester tester, String title) async {
   if (title == 'Обзор') { await selectOmniTab(tester, 'cinema'); return; }
   if (title == 'Файлы') { await selectOmniTab(tester, 'files'); return; }
@@ -824,15 +843,19 @@ void main() {
     expect(serviceCalls,0);
     await tester.pumpWidget(const SizedBox.shrink());
   });
-  testWidgets('TV file offer requires selecting a paired TV and can be revoked', (tester) async {
+  for (final scale in [1.0,1.3]) {
+  testWidgets('TV file copy requires explicit paired TV and can be revoked at ${scale}x', (tester) async {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
+    tester.platformDispatcher.textScaleFactorTestValue=scale;
+    addTearDown(tester.view.resetPhysicalSize);addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     const a='0123456789abcdef0123456789abcdef', b='11111111111111111111111111111111', c='22222222222222222222222222222222';
     final storage=<String,String>{'config':jsonEncode(defaults()),'tvs':jsonEncode([
       {'id':a,'name':'Гостиная','host':'192.168.1.20','port':5555,'installed':true},
       {'id':b,'name':'Спальня','host':'192.168.1.21','port':5555,'installed':true},
       {'id':c,'name':'Не привязан','host':'192.168.1.22','port':5555,'installed':false},
     ])};
-    final calls=<String>[];String offered='idle';int services=0;
+    final calls=<String>[];String offered='verified';int services=0;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(native,(call) async {
       switch(call.method){
         case 'load':return storage[call.arguments['key']]??'';
@@ -851,17 +874,21 @@ void main() {
       await tester.ensureVisible(f);await tester.pumpAndSettle();expect(f.hitTestable(),findsOneWidget);
       await tester.tap(f);await tester.pumpAndSettle();
     }
-    await tapVisible('Отправить на телевизор');expect(calls,isEmpty);
-    expect(find.text('Куда отправить файл?'),findsOneWidget);
+    expect(find.textContaining('Отзыв предложения не удаляет уже сохранённую копию.'),findsOneWidget);
+    expect(find.textContaining('Сохранение и открытие проверьте на самом ТВ.'),findsOneWidget);
+    expect(find.textContaining('Воспроизведение подтверждено'),findsNothing);
+    await tapVisible('Сохранить на ТВ');expect(calls,isEmpty);
+    expect(find.text('Куда сохранить файл?'),findsOneWidget);
     expect(find.text('Не привязан'),findsNothing);
     await tester.binding.handlePopRoute();await tester.pumpAndSettle();expect(calls,isEmpty);
-    await tapVisible('Отправить на телевизор');
+    await tapVisible('Сохранить на ТВ');
     await tester.tap(find.text('Спальня'));await tester.pumpAndSettle();expect(calls,[b]);
     expect(find.textContaining('Предложение ждёт подтверждения'),findsOneWidget);
-    expect(find.text('Отправить на телевизор'),findsNothing);
+    expect(find.text('Сохранить на ТВ'),findsNothing);
     await tapVisible('Отменить передачу на ТВ');expect(calls,[b,'cancel']);
-    expect(services,0);await tester.pumpWidget(const SizedBox.shrink());
+    expect(services,0);expect(tester.takeException(),isNull);await tester.pumpWidget(const SizedBox.shrink());
   });
+  }
   testWidgets('Unchanged phone status does not rebuild dashboard; pause has no polls', (tester) async {
     tester.view.physicalSize=const Size(720,1560);tester.view.devicePixelRatio=2;
     const id='0123456789abcdef0123456789abcdef';
@@ -961,7 +988,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final quickRemote=find.byKey(const ValueKey('tv-remote-entry'));
     await tester.scrollUntilVisible(quickRemote,180,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(quickRemote);await tester.pumpAndSettle();
@@ -1061,7 +1088,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
@@ -1122,7 +1149,7 @@ void main() {
         }
       });
     await tester.pumpWidget(const HomeCinema());await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final open=find.text('Управление телевизором');
     await tester.scrollUntilVisible(open,300,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(open);await tester.pumpAndSettle();
@@ -1548,7 +1575,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final target = find.text('Расширения для этого ТВ').first;
     await tester.scrollUntilVisible(target, 350, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(target);
@@ -1676,7 +1703,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final client = find.textContaining('Клиент: ранее установлен через NODE01');
     await tester.scrollUntilVisible(client, 200, scrollable: find.byType(Scrollable).first);
     await tester.ensureVisible(client);
@@ -1731,7 +1758,7 @@ void main() {
     });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     Future<void> tapClient(String text) async {
       final target = find.text(text);
       if (target.evaluate().isEmpty) {
@@ -1919,7 +1946,7 @@ void main() {
         });
     await tester.pumpWidget(const HomeCinema());
     await tester.pumpAndSettle();
-    await selectOmniTab(tester,'television');
+    await openTvManagement(tester);
     final check=find.text('Проверить состояние клиента');
     await tester.scrollUntilVisible(check,180,scrollable:find.byType(Scrollable).first);
     await tester.ensureVisible(check);await tester.pumpAndSettle();

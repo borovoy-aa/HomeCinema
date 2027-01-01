@@ -172,6 +172,7 @@ void main() {
     await reveal(tester,play);
     await tester.tap(play);await tester.pumpAndSettle();
     expect(find.text('Заменить просмотр на TCL?'),findsOneWidget);
+    expect(find.textContaining('Оставьте телефон и NODE01 включёнными.'),findsOneWidget);
     expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);
     await tester.tap(find.text('Отмена'));await tester.pumpAndSettle();
     expect(calls.where((s)=>s=='personalPlaybackOffer'),isEmpty);

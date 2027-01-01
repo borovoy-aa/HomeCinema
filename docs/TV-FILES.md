@@ -5,14 +5,20 @@ a network filesystem or general-purpose media server.
 
 ## User path
 
-1. Receive a personal photo/video from your browser into the existing phone
-   NODE Drop inbox. Phone Files → saved file → **Отправить на телевизор**,
-   select one previously paired TV. No data is transferred at this step.
+1. Choose an explicit phone-side source and one previously paired TV:
+   * **NODE Drop**: receive a photo/video from your browser, open the saved
+     file, and choose **Сохранить на ТВ**.
+   * **Личные медиа**: select a local folder with Android DocumentsUI, then
+     a supported video from the current scan. **Сохранить на ТВ** offers an
+     independent copy after confirmation. **Смотреть с телефона** streams
+     from the phone instead; it is not a saved TV copy.
+   An offer alone does not transfer the file.
 2. Open **Файлы** in the NODE01 TV Hub (integrated nonexported `.TvFiles`
    Activity). A one-time check shows
    the offer, file name/size and whether the TV has sufficient disk space.
    No offer: use **Проверить предложение** after sending it from the phone.
-3. TV user explicitly accepts. The station transfers the exact offered file
+3. TV user explicitly accepts. Available disk capacity is reported after the
+   existing reserve. The station transfers the exact offered file
    once using the paired TV's pinned local HTTPS connection. On-screen
    progress is actual bytes written, with a final integrity check.
 4. Open the confirmed local receipt manually; photo decode is sampled and
@@ -37,8 +43,11 @@ a network filesystem or general-purpose media server.
 - Supported PNG/JPEG/MP4/MOV/MKV/WebM only; length and narrow name/header
   validation. Existing PDF can still be shared through the phone's regular
   system share chooser, not the TV viewer. One TV-private receipt with
-  explicit deletion, no broad storage permission; original phone receipt
-  retained. 8 GiB wire cap and TV free-space check with 512 MiB reserve,
+  explicit deletion, no broad storage permission; original phone receipt or
+  SAF source retained. The new SAF path reuses a persisted read grant and
+  selected document snapshot; no arbitrary TV-provided paths, URIs or new
+  phone copy. Revocation, changed source or expired ticket deny subsequent
+  I/O. A pending status is a snapshot, not proof that the source is readable. 8 GiB wire cap and TV free-space check with 512 MiB reserve,
   rechecked per MiB and at commit. A 64 MiB compressed image decoding guard
   and sampled decoded pixel cap protect the TV; videos use platform decoder,
   no transcoding or secondary server.
@@ -71,6 +80,8 @@ query/refusal, replay, revoke, deadline, digest mismatch and file equality.
 The combined emulator workflow also tests offline guidance, a synthetic local PNG
 opened by the actual viewer over D-pad, and Back returning to the hub. These
 are not physical Android TV decoder or storage measurements.
+The PR03 SAF preflight and new regression matrix are documented in
+[the P1 integration report](acceptance/TOOLKIT-P1-INTEGRATED.md).
 Physical TCL / Mi8, 720p/1080p D-pad, image/video codec/quality, free disk and
-sustained throughput remain acceptance gates. SAF media library integration
-and multiple-file storage are separate later work.
+sustained throughput remain acceptance gates. Multiple-file storage remains
+separate later work.

@@ -98,6 +98,22 @@ java -ea -cp "$cp" dev.hck.homecinema.PanelCastTest
 java -ea -cp "$cp" dev.hck.homecinema.RootPreflightTest
 java -ea -cp "$cp" dev.hck.tv.TvFileInboxTest
 java -ea -cp "$cp" dev.hck.homecinema.TvFileProtocolTest
+# PR03: compile pure-JVM SAF/copy fixtures against the production classes.
+javac -d "$d" -cp "$cp" test/Pr03SafCopySourceTest.java test/Pr03CopyCancelScopeTest.java test/Pr03FileStatusSnapshotTest.java test/TvFileInboxBoundariesTest.java test/TvFileWireBoundariesTest.java
+for pass in 1 2 3; do
+    java -ea -cp "$cp" dev.hck.homecinema.Pr03SafCopySourceTest
+    java -ea -cp "$cp" dev.hck.homecinema.Pr03CopyCancelScopeTest
+    java -ea -cp "$cp" dev.hck.homecinema.Pr03FileStatusSnapshotTest
+    java -ea -cp "$cp" dev.hck.tv.TvFileInboxBoundariesTest
+    # Existing lab fixture uses an isolated loopback-only TLS endpoint.
+    sudo unshare --net bash -euc '
+        ip link set lo up
+        test -z "$(ip -4 route show default)"
+        test -z "$(ip -6 route show default)"
+        exec sudo -u "$1" "$2" -ea -cp "$3" dev.hck.homecinema.TvFileWireBoundariesTest
+    ' -- "$USER" "$JAVA_HOME/bin/java" "$cp"
+done
+python3 test/pr03_tv_copy_prompts.py
 python3 tools/zapret2-lease-model-test.py
 node test/starter_pack_test.js
 node test/search_more_client_test.js

@@ -54,7 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           for pass in 1 2 3; do
-            flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=true test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart test/home_navigation_test.dart
+            flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=true test/tv_toolkit_card_test.dart test/tv_toolkit_evidence_test.dart test/home_navigation_test.dart test/widget_test.dart test/personal_media_widget_test.dart test/pr03_saf_copy_widget_test.dart
           done
       - name: Capture UI review fixtures
         run: |

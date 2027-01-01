@@ -109,12 +109,13 @@ public final class TvFiles extends Activity {
             status.setText(saved.getName());description.setText(size(saved.length())+" · Сохранён на телевизоре\n"+(note==null?"Откройте вручную. Для нового файла сначала удалите эту копию.":note));
             first=add("Открыть",()->open(saved));add("Удалить",()->confirmDelete(saved));add("Назад",this::finish);
         }else if(offered!=null&&task==null){
-            status.setText("Файл с телефона");description.setText(offered.name+" · "+size(offered.size)+"\n"+(offered.size>files.capacity()?"Недостаточно свободного места на ТВ.":"Сохранить копию только на этом телевизоре?"));
-            if(offered.size<=files.capacity())first=add("Принять файл",this::receive);
+            long capacity=files.capacity(); // transferable bytes after the existing disk reserve and cap
+            status.setText("Файл с телефона");description.setText(size(offered.size)+" · Доступно для копии: "+size(capacity)+"\n"+offered.name+"\n"+(offered.size>capacity?"Недостаточно места на ТВ.":"Сохранить копию только на этом телевизоре?"));
+            if(offered.size<=capacity)first=add("Принять файл",this::receive);
             else first=add("Обновить",this::check);
             add("Назад",this::finish);
         }else{
-            description.setText(note==null?(files.capacity()<16?"Для новой копии недостаточно места на ТВ. Освободите место, затем проверьте предложение.":"На телефоне откройте «Файлы», выберите сохранённый файл и «Отправить на телевизор»."):note);
+            description.setText(note==null?(files.capacity()<16?"Для новой копии недостаточно места на ТВ. Освободите место, затем проверьте предложение.":"На телефоне откройте «Личные медиа» или NODE Drop и нажмите «Сохранить на ТВ»."):note);
             first=add("Проверить предложение",this::check);add("Назад",this::finish);
         }
         first.requestFocus();
@@ -142,7 +143,7 @@ public final class TvFiles extends Activity {
             final Link.TvFileOffer result=next;final String reason=error;
             runOnUiThread(()->{if(!current(request))return;task=null;offered=result;
                 log(2,reason==null?(result==null?2:1):3,0);
-                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. Отправьте фото или видео с телефона и нажмите «Проверить предложение».":null);
+                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. Откройте на телефоне «Личные медиа» или NODE Drop, нажмите «Сохранить на ТВ», затем проверьте предложение.":null);
             });
         });
     }

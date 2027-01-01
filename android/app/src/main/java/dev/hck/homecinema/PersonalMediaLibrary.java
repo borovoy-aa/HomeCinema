@@ -209,6 +209,42 @@ final class PersonalMediaLibrary {
             return new PlaybackFile(indexedTree,uri,exact,entry.bytes);
         }catch(SecurityException revoked){throw new IOException("Folder access revoked",revoked);}
     }
+    /** Explicit local copy capability. Only the already authorized direct child
+     * from this scan can be used; no URI, provider, disk path or index revision
+     * supplied by the paired TV. Existing playback behavior is unchanged. */
+    final class CopyFile implements PlaybackContent {
+        final String name;
+        private final PlaybackFile playback;
+        private final long expectedModified;
+        CopyFile(PlaybackFile playback,long modified){
+            this.playback=playback;name=playback.name;expectedModified=modified;
+        }
+        public long size(){return playback.size();}
+        public String mime(){return playback.mime();}
+        boolean currentGrant(){
+            return playback.generation==grantGeneration&&playback.tree.equals(selected());
+        }
+        public boolean permitted(){
+            if(!currentGrant()||!playback.permitted())return false;
+            // A still-open descriptor can survive an unlink. Query the selected
+            // document itself, not only the persisted tree permission.
+            try(Cursor cursor=resolver.query(playback.uri,new String[]{
+                    DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED},null,null,null)){
+                return cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0)&&cursor.getLong(0)==size()
+                    &&(expectedModified<0||!cursor.isNull(1)&&cursor.getLong(1)==expectedModified)
+                    &&currentGrant();
+            }catch(RuntimeException unavailable){return false;}
+        }
+        public InputStream open(MediaRange range,BooleanSupplier sessionAllowed)throws IOException{
+            return playback.open(range,()->currentGrant()&&sessionAllowed.getAsBoolean());
+        }
+    }
+    synchronized CopyFile copyFile(String expected,int id)throws IOException{
+        PlaybackFile file=playbackFile(expected,id);
+        CopyFile copy=new CopyFile(file,entries.get(id).modified);
+        if(!copy.permitted())throw new IOException("Local media unavailable");
+        return copy;
+    }
     synchronized boolean enableHistory(boolean enabled,boolean confirmed){
         return confirmed&&history.setEnabled(enabled);
     }

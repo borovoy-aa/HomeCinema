@@ -2,13 +2,13 @@ name: TV hub emulator proof
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40', 'fix/node01-tv-toolkit-p0']
+    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40', 'fix/node01-tv-toolkit-p0', 'fix/node01-tv-toolkit-p1-integrated']
 permissions:
   contents: read
 jobs:
   tv:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -147,7 +147,17 @@ jobs:
                 python3 test/tv_latency_compare.py
               fi
               echo "Hub smoke status: $hub_status; native playback status: $native_status; large-font UI status: $ui_status"
-              test "$hub_status" -eq 0 && test "$native_status" -eq 0 && test "$ui_status" -eq 0
+              test "$hub_status" -eq 0 && test "$native_status" -eq 0 && test "$ui_status" -eq 0 || exit 1
+              # All previous device checks completed. This last test changes
+              # only the isolated, disposable CI emulator data and reboots it.
+              test "$(adb shell getprop ro.kernel.qemu | tr -d "\\r")" = 1
+              test "$(adb devices | grep -c "^emulator-")" -eq 1
+              adb shell pm clear dev.hck.tv | grep -Fx Success
+              adb shell wm size 1280x720
+              adb shell wm density 213
+              adb shell settings put system font_scale 1.3
+              export NODE01_PR03_DISPOSABLE=1 NODE01_PR03_VARIANT=P
+              python3 test/tv-offline-receipt-emulator.py --out build/tv-hub-emulator/offline-copy
             '
       - uses: actions/upload-artifact@v4
         if: always()
