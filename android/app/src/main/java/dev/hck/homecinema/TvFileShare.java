@@ -60,6 +60,22 @@ final class TvFileShare {
     private Body active;
     private String receivedHash,state="idle";
     private long confirmUntil;
+    /** Last operation state, not a fresh availability/permission assertion.
+     * The steady dashboard path must not run provider IO or acquire the
+     * transfer monitor. Only actual offer/open/body/verify authorizes bytes. */
+    private static final class StatusSnapshot {
+        final String state,target;final long deadline;final boolean expires;
+        StatusSnapshot(String state,String target,long deadline,boolean expires){
+            this.state=state;this.target=target;this.deadline=deadline;this.expires=expires;
+        }
+    }
+    private volatile StatusSnapshot status=new StatusSnapshot("idle",null,0,false);
+    /** Caller owns the transfer monitor. Never publish a Source or ticket. */
+    private void publishStatus(){
+        boolean expires=current!=null&&active==null&&("offered".equals(state)||"verifying".equals(state));
+        long deadline=expires?("offered".equals(state)?current.expires:confirmUntil):0;
+        status=new StatusSnapshot(state,current==null?null:current.id,deadline,expires);
+    }
     TvFileShare(){this(System::nanoTime);}
     TvFileShare(LongSupplier mono){this.mono=mono;}
     synchronized boolean issue(String id,String key,File file,BooleanSupplier allowed){
@@ -85,12 +101,16 @@ final class TvFileShare {
         }catch(IOException|RuntimeException e){return false;}
         byte[] nonce=new byte[32];random.nextBytes(nonce);
         current=new Offer(id,key,Base64.getUrlEncoder().withoutPadding().encodeToString(nonce),source,mono.getAsLong()+OFFER_NS);
-        state="offered";return true;
+        state="offered";publishStatus();return true;
     }
-    synchronized Map<String,Object> info(){
-        expire();Map<String,Object> m=new LinkedHashMap<>();
-        m.put("tvFileState",state);
-        if(current!=null)m.put("tvFileTarget",current.id);
+    Map<String,Object> info(){
+        StatusSnapshot snapshot=status;
+        // Display expiry using the same monotonic clock; authoritative expiry
+        // is still enforced synchronously on every subsequent network action.
+        boolean expired=snapshot.expires&&snapshot.deadline-mono.getAsLong()<=0;
+        Map<String,Object> m=new LinkedHashMap<>();
+        m.put("tvFileState",expired?"expired":snapshot.state);
+        if(!expired&&snapshot.target!=null)m.put("tvFileTarget",snapshot.target);
         return m;
     }
     synchronized Map<String,Object> offer(String id,String key){
@@ -105,18 +125,18 @@ final class TvFileShare {
         if(current==null||active!=null||!"offered".equals(state)||!current.same(id,key)||!TvFileFormat.token(token)
             ||!TvFileFormat.equal(current.token,token)||!current.fresh()||abort==null)return null;
         // Consume the offer before a data source is opened. No replay on failure.
-        state="sending";
+        state="sending";publishStatus();
         try{
             Body body=new Body(current,current.source.checkedOpen(current.source::valid),abort);
             active=body;body.schedule();return new Open(body,current.size,current.mime);
-        }catch(IOException|RuntimeException e){current=null;state="failed";throw e;}
+        }catch(IOException|RuntimeException e){current=null;state="failed";publishStatus();throw e;}
     }
     synchronized boolean verify(String id,String key,String token,String digest){
         expire();
         if(current==null||!"verifying".equals(state)||!current.same(id,key)||!TvFileFormat.equal(current.token,token)
             ||!TvFileFormat.digest(digest)||!current.fresh())return false;
         boolean match=TvFileFormat.equal(receivedHash,digest);
-        current=null;receivedHash=null;confirmUntil=0;state=match?"verified":"failed";
+        current=null;receivedHash=null;confirmUntil=0;state=match?"verified":"failed";publishStatus();
         return match;
     }
     private enum CancelScope { ALL, PERSONAL, RECEIPT }
@@ -127,14 +147,14 @@ final class TvFileShare {
         Body body;
         synchronized(this){
             if(scope!=CancelScope.ALL&&(current==null||current.source.personal!=(scope==CancelScope.PERSONAL)))return;
-            body=active;active=null;current=null;receivedHash=null;confirmUntil=0;state="idle";
+            body=active;active=null;current=null;receivedHash=null;confirmUntil=0;state="idle";publishStatus();
         }
         if(body!=null)body.abort();
     }
     private void expire(){
-        if(current!=null&&active==null&&(!current.fresh()||"offered".equals(state)&&current.expires-mono.getAsLong()<=0
-            ||"verifying".equals(state)&&confirmUntil-mono.getAsLong()<=0)){
-            current=null;receivedHash=null;confirmUntil=0;state="expired";
+        if(current!=null&&active==null&&("offered".equals(state)&&current.expires-mono.getAsLong()<=0
+            ||"verifying".equals(state)&&confirmUntil-mono.getAsLong()<=0||!current.fresh())){
+            current=null;receivedHash=null;confirmUntil=0;state="expired";publishStatus();
         }
     }
     private final class Body extends InputStream {
@@ -156,7 +176,7 @@ final class TvFileShare {
                 if(active!=this)return;
                 long now=mono.getAsLong();
                 stop=now-last>=IDLE_NS||until-now<=0||!offer.fresh()||current!=offer&&!"verified".equals(state);
-                if(stop){active=null;current=null;receivedHash=null;state="failed";}
+                if(stop){active=null;current=null;receivedHash=null;state="failed";publishStatus();}
                 else schedule();
             }
             if(stop)abort();
@@ -187,7 +207,7 @@ final class TvFileShare {
                 if(closed||active!=this||current!=offer||!live())throw new InterruptedIOException("TV file revoked");
                 hash.update(b,off,n);count+=n;last=mono.getAsLong();
                 if(count==offer.size){
-                    receivedHash=TvFileFormat.hex(hash.digest());confirmUntil=last+CONFIRM_NS;state="verifying";
+                    receivedHash=TvFileFormat.hex(hash.digest());confirmUntil=last+CONFIRM_NS;state="verifying";publishStatus();
                 }
             }
             return n;
@@ -198,6 +218,7 @@ final class TvFileShare {
                 if(active==this){
                     active=null;
                     if(count!=offer.size&&current==offer){current=null;receivedHash=null;state="failed";}
+                    publishStatus();
                 }
             }
             input.close();
