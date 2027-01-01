@@ -1,0 +1,48 @@
+name: NODE01 TV Toolkit card RED and GREEN
+on:
+  push:
+    branches: ['test/node01-toolkit-card-red-*', 'test/node01-toolkit-card-green-*']
+permissions: { contents: read }
+jobs:
+  card:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.50.4', channel: stable }
+      - name: Confirm baseline and dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$GITHUB_REF_NAME" == test/node01-toolkit-card-red-* ]]; then
+            git diff --exit-code e34c2c25e86955ffb0373f0b60f49b9e2bd7db18 HEAD -- android lib shared tv native pubspec.yaml pubspec.lock
+          fi
+          flutter --no-version-check pub get --enforce-lockfile
+          git diff --exit-code -- pubspec.lock
+      - name: D0/D1 exact tests
+        run: |
+          set -euo pipefail
+          mkdir -p build/toolkit-card
+          flutter --no-version-check test --no-pub -r expanded test/tv_toolkit_card_test.dart > build/toolkit-card/D0.txt 2>&1 || { cat build/toolkit-card/D0.txt; exit 1; }
+          cat build/toolkit-card/D0.txt
+          set +e
+          flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=true test/tv_toolkit_card_test.dart > build/toolkit-card/D1.txt 2>&1
+          rc=$?
+          set -e
+          cat build/toolkit-card/D1.txt
+          echo "$rc" > build/toolkit-card/D1.rc
+          if [[ "$GITHUB_REF_NAME" == test/node01-toolkit-card-red-* ]]; then
+            test "$rc" != 0
+            grep -F 'Expected: exactly one matching candidate' build/toolkit-card/D1.txt
+            grep -F 'tv-toolkit-card' build/toolkit-card/D1.txt
+          else
+            test "$rc" = 0
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-card-${{ github.run_id }}
+          path: build/toolkit-card
+          if-no-files-found: warn
