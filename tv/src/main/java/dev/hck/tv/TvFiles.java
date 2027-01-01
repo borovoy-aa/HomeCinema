@@ -115,7 +115,7 @@ public final class TvFiles extends Activity {
             else first=add("Обновить",this::check);
             add("Назад",this::finish);
         }else{
-            description.setText(note==null?(files.capacity()<16?"Для новой копии недостаточно места на ТВ. Освободите место, затем проверьте предложение.":"На телефоне примите файл через NODE Drop и нажмите «Сохранить на ТВ»."):note);
+            description.setText(note==null?(files.capacity()<16?"Для новой копии недостаточно места на ТВ. Освободите место, затем проверьте предложение.":"На телефоне откройте «Личные медиа» или NODE Drop и нажмите «Сохранить на ТВ»."):note);
             first=add("Проверить предложение",this::check);add("Назад",this::finish);
         }
         first.requestFocus();
@@ -143,7 +143,7 @@ public final class TvFiles extends Activity {
             final Link.TvFileOffer result=next;final String reason=error;
             runOnUiThread(()->{if(!current(request))return;task=null;offered=result;
                 log(2,reason==null?(result==null?2:1):3,0);
-                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. В NODE Drop нажмите «Сохранить на ТВ», затем проверьте предложение.":null);
+                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. В «Личных медиа» или NODE Drop нажмите «Сохранить на ТВ», затем проверьте предложение.":null);
             });
         });
     }
