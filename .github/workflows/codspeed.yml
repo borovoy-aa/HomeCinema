@@ -1,0 +1,80 @@
+name: NODE01 performance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, fix/node01-build32-physical-recovery, 'perf/**']
+    paths:
+      - '.github/workflows/codspeed.yml'
+      - 'bench/**'
+      - 'native/metrics/**'
+      - 'android/app/src/main/java/dev/hck/homecinema/AdbWire.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/GuestTar.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/*Torrent*.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/NativeMetrics.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/ProcSample.java'
+      - 'test/NativeMetricsTest.java'
+  pull_request:
+    branches: [main, fix/node01-build32-physical-recovery]
+    paths:
+      - '.github/workflows/codspeed.yml'
+      - 'bench/**'
+      - 'native/metrics/**'
+      - 'android/app/src/main/java/dev/hck/homecinema/AdbWire.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/GuestTar.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/*Torrent*.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/NativeMetrics.java'
+      - 'android/app/src/main/java/dev/hck/homecinema/ProcSample.java'
+      - 'test/NativeMetricsTest.java'
+
+permissions:
+  contents: read
+concurrency:
+  group: node01-performance-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: '1.85.1'
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - run: cargo test --locked --manifest-path native/metrics/Cargo.toml
+      - run: bash bench/native.sh rust
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        env:
+          CODSPEED_CARGO_WORKSPACE_ROOT: ${{ github.workspace }}
+        with:
+          mode: simulation,memory
+          run: ./build/bench-native/cpu/release/metrics
+  jvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Check Java and JNI parity and record host p50/p95
+        shell: bash
+        run: |
+          bash bench/native.sh jni | tee build-host.log
+          grep '^P2_HOST ' build-host.log | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          gradle-version: '8.11.1'
+      - name: Check out pinned CodSpeed JMH and instrumentation only
+        run: bash bench/prepare-jmh.sh
+      - run: gradle -p bench jmhJar
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: walltime
+          run: gradle -p bench jmh --rerun
