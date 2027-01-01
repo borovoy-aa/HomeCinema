@@ -1,0 +1,42 @@
+name: NODE01 bounded warm navigation
+on:
+  push:
+    branches: ['lab/node01-toolkit-nav-repeat-0fb5028c8dd58440d74adbedc75b12876eba23a5']
+permissions: { contents: read }
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.50.4', channel: stable}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.11.1'}
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: '10.0.x'}
+      - name: Pin product inputs and build three release-mode test APKs; one TV build
+        run: |
+          python3 -B test/toolkit_nav/analyze.py --selftest
+          bash test/toolkit_nav/build-inputs.sh
+          dest="$RUNNER_TEMP/toolkit-card/trace_processor_shell"
+          curl -fsSL 'https://commondatastorage.googleapis.com/perfetto-luci-artifacts/v47.0/linux-amd64/trace_processor_shell' -o "$dest"
+          echo "832425c3c7934904d1e0ec1721beb51423de7dbcf399a899973f2b6b464603fa  $dest" | sha256sum -c -
+          chmod 700 "$dest"
+      - name: Configure isolated Android phone and TV AVD
+        run: bash test/toolkit_nav/run-avd.sh
+      - name: Preserve partial evidence
+        if: always()
+        run: |
+          cd build/toolkit-card
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0r sha256sum > SHA256SUMS
+          test -s SHA256SUMS && sha256sum -c SHA256SUMS >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: NODE01-warm-nav-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/toolkit-card/
+          if-no-files-found: error
