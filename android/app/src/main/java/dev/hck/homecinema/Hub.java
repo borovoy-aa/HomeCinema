@@ -851,7 +851,7 @@ public class Hub extends Service {
                     public void connect()throws Exception{installer.connectRemote(target.host,target.port,step->{});}
                     public boolean ready(){return !closed.get()&&installer.isConnected();}
                     public void press(TvToolbox.Key key)throws Exception{installer.pressRemote(key,prefs(Hub.this).getBoolean("nativeMetrics",true));}
-                    public void close()throws Exception{if(closed.compareAndSet(false,true)){try{installer.disconnect();}finally{installer.close();}}}
+                    public void close()throws Exception{if(closed.compareAndSet(false,true))installer.closeRemote();}
                 };
             }
         },SystemClock::elapsedRealtime);

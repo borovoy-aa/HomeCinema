@@ -34,7 +34,14 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     private Button toggle,back;
     private volatile Surface surface;
     private volatile boolean visible,closed;
-    private final Runnable hideControls=()->{if(controlsPanel!=null&&visible&&!closed)controlsPanel.setVisibility(View.GONE);};
+    private final Runnable hideControls=()->{
+        if(controlsPanel!=null&&visible&&!closed)controlsPanel.setVisibility(View.INVISIBLE);
+    };
+    private boolean autoHide;
+    private void refreshHideDeadline(){
+        ui.removeCallbacks(hideControls);
+        if(autoHide)ui.postDelayed(hideControls,4500);
+    }
     private volatile int launchGeneration;
     private String pendingCommand="",lastCommand="";
     // Player state is owned exclusively by playerThread.
@@ -81,6 +88,9 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     }
     private Button button(String title){
         Button b=new Button(this);b.setText(title);b.setAllCaps(false);b.setTextSize(16);b.setTextColor(TEXT);
+        // The drawable already provides immediate focus. Avoid a second
+        // elevation transition on every D-pad step over the video surface.
+        b.setStateListAnimator(null);b.setElevation(0);
         android.graphics.drawable.GradientDrawable normal=new android.graphics.drawable.GradientDrawable();normal.setColor(0xff253049);normal.setCornerRadius(dp(10));
         android.graphics.drawable.GradientDrawable focus=new android.graphics.drawable.GradientDrawable();focus.setColor(0xff46527f);focus.setCornerRadius(dp(10));focus.setStroke(dp(2),ACCENT);
         android.graphics.drawable.StateListDrawable bg=new android.graphics.drawable.StateListDrawable();bg.addState(new int[]{android.R.attr.state_focused},focus);bg.addState(new int[]{},normal);b.setBackground(bg);
@@ -88,11 +98,15 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     }
     private void paint(String title,String text,boolean usable,boolean playing){
         if(closed)return;
-        heading.setText(title);status.setText(text);toggle.setText(playing?"Пауза":"Воспроизвести");toggle.setEnabled(usable);
-        controlsPanel.setVisibility(View.VISIBLE);
-        ui.removeCallbacks(hideControls);
+        if(!title.contentEquals(heading.getText()))heading.setText(title);
+        if(!text.contentEquals(status.getText()))status.setText(text);
+        String action=playing?"Пауза":"Воспроизвести";
+        if(!action.contentEquals(toggle.getText()))toggle.setText(action);
+        if(toggle.isEnabled()!=usable)toggle.setEnabled(usable);
+        if(controlsPanel.getVisibility()!=View.VISIBLE)controlsPanel.setVisibility(View.VISIBLE);
         if(usable&&!toggle.hasFocus()&&!back.hasFocus())toggle.requestFocus();
-        if(usable&&playing)ui.postDelayed(hideControls,4500);
+        autoHide=usable&&playing;
+        refreshHideDeadline();
     }
     private void render(Session s,String text){
         boolean playing=s.playing,usable=s.frame&&!s.retired;
@@ -100,10 +114,12 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event){
         if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getKeyCode()!=KeyEvent.KEYCODE_BACK&&
-            controlsPanel!=null&&controlsPanel.getVisibility()!=View.VISIBLE){
-            controlsPanel.setVisibility(View.VISIBLE);toggle.requestFocus();
-            ui.removeCallbacks(hideControls);ui.postDelayed(hideControls,4500);
-            return true; // first press reveals controls, never toggles blindly
+            controlsPanel!=null){
+            if(autoHide)refreshHideDeadline();
+            if(controlsPanel.getVisibility()!=View.VISIBLE){
+                controlsPanel.setVisibility(View.VISIBLE);toggle.requestFocus();
+                return true; // first press reveals controls, never toggles blindly
+            }
         }
         return super.dispatchKeyEvent(event);
     }
@@ -114,6 +130,9 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
             if(lastCommand.isEmpty())paint("Нет команды","Выберите видео на телефоне.",false,false);return;
         }
         if(command.equals(lastCommand)||command.equals(pendingCommand))return;
+        // Fill the first layout before surfaceCreated. Avoid measuring an
+        // empty header, then resizing the overlay during the first traversal.
+        if(active==null)paint("Открываем видео","Проверяем подтверждённую команду…",false,false);
         pendingCommand=command;launchIfReady();
     }
     @Override protected void onStart(){super.onStart();visible=true;foreground=new java.lang.ref.WeakReference<>(this);launchIfReady();}
@@ -127,7 +146,6 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
         if(closed||!visible||target==null||!target.isValid()||pendingCommand.isEmpty())return;
         String command=pendingCommand;pendingCommand="";lastCommand=command;
         int generation=++launchGeneration;
-        if(active==null)paint("Открываем видео","Проверяем подтверждённую команду…",false,false);
         try{wire.execute(()->{
             Link.PlaybackStart start;
             try{start=link.beginPlayback(command,()->alive(generation,target));}

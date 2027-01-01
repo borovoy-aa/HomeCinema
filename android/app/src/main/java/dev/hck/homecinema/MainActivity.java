@@ -1829,12 +1829,7 @@ public class MainActivity extends FlutterActivity {
                             installer.pressRemote(item.key,item.nativeEnabled);
                         }
                         public void close()throws Exception{
-                            if(closed.compareAndSet(false,true)){
-                                // libadb disconnect takes the manager lock. A
-                                // concurrent cold connect cannot publish a late
-                                // socket after this cleanup.
-                                try{installer.disconnect();}finally{installer.close();}
-                            }
+                            if(closed.compareAndSet(false,true))installer.closeRemote();
                         }
                     };
                 },()->j.stop.get()==null&&target.same(Hub.toolboxTarget(getApplicationContext(),id)));

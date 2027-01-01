@@ -2,7 +2,7 @@ name: TV hub emulator proof
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery']
+    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40']
 permissions:
   contents: read
 jobs:
@@ -33,6 +33,7 @@ jobs:
           "$S" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "emulator"
           (cd android && gradle --no-daemon :tv:assembleRelease :tv:assembleDebug :tv:assembleDebugAndroidTest -x lintVitalRelease)
           python3 test/tv_hub_contract.py
+          python3 test/tv_playback_controls_test.py
           if [ -f test/TvPhotoPlanTest.java ]; then
             mkdir -p build/tv-photo-plan
             javac -d build/tv-photo-plan tv/src/main/java/dev/hck/tv/TvPhotoPlan.java test/TvPhotoPlanTest.java
@@ -48,6 +49,16 @@ jobs:
           cp -a tv/generated/assets/. "$baseline/tv/generated/assets/"
           (cd "$baseline/android" && gradle --no-daemon :tv:assembleDebug -x lintVitalRelease)
           cp "$baseline/tv/build/outputs/apk/debug/tv-debug.apk" build/tv-memory-baseline.apk
+      - name: Build exact 6f7a59b TV APK for comparison
+        if: github.ref == 'refs/heads/fix/node01-tv-latency-40'
+        run: |
+          baseline="$RUNNER_TEMP/node01-latency-baseline"
+          git fetch --depth=1 origin 6f7a59b3ab1a161266c6886a45f1c08f8800a3a6
+          git worktree add --detach "$baseline" 6f7a59b3ab1a161266c6886a45f1c08f8800a3a6
+          mkdir -p "$baseline/tv/generated/assets" build
+          cp -a tv/generated/assets/. "$baseline/tv/generated/assets/"
+          (cd "$baseline/android" && gradle --no-daemon :tv:assembleDebug -x lintVitalRelease)
+          cp "$baseline/tv/build/outputs/apk/debug/tv-debug.apk" build/tv-latency-baseline.apk
       - name: Select official Android TV emulator image
         run: |
           S="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -132,6 +143,9 @@ jobs:
                 python3 test/tv-native-playback-emulator.py || native_status=$?
               fi
               bash test/review40-transport/android.sh candidate
+              if [ -f build/tv-latency-baseline.apk ]; then
+                python3 test/tv_latency_compare.py
+              fi
               echo "Hub smoke status: $hub_status; native playback status: $native_status; large-font UI status: $ui_status"
               test "$hub_status" -eq 0 && test "$native_status" -eq 0 && test "$ui_status" -eq 0
             '

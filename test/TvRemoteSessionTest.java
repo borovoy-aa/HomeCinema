@@ -2,6 +2,8 @@ package dev.hck.homecinema;
 
 import java.util.*;
 import java.io.IOException;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 
 public final class TvRemoteSessionTest {
     static final class Clock {long now;}
@@ -31,7 +33,44 @@ public final class TvRemoteSessionTest {
         try{action.run();throw new AssertionError("unexpected key");}catch(IOException expected){}
     }
     interface Throwing{void run()throws Exception;}
+    static void cancelDial(boolean duringOpen,boolean connectFails)throws Exception{
+        CountDownLatch entered=new CountDownLatch(1),resume=new CountDownLatch(1);
+        AtomicBoolean socket=new AtomicBoolean();
+        AtomicInteger presses=new AtomicInteger(),calls=new AtomicInteger(),closes=new AtomicInteger();
+        TvRemoteSession.Dial dial=new TvRemoteSession.Dial(()->{socket.set(false);closes.incrementAndGet();});
+        TvRemoteSession<String,String> session=new TvRemoteSession<>(String::equals,System::currentTimeMillis,TvRemoteSession::closeQuietly);
+        session.begin("old","tv");
+        FutureTask<Void> task=new FutureTask<>(()->{
+            blocked(()->session.send("old","tv","DOWN",()->new TvRemoteSession.Link<String>(){
+                void waitHere()throws Exception{entered.countDown();if(!resume.await(3,TimeUnit.SECONDS))throw new AssertionError();}
+                public void connect()throws Exception{
+                    if(!duringOpen)waitHere();
+                    dial.open(()->{
+                        calls.incrementAndGet();
+                        if(duringOpen)waitHere();
+                        socket.set(true);
+                        if(connectFails)throw new IOException("interrupted handshake");
+                        return true;
+                    });
+                }
+                public boolean ready(){return socket.get();}
+                public void press(String k){presses.incrementAndGet();}
+                public void close()throws Exception{dial.cancel();}
+            },()->true));
+            return null;
+        });
+        new Thread(task).start();
+        try{
+            assert entered.await(3,TimeUnit.SECONDS);
+            assert session.end("old");
+            session.begin("new","tv");
+        }finally{resume.countDown();}
+        task.get(4,TimeUnit.SECONDS);dial.cancel();
+        assert calls.get()==(duringOpen?1:0)&&!socket.get()&&presses.get()==0&&closes.get()==1;
+        assert session.end("new");
+    }
     public static void main(String[] args)throws Exception{
+        cancelDial(false,false);cancelDial(true,false);cancelDial(true,true);
         Fixture f=new Fixture();
         f.controller.begin("a","TV-A");
         Map<String,Object> first=f.key("a","TV-A","UP"),second=f.key("a","TV-A","RIGHT");

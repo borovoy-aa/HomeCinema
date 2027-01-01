@@ -16,6 +16,36 @@ final class TvRemoteSession<R,K> {
         void press(K key)throws Exception;
         void close()throws Exception;
     }
+    // One cold connection per Installer. The TCP probe, handshake and help
+    // command can race screen dismissal. Never wait for I/O under the gate.
+    static final class Dial {
+        private final AutoCloseable cleanup;
+        private boolean opening,closed;
+        Dial(AutoCloseable cleanup){this.cleanup=cleanup;}
+        boolean open(java.util.concurrent.Callable<Boolean> connect)throws Exception{
+            synchronized(this){
+                if(closed||opening)throw invalid();
+                opening=true;
+            }
+            boolean ok;
+            try{ok=connect.call();}
+            finally{
+                boolean release;
+                synchronized(this){opening=false;release=closed;}
+                if(release)cleanup.close();
+            }
+            synchronized(this){if(closed)throw invalid();}
+            return ok;
+        }
+        void cancel()throws Exception{
+            synchronized(this){
+                if(closed)return;
+                closed=true;
+                if(opening)return; // connection owner will release it in finally
+            }
+            cleanup.close();
+        }
+    }
     interface Factory<K>{Link<K> create()throws Exception;}
     interface Guard{boolean current();}
     private static final class Lease<R,K>{

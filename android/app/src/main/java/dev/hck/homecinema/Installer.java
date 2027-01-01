@@ -133,12 +133,16 @@ final class Installer extends AbsAdbConnectionManager {
             throw new IOException("ТВ не подтвердил получение команды плеера");
     }
     private boolean remoteFast;
+    private final TvRemoteSession.Dial remoteDial=new TvRemoteSession.Dial(()->{
+        try{disconnect();}finally{close();}
+    });
+    void closeRemote()throws Exception{remoteDial.cancel();}
     void connectRemote(String host,int port,Consumer<String> stage)throws Exception{
         // Probe/auth/identity setup only for a cold foreground remote lease.
         setTimeout(5,TimeUnit.SECONDS);
         stage.accept("Подключаем пульт");
         String problem=probe(host,port);if(!problem.isEmpty())throw new IOException(problem);
-        if(!connect(host,port))throw new IOException("Подтвердите доступ на ТВ");
+        if(!remoteDial.open(()->connect(host,port)))throw new IOException("Подтвердите доступ на ТВ");
         // Help is non-mutating; use the binder input command only when the
         // actual TV advertises keyevent. Android 11 may need legacy input.
         stage.accept("Проверяем возможности пульта");
