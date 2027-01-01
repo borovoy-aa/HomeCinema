@@ -11,7 +11,7 @@ test -s "$ANDROID_HOME/system-images/android-34/android-tv/x86/package.xml"
 echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name node01_pair --package "$image" --device tv_1080p
 test -e "$ANDROID_AVD_HOME/node01_pair.avd/config.ini"
 cp "$ANDROID_AVD_HOME/node01_pair.avd/config.ini" "$OUT/avd-config.ini"
-( lscpu; uname -a; nproc; cat /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max; cat /proc/meminfo; "$ANDROID_HOME/emulator/emulator" -version; ffmpeg -version; dpkg-query -W python3-libtorrent; java -version; gradle --version ) >"$OUT/host.txt" 2>&1
+( lscpu; uname -a; nproc; for f in /sys/fs/cgroup/cpu.max /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu/cpu.cfs_quota_us /sys/fs/cgroup/cpu/cpu.cfs_period_us /sys/fs/cgroup/memory/memory.limit_in_bytes /proc/self/cgroup; do if [[ -r "$f" ]]; then printf '%s: ' "$f"; cat "$f"; else printf '%s: unavailable\n' "$f"; fi; done; cat /proc/meminfo; "$ANDROID_HOME/emulator/emulator" -version; ffmpeg -version; dpkg-query -W python3-libtorrent; java -version; gradle --version ) >"$OUT/host.txt" 2>&1
 cp "$ANDROID_HOME/system-images/android-34/android-tv/x86/package.xml" "$OUT/image-package.xml"
 printf '%s\n' "$GITHUB_SHA" > "$OUT/controller-sha.txt"
 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x360:rate=15 -t 105 -an -c:v libx264 -preset ultrafast -crf 25 -pix_fmt yuv420p -g 15 -threads 2 -movflags +faststart "$LAB/fixed.mp4"
