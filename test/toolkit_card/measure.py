@@ -227,6 +227,65 @@ def run_leg(d,v,cycles,full,lab,n,server,pin,media,relay):
  sh(TV,'input','keyevent','4');n.wait_for(lambda:state.reported('ended'),'No clean end',20)
  after=relay.counts();(d/'endpoint.json').write_text(json.dumps({'before':before,'after':after,'delta':[b-a for a,b in zip(before,after)]}))
  if v=='D1' and before!=after:raise AssertionError(('unrequested outbound to saved TV',before,after))
+def route_class(output):
+ # This is laboratory route classification, not a DNS/provider claim. Never
+ # persist raw guest addressing/interface dumps or raw network stderr.
+ q=output.lower()
+ if any(x in q for x in ('unreachable','no route to host','network is down','not found')):return 'unreachable'
+ if re.search(r'\bdev\s+(?:wlan\d+|eth\d+)\b',q):return 'guest-lan-interface'
+ if re.search(r'\bdev\s+\S+',q):return 'other-route'
+ return 'unknown'
+def nc_class(output):
+ q=output.lower()
+ if 'refused' in q:return 'connection-refused'
+ if 'unreachable' in q or 'no route' in q:return 'network-unreachable'
+ if 'timed out' in q or 'timeout' in q:return 'timeout'
+ if 'usage:' in q or 'unknown option' in q or 'bad option' in q:return 'command-rejected'
+ return 'other-or-empty'
+def calibrate_relay(out,relay):
+ path=out/'relay-control.json'
+ data={'target':'saved-emulator-only:48271 -> tv-avd:5557','scope':'counts connections/bytes on selected fixture endpoint; not all system traffic',
+       'attempts':[],'status':'not-calibrated'}
+ def save():path.write_text(json.dumps(data,indent=2))
+ try:
+  before=relay.counts()
+  data['hostBefore']=before
+  # Prove listener availability from its own namespace. This increment is
+  # excluded from guest calibration and every subsequent measured leg.
+  with socket.create_connection(('127.0.0.1',48271),timeout=2) as probe:probe.shutdown(socket.SHUT_WR)
+  retry(lambda:relay.counts()[0]>before[0],5)
+  after=relay.counts();data['hostAfter']=after
+  assert after[0]==before[0]+1, 'unexpected additional relay connections before phone probe'
+  save()
+  for i in range(1,4):
+   row={'attempt':i,'before':relay.counts(),'route':'unknown','ncExit':None,'ncClass':'unknown'}
+   data['attempts'].append(row)
+   try:row['route']=route_class(sh(PH,'ip route get 10.0.2.2 2>&1; exit 0',timeout=6))
+   except (RuntimeError,subprocess.TimeoutExpired):row['route']='adb-route-unavailable'
+   try:
+    # sleep keeps stdin open briefly without sending any payload. A bare
+    # /dev/null can terminate nc before a connection is fully observed.
+    # Preserve the actual nc status (including error) and classify its
+    # diagnostics; never discard an unsuccessful calibration or use a
+    # different guest address/port to pass the same gate.
+    result=sh(PH,"sleep 1 | toybox nc -w 2 10.0.2.2 48271 2>&1 >/dev/null; rc=$?; printf '\\nCONTROL_RC=%d\\n' \"$rc\"",timeout=10)
+    m=re.search(r'(?:^|\n)CONTROL_RC=(\d+)$',result)
+    row['ncExit']=int(m[1]) if m else None
+    row['ncClass']=nc_class(result)
+   except subprocess.TimeoutExpired:row['ncClass']='adb-command-timeout'
+   except RuntimeError:row['ncClass']='adb-command-error'
+   try:retry(lambda:relay.counts()[0]>row['before'][0],5)
+   except AssertionError:pass
+   row['after']=relay.counts();save()
+   if row['after'][0]>row['before'][0]:
+    # Only a NEW accept during the explicit PHONE probe counts. A prior
+    # loopback listener self-test must never satisfy this condition.
+    data['positive']=[v-u for u,v in zip(after,row['after'])]
+    data['postCalibrationBaseline']=row['after']
+    data['status']='phone-accepted'
+    return
+  raise AssertionError('No phone TCP accept after three bounded pre-app probes; no measurements')
+ finally:save()
 def initialize_device(s,out):
  # All fields allowlisted; record each serial's actual root capability before
  # product setup so failure cannot conceal which emulator failed.
@@ -268,10 +327,9 @@ def main():
   server.socket=ctx.wrap_socket(server.socket,server_side=True)
   for service in (server,relay):threading.Thread(target=service.serve_forever,daemon=True).start()
   adb(TV,'reverse','tcp:18761','tcp:18761')
-  # Positive control identifies the observed endpoint BEFORE app execution.
-  sh(PH,"toybox nc -w 2 10.0.2.2 48271 </dev/null >/dev/null || true");retry(lambda:relay.counts()[0]>0,5)
-  (out/'relay-control.json').write_text(json.dumps({'target':'saved-emulator-only:48271 -> tv-avd:5557','positive':relay.counts(),'scope':'counts connections/bytes on selected fixture endpoint; not all system traffic'}))
   try:
+   # Positive control identifies the observed endpoint BEFORE app execution.
+   calibrate_relay(out,relay)
    for i,order in enumerate([('U','D0','D1'),('D0','D1','U'),('D1','U','D0')] if full else [('U','D0','D1')]):
     for v in order:run_leg(out/(str(i+1)+'-'+v),v,[17,17,16][i] if full else 2,full,lab,n,server,pin,media,relay)
   finally:
