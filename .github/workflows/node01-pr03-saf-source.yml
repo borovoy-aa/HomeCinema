@@ -1,0 +1,19 @@
+name: NODE01 PR03 SAF-source contract
+on:
+  push:
+    branches: ['lab/node01-toolkit-pr03-saf-source']
+permissions: { contents: read }
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: |
+          set -euo pipefail
+          j=android/app/src/main/java/dev/hck/homecinema
+          d="$RUNNER_TEMP/saf-source"
+          mkdir "$d"
+          javac -d "$d" "$j"/{TvFileShare,PlaybackContent,MediaRange,NodeDrop}.java shared/src/main/java/dev/hck/diag/TvFileFormat.java test/Pr03SafCopySourceTest.java
+          java -ea -cp "$d" dev.hck.homecinema.Pr03SafCopySourceTest
