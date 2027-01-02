@@ -10,7 +10,7 @@ public final class RealProwlarrFixture {
         String action=a[0],key=System.getenv("NODE01_TEST_KEY");
         if(action.startsWith("catalog-capability-")){
             int source=Integer.parseInt(a[1]),hosts=Integer.parseInt(action.substring("catalog-capability-".length()));
-            SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
+            SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key,41);
             org.json.JSONArray rows=setup.catalog();
             for(int i=0;i<rows.length();i++){
                 org.json.JSONObject row=rows.getJSONObject(i);
@@ -24,12 +24,18 @@ public final class RealProwlarrFixture {
                     String token=row.getString("alternateTlsSelection");
                     if(!"independent.example.org".equals(row.getString("alternateTlsHost"))||
                        !"authorized.example.org".equals(row.getString("alternatePrimaryHost")))throw new AssertionError("Wrong displayed domains");
+                    Map<String,Object> stale=new SourceSetup("http://127.0.0.1:9696",key,42).diagnoseSavedAlternate(source,token,true,()->true,host->{throw new AssertionError("Previous network consent accepted");});
+                    if(Boolean.TRUE.equals(stale.get("addressResponded")))throw new AssertionError("Previous network reused");
                     java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
                     Map<String,Object> tls=setup.diagnoseSavedAlternate(source,token,true,()->true,host->{
                         int n=calls.incrementAndGet();
-                        return new SourceRouteChoice.Result(n==1?"authorized.example.org".equals(host)?SourceRouteChoice.State.TCP:SourceRouteChoice.State.UNKNOWN:
-                            "independent.example.org".equals(host)?SourceRouteChoice.State.OK:SourceRouteChoice.State.UNKNOWN,-1);
+                        if(n==1&&"authorized.example.org".equals(host))return new SourceRouteChoice.Result(SourceRouteChoice.State.TCP,-1); // injected primary transport loss
+                        if(n==2&&"independent.example.org".equals(host))return SourceConnectionCheck.runDirect(new android.content.Context(),host,()->true);
+                        throw new AssertionError("Unexpected destination or duplicate call");
                     });
+                    // Same isolated listener/CA but invalid SNI identity. No HTTP is sent.
+                    SourceRouteChoice.Result wrong=SourceConnectionCheck.runDirect(new android.content.Context(),"fixture.invalid",()->true);
+                    if(wrong.state!=SourceRouteChoice.State.CERTIFICATE)throw new AssertionError("TLS hostname mismatch was not rejected");
                     if(calls.get()!=2||!Boolean.TRUE.equals(tls.get("addressResponded"))||
                         !Boolean.FALSE.equals(tls.get("tested"))||!Boolean.FALSE.equals(tls.get("searchVerified"))||!Boolean.FALSE.equals(tls.get("saved")))throw new AssertionError("TLS-only proof confused with Test/Search: "+tls.get("message"));
                 }else if(row.has("alternateTlsSelection"))throw new AssertionError("Do not invent catalog alternates");

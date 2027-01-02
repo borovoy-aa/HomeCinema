@@ -18,3 +18,9 @@ jobs:
           java-version: '17'
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg
       - run: bash tools/real-prowlarr-fixture.sh '' saved-source-contract
+      - name: Saved source host guards (old and new)
+        run: |
+          set -eu
+          cp="build/real-prowlarr/classes:build/real-prowlarr/json.jar"
+          javac -cp "$cp" -d build/real-prowlarr/classes test/SavedSourceAlternateTest.java
+          java -ea -cp "$cp" dev.hck.homecinema.SavedSourceAlternateTest

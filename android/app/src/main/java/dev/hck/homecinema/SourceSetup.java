@@ -11,6 +11,7 @@ import dev.hck.diag.ReadBudget;
 // validation and storage; never expose its API key or schema fields to Flutter.
 final class SourceSetup {
     private final String base,key;
+    private final int catalogEpoch;
     static final Object MUTATION=new Object(); // Shared by scoped proxy transactions.
     // Historical cinema-source preset. Resolve only official public Prowlarr definitions
     // and never bundle third-party URLs, credentials or media.
@@ -30,7 +31,8 @@ final class SourceSetup {
         }
         return -1;
     }
-    SourceSetup(String base,String key){this.base=base;this.key=key;}
+    SourceSetup(String base,String key){this(base,key,0);}
+    SourceSetup(String base,String key,int catalogEpoch){this.base=base;this.key=key;this.catalogEpoch=catalogEpoch;}
     private String call(String path,String method,JSONObject data)throws Exception{return call(path,method,data,-1);}
     private String call(String path,String method,JSONObject data,int waitScope)throws Exception{
         if(waitScope>=0&&(SearchResults.WAITS.pending(base)!=null||
@@ -237,14 +239,17 @@ final class SourceSetup {
                 int source=saved==null?0:ScopedProxyRoute.positive(saved.opt("id"),Integer.MAX_VALUE);
                 SavedSourceAlternate candidate=saved==null?null:SavedSourceAlternate.forCatalog(saved,row);
                 String reason=SavedSourceAlternate.reason(saved,row,candidate);
-                if(source>0)item.put("savedSourceId",source);
+                if(source>0){
+                    item.put("savedSourceId",source);
+                    if(saved.optBoolean("enable"))item.put("savedSourceFingerprint",SavedSourceAlternate.resourceFingerprint(saved));
+                }
                 if(source>0&&held(source))reason="source_limited";
                 item.put("alternateSearchSupported",false).put("alternateSearchReason",reason)
                     .put("catalogHttpsHosts",SavedSourceAlternate.catalogHttpsHosts(row));
                 if(candidate!=null&&!"source_limited".equals(reason)){
-                    if(candidate.tlsOnly)item.put("alternateTlsSelection",candidate.token)
+                    if(candidate.tlsOnly&&catalogEpoch>0)item.put("alternateTlsSelection",candidate.selectionForEpoch(catalogEpoch))
                         .put("alternateTlsHost",candidate.alternateHost).put("alternatePrimaryHost",candidate.primaryHost);
-                    else item.put("reserveSourceId",candidate.source).put("reserveSelection",candidate.token);
+                    else if(!candidate.tlsOnly)item.put("reserveSourceId",candidate.source).put("reserveSelection",candidate.token);
                 }
             }
             out.add(item);
@@ -457,7 +462,7 @@ final class SourceSetup {
             if(id(row).equals(id(selected))){if(schema!=null)return null;schema=row;}
         }
         SavedSourceAlternate candidate=SavedSourceAlternate.forCatalog(selected,schema);
-        return candidate!=null&&candidate.token.equals(selection)?candidate:null;
+        return candidate!=null&&selection.equals(candidate.selectionForEpoch(catalogEpoch))?candidate:null;
     }
     interface AlternateConnection {SourceRouteChoice.Result check(String host);}
     Map<String,Object> diagnoseSavedAlternate(int source,String token,boolean confirmed,

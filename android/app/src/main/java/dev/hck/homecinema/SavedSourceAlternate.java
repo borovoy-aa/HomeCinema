@@ -69,7 +69,7 @@ final class SavedSourceAlternate {
             }
             if(alternate==null)return null;
             if(onlyTls&&(saved.optBoolean("redirect")!=schema.optBoolean("redirect")))return null;
-            String token=digest((onlyTls?"tls-only-v1\\n":"")+canonical(configuration(saved))+"\n"+canonical(configuration(schema))+"\n"+primary+"\n"+alternate);
+            String token=digest((onlyTls?"tls-only-v1\n":"")+canonical(configuration(saved))+"\n"+canonical(configuration(schema))+"\n"+primary+"\n"+alternate);
             return new SavedSourceAlternate(source,primary,alternate,primaryHost,alternateHost,token,onlyTls?null:new JSONObject(schema.toString()),onlyTls);
         }catch(Exception malformed){return null;}
     }
@@ -111,6 +111,16 @@ final class SavedSourceAlternate {
         if("type".equals(name))return selected==1&&labels.equals(Arrays.asList("asc","desc"));
         return selected==0&&(labels.equals(Arrays.asList("created desc","created asc","seeders desc","seeders asc","size desc","size asc","title desc","title asc"))||
             labels.equals(Arrays.asList("created","title","seeders","size"))||labels.equals(Arrays.asList("created","seeders","title","size")));
+    }
+    static String resourceFingerprint(JSONObject saved)throws Exception{
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256")
+            .digest(saved.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+    String selectionForEpoch(int epoch)throws Exception{
+        if(!tlsOnly)return token;
+        // Never expose or log the local network fingerprint. The token grants
+        // no access by itself; re-read the live settings/route/epoch at action.
+        return epoch>0?digest(token+"\nnetwork-v1\n"+epoch):null;
     }
     static int catalogHttpsHosts(JSONObject row){
         Set<String> names=new HashSet<>();JSONArray urls=row==null?null:row.optJSONArray("indexerUrls");

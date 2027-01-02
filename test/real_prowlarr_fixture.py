@@ -221,7 +221,8 @@ def start_server(server):
     threading.Thread(target=server.serve_forever,daemon=True).start();return server
 def java(action,source_id,port,journal):
     env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_TEST_USER=USER,NODE01_TEST_PASS=PASS)
-    result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.RealProwlarrFixture',action,str(source_id),str(port),str(journal)],
+    tlsopts=['-Djavax.net.ssl.trustStore='+str(tls_lab_store),'-Djavax.net.ssl.trustStorePassword=fixture-only'] if action.startswith('catalog-capability-') else []
+    result=subprocess.run(['java','-ea']+tlsopts+['-cp',CP,'dev.hck.homecinema.RealProwlarrFixture',action,str(source_id),str(port),str(journal)],
         env=env,capture_output=True,text=True,timeout=90)
     if result.returncode:
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
@@ -292,6 +293,8 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
     run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',str(cakey),'-out',str(ca),'-subj','/CN=NODE01 fixture CA','-addext','basicConstraints=critical,CA:TRUE')
     run('openssl','req','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(csr),'-subj','/CN='+SOURCE)
     run('openssl','x509','-req','-in',str(csr),'-CA',str(ca),'-CAkey',str(cakey),'-CAcreateserial','-days','1','-extfile',str(ext),'-out',str(cert))
+    tls_lab_store=root/'fixture-ca.p12'
+    run('keytool','-importcert','-noprompt','-storetype','PKCS12','-keystore',str(tls_lab_store),'-storepass','fixture-only','-alias','isolated-fixture','-file',str(ca))
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
     services=[]
     for address,port in (('127.0.0.1',443),('127.0.0.1',4443),(SYNTHETIC_IP,443)):
