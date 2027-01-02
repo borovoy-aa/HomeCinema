@@ -1,0 +1,1 @@
+Recheck of the host navigation workload, not an Android HWUI or physical measurement. U = c0c6876 toolkit enabled (pre-UX), 0/1 = fcc0431 toolkit off/on. Six balanced same-runner permutations, 120 timed transitions per block × three viewports. No aggregate may erase a failed 5% cell. Preserve raw rows and report if noise prevents attribution.
