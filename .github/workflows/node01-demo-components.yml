@@ -1,4 +1,4 @@
-name: NODE01 lab recovery exception diagnostic (not end-to-end)
+name: NODE01 lab recovery UI replay expectSync (not end-to-end)
 on:
   push:
     branches: ['lab/node01-search-demo-evidence-20270102']
