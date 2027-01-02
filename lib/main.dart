@@ -4428,7 +4428,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const Text('Монитор', style: TextStyle(color: accent, fontWeight: FontWeight.w700, fontSize: 14)),
-                    if(!compact)Text(headline, textAlign: TextAlign.end,
+                    Text(headline, textAlign: TextAlign.end,
                       style: const TextStyle(color: dim, fontSize: 11)),
                   ],
                 )),
