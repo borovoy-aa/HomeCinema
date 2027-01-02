@@ -47,7 +47,9 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     final failed=searchStatus=='search_error';
     final callback=widget.onSearchDiagnostic;
     if(callback==null){(failed?(widget.onSearchFailure??widget.onSearchStatus):widget.onSearchStatus)?.call();return;}
-    // A diagnostic may pop before its source catalog arrives. Its owner is\n    // this specific search and foreground visit, not merely the route.\n    final visit=++recoveryEpoch,version=generation,visibility=_visibilityEpoch;
+    // A diagnostic may pop before its source catalog arrives. Its owner is
+    // this specific search and foreground visit, not merely the route.
+    final visit=++recoveryEpoch,version=generation,visibility=_visibilityEpoch;
     final target=widget.tvId,entered=query.text;
     bool live()=>mounted&&visible&&scopeCurrent&&origin?.isActive==true&&
       recoveryEpoch==visit&&generation==version&&_visibilityEpoch==visibility&&widget.tvId==target&&query.text==entered;
