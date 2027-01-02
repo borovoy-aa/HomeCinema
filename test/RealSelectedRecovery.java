@@ -35,7 +35,7 @@ public final class RealSelectedRecovery {
         }
         assert trackers:"Original synthetic info hash or tracker parameters were not retained";
         try{ordinary.recovery.run(base,key,query,id,raw,()->true);throw new AssertionError("Replayed selected search");}
-        catch(ParserSearch.ApiError expected){}
+        catch(ParserSearch.ApiError alreadyUsed){}
         System.out.println("Actual saved-ID search: empty first result, one confirmed selection, real magnet with original two tracker URLs, duplicate rejected");
         return found;
     }
