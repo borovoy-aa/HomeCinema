@@ -1,7 +1,7 @@
-name: UX Phone version pair
+name: UX Phone D1 five-percent reacceptance
 on:
   push:
-    branches: ['lab/node01-phone-version-pair-*']
+    branches: ['lab/node01-ux-strict-*']
 permissions:
   contents: read
 jobs:
@@ -20,68 +20,52 @@ jobs:
         shell: bash
         env:
           BASE: c0c6876e52599df78332ce305c85d423f69b0efc
-          CANDIDATE: fbdcf2b5ce2a7bee296c094e5d540aacce8b503d
+          AUDITED: fcc04312552ec15a188fe06471a49173752b81d4
           MODE: ${{ matrix.enabled }}
         run: |
           set -euo pipefail
           cp test/ux_phone_lab/compare_test.dart "$RUNNER_TEMP/compare_test.dart"
           export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
-          for block in A1 B1 B2 A2; do
-            if [[ $block == A* ]]; then export SUT_SHA="$BASE"; else export SUT_SHA="$CANDIDATE"; fi
+          FINAL="${GITHUB_REF_NAME##*-}"; [[ "$FINAL" =~ ^[0-9a-f]{40}$ ]]; git merge-base --is-ancestor "$AUDITED" "$FINAL"
+          for block in A1 B1 C1 C2 B2 A2; do
+            if [[ $block == A* ]]; then export SUT_SHA="$BASE"; elif [[ $block == B* ]]; then export SUT_SHA="$AUDITED"; else export SUT_SHA="$FINAL"; fi
             git checkout --quiet --detach "$SUT_SHA"
             flutter --no-version-check pub get --enforce-lockfile
             cp "$RUNNER_TEMP/compare_test.dart" test/ux_phone_comparison_fixture_test.dart
             export NODE01_PERF_OUT="$RUNNER_TEMP/paired/$block"
             mkdir -p "$NODE01_PERF_OUT"
             flutter --no-version-check test --no-pub --concurrency=1 -r expanded --dart-define=NODE01_TV_TOOLKIT="$MODE" test/ux_phone_comparison_fixture_test.dart
-            if [[ $block == A1 || $block == B1 ]]; then
-              export NODE01_UI_OUT="$NODE01_PERF_OUT/ui"
-              GITHUB_SHA="$SUT_SHA" flutter --no-version-check test --no-pub --concurrency=1 -r expanded --dart-define=NODE01_TV_TOOLKIT="$MODE" test/fullaccept_ui/phone_routes_test.dart test/fullaccept_ui/status_legibility_test.dart
-            fi
           done
       - name: Summarize all raw blocks by geometry
         shell: python
         run: |
-          import base64, io, json, math, os, statistics
+          import json,math,os,statistics
           from pathlib import Path
-          root=Path(os.environ["RUNNER_TEMP"])/"paired"
-          blocks=("A1","B1","B2","A2")
-          def pct(vals,q):
-              a=sorted(vals)
-              return round(a[math.ceil(len(a)*q)-1]/1000,3)
-          summaries={}
-          for name in sorted((root/"A1").glob("nav-*.json")):
-              rows=[json.loads((root/b/name.name).read_text()) for b in blocks]
-              p95=[pct(r["warmHopWallUs"],.95) for r in rows]
-              slow=min(p95[1],p95[2])>max(max(p95[0],p95[3])*1.2,max(p95[0],p95[3])+1)
-              result={"geometry":name.stem,"n":[len(r["warmHopWallUs"]) for r in rows],
-                  "p50ms":[pct(r["warmHopWallUs"],.5) for r in rows],"p95ms":p95,
-                  "p99ms":[pct(r["warmHopWallUs"],.99) for r in rows],"maxMs":[max(r["warmHopWallUs"])/1000 for r in rows],
-                  "scrollToHomeCta":[r["firstActionScrolls"] for r in rows],"mutations":[len(r["mutations"]) for r in rows],
-                  "stateReads":[r["methodCounts"].get("state",0) for r in rows],"investigate":slow}
-              summaries[name.stem]=result
-              print("PHONE_METRIC "+json.dumps(result))
-          assert len(summaries)==9
-          for b in ("A1","B1"):
-              snapshots=sorted((root/b/"ui"/"phone").glob("*.json"))
-              assert len(snapshots)==9
-              for shot in snapshots:
-                  data=json.loads(shot.read_text());assert len({r["page"] for r in data["rows"]})==19
-                  print("PHONE_ROUTE "+json.dumps({"block":b,"viewport":data["viewport"],"pages":len(data["rows"]),
-                        "scrollsToEnd":sum(r["stepsToEnd"] for r in data["rows"]),"sha":data["sha"]}))
-          (root/"summary.json").write_text(json.dumps(summaries))
-          try:
-              from PIL import Image, ImageOps
-          except ImportError:
-              print("PNG artifacts complete; optional inline JPEG preview omitted: no Pillow.")
-          else:
-              imgs=[]
-              for b in ["A1","B1"]:
-                  p=next((root/b/"ui"/"phone").glob("*320*home.png"))
-                  imgs.append(ImageOps.contain(Image.open(p).convert("RGB"),(240,480)))
-              out=Image.new("RGB",(480,480));out.paste(imgs[0],(0,0));out.paste(imgs[1],(240,0))
-              buf=io.BytesIO();out.save(buf,format="JPEG",quality=70,optimize=True)
-              print("PHONE_PREVIEW "+base64.b64encode(buf.getvalue()).decode())
+          root=Path(os.environ['RUNNER_TEMP'])/'paired'
+          blocks='A1 B1 C1 C2 B2 A2'.split()
+          def p(a,f):return sorted(a)[math.ceil(len(a)*f)-1]/1000
+          obs={}
+          for file in sorted((root/'A1').glob('nav-*.json')):
+              rows=[json.loads((root/b/file.name).read_text()) for b in blocks]
+              assert all(not r['mutations'] and len(r['warmHopWallUs'])==40 for r in rows)
+              p95=[p(r['warmHopWallUs'],.95) for r in rows]
+              A1,B1,C1,C2,B2,A2=p95
+              def comp(X,Y):
+                  return {'min_over_max':min(Y)/max(X),'median_ratio':statistics.median(Y)/statistics.median(X),'matched':[y/x for x,y in zip(X,Y)]}
+              result={'geometry':file.stem,'n':[len(r['warmHopWallUs']) for r in rows],
+                      'order':blocks,'SHAs':[r['sha'] for r in rows],'mode':rows[0]['mode'],
+                      'p95ms':p95,'scrolls':[r['firstActionScrolls'] for r in rows],
+                      'reads':[r['methodCounts'].get('state',0) for r in rows],
+                      'fcc_vs_c0':comp([A1,A2],[B1,B2]),'final_vs_c0':comp([A1,A2],[C1,C2]),
+                      'final_vs_fcc':comp([B1,B2],[C1,C2])}
+              obs[file.stem]=result;print('D1_GEOM '+json.dumps(result,separators=(',',':')))
+          assert len(obs)==9
+          (root/'summary.json').write_text(json.dumps(obs,indent=2))
+          keys=['nav-360.0-1.0','nav-412.0-1.0','nav-412.0-2.0']
+          # Report raw paired ratios and descriptive min/max from the prior review.
+          # A +5% overrun is an investigation, not proof of a physical slowdown.
+          if any(v>1.05 for g in keys for v in obs[g]['final_vs_c0']['matched']):
+              raise SystemExit('Not all targeted A/C pairs within 5%; evidence retained')
       - if: always()
         uses: actions/upload-artifact@v4
         with:
