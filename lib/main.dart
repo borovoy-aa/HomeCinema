@@ -3354,7 +3354,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     var intendedTv = selectedTv?['id'] as String?;
     final routeEpoch = widget._routeStamp;
     if (_pendingMedia == destination && _pendingScope == _selectionEpoch &&
-        _pendingRouteEpoch == routeEpoch) return;
+        _pendingRouteEpoch == routeEpoch) {
+      return;
+    }
     final ticket = ++_mediaEpoch;
     _pendingMedia = destination;
     _pendingRouteEpoch = routeEpoch;
@@ -3386,8 +3388,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           if (now == null || now['commandId'] != session['commandId']) return;
         }
       }
-      if (selectedTv?['id'] != intendedTv || _selectionEpoch != _pendingScope ||
-          widget._routeStamp != _pendingRouteEpoch) return;
+      if (!mounted || selectedTv?['id'] != intendedTv || _selectionEpoch != _pendingScope ||
+          widget._routeStamp != _pendingRouteEpoch) {
+        return;
+      }
       final tv = selectedTv;
       final id = tv?['id'] as String?;
       final name = tv?['name'] as String?;
