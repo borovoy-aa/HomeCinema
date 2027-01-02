@@ -17,7 +17,7 @@ function fixture(status=200,admin=true){
  const doc={hidden:false,getElementById:E,createElement:t=>E('_'+t),querySelector:E,querySelectorAll:s=>s==='.admin'?admins:[],addEventListener(){}};
  const ctx=vm.createContext({document:doc,window:{addEventListener(){}},setTimeout:(fn,ms)=>{timers.set(++num,{fn,ms});return num;},clearTimeout:id=>timers.delete(id),AbortController,Response,Blob,File:require('node:buffer').File,fetch:async(url,opts)=>{
   const route=url.split('/').pop(),method=opts.method||'GET';requests.push({route,method});
-  if(route==='status'){calls++;if(wait)await wait;return new Response(cfg.status===200?JSON.stringify({csrf:'fixture',admin:cfg.admin,gateway:true,torrent:true,parser:true,health:{severity:'ok'},tvs:[],freshTvs:0,linkedTvs:0}):'unavailable',{status:cfg.status});}
+  if(route==='status'){calls++;if(wait)await wait;return new Response(cfg.status===200?JSON.stringify({csrf:'fixture',admin:cfg.admin,gateway:true,torrent:true,parser:true,health:{severity:'ok'},tvs:[],freshTvs:0,linkedTvs:0,history:[{ageSec:60,cpu:4,rssMb:300},{ageSec:12,cpu:8,rssMb:310}]}):'unavailable',{status:cfg.status});}
   a.equal(opts.headers['x-node01-csrf']??opts.headers['X-Node01-CSRF'],'fixture');
   if(route==='queue-request')return new Response(JSON.stringify({id:'queue1',approved:true,items:[{index:0,name:'clip.mp4',bytes:30,status:'ready'}]}));
   if(route==='queue-cancel')return new Response(JSON.stringify({id:'queue1',approved:true,items:[]}));
@@ -58,4 +58,21 @@ test('Loss of status does not remove explicit cancellation of an approved queue'
 });
 test('Authoritative 401 clears receiver locally; no write with the revoked token',async()=>{
  const t=fixture();await tick();await t.click('cast-create');t.cfg.status=401;await t.run('refresh()');a.equal(t.E('cast-stop').hidden,true);a.equal(t.E('pair').hidden,false);a.deepEqual(t.requests.filter(x=>x.method==='POST').map(x=>x.route),['cast-create']);
+});
+
+test('History drawn then hidden is cleared on a stale response, without new requests',async()=>{
+ const t=fixture();await tick();const ids=['cpu-chart','rss-chart'],bitmaps=[];
+ for(const id of ids){
+   const canvas=t.E(id),bitmap={drawn:false,clears:0};bitmaps.push(bitmap);canvas.clientWidth=200;
+   const context={scale(){},save(){},setTransform(){},restore(){},beginPath(){},moveTo(){},lineTo(){},arc(){},fill(){bitmap.drawn=true;},stroke(){bitmap.drawn=true;},clearRect(x,y,width,height){a.ok(width>0&&height>0);bitmap.drawn=false;bitmap.clears++;}};
+   canvas.getContext=()=>context;
+ }
+ t.run("selectPanelView('monitor')");
+ a.equal(bitmaps.filter(b=>b.drawn).length,2,'Both real chart routines rendered');
+ t.run("selectPanelView('files')");ids.forEach(id=>{t.E(id).clientWidth=0;});
+ const before=t.calls;t.cfg.status=503;await t.run('refresh()');
+ ids.forEach(id=>{t.E(id).clientWidth=200;});t.run("selectPanelView('monitor')");
+ a.equal(bitmaps.filter(b=>!b.drawn).length,2,'Both hidden bitmaps cleared before returning');
+ a.equal(t.calls,before+1);a.equal(t.requests.filter(x=>x.method==='POST').length,0);
+ a.deepEqual([...t.timers.values()].map(x=>x.ms),[15000]);
 });

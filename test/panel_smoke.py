@@ -148,6 +148,13 @@ with sync_playwright() as pw:
             page.get_by_role("button",name="Выгрузить журнал").click()
         assert download.value.suggested_filename=="NODE01-diagnostics.txt"
 
+        page.locator("[data-panel-view=monitor]").click()
+        def chart_pixels():
+            return page.evaluate("""() => ['cpu-chart','rss-chart'].map(id => {
+                const c = document.getElementById(id);
+                return c.getContext('2d').getImageData(0,0,c.width,c.height).data.some((v,i) => i%4===3 && v>0);
+            })""")
+        assert chart_pixels()==[True,True]
         state["fail"]=True
         page.locator("[data-panel-view=television]").click()
         page.get_by_role("button",name="Обновить состояние").click()
@@ -156,6 +163,8 @@ with sync_playwright() as pw:
         assert page.locator("[data-command=START_ONLINE]").is_disabled()
         assert page.locator("#gateway").inner_text()=="Неизвестно"
         assert page.locator("#guard-state").inner_text()=="Нет свежего замера"
+        page.locator("[data-panel-view=monitor]").click()
+        assert chart_pixels()==[False,False]
         for width,height in ((320,640),(360,780),(1000,750)):
             page.set_viewport_size({"width":width,"height":height})
             page.locator("[data-panel-view=streams]").click()

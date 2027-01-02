@@ -164,7 +164,11 @@ function markSnapshotUnavailable(){
   $('guard-state').className='';$('guard-state').textContent='Нет свежего замера';$('guard-deferred').hidden=true;
   $('sample').textContent='Текущие показатели неизвестны.';
   for(const id of ['cpu','ram','rss','disk','temp','battery','cpu-last','rss-last','boot-mode','metrics-mode','torrent-mode','guard-mode','drop-capacity'])$(id).textContent='—';
-  for(const id of ['cpu-chart','rss-chart']){const el=$(id);if(el.clientWidth>1)el.getContext('2d').clearRect(0,0,el.width,el.height);}
+  // A hidden canvas still has a bitmap. Clear in physical pixel coordinates.
+  for(const id of ['cpu-chart','rss-chart']){
+    const el=$(id),ctx=el?.getContext?.('2d');if(!ctx)continue;
+    ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,el.width,el.height);ctx.restore();
+  }
   $('tv-list').textContent='';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';
   document.querySelectorAll('.admin').forEach(b=>b.disabled=true);
   for(const id of ['lan-start','drop-send','pulse-refresh'])$(id).disabled=true;
