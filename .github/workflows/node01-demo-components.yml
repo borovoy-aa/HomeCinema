@@ -35,9 +35,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "1646d28f6752d60ee5c21fbf06b6ea2082414c73"
           mkdir -p build/lab-demo
           set +e
-          xvfb-run -a -s '-screen 0 640x920x24' /usr/bin/python3 ../observer/test/demo_lab/record_flutter_component.py "1646d28f6752d60ee5c21fbf06b6ea2082414c73" test/selected_source_recovery_test.dart 'Alternate independent source: ready' build/lab-demo/recovery
+          xvfb-run -a -s '-screen 0 412x850x24' /usr/bin/python3 ../observer/test/demo_lab/record_flutter_component.py "1646d28f6752d60ee5c21fbf06b6ea2082414c73" test/selected_source_recovery_test.dart 'Alternate independent source: ready' build/lab-demo/recovery
           recovery=$?
-          xvfb-run -a -s '-screen 0 640x920x24' /usr/bin/python3 ../observer/test/demo_lab/record_flutter_component.py "1646d28f6752d60ee5c21fbf06b6ea2082414c73" test/torrent_cinema_widget_test.dart 'Search is explicit, metadata and playback have distinct confirmations' build/lab-demo/success-ui
+          xvfb-run -a -s '-screen 0 412x850x24' /usr/bin/python3 ../observer/test/demo_lab/record_flutter_component.py "1646d28f6752d60ee5c21fbf06b6ea2082414c73" test/torrent_cinema_widget_test.dart 'Search is explicit, metadata and playback have distinct confirmations' build/lab-demo/success-ui
           success=$?
           echo "recovery=$recovery success-ui=$success (simulated native channel, not physical)"
           test "$recovery" -eq 0 && test "$success" -eq 0
@@ -47,6 +47,7 @@ jobs:
           name: NODE01-D0-real-UI-simulated-native-only
           path: product/build/lab-demo/
   tv:
+    if: false # original TV component job is already running; retry UI only
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
