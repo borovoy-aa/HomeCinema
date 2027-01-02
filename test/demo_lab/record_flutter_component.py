@@ -11,8 +11,9 @@ def run(*a, cwd=None, **kw): return sp.check_output(a, cwd=cwd, text=True, **kw)
 def need(x,reason):
     if not x: raise RuntimeError(reason)
 def wait_file(p, proc, deadline):
-    while time.monotonic()<deadline and proc.poll() is None:
+    while time.monotonic()<deadline:
         if p.exists(): return
+        if proc.poll() is not None: break
         time.sleep(.15)
     raise RuntimeError("no test barrier "+p.name+"; see Flutter log")
 def main():
@@ -22,7 +23,7 @@ def main():
     need(re.fullmatch(r"[a-f0-9]{40}",a.sha) and run("git","rev-parse","HEAD",cwd=root)==a.sha,"wrong checkout SHA")
     need(not run("git","status","--porcelain","--untracked-files=no",cwd=root),"dirty tracked checkout")
     need(re.fullmatch(r"test/[A-Za-z0-9_/-]+_test\.dart",a.test) and ".." not in a.test,"unexpected test path")
-    src=(root/a.test).read_text(); need(a.name and a.name in src,"selected test is missing")
+    src=(root/a.test).read_text(); need(a.name and "testWidgets(" in src,"selected source is not a widget test")
     out.mkdir(parents=True,exist_ok=False)
     m={"source_sha":a.sha,"source_test":a.test,"case":a.name,"platform":"Linux GTK + real Flutter engine (NOT Android)","native":"SIMULATED MethodChannel; NOT Prowlarr, torrent playback or TV first frame","variant":"D0","product_changes":False}
     with tempfile.TemporaryDirectory(prefix="node01-visible-flutter-") as work:
@@ -46,7 +47,7 @@ def main():
         need(all(p in current and v["version"]==current[p]["version"] and v["source"]==current[p]["source"] and v["description"]==current[p]["description"] for p,v in locked.items()),"lab SDK integration_test would change locked package versions or inputs")
         # Give viewers reading time. This is a staged test driver, not a measured CI performance run.
         target=d/a.test; token="await tester.pumpAndSettle();";n=src.count(token);need(n,"driver has no observable settled frames")
-        target.write_text(src.replace(token,token+" await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 700)));"))
+        target.write_text(src.replace(token,token+" await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1100)));"))
         m.update(original_test_sha256=hashlib.sha256(src.encode()).hexdigest(),staged_driver_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),pacing_points_in_test_file=n,added_dependency="SDK integration_test; all existing packages unchanged")
         gate=Path(work)/"barrier";gate.mkdir()
         (d/"integration_test").mkdir(exist_ok=True)
@@ -72,6 +73,7 @@ def main():
                 (gate/"recording").touch()
                 wait_file(gate/"finished",app,time.monotonic()+150)
                 need(app.wait(45)==0,"Flutter assertions failed")
+                need(a.name in (out/"flutter.log").read_text(),"selected scenario did not execute")
                 record.communicate(b"q\n",timeout=10);need(record.returncode==0,"X11 capture failed")
             finally:
                 for p in (app,record):
