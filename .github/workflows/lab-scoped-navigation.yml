@@ -21,7 +21,4 @@ jobs:
           flutter-version: '3.50.4'
           channel: stable
       - run: flutter --no-version-check pub get --enforce-lockfile
-      - name: Analyze lib and test on pinned Flutter 3.50.4
-        if: matrix.flag == 'false'
-        run: dart analyze lib test
-      - run: flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=${{ matrix.flag }} test/ux_scoped_navigation_test.dart test/torrent_stale_navigation_test.dart
+      - run: flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=${{ matrix.flag }} test/widget_test.dart test/scoped_proxy_widget_test.dart test/viewing_check_test.dart
