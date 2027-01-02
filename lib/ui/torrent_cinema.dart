@@ -11,9 +11,10 @@ import 'playback_issue.dart';
 /// Ordinary, owner-only search. Diagnostics remain independent. No source
 /// request on open/typing, no URL or key in UI, no autoplay on search result.
 class TorrentCinemaScreen extends StatefulWidget {
-  const TorrentCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName,this.onSearchStatus,this.onSearchFailure,this.onManageSources,this.scopeCurrent,this.onTvStatus});
+  const TorrentCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName,this.onSearchStatus,this.onSearchFailure,this.onSearchDiagnostic,this.onManageSources,this.scopeCurrent,this.onTvStatus});
   final MethodChannel native;
   final VoidCallback? onSearchStatus,onSearchFailure,onTvStatus;
+  final void Function(bool failed,bool Function() current)? onSearchDiagnostic;
   final Future<void> Function(bool disabled, bool Function() current)? onManageSources;
   final bool Function()? scopeCurrent;
   final String tvId,tvName;
@@ -38,6 +39,20 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   String recoveryNotice='',groupEvidence='';
   bool recovering=false;
   int recoveryEpoch=0;
+  int _visibilityEpoch=0;
+  void openSearchDiagnostics(){
+    if(!mounted||!visible||!scopeCurrent||busy||recovering||compareBusy||confirming)return;
+    final origin=ModalRoute.of(context);
+    if(origin?.isCurrent!=true)return;
+    final failed=searchStatus=='search_error';
+    final callback=widget.onSearchDiagnostic;
+    if(callback==null){(failed?(widget.onSearchFailure??widget.onSearchStatus):widget.onSearchStatus)?.call();return;}
+    // A diagnostic may pop before its source catalog arrives. Its owner is\n    // this specific search and foreground visit, not merely the route.\n    final visit=++recoveryEpoch,version=generation,visibility=_visibilityEpoch;
+    final target=widget.tvId,entered=query.text;
+    bool live()=>mounted&&visible&&scopeCurrent&&origin?.isActive==true&&
+      recoveryEpoch==visit&&generation==version&&_visibilityEpoch==visibility&&widget.tvId==target&&query.text==entered;
+    callback(failed,live);
+  }
   bool get scopeCurrent=>widget.scopeCurrent?.call()??true;
   void clearRecovery(){recoveryEpoch++;recovering=false;recoveryNotice='';groupEvidence='';recoveryCode='';recoveryWaitUntil=0;}
   String recoveryCode='';
@@ -137,7 +152,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   @override
   void didChangeAppLifecycleState(AppLifecycleState s){
     final next=s==AppLifecycleState.resumed;
-    if(visible==next)return;visible=next;watch.setVisible(visible);
+    if(visible==next)return;_visibilityEpoch++;visible=next;watch.setVisible(visible);
     if(!visible&&recovering){
       // Ignore an interrupted action, but keep the failed query and its route
       // when the user explicitly opened external source settings.
@@ -479,7 +494,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     final issue=PlaybackIssue.from(playback);
     return Scaffold(appBar:AppBar(title:const Text('Торренты')),body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
-    TextField(controller:query,maxLength:120,enabled:!busy&&!recovering&&!confirming&&!compareBusy,onChanged:(v){if(_answeredQuery.isNotEmpty&&v.trim()!=_answeredQuery){cancelSearch();generation++;setState((){_dropChoices();closeComparison();client='';_answeredQuery='';_groupReadyAt=0;note='Нажмите «Найти» для нового названия.';});}else if(compareAvailable)setState(closeComparison);},textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
+    TextField(controller:query,maxLength:120,enabled:!busy&&!recovering&&!confirming&&!compareBusy,onChanged:(v){recoveryEpoch++;if(_answeredQuery.isNotEmpty&&v.trim()!=_answeredQuery){cancelSearch();generation++;setState((){_dropChoices();closeComparison();client='';_answeredQuery='';_groupReadyAt=0;note='Нажмите «Найти» для нового названия.';});}else if(compareAvailable)setState(closeComparison);},textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
     FilledButton.icon(onPressed:busy||recovering||confirming||compareBusy?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
     if(busy||compareBusy)const LinearProgressIndicator(),
     const SizedBox(height:8),Text(note),
@@ -492,8 +507,8 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       if(recovering)Semantics(liveRegion:true,child:const Text('Подождите…')),
       if(recoveryNotice.isNotEmpty)Semantics(liveRegion:true,child:Text(recoveryNotice)),
     ],
-    if(resultId.isEmpty&&recoveryLabel==null&&widget.onSearchStatus!=null&&const ['source_backoff','search_error','route_pending','no_sources','sources_disabled','timeout','parser_unready','parser_malformed','parser_auth'].contains(searchStatus))
-      OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:searchStatus=='search_error'?(widget.onSearchFailure??widget.onSearchStatus):widget.onSearchStatus,
+    if(resultId.isEmpty&&recoveryLabel==null&&(widget.onSearchStatus!=null||widget.onSearchDiagnostic!=null)&&const ['source_backoff','search_error','route_pending','no_sources','sources_disabled','timeout','parser_unready','parser_malformed','parser_auth'].contains(searchStatus))
+      OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:openSearchDiagnostics,
         icon:const Icon(Icons.info_outline),label:const Text('Состояние источников')),
     if(resultId.isEmpty&&moreToken.isNotEmpty)OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:checkMore,icon:const Icon(Icons.refresh),label:const Text('Проверить ещё')),
     if(resultId.isEmpty&&compareAvailable)comparisonCard(),

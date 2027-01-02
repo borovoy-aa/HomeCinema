@@ -582,8 +582,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       message(e.message ?? 'Не удалось загрузить каталог источников. Повторите проверку.');
       return;
     }
-    final rows = (jsonDecode(raw ?? '[]') as List).cast<Map>();
     if (!mounted || !scopeValid()) return;
+    final rows = (jsonDecode(raw ?? '[]') as List).cast<Map>();
     final selected = await showDialog<String>(
       context: context,
       builder: (ctx) => SourcePicker(rows: rows),
@@ -3416,9 +3416,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           else {await chooseSource(stillCurrent:current);}
         });
       }
-      Future<void> diagnostic(BuildContext mediaContext,{bool failed=false})async{
+      Future<void> diagnostic(BuildContext mediaContext,bool failed,bool Function() current)async{
         final origin=ModalRoute.of(mediaContext);
-        bool valid()=>sameTarget()&&mediaContext.mounted&&origin?.isActive==true;
+        bool valid()=>sameTarget()&&mediaContext.mounted&&origin?.isActive==true&&current();
         if(!valid()||origin?.isCurrent!=true)return;
         await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(
           native:native,cinemaEntry:true,priorFilmSearchFailed:failed,
@@ -3431,7 +3431,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               native: native, tvId: id!, tvName: name ?? 'ТВ',
               scopeCurrent:sameTarget,
               onManageSources:(disabled,live)=>manageFilmSources(disabled,()=>sameTarget()&&live()),
-              onSearchStatus:()=>diagnostic(mediaContext),onSearchFailure:()=>diagnostic(mediaContext,failed:true),
+              onSearchDiagnostic:(failed,live)=>unawaited(diagnostic(mediaContext,failed,live)),
               onTvStatus: () {
                 Navigator.of(context).pop();
                 openPage(OmniPage.televisions);

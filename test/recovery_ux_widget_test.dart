@@ -13,6 +13,7 @@ void main() {
     (320.0, 1.3, 'no_sources', 'Добавить источник'),
     (360.0, 2.0, 'sources_disabled', 'Включить источник'),
     (320.0, 1.3, 'search_error', 'Состояние источников'),
+    (320.0, 1.0, 'search_error', 'Состояние источников'),
     (360.0, 1.0, 'search_error', 'Состояние источников'),
     (412.0, 1.0, 'search_error', 'Состояние источников'),
     (360.0, 1.0, 'pause_unknown', 'Обновить состояние'),
@@ -27,6 +28,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final nested=code=='search_error' && !(width==320 && scale==1.3);
       final calls = <String>[];
       final stored = <String,String>{
         'config': jsonEncode({...defaults(), 'managedParser': true}),
@@ -48,8 +50,8 @@ void main() {
           case 'networkReadiness': return {'parser':{'status':'ready'},'sourcesEnabled':2,'sourcesPaused':0};
           case 'networkRouteStamp': return 1;
           case 'scopedProxyStatus': return {'status':'off','sourcesEnabled':2,'sources':[
-            {'id':1,'name':'Fixture one','eligible':code!='search_error','selection':'a','pauseChecked':true},
-            {'id':2,'name':'Fixture two','eligible':code!='search_error','selection':'b','pauseChecked':true}]};
+            {'id':1,'name':'Fixture one','eligible':!nested,'selection':'a','pauseChecked':true},
+            {'id':2,'name':'Fixture two','eligible':!nested,'selection':'b','pauseChecked':true}]};
           case 'torrentOwnerSearch':
             expect(c.arguments['tvId'], tv);
             if (code=='search_error' && width==360 && c.arguments['query']=='Новый контрольный фильм') return {'status':'empty'};
@@ -142,7 +144,7 @@ void main() {
         expect(find.text('Must not appear'),findsNothing);
         expect(calls.where((m)=>m=='addSource'),hasLength(1));
       }
-      if(code=='search_error') {
+      if(nested) {
         await tapVisible(recovery);
         final settings=find.text('Настройки поиска');
         await tapVisible(settings);
