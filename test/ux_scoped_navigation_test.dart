@@ -22,6 +22,7 @@ class ScopeFixture {
   bool hold = true;
   int paused = 0;
   bool secondTv = false;
+  bool playing = true;
   Future<void> mount(WidgetTester t, String page) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(412, 915);
@@ -41,7 +42,7 @@ class ScopeFixture {
       if (call.method == 'state') {
         return {'ready':true,'active':true,'onlineReady':true,'parserReady':true,
           'indexersEnabled':2,'indexersPaused':paused,'linked.$id':true,'seen.$id':0,
-          'ack.$id':'1:ok','personalPlayback':{'tvId':id,'status':'playing','title':'Fixture'}};
+          'ack.$id':'1:ok',if (playing) 'personalPlayback':{'tvId':id,'status':'playing','title':'Fixture'}};
       }
       if (call.method == 'save' && call.arguments['key'] == 'deviceScope' && hold) {
         final gate = Completer<void>();
@@ -181,6 +182,39 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('Second TV'));
     await t.pumpAndSettle();
+    f.release();
+    await t.pumpAndSettle();
+    expect(find.byType(PersonalMediaScreen,skipOffstage:false),findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('files queue opened and closed during scope save cancels old media navigation',(t) async {
+    final f = ScopeFixture();
+    await f.mount(t,'files');
+    await tapEntry(t,'Открыть медиатеку');
+    expect(f.held.length,1);
+    // Reveal an earlier item in the same list (not another Omni tab).
+    await t.drag(find.byType(Scrollable).first,const Offset(0,800));
+    await t.pumpAndSettle();
+    await tapEntry(t,'Открыть очередь файлов');
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('page:files')),findsNothing);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('page:files')),findsOneWidget);
+    f.release();
+    await t.pumpAndSettle();
+    expect(find.byType(PersonalMediaScreen,skipOffstage:false),findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('ending a TV session while saving does not open active playback controls',(t) async {
+    final f = ScopeFixture();
+    await f.mount(t,'home');
+    await tapEntry(t,'Управление просмотром');
+    expect(f.held.length,1);
+    f.playing = false;
+    await t.pump(const Duration(seconds:15));
+    await t.pumpAndSettle();
+    expect(find.text('Управление просмотром'),findsNothing);
     f.release();
     await t.pumpAndSettle();
     expect(find.byType(PersonalMediaScreen,skipOffstage:false),findsNothing);
