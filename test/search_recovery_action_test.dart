@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/main.dart';
 import 'package:homecinema/domain.dart';
@@ -54,7 +53,7 @@ void main() {
       await tester.pumpWidget(const HomeCinema());
       await tester.pumpAndSettle();
       Future<void> tapVisible(Finder f) async {
-        await tester.scrollUntilVisible(f, 140, scrollable:find.byType(Scrollable).first);
+        if (f.evaluate().isEmpty) await tester.scrollUntilVisible(f, 140, scrollable:find.byType(Scrollable).first);
         await tester.ensureVisible(f);
         await tester.pumpAndSettle();
         expect(f.hitTestable(),findsOneWidget);
