@@ -1,0 +1,89 @@
+name: UX Phone version pair
+on:
+  push:
+    branches: ['lab/node01-phone-version-pair-*']
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: {enabled: ['false','true']}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.50.4', channel: stable, cache: true}
+      - name: Interleaved A-B-B-A on the same runner; fixtures only
+        shell: bash
+        env:
+          BASE: c0c6876e52599df78332ce305c85d423f69b0efc
+          CANDIDATE: c88412abbee28f17dd5f79859110c34902e59e08
+          MODE: ${{ matrix.enabled }}
+        run: |
+          set -euo pipefail
+          cp test/ux_phone_lab/compare_test.dart "$RUNNER_TEMP/compare_test.dart"
+          export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          for block in A1 B1 B2 A2; do
+            if [[ $block == A* ]]; then export SUT_SHA="$BASE"; else export SUT_SHA="$CANDIDATE"; fi
+            git checkout --quiet --detach "$SUT_SHA"
+            flutter --no-version-check pub get --enforce-lockfile
+            cp "$RUNNER_TEMP/compare_test.dart" test/ux_phone_comparison_fixture_test.dart
+            export NODE01_PERF_OUT="$RUNNER_TEMP/paired/$block"
+            mkdir -p "$NODE01_PERF_OUT"
+            flutter --no-version-check test --no-pub --concurrency=1 -r expanded --dart-define=NODE01_TV_TOOLKIT="$MODE" test/ux_phone_comparison_fixture_test.dart
+            if [[ $block == A1 || $block == B1 ]]; then
+              export NODE01_UI_OUT="$NODE01_PERF_OUT/ui"
+              GITHUB_SHA="$SUT_SHA" flutter --no-version-check test --no-pub --concurrency=1 -r expanded --dart-define=NODE01_TV_TOOLKIT="$MODE" test/fullaccept_ui/phone_routes_test.dart test/fullaccept_ui/status_legibility_test.dart
+            fi
+          done
+      - name: Summarize all raw blocks by geometry
+        shell: python
+        run: |
+          import base64, io, json, math, os, statistics
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])/"paired"
+          blocks=("A1","B1","B2","A2")
+          def pct(vals,q):
+              a=sorted(vals)
+              return round(a[math.ceil(len(a)*q)-1]/1000,3)
+          summaries={}
+          for name in sorted((root/"A1").glob("nav-*.json")):
+              rows=[json.loads((root/b/name.name).read_text()) for b in blocks]
+              p95=[pct(r["warmHopWallUs"],.95) for r in rows]
+              slow=min(p95[1],p95[2])>max(max(p95[0],p95[3])*1.2,max(p95[0],p95[3])+1)
+              result={"geometry":name.stem,"n":[len(r["warmHopWallUs"]) for r in rows],
+                  "p50ms":[pct(r["warmHopWallUs"],.5) for r in rows],"p95ms":p95,
+                  "p99ms":[pct(r["warmHopWallUs"],.99) for r in rows],"maxMs":[max(r["warmHopWallUs"])/1000 for r in rows],
+                  "scrollToHomeCta":[r["firstActionScrolls"] for r in rows],"mutations":[len(r["mutations"]) for r in rows],
+                  "stateReads":[r["methodCounts"].get("state",0) for r in rows],"investigate":slow}
+              summaries[name.stem]=result
+              print("PHONE_METRIC "+json.dumps(result))
+          assert len(summaries)==9
+          for b in ("A1","B1"):
+              snapshots=sorted((root/b/"ui"/"phone").glob("*.json"))
+              assert len(snapshots)==9
+              for shot in snapshots:
+                  data=json.loads(shot.read_text());assert len({r["page"] for r in data["rows"]})==19
+                  print("PHONE_ROUTE "+json.dumps({"block":b,"viewport":data["viewport"],"pages":len(data["rows"]),
+                        "scrollsToEnd":sum(r["stepsToEnd"] for r in data["rows"]),"sha":data["sha"]}))
+          (root/"summary.json").write_text(json.dumps(summaries))
+          try:
+              from PIL import Image, ImageOps
+          except ImportError:
+              print("PNG artifacts complete; optional inline JPEG preview omitted: no Pillow.")
+          else:
+              imgs=[]
+              for b in ["A1","B1"]:
+                  p=next((root/b/"ui"/"phone").glob("*320*home.png"))
+                  imgs.append(ImageOps.contain(Image.open(p).convert("RGB"),(240,480)))
+              out=Image.new("RGB",(480,480));out.paste(imgs[0],(0,0));out.paste(imgs[1],(240,0))
+              buf=io.BytesIO();out.save(buf,format="JPEG",quality=70,optimize=True)
+              print("PHONE_PREVIEW "+base64.b64encode(buf.getvalue()).decode())
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ux-mobile-pair-${{ matrix.enabled }}
+          path: ${{ runner.temp }}/paired
