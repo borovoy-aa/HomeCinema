@@ -354,8 +354,9 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
                     print('PINNED: '+label+' draft Test hit alternate; GET search with baseUrl still hit primary; saved record intact',flush=True)
                 print('SCHEMA: '+label+' httpsHosts='+str(hosts)+' fields='+str({k:(v[0],type(v[1]).__name__) for k,v in sc.items()}),flush=True)
                 # Same locked production catalog code exercised by the phone, not an emulated UI.
+                calls_before=(count(SOURCE,443),count(OTHER,443))
                 java('catalog-capability-'+str(hosts),sid,0,journal)
-                assert stable(sid)==before
+                assert (count(SOURCE,443),count(OTHER,443))==calls_before and stable(sid)==before
             other=add('NODE01 Other',OTHER);fixture_ids.append(other['id'])
             before_other=stable(other['id']);d=count(SOURCE,443);o=count(OTHER,443)
             blocked=True

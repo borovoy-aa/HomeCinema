@@ -20,6 +20,19 @@ public final class RealProwlarrFixture {
                    !expected.equals(row.getString("alternateSearchReason")))
                     throw new AssertionError("Wrong pinned capability/reason for default-only catalog metadata: "+row.optString("alternateSearchReason"));
                 if(row.has("reserveSelection"))throw new AssertionError("Do not enable additional outbound test paths");
+                if(hosts==2){
+                    String token=row.getString("alternateTlsSelection");
+                    if(!"independent.example.org".equals(row.getString("alternateTlsHost"))||
+                       !"authorized.example.org".equals(row.getString("alternatePrimaryHost")))throw new AssertionError("Wrong displayed domains");
+                    java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+                    Map<String,Object> tls=setup.diagnoseSavedAlternate(source,token,true,()->true,host->{
+                        int n=calls.incrementAndGet();
+                        return new SourceRouteChoice.Result(n==1?"authorized.example.org".equals(host)?SourceRouteChoice.State.TCP:SourceRouteChoice.State.UNKNOWN:
+                            "independent.example.org".equals(host)?SourceRouteChoice.State.OK:SourceRouteChoice.State.UNKNOWN,-1);
+                    });
+                    if(calls.get()!=2||!Boolean.TRUE.equals(tls.get("addressResponded"))||
+                        !Boolean.FALSE.equals(tls.get("tested"))||!Boolean.FALSE.equals(tls.get("searchVerified"))||!Boolean.FALSE.equals(tls.get("saved")))throw new AssertionError("TLS-only proof confused with Test/Search: "+tls.get("message"));
+                }else if(row.has("alternateTlsSelection"))throw new AssertionError("Do not invent catalog alternates");
                 System.out.println("Saved source search: "+expected+"; secure defaults preserved");return;
             }
             throw new AssertionError("No unique saved-source capability for the selected id");

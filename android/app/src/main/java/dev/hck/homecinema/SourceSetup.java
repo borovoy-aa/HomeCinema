@@ -31,7 +31,10 @@ final class SourceSetup {
         return -1;
     }
     SourceSetup(String base,String key){this.base=base;this.key=key;}
-    private String call(String path,String method,JSONObject data)throws Exception{
+    private String call(String path,String method,JSONObject data)throws Exception{return call(path,method,data,-1);}
+    private String call(String path,String method,JSONObject data,int waitScope)throws Exception{
+        if(waitScope>=0&&(SearchResults.WAITS.pending(base)!=null||
+           (waitScope>0&&held(waitScope))))throw new IOException("Local service or source temporarily limited");
         HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection(Proxy.NO_PROXY);
         int timeout=data==null?10000:25000;
         long deadline=ReadBudget.deadline(timeout);
@@ -46,7 +49,10 @@ final class SourceSetup {
                 try(OutputStream o=c.getOutputStream()){o.write(bytes);}
             }
             int code=c.getResponseCode();
-            if(code<200||code>=300)throw new IOException("HTTP "+code);
+            if(code<200||code>=300){
+                if(waitScope>=0)SearchResults.WAITS.observe(base,waitScope==0?null:Collections.singleton(waitScope),code,c.getHeaderField("Retry-After"));
+                throw new IOException("HTTP "+code);
+            }
             return ReadBudget.text(c.getInputStream(),16*1024*1024,deadline);
         }finally{c.disconnect();}
     }
@@ -226,9 +232,20 @@ final class SourceSetup {
                 .put("installed",present.containsKey(id(row))).put("enabled",Boolean.TRUE.equals(present.get(id(row))));
             String token=present.containsKey(id(row))?null:ScopedProxyRoute.candidateToken(row);
             if(token!=null)item.put("connectionSelection",token);
-            if(!duplicates.contains(id(row))&&unique.containsKey(id(row))){
-                SavedSourceAlternate candidate=SavedSourceAlternate.prepare(unique.get(id(row)),row);
-                if(candidate!=null)item.put("reserveSourceId",candidate.source).put("reserveSelection",candidate.token);
+            if(present.containsKey(id(row))){
+                JSONObject saved=duplicates.contains(id(row))?null:unique.get(id(row));
+                int source=saved==null?0:ScopedProxyRoute.positive(saved.opt("id"),Integer.MAX_VALUE);
+                SavedSourceAlternate candidate=saved==null?null:SavedSourceAlternate.forCatalog(saved,row);
+                String reason=SavedSourceAlternate.reason(saved,row,candidate);
+                if(source>0)item.put("savedSourceId",source);
+                if(source>0&&held(source))reason="source_limited";
+                item.put("alternateSearchSupported",false).put("alternateSearchReason",reason)
+                    .put("catalogHttpsHosts",SavedSourceAlternate.catalogHttpsHosts(row));
+                if(candidate!=null&&!"source_limited".equals(reason)){
+                    if(candidate.tlsOnly)item.put("alternateTlsSelection",candidate.token)
+                        .put("alternateTlsHost",candidate.alternateHost).put("alternatePrimaryHost",candidate.primaryHost);
+                    else item.put("reserveSourceId",candidate.source).put("reserveSelection",candidate.token);
+                }
             }
             out.add(item);
         }
@@ -400,10 +417,15 @@ final class SourceSetup {
             saveSelected(new JSONObject(selected.toString()),gate);
         }
     }
+    private boolean held(int source){
+        return SearchResults.WAITS.pending(base)!=null||SearchResults.WAITS.pending(base,source)!=null||
+            SearchResults.ROUTE_WAITS.pending(base)!=null||SearchResults.ROUTE_WAITS.pending(base,source)!=null;
+    }
     private SavedSourceAlternate savedAlternate(int source,String selection,SaveGate routeGate)throws Exception{
-        JSONObject about=new JSONObject(call("/api/v1/system/status","GET",null));
+        if(held(source))return null;
+        JSONObject about=new JSONObject(call("/api/v1/system/status","GET",null,0));
         if(!"Prowlarr".equalsIgnoreCase(about.optString("appName"))||!ScopedProxyRoute.VERSION.equals(about.optString("version")))return null;
-        JSONArray rows=new JSONArray(call("/api/v1/indexer","GET",null));JSONObject selected=null;
+        JSONArray rows=new JSONArray(call("/api/v1/indexer","GET",null,0));JSONObject selected=null;
         if(rows.length()>512)return null;
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.getJSONObject(i);
@@ -419,9 +441,9 @@ final class SourceSetup {
         // The default path permits no proxy. Production may explicitly prove
         // other owned, tagged routes are isolated from this default Test.
         if(routeGate==null){
-            if(new JSONArray(call("/api/v1/indexerproxy","GET",null)).length()!=0)return null;
+            if(new JSONArray(call("/api/v1/indexerproxy","GET",null,0)).length()!=0)return null;
         }else routeGate.verify();
-        JSONArray status=new JSONArray(call("/api/v1/indexerstatus","GET",null));
+        JSONArray status=new JSONArray(call("/api/v1/indexerstatus","GET",null,0));
         if(status.length()>1024)return null;
         for(int i=0;i<status.length();i++){
             JSONObject st=status.getJSONObject(i);
@@ -429,12 +451,12 @@ final class SourceSetup {
             if(ScopedProxyRoute.positive(st.opt("indexerId"),Integer.MAX_VALUE)==source&&!st.isNull("disabledTill")&&
                 java.time.Instant.parse(st.getString("disabledTill")).isAfter(java.time.Instant.now()))return null;
         }
-        JSONArray all=schemas();JSONObject schema=null;
+        JSONArray all=new JSONArray(call("/api/v1/indexer/schema","GET",null,0));JSONObject schema=null;
         for(int i=0;i<all.length();i++){
             JSONObject row=all.getJSONObject(i);
             if(id(row).equals(id(selected))){if(schema!=null)return null;schema=row;}
         }
-        SavedSourceAlternate candidate=SavedSourceAlternate.prepare(selected,schema);
+        SavedSourceAlternate candidate=SavedSourceAlternate.forCatalog(selected,schema);
         return candidate!=null&&candidate.token.equals(selection)?candidate:null;
     }
     interface AlternateConnection {SourceRouteChoice.Result check(String host);}
@@ -447,8 +469,10 @@ final class SourceSetup {
         synchronized(MUTATION){
             Map<String,Object> result=new LinkedHashMap<>();
             result.put("tested",false);result.put("saved",false);
+            result.put("addressResponded",false);result.put("searchVerified",false);result.put("alternateSearchSupported",false);
             result.put("message","Источник, его настройки или сеть не подтверждены. Обновите каталог.");
             if(!confirmed||source<=0||token==null||!token.matches("[0-9a-f]{64}")||!current.getAsBoolean())return result;
+            if(held(source)){result.put("alternateSearchReason","source_limited");result.put("message","Действует пауза. Проверка не отправлена.");return result;}
             SavedSourceAlternate candidate=savedAlternate(source,token,routeGate);
             if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
             SourceRouteChoice.Result primary=connection.check(candidate.primaryHost);
@@ -464,6 +488,14 @@ final class SourceSetup {
             if(!alternate.ready())return result;
             candidate=savedAlternate(source,token,routeGate);
             if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
+            if(candidate.tlsOnly){
+                // Fresh route, pause, network epoch, saved identity and catalog token
+                // have all been rechecked after the handshake. No Prowlarr Test,
+                // HTTP redirect, search title, cookie or settings payload leaves here.
+                if(held(source)||!current.getAsBoolean())return result;
+                result.put("addressResponded",true);result.put("alternateSearchReason","pinned_api_saved_id_only");
+                result.put("message","Запасной адрес отвечает по TLS. Поиск через него недоступен. Выберите другой подключённый источник.");return result;
+            }
             // Default unsaved definition: choose a local app profile, never
             // reuse the saved resource or its settings.
             JSONArray profiles=new JSONArray(call("/api/v1/appprofile","GET",null));
@@ -472,7 +504,7 @@ final class SourceSetup {
             JSONObject payload=candidate.testPayload(profile);
             if(routeGate!=null)routeGate.verify();
             if(!current.getAsBoolean())return result;
-            try{call("/api/v1/indexer/test","POST",payload);}
+            try{call("/api/v1/indexer/test","POST",payload,source);}
             catch(Exception failed){
                 result.put("message","Prowlarr не подтвердил резервный адрес. Повторных запросов или изменений нет.");return result;
             }
