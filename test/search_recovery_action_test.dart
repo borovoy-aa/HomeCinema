@@ -41,7 +41,7 @@ void main() {
           case 'state': return {'ready':true,'active':true,'parserReady':true,'torrReady':true,'indexersEnabled':2,'indexersPaused':0};
           case 'sourceCatalog': return catalog.future;
           case 'addSource': return null;
-          case 'parserLogin': return 'fixture';
+          case 'parserLogin': return '';
           case 'checkSources': return c.arguments['onlyIfReturned'] != true;
           case 'networkReadiness': return {'parser':{'status':'ready'},'sourcesEnabled':2,'sourcesPaused':0};
           case 'networkRouteStamp': return 1;
@@ -100,8 +100,15 @@ void main() {
         expect(calls.where((m)=>m=='addSource'),hasLength(1));
       } else if(code=='sources_disabled') {
         await tester.pumpAndSettle();
-        expect(find.text('Вход в Prowlarr'),findsOneWidget);
+        expect(find.text('Включить источник в Prowlarr'),findsOneWidget);
+        expect(find.textContaining('Включите Enable'),findsOneWidget);
         await tester.tap(find.text('Отмена').last);
+        await tester.pumpAndSettle();
+        expect(calls.where((m)=>m=='openParser'),isEmpty);
+        await tapVisible(recovery);
+        await tester.tap(find.text('Открыть настройки').last);
+        await tester.pumpAndSettle();
+        expect(calls.where((m)=>m=='openParser'),hasLength(1));
       }
       await tester.pumpAndSettle();
       if(code=='search_error') {

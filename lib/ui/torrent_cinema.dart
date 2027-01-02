@@ -77,6 +77,12 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       if(action=='no_sources'||action=='sources_disabled'){
         await widget.onManageSources!(action=='sources_disabled',live);
         if(!live()||origin?.isCurrent!=true)return;
+        // The advanced editor is external. HomeCinema refreshes source state
+        // on actual return; a pre-return snapshot must not be reported as a save.
+        if(action=='sources_disabled'){
+          setState(()=>recoveryNotice='Когда источник будет включён, нажмите «Найти». Новый поиск не отправлен.');
+          return;
+        }
       }
       // Never infer fresh source state from networkReadiness alone: it is a
       // cached projection. checkSources explicitly refreshes local API only.
@@ -92,10 +98,10 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       if(!live())return;
       final count=read?['sourcesEnabled'],paused=read?['sourcesPaused'],parser=read?['parser'];
       final ok=checked&&after==before&&parser is Map&&parser['status']=='ready'&&count is int&&count>=0;
-      final detail=!ok?'Не удалось подтвердить состояние сервиса на телефоне.':
+      final detail=!ok?'Состояние сервиса на телефоне не подтверждено. Проверьте запуск в разделе «Кино» и повторите проверку.':
         action=='local_service_unavailable'?'Сервис поиска отвечает. Доступность источников ещё не проверена.':
         count==0?'Нет включённых источников.':paused is int&&paused>=0&&paused<=count?
-        'На паузе: $paused из $count.':'Источников включено: $count. Состояние пауз не подтверждено.';
+        'На паузе: $paused из $count. ${paused<count?"Когда будете готовы, нажмите «Найти».":"Дождитесь окончания паузы."}':'Источников включено: $count. Состояние пауз не подтверждено.';
       setState(()=>recoveryNotice='$detail Новый поиск не отправлен.');
     }catch(_){
       if(live())setState(()=>recoveryNotice='Не удалось подтвердить состояние. Новый поиск не отправлен.');
@@ -132,7 +138,12 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   void didChangeAppLifecycleState(AppLifecycleState s){
     final next=s==AppLifecycleState.resumed;
     if(visible==next)return;visible=next;watch.setVisible(visible);
-    if(!visible&&recovering){clearRecovery();if(mounted)setState((){});}
+    if(!visible&&recovering){
+      // Ignore an interrupted action, but keep the failed query and its route
+      // when the user explicitly opened external source settings.
+      recoveryEpoch++;recovering=false;recoveryNotice='';
+      if(mounted)setState((){});
+    }
     if(!visible&&!launching&&(searchBusy||confirming||client.isNotEmpty&&(searchId.isNotEmpty||compareAvailable||compareBusy))){
       _dismissChoice();generation++;_lease.clear();cancelSearch();client='';
       if(mounted)setState((){searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';searchStatus='';compareAvailable=false;compareBusy=false;comparison={};note='Поиск остановлен. При необходимости повторите.';});

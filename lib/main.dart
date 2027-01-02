@@ -790,20 +790,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (action == 'online') await startOnline();
   }
 
-  Future<void> openSources({bool proxy = false,bool Function()? stillCurrent}) async {
+  Future<void> openSources({bool proxy = false,bool enableDisabled = false,bool Function()? stillCurrent}) async {
     bool allowed()=>mounted&&(stillCurrent?.call()??true);
     if(!allowed())return;
     final method = proxy ? 'openParserProxy' : 'openParser';
     final pass = await native.invokeMethod<String>('parserLogin') ?? '';
     if(!allowed())return;
-    if (pass.isNotEmpty) {
+    if (pass.isNotEmpty || enableDisabled) {
       final agreed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Вход в Prowlarr'),
-          content: Text(proxy
+          title: Text(enableDisabled?'Включить источник в Prowlarr':'Вход в Prowlarr'),
+          content: SingleChildScrollView(child:Text(enableDisabled
+            ? 'В разделе Indexers откройте нужный отключённый источник. Включите Enable и нажмите Save. Вернитесь к фильму и нажмите «Найти».${pass.isEmpty?"":" Для входа: homecinema. Пароль скопируем после подтверждения."}'
+            : proxy
             ? 'Имя: homecinema. Откроется Settings → Indexers. Если у вас есть собственный доверенный HTTP/SOCKS5 прокси, настройте его в Indexer Proxies. Пароль для входа в Prowlarr копируется отдельно.'
-            : 'Имя: homecinema. Скопируйте локальный пароль и откройте Indexers для разрешённых источников.'),
+            : 'Имя: homecinema. Скопируйте локальный пароль и откройте Indexers для разрешённых источников.')),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
@@ -811,13 +813,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Открыть и скопировать пароль'),
+              child: Text(pass.isEmpty?'Открыть настройки':'Открыть и скопировать пароль'),
             ),
           ],
         ),
       );
       if (!allowed() || agreed != true) return;
-      await Clipboard.setData(ClipboardData(text: pass));
+      if(pass.isNotEmpty)await Clipboard.setData(ClipboardData(text: pass));
       if(!allowed())return;
       await native.invokeMethod(method);
     } else {
@@ -3409,7 +3411,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         if(!current())return;
         await run(disabled?'Открываем источники…':'Загружаем каталог…',()async{
           if(!current())return;
-          if(disabled){await openSources(stillCurrent:current);}
+          if(disabled){await openSources(enableDisabled:true,stillCurrent:current);}
           else {await chooseSource(stillCurrent:current);}
         });
       }
