@@ -572,23 +572,23 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Future<void> chooseSource({bool Function()? stillCurrent}) async {
-    bool allowed()=>mounted&&(stillCurrent?.call()??true);
-    if(!allowed())return;
+    bool scopeValid()=>stillCurrent?.call()??true;
+    if(!mounted || !scopeValid())return;
     String? raw;
     try {
       raw = await native.invokeMethod<String>('sourceCatalog');
     } on PlatformException catch (e) {
-      if (!allowed()) return;
+      if (!mounted || !scopeValid()) return;
       message(e.message ?? 'Не удалось загрузить каталог источников. Повторите проверку.');
       return;
     }
     final rows = (jsonDecode(raw ?? '[]') as List).cast<Map>();
-    if (!allowed()) return;
+    if (!mounted || !scopeValid()) return;
     final selected = await showDialog<String>(
       context: context,
       builder: (ctx) => SourcePicker(rows: rows),
     );
-    if (!allowed() || selected == null) return;
+    if (!mounted || !scopeValid() || selected == null) return;
     if (selected == '__advanced__') {
       await openSources(stillCurrent:stillCurrent);
       return;
@@ -600,11 +600,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final approved = await confirm('Проверить резервный адрес?',
         'Проверим обычное соединение выбранного источника. Только при подтверждённом сетевом сбое проверим один резервный адрес из каталога и тест Prowlarr с настройками по умолчанию. Источник не будет изменён. Подтвердите, что вам разрешён доступ.',
         'Проверить');
-      if (!allowed() || !approved) return;
+      if (!mounted || !scopeValid() || !approved) return;
       try {
         final result = await native.invokeMapMethod<String,dynamic>('diagnoseSavedAlternate', {
           'sourceId':reserveId,'selection':reserveSelection,'confirmed':true})??const <String,dynamic>{};
-        if (!allowed()) return;
+        if (!mounted || !scopeValid()) return;
         if (result['tested'] == true && result['address'] is String) {
           final address=result['address'] as String;
           final proceed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
@@ -624,12 +624,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Открыть Prowlarr')),
             ],
           ));
-          if(proceed==true && allowed())await openSources(stillCurrent:stillCurrent);
+          if(proceed==true && mounted && scopeValid())await openSources(stillCurrent:stillCurrent);
         } else {
           message(result['message']?.toString()??'Проверка не подтверждена.');
         }
       } on PlatformException catch(e) {
-        if(allowed())message(e.message??'Резервный адрес не подтверждён.');
+        if(mounted && scopeValid())message(e.message??'Резервный адрес не подтверждён.');
       }
       return;
     }
@@ -650,19 +650,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       );
-      if (!allowed() || !foreground || action==null) return;
+      if (!mounted || !scopeValid() || !foreground || action==null) return;
       if(action=='test'){
         final visit=visibilityEpoch;
         operation='Проверяем источник…';
         render();
         try{
           final result=await native.invokeMapMethod<String,dynamic>('testSourceDraft',{'id':selected,'selection':selection,'confirmed':true});
-          if(!allowed()||!foreground||visit!=visibilityEpoch)return;
+          if(!mounted || !scopeValid()||!foreground||visit!=visibilityEpoch)return;
           final tested=result?['tested']==true;
           final detail=result?['message']?.toString()??'Результат не подтверждён. Источник не сохранён.';
           if(tested){
             final advanced=await confirm('Источник прошёл проверку',detail,'Открыть Prowlarr');
-            if(advanced&&allowed()&&foreground)await openSources(stillCurrent:stillCurrent);
+            if(advanced&&mounted && scopeValid()&&foreground)await openSources(stillCurrent:stillCurrent);
           }else{
             final action=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
               title:const Text('Источник не прошёл проверку'),
@@ -673,21 +673,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 if(result?['testDispatched']==true&&result?['draftFailureCategory']!='stale')FilledButton(onPressed:()=>Navigator.pop(ctx,'dns'),child:const Text('Сравнить DNS')),
               ],
             ));
-            if(!allowed()||!foreground||visibilityEpoch!=visit)return;
+            if(!mounted || !scopeValid()||!foreground||visibilityEpoch!=visit)return;
             if(action=='prowlarr')await openSources(stillCurrent:stillCurrent);
             if(action=='dns'){
               final epoch=await native.invokeMethod<int>('networkRouteStamp')??0;
-              if(!allowed()||!foreground||visibilityEpoch!=visit||epoch==0)return;
+              if(!mounted || !scopeValid()||!foreground||visibilityEpoch!=visit||epoch==0)return;
               operation='Сравниваем DNS…';render();
               final report=await native.invokeMapMethod<String,dynamic>('compareSourceDns',{
                 'id':selected,'selection':selection,'networkEpoch':epoch,'confirmed':true});
               final after=await native.invokeMethod<int>('networkRouteStamp')??0;
-              if(allowed()&&foreground&&visibilityEpoch==visit&&epoch==after)
+              if(mounted && scopeValid()&&foreground&&visibilityEpoch==visit&&epoch==after){
                 await showSourceDnsReport(context,report??{'valid':false,'summary':'Результат не подтверждён.'});
+              }
             }
           }
         }on PlatformException catch(e){
-          if(allowed())message(e.message??'Не удалось проверить черновик. Источник не сохранён.');
+          if(mounted && scopeValid())message(e.message??'Не удалось проверить черновик. Источник не сохранён.');
         }
         return;
       }
@@ -695,32 +696,32 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       try {
         final result = await native.invokeMapMethod<String,dynamic>('autoAddSource', {'id':selected,'selection':selection,'confirmed':true});
         await refresh();
-        if (!allowed()) return;
+        if (!mounted || !scopeValid()) return;
         final detail = result?['message']?.toString() ?? 'Результат проверки не получен.';
         if (result?['added'] == true) {
           message(detail);
         } else {
           final advanced = await confirm('Источник не подключён',detail,'Открыть настройки');
-          if (allowed()&&advanced) await openSources(stillCurrent:stillCurrent);
+          if (mounted && scopeValid()&&advanced) await openSources(stillCurrent:stillCurrent);
         }
       } on PlatformException catch (e) {
-        if (allowed()) message(e.message ?? 'Не удалось завершить проверку источника.');
+        if (mounted && scopeValid()) message(e.message ?? 'Не удалось завершить проверку источника.');
       }
       return;
     }
     try {
       await native.invokeMethod('addSource', {'id': selected});
       await refresh();
-      if(!allowed())return;
+      if(!mounted || !scopeValid())return;
       message('Источник проверен и добавлен. Можно проверить поиск.');
     } on PlatformException catch (e) {
-      if (!allowed()) return;
+      if (!mounted || !scopeValid()) return;
       final advanced = await confirm(
         'Источник не подключён',
         e.message ?? 'Нужна дополнительная настройка.',
         'Открыть настройки',
       );
-      if (allowed()&&advanced) await openSources(stillCurrent:stillCurrent);
+      if (mounted && scopeValid()&&advanced) await openSources(stillCurrent:stillCurrent);
     }
   }
 
@@ -791,11 +792,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Future<void> openSources({bool proxy = false,bool enableDisabled = false,bool Function()? stillCurrent}) async {
-    bool allowed()=>mounted&&(stillCurrent?.call()??true);
-    if(!allowed())return;
+    bool scopeValid()=>stillCurrent?.call()??true;
+    if(!mounted || !scopeValid())return;
     final method = proxy ? 'openParserProxy' : 'openParser';
     final pass = await native.invokeMethod<String>('parserLogin') ?? '';
-    if(!allowed())return;
+    if(!mounted || !scopeValid())return;
     if (pass.isNotEmpty || enableDisabled) {
       final agreed = await showDialog<bool>(
         context: context,
@@ -818,9 +819,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       );
-      if (!allowed() || agreed != true) return;
+      if (!mounted || !scopeValid() || agreed != true) return;
       if(pass.isNotEmpty)await Clipboard.setData(ClipboardData(text: pass));
-      if(!allowed())return;
+      if(!mounted || !scopeValid())return;
       await native.invokeMethod(method);
     } else {
       await native.invokeMethod(method);

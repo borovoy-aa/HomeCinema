@@ -53,7 +53,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   };
   Future<void> recover()async{
     if(recoveryLabel==null||!visible||busy||compareBusy||confirming||recovering||
-       !scopeCurrent||ModalRoute.of(context)?.isCurrent!=true)return;
+       !scopeCurrent||ModalRoute.of(context)?.isCurrent!=true){return;}
     final action=recoveryCode,version=generation,visit=++recoveryEpoch;
     final target=widget.tvId,origin=ModalRoute.of(context);
     bool live()=>mounted&&visible&&scopeCurrent&&origin?.isActive==true&&version==generation&&

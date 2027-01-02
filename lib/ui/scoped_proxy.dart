@@ -915,9 +915,9 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }else if(result?['status']!='backoff'){
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Причина паузы не подтверждена. Обновите состояние источника.')));
     }
-    if(!valid()||ModalRoute.of(context)?.isCurrent!=true||pauseFailureReason(currentCheck)==null)return;
+    if(!mounted||!valid()||ModalRoute.of(context)?.isCurrent!=true||pauseFailureReason(currentCheck)==null)return;
     WidgetsBinding.instance.addPostFrameCallback((_){
-      if(!valid()||ModalRoute.of(context)?.isCurrent!=true||pauseFailureReason(currentCheck)==null)return;
+      if(!mounted||!valid()||ModalRoute.of(context)?.isCurrent!=true||pauseFailureReason(currentCheck)==null)return;
       final anchor=pauseReasonKey.currentContext;
       if(anchor==null)return;
       pauseReasonFocus.requestFocus();
