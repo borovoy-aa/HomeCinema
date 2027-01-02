@@ -63,16 +63,12 @@ class _RouteHistory extends NavigatorObserver {
   }
 }
 
-class HomeCinema extends StatefulWidget {
+class HomeCinema extends StatelessWidget {
   const HomeCinema({super.key});
   @override
-  State<HomeCinema> createState() => _HomeCinemaState();
-}
-
-class _HomeCinemaState extends State<HomeCinema> {
-  final _routes = _RouteHistory();
-  @override
-  Widget build(BuildContext context) => MaterialApp(
+  Widget build(BuildContext context) {
+    final routes = _RouteHistory();
+    return MaterialApp(
     title: 'NODE01',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
@@ -131,14 +127,19 @@ class _HomeCinemaState extends State<HomeCinema> {
         ),
       ),
     ),
-    navigatorObservers: [_routes],
-    home: Dashboard(readRouteEpoch: () => _routes.epoch),
-  );
+    navigatorObservers: [routes],
+    home: Dashboard._observed(routes),
+    );
+  }
 }
 
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, this.readRouteEpoch});
-  final int Function()? readRouteEpoch;
+  const Dashboard({super.key}) : _routes = null;
+  const Dashboard._observed(this._routes);
+  final _RouteHistory? _routes;
+  // Include observer identity: rebuilding the app shell cannot accidentally
+  // match an epoch recorded on a previous Navigator configuration.
+  (_RouteHistory?, int) get _routeStamp => (_routes, _routes?.epoch ?? 0);
   @override
   State<Dashboard> createState() => _DashboardState();
 }
@@ -213,7 +214,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   _MediaDestination? _pendingMedia;
   int _pendingScope = 0;
-  int? _pendingRouteEpoch;
+  (_RouteHistory?, int)? _pendingRouteEpoch;
   int _mediaEpoch = 0;
   void _cancelMediaNavigation() {
     _mediaEpoch++;
@@ -3351,7 +3352,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         (destination != _MediaDestination.torrent || !_lastSourcesAllPaused);
     if (!admitted()) return;
     var intendedTv = selectedTv?['id'] as String?;
-    final routeEpoch = widget.readRouteEpoch?.call();
+    final routeEpoch = widget._routeStamp;
     if (_pendingMedia == destination && _pendingScope == _selectionEpoch &&
         _pendingRouteEpoch == routeEpoch) return;
     final ticket = ++_mediaEpoch;
@@ -3371,7 +3372,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           picked = true;
           intendedTv = selectedTv?['id'] as String?;
           _pendingScope = _selectionEpoch;
-          _pendingRouteEpoch = widget.readRouteEpoch?.call();
+          _pendingRouteEpoch = widget._routeStamp;
         });
         if (!picked || !current()) return;
       } else {
@@ -3386,7 +3387,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         }
       }
       if (selectedTv?['id'] != intendedTv || _selectionEpoch != _pendingScope ||
-          widget.readRouteEpoch?.call() != _pendingRouteEpoch) return;
+          widget._routeStamp != _pendingRouteEpoch) return;
       final tv = selectedTv;
       final id = tv?['id'] as String?;
       final name = tv?['name'] as String?;
