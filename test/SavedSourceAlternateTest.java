@@ -23,7 +23,22 @@ public final class SavedSourceAlternateTest{
         return r;
     }
     public static void main(String[] args)throws Exception{
+        if(args.length==1&&"child-proof".equals(args[0])){
+            // Process-local fixture check; parent captures the synthetic value, never writes it to CI logs.
+            System.out.print(SavedSourceAlternate.resourceFingerprint(row(true)));return;
+        }
         JSONObject schema=row(false),saved=row(true);
+        String fingerprint=SavedSourceAlternate.resourceFingerprint(saved);
+        String unkeyed=Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(saved.toString().getBytes(StandardCharsets.UTF_8)));
+        assert !fingerprint.equals(unkeyed) : "Catalog capability must not expose the unkeyed settings digest";
+        assert fingerprint.equals(SavedSourceAlternate.resourceFingerprint(new JSONObject(saved.toString())));
+        assert !fingerprint.equals(SavedSourceAlternate.resourceFingerprint(new JSONObject(saved.toString()).put("priority",3)));
+        Process child=new ProcessBuilder(System.getProperty("java.home")+"/bin/java","-cp",System.getProperty("java.class.path"),SavedSourceAlternateTest.class.getName(),"child-proof").start();
+        try{
+            assert child.waitFor(15,java.util.concurrent.TimeUnit.SECONDS)&&child.exitValue()==0;
+            String separate=new String(child.getInputStream().readAllBytes(),StandardCharsets.UTF_8);
+            assert separate.matches("[A-Za-z0-9+/]{43}=")&&!separate.equals(fingerprint) : "A restarted process accepted prior scope";
+        }finally{child.destroyForcibly();}
         SavedSourceAlternate c=SavedSourceAlternate.prepare(saved,schema);
         assert c!=null;assert "https://alternative.example.org/path/".equals(c.alternate);
         assert "https://primary.example.org/root/".equals(c.primary);
@@ -51,6 +66,38 @@ public final class SavedSourceAlternateTest{
         copy.getJSONArray("indexerUrls").put("https://unrelated.example.org/");
         assert SavedSourceAlternate.prepare(copy,schema)==null;
         assert c.token.equals(SavedSourceAlternate.prepare(new JSONObject(saved.toString()),new JSONObject(schema.toString())).token);
+
+        // Report-level visibility is not permission to copy a saved source or
+        // run POST indexer/test. Each public control must match its typed default.
+        JSONObject cb=new JSONObject().put("name","stripcyrillic").put("type","checkbox").put("value",false);
+        JSONObject cb2=new JSONObject(cb.toString()).put("name","addrussiantotitle");
+        JSONArray options=new JSONArray();
+        for(String label:Arrays.asList("created","title","seeders","size"))options.put(new JSONObject().put("value",options.length()).put("name",label));
+        JSONObject sort=new JSONObject().put("name","sort").put("type","select").put("value",0).put("selectOptions",options);
+        for(JSONObject field:new JSONObject[]{cb,cb2,sort}){
+            JSONObject sa=new JSONObject(saved.toString()),sc=new JSONObject(schema.toString());
+            sa.getJSONArray("fields").put(new JSONObject(field.toString()));sc.getJSONArray("fields").put(new JSONObject(field.toString()));
+            assert SavedSourceAlternate.prepare(sa,sc)==null : "Original draft Test must remain blocked";
+            SavedSourceAlternate cap=SavedSourceAlternate.forCatalog(sa,sc);
+            assert cap!=null&&cap.tlsOnly&&"pinned_api_saved_id_only".equals(SavedSourceAlternate.reason(sa,sc,cap));
+            try{cap.testPayload(3);throw new AssertionError("TLS-only candidate built an HTTP body");}catch(IllegalArgumentException expected){}
+            sa.getJSONArray("fields").getJSONObject(3).put("value",field==sort?1:true);
+            assert SavedSourceAlternate.forCatalog(sa,sc)==null;
+        }
+        for(JSONObject dangerous:new JSONObject[]{new JSONObject(cb.toString()).put("name","cookie"),
+                new JSONObject(cb.toString()).put("type","textbox"),new JSONObject(cb.toString()).put("privacy","password"),
+                new JSONObject(sort.toString()).put("value","0"),new JSONObject(sort.toString()).put("value",999),
+                new JSONObject(sort.toString()).put("selectOptions",new JSONArray().put(new JSONObject().put("name","custom").put("value",0)))}){
+            JSONObject sa=new JSONObject(saved.toString()),sc=new JSONObject(schema.toString());
+            sa.getJSONArray("fields").put(dangerous);sc.getJSONArray("fields").put(dangerous);
+            assert SavedSourceAlternate.forCatalog(sa,sc)==null;
+        }
+        JSONObject secret=new JSONObject(saved.toString());secret.getJSONArray("fields").put(new JSONObject().put("name","cookie").put("type","textbox").put("value","not-exported"));
+        assert "requires_authorization_or_custom_settings".equals(SavedSourceAlternate.reason(secret,schema,null));
+        JSONObject changed=new JSONObject(saved.toString());changed.getJSONArray("indexerUrls").put("https://changed.example.org/");
+        assert "catalog_addresses_changed".equals(SavedSourceAlternate.reason(changed,schema,null));
+        JSONObject restricted=new JSONObject(saved.toString()).put("tags",new JSONArray().put(7));
+        assert "custom_saved_settings".equals(SavedSourceAlternate.reason(restricted,schema,null));
 
         AtomicBoolean editDuringTest=new AtomicBoolean();
         AtomicReference<JSONObject> resource=new AtomicReference<>(saved);
@@ -81,6 +128,12 @@ public final class SavedSourceAlternateTest{
             SourceSetup setup=new SourceSetup("http://127.0.0.1:"+server.getAddress().getPort(),"fixture");
             JSONObject catalog=setup.catalog().getJSONObject(0);String token=catalog.getString("reserveSelection");
             assert token.equals(c.token)&&catalog.getInt("reserveSourceId")==7;
+            String base="http://127.0.0.1:"+server.getAddress().getPort();
+            SearchResults.WAITS.observe(base,Collections.singleton(7),429,"120");
+            assert !setup.catalog().getJSONObject(0).has("reserveSelection");
+            Map<String,Object> hold=setup.diagnoseSavedAlternate(7,token,true,()->true,host->{throw new AssertionError("Paused source contacted");});
+            assert "source_limited".equals(hold.get("alternateSearchReason"));
+            SearchResults.WAITS.clearForTest(base);
             AtomicBoolean current=new AtomicBoolean(true);
             SourceSetup.AlternateConnection checked=host->{
                 calls.incrementAndGet();
@@ -102,6 +155,10 @@ public final class SavedSourceAlternateTest{
             proxies.set("[]");pauses.set("[{\"indexerId\":7,\"disabledTill\":\"2099-01-01T00:00:00Z\"}]");
             result=setup.diagnoseSavedAlternate(7,token,true,current::get,checked);
             assert !result.containsKey("address")&&calls.get()==3;
+            assert "source_limited".equals(result.get("alternateSearchReason"));
+            pauses.set("[{\"indexerId\":7,\"disabledTill\":\"uncertain\"}]");
+            result=setup.diagnoseSavedAlternate(7,token,true,current::get,checked);
+            assert "pause_unknown".equals(result.get("alternateSearchReason"))&&calls.get()==3;
             pauses.set("[]");testStatus.set(429);
             result=setup.diagnoseSavedAlternate(7,token,true,current::get,checked);
             assert !result.containsKey("address")&&calls.get()==5&&tests.get()==2&&mutations.get()==0;

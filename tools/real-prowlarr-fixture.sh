@@ -32,7 +32,7 @@ javac -cp "$d/json.jar" -d "$d/classes" "$read_budget" $(find "$d/stubs" -name '
 # Compile the production search -> phone selection -> local stream path.
 printf '%s\n' 'package dev.hck.homecinema; final class PhoneTrace { static void log(String e,long a,long b,long c){} }' >"$d/PhoneTrace.java"
 a=android/app/src/main/java/dev/hck/homecinema
-javac -cp "$d/classes:$d/json.jar" -d "$d/classes" "$d/PhoneTrace.java" "$a"/{ParserSearch,TorrentMagnet,NativeTorrent,TorrentCandidates,TorrentLocalApi,MediaRange,PlaybackContent,PlaybackCommandStore,QualityAdvisor}.java shared/src/main/java/dev/hck/diag/PlaybackTiming.java test/{RealTorrServerFixture,RealSearchSelection}.java
+javac -cp "$d/classes:$d/json.jar" -d "$d/classes" "$d/PhoneTrace.java" "$a"/{ParserSearch,TorrentMagnet,NativeTorrent,TorrentCandidates,TorrentLocalApi,MediaRange,PlaybackContent,PlaybackCommandStore,QualityAdvisor}.java shared/src/main/java/dev/hck/diag/PlaybackTiming.java test/{RealTorrServerFixture,RealSearchSelection,RealSelectedRecovery}.java
 if [[ -n "${1:-}" ]]; then
     javac -cp "$d/classes:$d/json.jar" -d "$d/classes" test/acceptance/SearchSoak.java
 fi

@@ -13,7 +13,7 @@ SYNTHETIC_IP='11.255.255.254'
 assert socket.if_nameindex()==[(1,'lo')],socket.if_nameindex()
 SOURCE='authorized.example.org'; OTHER='independent.example.org'; VALID='prowlarr.servarr.com'
 KEY=secrets.token_hex(16); USER='node01-'+secrets.token_hex(16); PASS=secrets.token_hex(32)
-hits=[]; proxy_hits=[]; blocked=False
+hits=[]; proxy_hits=[]; blocked=False; selected_recovery=False
 soak_hits={}; extra_hits={}; paired_hosts={}
 native_hits=[]; native_pid_file=None; native_profile=None
 LOCK=threading.Lock()
@@ -199,6 +199,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                 if chain_link.is_file() and chain_query:
                     # Independent second BTIH; it is selectable but deliberately not seeded.
                     body=body.replace(b'</table>',('<tr class="fixture"><td><a class="title" href="/other">'+TITLE+' alternate</a><a class="download" href="magnet:?xt=urn:btih:'+'9'*40+'">fixture</a></td></tr></table>').encode())
+                if selected_recovery and host==SOURCE and TITLE in queries:body=b'<table></table>'
                 code=200;kind='text/html'
         else:body=b'no external or content request';code=404;kind='text/plain'
         self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));
@@ -221,7 +222,8 @@ def start_server(server):
     threading.Thread(target=server.serve_forever,daemon=True).start();return server
 def java(action,source_id,port,journal):
     env=dict(os.environ,NODE01_TEST_KEY=KEY,NODE01_TEST_USER=USER,NODE01_TEST_PASS=PASS)
-    result=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.RealProwlarrFixture',action,str(source_id),str(port),str(journal)],
+    tlsopts=['-Djavax.net.ssl.trustStore='+str(tls_lab_store),'-Djavax.net.ssl.trustStorePassword=fixture-only'] if action.startswith('catalog-capability-') else []
+    result=subprocess.run(['java','-ea']+tlsopts+['-cp',CP,'dev.hck.homecinema.RealProwlarrFixture',action,str(source_id),str(port),str(journal)],
         env=env,capture_output=True,text=True,timeout=90)
     if result.returncode:
         print(result.stderr.replace(KEY,'[redacted]').replace(PASS,'[redacted]').replace(USER,'[redacted]'),flush=True)
@@ -265,6 +267,26 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
                          ('node01draftok','NODE01 Draft OK',OTHER),('node01draftfail','NODE01 Draft Fail',SOURCE)]:
         (custom/(id+'.yml')).write_text(DEFINITION.format(id=id,name=name,host=host))
     (custom/'node01alternate.yml').write_text(DEFINITION.format(id='node01alternate',name='NODE01 Alternate',host=SOURCE).replace('  - https://'+SOURCE+'/','  - https://'+SOURCE+'/\n  - https://'+OTHER+'/'))
+    # Only the shape of the pinned v11 public catalog settings is reproduced.
+    # All endpoint names, search responses and media here belong to this isolated fixture.
+    for sid,extra in [('fixture_rutor','rutor'),('fixture_bfg','bigfangroup'),('fixture_nnm','noname-club')]:
+        settings = {'rutor': ('0', [('0','created desc'),('1','created asc'),('2','seeders desc'),('3','seeders asc'),('6','size desc'),('7','size asc'),('8','title desc'),('9','title asc')]),
+                    'bigfangroup': ('added',[('added','created'),('seed','seeders'),('size','size'),('name','title')]),
+                    'noname-club': ('1',[('1','created'),('10','seeders'),('7','size'),('2','title')])}
+        default,options=settings[extra]
+        spec='settings:\n'
+        for key_name in ['stripcyrillic','addrussiantotitle']:
+            spec+='  - name: '+key_name+'\n    type: checkbox\n    label: Fixture flag\n    default: false\n'
+        def select_field(name,default,options):
+            return ('  - name: '+name+'\n    type: select\n    label: Fixture selection\n    default: "'+default+'"\n    options:\n'
+                    + ''.join('      "'+k+'": "'+v+'"\n' for k,v in options))
+        spec+=select_field('sort',default,options)
+        if extra=='rutor':spec+='  - name: info_category_8000\n    type: info_category_8000\n'
+        elif extra=='bigfangroup':spec+=select_field('type','desc',[('desc','desc'),('asc','asc')])
+        else:spec+=select_field('type','2',[('2','desc'),('1','asc')])
+        fixture=DEFINITION.format(id=sid,name=sid,host=SOURCE).replace('settings: []',spec.rstrip())
+        if extra!='noname-club':fixture=fixture.replace('  - https://'+SOURCE+'/','  - https://'+SOURCE+'/\n  - https://'+OTHER+'/')
+        (custom/(sid+'.yml')).write_text(fixture)
     # Private isolated namespace; bind only to loopback. Do not globally trust fixture CA.
     ca=root/'ca.pem';cakey=root/'ca.key';cert=root/'server.pem';key=root/'server.key';csr=root/'server.csr';ext=root/'server.ext'
     ext.write_text('subjectAltName=DNS:'+SOURCE+',DNS:'+OTHER+',DNS:'+VALID+',DNS:indexers.prowlarr.com\nextendedKeyUsage=serverAuth\n')
@@ -272,6 +294,8 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
     run('openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',str(cakey),'-out',str(ca),'-subj','/CN=NODE01 fixture CA','-addext','basicConstraints=critical,CA:TRUE')
     run('openssl','req','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(csr),'-subj','/CN='+SOURCE)
     run('openssl','x509','-req','-in',str(csr),'-CA',str(ca),'-CAkey',str(cakey),'-CAcreateserial','-days','1','-extfile',str(ext),'-out',str(cert))
+    tls_lab_store=root/'fixture-ca.p12'
+    run('keytool','-importcert','-noprompt','-storetype','PKCS12','-keystore',str(tls_lab_store),'-storepass','fixture-only','-alias','isolated-fixture','-file',str(ca))
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(cert,key)
     services=[]
     for address,port in (('127.0.0.1',443),('127.0.0.1',4443),(SYNTHETIC_IP,443)):
@@ -303,6 +327,80 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             return row
         def add(name,host):
             return api('POST','indexer',candidate(name,host))
+
+        # Pinned API proof: runtime schema -> saved record; draft Test and actual
+        # saved-ID Search are different requests, not interchangeable evidence.
+        fixture_ids=[]
+        try:
+            def stable(sid):
+                row=api('GET','indexer/'+str(sid));row.pop('status',None);return row
+            clean_tags=api('GET','tag');clean_proxies=api('GET','indexerproxy')
+            for label,hosts,sort_default in [('fixture_rutor',2,0),('fixture_bfg',2,0),('fixture_nnm',1,0)]:
+                fresh=next(row for row in schema if row.get('definitionName')==label)
+                saved=add(label,SOURCE); sid=saved['id'];fixture_ids.append(sid)
+                before=stable(sid)
+                def controls(row):
+                    return {f['name']:(f['type'],f.get('value'),f.get('selectOptions'))
+                            for f in row['fields'] if f['name'] in ('stripcyrillic','addrussiantotitle','sort','type','info_category_8000')}
+                fc,sc=controls(fresh),controls(before)
+                assert fc==sc and fc['stripcyrillic'][:2]==('checkbox',False) and fc['addrussiantotitle'][:2]==('checkbox',False), (label,list(fc),list(sc))
+                assert fc['sort'][:2]==('select',sort_default) and any(o['value']==sort_default for o in fc['sort'][2])
+                assert len(fresh['indexerUrls'])==hosts
+                if hosts>1:
+                    d=count(SOURCE,443);o=count(OTHER,443)
+                    unsaved=candidate(label,OTHER);unsaved['name']='NODE01 read-only fixture '+label
+                    api('POST','indexer/test',unsaved)
+                    assert count(OTHER,443)>o and count(SOURCE,443)==d and stable(sid)==before
+                    # An unknown extra query field must not be interpreted by NODE01 as a switch.
+                    d=count(SOURCE,443);o=count(OTHER,443)
+                    probe=api('GET','search?'+urllib.parse.urlencode({'query':REQ,'type':'search','indexerIds':sid,'baseUrl':'https://'+OTHER+'/'}))
+                    assert result_ok(probe) and count(SOURCE,443)>d and count(OTHER,443)==o and stable(sid)==before
+                    print('PINNED: '+label+' draft Test hit alternate; GET search with baseUrl still hit primary; saved record intact',flush=True)
+                print('SCHEMA: '+label+' httpsHosts='+str(hosts)+' fields='+str({k:(v[0],type(v[1]).__name__) for k,v in sc.items()}),flush=True)
+                # Same locked production catalog code exercised by the phone, not an emulated UI.
+                calls_before=(count(SOURCE,443),count(OTHER,443))
+                java('catalog-capability-'+str(hosts),sid,0,journal)
+                assert (count(SOURCE,443),count(OTHER,443))==calls_before and stable(sid)==before
+            other=add('NODE01 Other',OTHER);fixture_ids.append(other['id'])
+            before_other=stable(other['id']);d=count(SOURCE,443);o=count(OTHER,443)
+            blocked=True
+            try:
+                assert result_ok(search(other['id'])) and count(OTHER,443)>o and count(SOURCE,443)==d
+            finally:blocked=False
+            assert stable(other['id'])==before_other
+            assert api('GET','tag')==clean_tags and api('GET','indexerproxy')==clean_proxies
+            print('INDEPENDENT_SOURCE: real selected-ID search returned synthetic candidate; no writes to saved primary',flush=True)
+        finally:
+            for fixture_id in fixture_ids:api('DELETE','indexer/'+str(fixture_id))
+        # A is eligible and returns a genuinely empty query. B is already
+        # installed, never submitted during the original, and initially held by
+        # a real production per-ID Retry-After ledger in the client JVM (injected
+        # fixture 429, not a claim about a provider). Wait for actual expiry,
+        # then explicitly invoke only B on the original query/route.
+        held_id=None;primary_id=None
+        try:
+            primary_id=add('NODE01 Fixture',SOURCE)['id']
+            held_id=add('NODE01 Other',OTHER)['id']
+            selected_recovery=True
+            a0=stable(primary_id);b0=stable(held_id)
+            source_hits=count(SOURCE,443);other_hits=count(OTHER,443)
+            # The seeder supplies the actual generated MP4's magnet; the shipped
+            # selection/TV merge/receiver gets it only from this recovered source.
+            subprocess.run(['/usr/bin/python3','test/real_torrserver_fixture.py',str(pathlib.Path(NATIVE).parent/'TorrServer'),CP],
+                env=dict(env,NODE01_CHAIN_LINK=str(chain_link),NODE01_CHAIN_KEY=KEY,NODE01_TEST_KEY=KEY,
+                         NODE01_CHAIN_SELECTED_ID=str(held_id)),check=True,timeout=140)
+            assert count(SOURCE,443)-source_hits==1 and count(OTHER,443)-other_hits==1,(count(SOURCE,443)-source_hits,count(OTHER,443)-other_hits)
+            assert stable(primary_id)==a0 and stable(held_id)==b0
+            assert api('GET','tag')==clean_tags and api('GET','indexerproxy')==clean_proxies
+            print('SCOPED_RECOVERY: HTTPS requests A=1 B=1; both full records/tags/proxies unchanged; selected magnet led to the same MP4 bytes and reference frame',flush=True)
+        finally:
+            selected_recovery=False
+            chain_link.unlink(missing_ok=True)
+            if held_id is not None:api('DELETE','indexer/'+str(held_id))
+            if primary_id is not None:api('DELETE','indexer/'+str(primary_id))
+        if os.environ.get('NODE01_SEARCH_SOAK_MODE')=='saved-source-contract':
+            print('Saved-source-only contract complete (not full CI)',flush=True)
+            sys.exit(0)
 
         # Answer the pre-add deadlock in the route audit using the pinned API,
         # not a forced save or database write. This experiment is isolated:

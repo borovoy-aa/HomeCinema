@@ -113,6 +113,7 @@ final class ParserSearch {
     }
     static final class Result {
         GroupReport report;
+        SelectedRecovery recovery;
         int rejectedScope;
         final JSONArray rows;
         final String status;
@@ -309,7 +310,7 @@ final class ParserSearch {
         final JSONArray rows;
         Batch(int index,JSONArray rows){this.index=index;this.rows=rows;}
     }
-    private static JSONArray request(String base,String url,String key,long deadline,int size,int ordinal,List<Integer> members)throws Exception{
+    private static JSONArray request(String base,String url,String key,long deadline,int size,int ordinal,List<Integer> members,BooleanSupplier selectedLive)throws Exception{
         int remaining=(int)TimeUnit.NANOSECONDS.toMillis(deadline-System.nanoTime());
         if(remaining<=0)throw new SocketTimeoutException();
         long started=System.nanoTime();
@@ -321,6 +322,7 @@ final class ParserSearch {
                 SearchResults.ResolverPause held=SearchResults.WAITS.pending(base,source);
                 if(held!=null)throw new LocalGroupStatus(held.code,Integer.toString(held.retry));
             }
+            if(selectedLive!=null&&!selectedLive.getAsBoolean())throw new ApiError();
             c=open(url,key,remaining);status=c.getResponseCode();
             if(status==401||status==403)throw new ApiAuthorization();
             if(status!=200){
@@ -337,6 +339,11 @@ final class ParserSearch {
     }
     private static Result perform(String base,String key,String query,String type,List<String> cats,
         Sources sources,List<Integer> ids,Set<Integer> before,int queryMs,int correlation,RoutePolicy route,String proof)throws Exception{
+        return perform(base,key,query,type,cats,sources,ids,before,queryMs,correlation,route,proof,null);
+    }
+    private static Result perform(String base,String key,String query,String type,List<String> cats,
+        Sources sources,List<Integer> ids,Set<Integer> before,int queryMs,int correlation,RoutePolicy route,String proof,
+        BooleanSupplier selectedLive)throws Exception{
         boolean retain=proof!=null;
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
@@ -372,7 +379,7 @@ final class ParserSearch {
                 for(int id:groups.get(i))address.append("&indexerIds=").append(id);
                 final int index=i;final String endpoint=address.toString();
                 try{
-                    Future<Batch> f=results.submit(()->new Batch(index,request(base,endpoint,key,requestDeadline,size,index+1,groups.get(index))));
+                    Future<Batch> f=results.submit(()->new Batch(index,request(base,endpoint,key,requestDeadline,size,index+1,groups.get(index),selectedLive)));
                     futures.add(f);ordinals.put(f,index);report.states[index]="timeout";
                 }
                 catch(RejectedExecutionException e){/* no queue: report a partial response, or Busy if none started */}
@@ -442,7 +449,7 @@ final class ParserSearch {
         final Set<Integer> after=finalHealth;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
         SearchResults.Projection accounting=SearchResults.project(src,key,link->eligibleDownload(base,link),
-            (link,end)->resolve(base,key,link,end),4,deadline,System::nanoTime,row->retain&&before!=null&&
+            (link,end)->{if(selectedLive!=null&&!selectedLive.getAsBoolean())throw new SearchResults.LinkFailure("stale");return resolve(base,key,link,end);},4,deadline,System::nanoTime,row->retain&&before!=null&&
                 ids.contains(row.optInt("indexerId",-1))&&sources.identities.containsKey(row.optInt("indexerId",-1)),
             row->after==null||after.contains(row.optInt("indexerId",-1)));
         accounting.healthReason=after!=null?"paused":healthWait!=null?"service":healthReason[0];
@@ -485,7 +492,59 @@ final class ParserSearch {
         Continuation continuation=accounting.remaining()>0?new Continuation(base,key,sources,accounting,correlation,n,responded,timedOut,authFailures,malformed,route,proof):null;
         Result result=new Result(safe,status,n,responded,timedOut,authFailures,malformed,accounting,continuation,sources.enabled,after==null?-1:after.size());
         result.report=report;result.rejectedScope=outOfScope;
+        // An ordinary search already visits every eligible ID. Only IDs explicitly excluded
+        // before dispatch may be offered; an empty response/timeout is not retry permission.
+        if(selectedLive==null&&retain&&"search".equals(type)&&cats.isEmpty()&&before!=null&&(!before.isEmpty()||!held.isEmpty())&&after!=null&&
+                continuation==null&&SearchResults.readyRows(safe)==0&&authFailures==0&&malformed==0&&
+                healthWait==null&&!accounting.linkAuth&&!accounting.resolverLimited()&&accounting.identityConflicts==0){
+            Map<Integer,String> excluded=new TreeMap<>();
+            for(int id:before)if(sources.identities.containsKey(id))excluded.put(id,sources.identities.get(id));
+            for(List<Integer> group:held.values())for(int id:group)if(sources.identities.containsKey(id))excluded.put(id,sources.identities.get(id));
+            if(!excluded.isEmpty())result.recovery=new SelectedRecovery(base,key,query,excluded,route,proof,correlation);
+        }
         if(continuation!=null){continuation.report=report;continuation.groupRetry=groupRetry;continuation.rejectedScope=outOfScope;}return result;
+    }
+    /** Scoped by its owner to the original empty committed phone lease. This object never replays
+     * an indexer query or resolves an arbitrary URL. A single selected action consumes the offer. */
+    static final class SelectedRecovery {
+        final Map<Integer,String> choices;
+        private final String base,keyProof,queryProof,proof;
+        private final RoutePolicy route;
+        private final int correlation;
+        private boolean used;
+        SelectedRecovery(String base,String key,String query,Map<Integer,String> choices,RoutePolicy route,String proof,int correlation)throws Exception{
+            this.base=base;keyProof=fingerprint(key);queryProof=fingerprint(query);this.route=route;this.proof=proof;this.correlation=correlation;
+            this.choices=Collections.unmodifiableMap(new TreeMap<>(choices));
+        }
+        Result run(String currentBase,String key,String text,int id,String choice,BooleanSupplier allowed)throws Exception{
+            if(!base.equals(currentBase)||!keyProof.equals(fingerprint(key))||text==null||!queryProof.equals(fingerprint(text))||choice==null||
+                !choice.equals(choices.get(id))||!allowed.getAsBoolean()||!route.live())throw new ApiError();
+            synchronized(this){if(used)throw new ApiError();used=true;}
+            if(!SEARCHES.tryAcquire())throw new Busy();
+            try{
+                requireServiceReady(base);
+                if(!proof.equals(routeSnapshot(route,base,key)))throw new ApiError();
+                Sources now=sources(base,key,true);
+                if(now.enabled>MAX_SOURCES||now.ids.size()!=now.enabled||!choice.equals(now.identities.get(id)))throw new ApiError();
+                Sources one=new Sources(1,1,Collections.singletonList(id),-1,Collections.singletonMap(id,choice));
+                String[] reason={"unknown"};Set<Integer> paused=blocked(base,key,one,1,reason);
+                if(paused==null){if("auth".equals(reason[0]))throw new ApiAuthorization();throw new PauseUnknown();}
+                if(paused.contains(id))throw new SourceBackoff(1,1);
+                BooleanSupplier live=()->allowed.getAsBoolean()&&route.live();
+                if(!live.getAsBoolean())throw new ApiError();
+                // Reuse ordinary isolation, local Retry-After, projection and original trackers.
+                // No continuation, aggregate search or extra selected dispatch on any error.
+                Result found=perform(base,key,text,"search",Collections.emptyList(),one,one.ids,paused,
+                    QUERY_MS,correlation,null,null,live);
+                if(!live.getAsBoolean()||!proof.equals(routeSnapshot(route,base,key)))throw new ApiError();
+                Sources latest=sources(base,key,true);
+                if(latest.enabled>MAX_SOURCES||latest.ids.size()!=latest.enabled||!choice.equals(latest.identities.get(id))||
+                    !live.getAsBoolean())throw new ApiError();
+                if(found.pausedSources<0)throw new PauseUnknown();
+                if(found.pausedSources>0)throw new SourceBackoff(1,1);
+                return found;
+            }finally{SEARCHES.release();}
+        }
     }
     static String resolverLabel(SearchResults.Projection a){
         return (a.resolverCode==429?"Локальный Prowlarr ограничил получение ссылок (429)":"Локальный Prowlarr временно не может выдать ссылки (503)")+

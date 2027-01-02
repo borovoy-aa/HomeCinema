@@ -19,7 +19,7 @@ public final class AndroidTransportFixture {
         final Thread worker;
         final String mode, base;
         final Map<String,Integer> gets = new LinkedHashMap<>();
-        volatile boolean done;
+        volatile boolean done,sourcePaused=true;
         volatile Throwable error;
         Server(String mode) throws IOException {
             this.mode = mode;
@@ -69,7 +69,17 @@ public final class AndroidTransportFixture {
                 response(client,"302 Found","Location: "+MAGNET+"\r\n",0,""); return;
             }
             String body;
-            if(path.equals("/api/v1/indexer")) body="[{\"id\":1,\"enable\":true,\"protocol\":\"torrent\"}]";
+            if(mode.equals("selectedClose") && path.startsWith("/api/v1/search?")) {
+                observe(path);
+                if(path.endsWith("&indexerIds=2")) return; // Complete GET; intentionally close before headers.
+                require(path.endsWith("&indexerIds=1"),"unexpected selected scope");
+                body="[]";
+            } else if(mode.equals("selectedClose") && path.equals("/api/v1/indexer"))
+                body="[{\"id\":1,\"enable\":true,\"protocol\":\"torrent\"},{\"id\":2,\"enable\":true,\"protocol\":\"torrent\"}]";
+            else if(mode.equals("selectedClose") && path.equals("/api/v1/indexerstatus"))
+                body=sourcePaused?"[{\"indexerId\":2,\"disabledTill\":\"2100-01-01T00:00:00Z\"}]":"[]";
+            else if(mode.equals("selectedClose") && path.equals("/api/v1/indexerproxy")) body="[]";
+            else if(path.equals("/api/v1/indexer")) body="[{\"id\":1,\"enable\":true,\"protocol\":\"torrent\"}]";
             else if(path.equals("/api/v1/indexerstatus")) body="[]";
             else if(path.startsWith("/api/v1/search?")) {
                 JSONArray rows=new JSONArray();
@@ -143,6 +153,28 @@ public final class AndroidTransportFixture {
         }
     }
 
+    private static void selectedClose() throws Exception {
+        try(Server s=new Server("selectedClose")) {
+            ParserSearch.Result first=ParserSearch.searchRetained(s.base,"fixture-only","probe","search",Collections.emptyList(),6000,1);
+            require(first.rows.length()==0 && first.recovery!=null && s.count()==1,"missing initial scoped empty result");
+            s.sourcePaused=false;
+            String selectedFingerprint=first.recovery.choices.get(2);
+            require(selectedFingerprint!=null,"missing eligible source");
+            try {
+                first.recovery.run(s.base,"fixture-only","probe",2,selectedFingerprint,()->true);
+                throw new AssertionError("closed selected response became a candidate");
+            } catch(ParserSearch.SearchError|ParserSearch.SourcesTimeout expected) {}
+            int after=s.count()-1;
+            try {
+                first.recovery.run(s.base,"fixture-only","probe",2,selectedFingerprint,()->true);
+                throw new AssertionError("duplicate selected request admitted");
+            } catch(ParserSearch.ApiError expected) {}
+            require(s.count()-1==after,"duplicate sent a GET");
+            System.out.println("ART selectedClose get="+after+" unique="+(s.keys()-1)+" candidate=0 duplicate=denied");
+            require(after==1 && s.keys()==2,"selected action retransmitted GET(s): "+after);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         require(args.length==1 && (args[0].equals("baseline")||args[0].equals("candidate")),"expected mode");
         require(Build.VERSION.SDK_INT>=26 && "Dalvik".equals(System.getProperty("java.vm.name")),"not Android ART");
@@ -150,6 +182,7 @@ public final class AndroidTransportFixture {
         for(String mode:Arrays.asList("close","cut","bad","503","clean","failThenGood")) run(mode,args[0].equals("baseline"));
         run("badChunk",args[0].equals("baseline"));
         observeCut();
+        selectedClose();
         System.out.println("ANDROID_TRANSPORT_PASS "+args[0]);
     }
 }

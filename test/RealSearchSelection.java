@@ -5,7 +5,9 @@ import org.json.*;
 /** Run only in isolated genuine Prowlarr + TorrServer fixture. Do not construct a fresh magnet. */
 public final class RealSearchSelection {
     public static void main(String[] args)throws Exception{
-        ParserSearch.Result found=ParserSearch.search("http://127.0.0.1:9696",System.getenv("NODE01_CHAIN_KEY"),"NODE01 synthetic legal test item","search",Collections.emptyList());
+        String selected=System.getenv("NODE01_CHAIN_SELECTED_ID");
+        ParserSearch.Result found=selected!=null?RealSelectedRecovery.recover(Integer.parseInt(selected),
+            Files.readString(Path.of(System.getenv("NODE01_CHAIN_LINK")))):ParserSearch.search("http://127.0.0.1:9696",System.getenv("NODE01_CHAIN_KEY"),"NODE01 synthetic legal test item","search",Collections.emptyList());
         if(found.partial()||found.pausedSources!=0||found.rows.length()==0)throw new AssertionError("real API readiness: "+found.status);
         // The later bare duplicate crosses the actual shipped TV JS merge, rather than a JVM
         // reimplementation. Its output, not the expected URL file, supplies the receiving API.

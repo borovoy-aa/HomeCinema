@@ -75,6 +75,10 @@ def main():
     port=18090
     url=f"http://fixture.invalid:{tracker.server_port}/announce"
     magnet=f"magnet:?xt=urn:btih:{HASH.hex()}&tr={urllib.parse.quote(url,safe='')}"
+    if os.environ.get('NODE01_CHAIN_SELECTED_ID'):
+        # A distinct original tracker URL served by the same isolated fixture.
+        # Neither parameter is generated on the receiving phone/TV path.
+        magnet+='&tr='+urllib.parse.quote(url+'-secondary',safe='')
     with tempfile.TemporaryDirectory() as tmp:
         d=pathlib.Path(tmp)
         if CHAIN:pathlib.Path(CHAIN).write_text(magnet)

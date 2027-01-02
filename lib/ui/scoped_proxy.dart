@@ -20,10 +20,10 @@ String globalProxyLabel(Object? state)=>switch(state){
 /// route. All native changes retain the exact source token and user consent.
 class ScopedProxyScreen extends StatefulWidget {
   const ScopedProxyScreen({super.key,required this.native,this.initialPort,
-    this.embeddedMode=false,this.networkEntry=false,this.cinemaEntry=false,this.returnToViewing=false,this.openDetails,this.onOpenSources,this.exactSourceId});
+    this.embeddedMode=false,this.networkEntry=false,this.cinemaEntry=false,this.returnToViewing=false,this.priorFilmSearchFailed=false,this.openDetails,this.onOpenSources,this.exactSourceId});
   final MethodChannel native;
   final int? initialPort,exactSourceId;
-  final bool embeddedMode,networkEntry,cinemaEntry,returnToViewing;
+  final bool embeddedMode,networkEntry,cinemaEntry,returnToViewing,priorFilmSearchFailed;
   final Future<void> Function(BuildContext)? openDetails;
   final VoidCallback? onOpenSources;
   @override State<ScopedProxyScreen> createState()=>_ScopedProxyScreenState();
@@ -51,6 +51,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   int method=-1;
   final queryText=TextEditingController(text:'Big Buck Bunny');
   final searchKey=GlobalKey();
+  final pauseReasonKey=GlobalKey();
+  final pauseReasonFocus=FocusNode(debugLabel:'pause diagnosis');
   final scroll=ScrollController();
   final Map<String,Map<String,dynamic>> checks={};
   Map<String,dynamic>? _guided;
@@ -192,7 +194,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
   }
   @override void dispose(){
     window.background();
-    WidgetsBinding.instance.removeObserver(this);scroll.dispose();portText.dispose();queryText.dispose();super.dispose();
+    WidgetsBinding.instance.removeObserver(this);pauseReasonFocus.dispose();scroll.dispose();portText.dispose();queryText.dispose();super.dispose();
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     if(state==AppLifecycleState.resumed){
@@ -913,6 +915,14 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     }else if(result?['status']!='backoff'){
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Причина паузы не подтверждена. Обновите состояние источника.')));
     }
+    if(!mounted||!valid()||ModalRoute.of(context)?.isCurrent!=true||pauseFailureReason(currentCheck)==null)return;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(!mounted||!valid()||ModalRoute.of(context)?.isCurrent!=true||pauseFailureReason(currentCheck)==null)return;
+      final anchor=pauseReasonKey.currentContext;
+      if(anchor==null)return;
+      pauseReasonFocus.requestFocus();
+      Scrollable.ensureVisible(anchor,alignment:.28);
+    });
   }
 
   Future<void> measureP2p()async{
@@ -1194,7 +1204,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     ]);
   }
   Widget pauseExplanation(Map? value)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-    Text(pauseFailureReason(value)??'Причина исходной ошибки пока не подтверждена.'),
+    Focus(key:pauseReasonKey,focusNode:pauseReasonFocus,skipTraversal:true,
+      child:Semantics(liveRegion:true,child:Text(pauseFailureReason(value)??'Причина исходной ошибки пока не подтверждена.'))),
     if(pauseFailureAction(value) case final String action)nodeNote(action),
     if(value?['searchDispatched']==false)const Text('Запрос поиска не отправлялся.'),
   ]);
@@ -1251,6 +1262,8 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
     final guide=lastGuided;
     return KeyedSubtree(key:searchKey,child:nodeCard([
       if(!widget.cinemaEntry)nodeSection(Icons.search,'Проверка поиска'),
+      if(widget.priorFilmSearchFailed && observed==null && guide==null)
+        nodeNote('Предыдущий поиск фильма не завершён. Причина для конкретного источника неизвестна. Ниже отдельная контрольная проверка, она ещё не запускалась.'),
       searchOutcome(),
       if(guide==null&&!paused&&report['notice'] is String)nodeNote(report['notice'] as String),
       if(pauseUnknown||statusRefreshRequired)
@@ -1309,6 +1322,7 @@ class _ScopedProxyScreenState extends State<ScopedProxyScreen> with WidgetsBindi
         if(parserReady&&widget.onOpenSources!=null)nodeButton('Настройки поиска',Icons.settings_outlined,locked?null:goToSources),
       ],
       if(usable&&hasSelection&&!paused&&!pauseUnknown&&!statusRefreshRequired&&!guidedFailed&&!guidedNoResult)...[
+        if(widget.priorFilmSearchFailed)nodeNote('Big Buck Bunny — контрольное название, а не ваш предыдущий запрос.'),
         const SizedBox(height:12),
         TextField(key:const ValueKey('scoped-query'),controller:queryText,maxLength:120,
           enabled:!locked&&!paused&&!guidedFailed&&!guidedNoResult,decoration:const InputDecoration(labelText:'Тестовый запрос',hintText:'Название разрешённого материала',counterText:''),

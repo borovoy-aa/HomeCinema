@@ -20,7 +20,56 @@ public final class SearchIsolationTest {
     static ParserSearch.Result search(String base,int budget)throws Exception{
         return ParserSearch.search(base,"fixture-secret","Synthetic example","search",Collections.emptyList(),budget);
     }
+    // Observe real managed API dispatches; the fixture contains only generated inline magnets.
+    static void selectedRecovery()throws Exception{
+        AtomicBoolean paused=new AtomicBoolean(true),available=new AtomicBoolean(true);
+        AtomicReference<String> version=new AtomicReference<>("B1");
+        List<String> queries=Collections.synchronizedList(new ArrayList<>());
+        HttpServer svc=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        String raw="[{\"id\":1,\"enable\":true,\"protocol\":\"torrent\",\"name\":\"A\"},{\"id\":2,\"enable\":true,\"protocol\":\"torrent\",\"name\":\"%s\"}]";
+        svc.createContext("/api/v1/indexer",x->respond(x,200,String.format(raw,version.get())));
+        svc.createContext("/api/v1/indexerstatus",x->respond(x,200,paused.get()?"[{\"indexerId\":2,\"disabledTill\":\"2100-01-01T00:00:00Z\"}]":"[]"));
+        svc.createContext("/api/v1/indexerproxy",x->respond(x,200,"[]"));
+        svc.createContext("/api/v1/search",x->{String q=x.getRequestURI().getQuery();queries.add(q);
+            respond(x,200,q.endsWith("&indexerIds=2")?"[{\"indexerId\":2,\"indexer\":\"B1\",\"title\":\"Generated fixture\",\"protocol\":\"torrent\",\"magnetUrl\":\"magnet:?xt=urn:btih:1111111111111111111111111111111111111111&tr=https%3A%2F%2Ftracker.invalid%2Fa\"}]":"[]");});
+        svc.start();
+        try{
+            String base="http://127.0.0.1:"+svc.getAddress().getPort(),query="Synthetic",key="synthetic-local-api-key-only";
+            String fp=ParserSearch.fingerprint(new org.json.JSONArray(String.format(raw,"B1")).getJSONObject(1).toString());
+            // Reflection lets the original production tree compile and fail as an explicit feature assertion.
+            java.lang.reflect.Field field;
+            try{field=ParserSearch.Result.class.getDeclaredField("recovery");}
+            catch(NoSuchFieldException missing){throw new AssertionError("Original empty result does not offer a scoped, never-dispatched source",missing);}
+            for(int failure=0;failure<8;failure++){
+                queries.clear();paused.set(true);available.set(true);version.set("B1");
+                ParserSearch.Result empty=ParserSearch.searchRetained(base,key,query,"search",Collections.emptyList(),1000,1);
+                Object recovery=field.get(empty);assert recovery!=null&&empty.rows.length()==0;
+                assert queries.equals(Collections.singletonList("query=Synthetic&type=search&indexerIds=1")):queries;
+                java.lang.reflect.Method method=recovery.getClass().getDeclaredMethod("run",String.class,String.class,String.class,int.class,String.class,java.util.function.BooleanSupplier.class);
+                if(failure!=1)paused.set(false);
+                if(failure==2)version.set("B2");
+                if(failure==3)available.set(false);
+                if(failure==6)SearchResults.WAITS.observe(base,Collections.singletonList(2),429,"1");
+                if(failure==7)SearchResults.WAITS.observe(base,null,503,"1");
+                int id=failure==4?1:2;String text=failure==5?"Changed":query;
+                try{
+                    ParserSearch.Result found=(ParserSearch.Result)method.invoke(recovery,base,key,text,id,fp,(java.util.function.BooleanSupplier)available::get);
+                    assert failure==0;
+                    assert found.rows.length()==1&&found.rows.getJSONObject(0).getString("downloadUrl").contains("tr=https%3A%2F%2Ftracker.invalid%2Fa"):found.rows;
+                    assert queries.equals(Arrays.asList("query=Synthetic&type=search&indexerIds=1","query=Synthetic&type=search&indexerIds=2")):queries;
+                    try{method.invoke(recovery,base,key,text,id,fp,(java.util.function.BooleanSupplier)available::get);throw new AssertionError("duplicate selection");}
+                    catch(java.lang.reflect.InvocationTargetException expected){assert expected.getCause() instanceof IOException;}
+                    assert queries.size()==2;
+                }catch(java.lang.reflect.InvocationTargetException refused){
+                    assert failure!=0:refused.getCause();assert refused.getCause() instanceof IOException:refused.getCause();assert queries.size()==1:queries;
+                }
+                if(failure==6||failure==7)Thread.sleep(1100);
+            }
+        }finally{svc.stop(0);}
+    }
+
     public static void main(String[] args)throws Exception{
+        selectedRecovery();
         List<List<Integer>> groups=ParserSearch.groups(Arrays.asList(1,2,3,4,5,6,7));
         assert groups.size()==4;
         Set<Integer> combined=new HashSet<>();for(List<Integer> group:groups)for(int i:group)assert combined.add(i);

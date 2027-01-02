@@ -2,7 +2,7 @@ name: NODE01 performance
 on:
   workflow_dispatch:
   push:
-    branches: [main, fix/node01-build32-physical-recovery, 'fix/node01-tv-toolkit-p0', 'perf/**', 'fix/node01-ux-navigation-recovery']
+    branches: [main, fix/node01-build32-physical-recovery, 'fix/node01-tv-toolkit-p0', 'perf/**', 'fix/node01-ux-navigation-recovery', 'fix/node01-search-p0']
     paths:
       - '.github/workflows/codspeed.yml'
       - '.github/workflows/node01-acceptance-soak.yml'
