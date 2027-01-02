@@ -32,7 +32,7 @@ def main():
         # Generated lab shell only: show it at the exact capture viewport. No product code touched.
         runner=d/"linux/runner/my_application.cc"
         rc=runner.read_text()
-        rc,nsize=re.subn(r"gtk_window_set_default_size\(window,\s*\d+,\s*\d+\);","gtk_window_set_default_size(window, 412, 850);",rc)
+        rc,nsize=re.subn(r"gtk_window_set_default_size\(window,\s*\d+,\s*\d+\);","gtk_window_set_default_size(window, 320, 680);",rc)
         need(nsize==1,"generated GTK size entry missing")
         runner.write_text(rc)
         # Never copy a repository checkout's credentials or build caches.
@@ -67,6 +67,15 @@ def main():
             need(nchecks==7,"selected mock assertion count changed")
             staged=staged[:start]+fixed+staged[end:]
             m["callback_assertions"]="Seven original matchers executed via Flutter expectSync only in lab fixture."
+            # Never render an artificial TestFlutterView on top of a native desktop surface.
+            # Use the same dimensions and DPI, with explicit assertions instead of override.
+            for old,new in [("t.view.physicalSize=const Size(320,680);","expect(t.view.physicalSize,const Size(320,680));"),
+                            ("t.view.devicePixelRatio=1;","expect(t.view.devicePixelRatio,1);"),
+                            ("addTearDown(t.view.resetPhysicalSize);",""),
+                            ("addTearDown(t.view.resetDevicePixelRatio);","")]:
+                need(staged.count(old)==1,"viewport probe mismatch: "+old)
+                staged=staged.replace(old,new)
+            m["viewport"]="Actual GTK 320x680 DPR1 asserted; same 1.5 text scale. No TestFlutterView size override."
         target.write_text(staged)
         m.update(original_test_sha256=hashlib.sha256(src.encode()).hexdigest(),staged_driver_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),pacing_points_in_test_file=n,added_dependency="SDK integration_test; all existing packages unchanged")
         gate=Path(work)/"barrier";gate.mkdir()
@@ -86,8 +95,8 @@ def main():
                 wait_file(gate/"started",app,time.monotonic()+540)
                 # GTK may wait for Flutter first frame before exposing a window.
                 # Record the isolated Xvfb root before releasing the driver barrier.
-                vf="pad=iw:ih+34:0:34:black,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='Flutter D0  |  native simulated  |  no TV':fontsize=16:fontcolor=white:x=8:y=7"
-                record=sp.Popen(["ffmpeg","-v","warning","-nostats","-hide_banner","-y","-f","x11grab","-framerate","12","-video_size","412x850","-i",os.environ["DISPLAY"]+"+0,0","-vf",vf,"-an","-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p",str(video)],stdin=sp.PIPE,stdout=rec_log,stderr=rec_log)
+                vf="pad=iw:ih+34:0:34:black,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='Flutter D0 | native mocked | no TV':fontsize=16:fontcolor=white:x=8:y=7"
+                record=sp.Popen(["ffmpeg","-v","warning","-nostats","-hide_banner","-y","-f","x11grab","-framerate","12","-video_size","320x680","-i",os.environ["DISPLAY"]+"+0,0","-vf",vf,"-an","-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p",str(video)],stdin=sp.PIPE,stdout=rec_log,stderr=rec_log)
                 time.sleep(1);need(record.poll() is None,"recorder could not open display")
                 (gate/"recording").touch()
                 wait_file(gate/"finished",app,time.monotonic()+150)
