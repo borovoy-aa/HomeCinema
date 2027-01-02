@@ -29,24 +29,35 @@ def leg(out,idx,variant,lab,relay):
  path=m.sh(m.PH,'pm','path',m.HP);assert path.startswith('package:') and '\n' not in path
  sha=m.sh(m.PH,'sha256sum',path[8:]).split()[0];assert sha==hashlib.sha256(a.read_bytes()).hexdigest()
  (d/'installed.sha256').write_text(sha)
- m.seed();root=m.open_phone();coords={s:m.tab(root,s) for s in ('ТВ','Дом')}
+ m.seed()
+ z=m.sh(m.PH,'am','start','-W','-n',m.HP+'/.MainActivity');assert 'Error' not in z
+ def initial():
+  u=m.ui();return u if 'ТВ' in m.words(u) and 'Главная' in m.words(u) else None
+ root=m.retry(initial)
+ # Both normal navigation destinations and large-font custom Semantics are valid.
+ def tab_xy(title):
+  candidates=[n for n in root.iter() if title in m.tokens(n) and n.get('clickable')=='true']
+  assert len(candidates)==1,(title,[(q.get('bounds'),m.tokens(q)) for q in candidates]);return m.center(candidates[0])
+ coords={s:tab_xy(s) for s in ('ТВ','Главная')}
  def assert_view(s):
   def ok():
    u=m.ui();return selected(u,s) and (s!='ТВ' or m.checked(variant,u))
-  assert m.retry(ok,15)
+  try:assert m.retry(ok,15)
+  except Exception:
+   m.capture(d,'failed-view',m.ui());raise
  for _ in range(3):
-  for s in ('ТВ','Дом'):m.tap(coords[s]);assert_view(s)
+  for s in ('ТВ','Главная'):m.tap(coords[s]);assert_view(s)
  # Timestamp window: guest BOOTTIME (/proc/uptime, 10ms quantization). UIA outside.
  config=b'buffers { size_kb: 32768 fill_policy: DISCARD } data_sources { config { name: "android.surfaceflinger.frametimeline" } } data_sources { config { name: "linux.process_stats" process_stats_config { scan_all_processes_on_start: true } } } duration_ms: 900000\n'
- remote='/data/local/tmp/nav-perfetto.pb';m.adb(m.PH,'shell','-T','cat > /data/local/tmp/nav.pbtxt',data=config)
- raw=m.sh(m.PH,'perfetto','--background-wait','--txt','-c','/data/local/tmp/nav.pbtxt','-o',remote)
+ remote='/data/misc/perfetto-traces/nav-'+str(idx)+'.pb'
+ raw=m.adb(m.PH,'shell','-T','perfetto','--background-wait','--txt','-c','-','-o',remote,data=config)
  ids=re.findall(r'^\s*(\d+)\s*$',raw,re.M);pid=ids[-1] if ids else m.sh(m.PH,'pidof','perfetto')
  assert pid.isdigit() and int(pid)>1,(raw,pid)
  (d/'phone.pid').write_text(m.sh(m.PH,'pidof',m.HP));before=relay.counts()
  try:
   with (d/'directions.jsonl').open('w') as log:
    for cycle in range(N):
-    for direction,title in [('open','ТВ'),('close','Дом')]:
+    for direction,title in [('open','ТВ'),('close','Главная')]:
      m.sh(m.PH,'dumpsys','gfxinfo',m.HP,'reset')
      x,y=coords[title]; stamp=m.sh(m.PH,f'cat /proc/uptime; input tap {x} {y}; sleep 0.65; cat /proc/uptime').splitlines()
      assert len(stamp)==2
@@ -68,6 +79,17 @@ def main():
   threading.Thread(target=relay.serve_forever,daemon=True).start()
   try:
    m.calibrate_relay(out,relay)
-   for i,v in enumerate(BLOCKS,1):leg(out,i,v,lab,relay)
+   for width,height,scale in [(360,800,1.0),(412,915,1.0),(412,915,2.0)]:
+    geo=out/f'g-{width}-{scale}';geo.mkdir()
+    m.sh(m.PH,'wm','density','320');m.sh(m.PH,'wm','size',f'{width*2}x{height*2}')
+    m.sh(m.PH,'settings','put','system','font_scale',str(scale))
+    size=m.sh(m.PH,'wm','size');density=m.sh(m.PH,'wm','density');font=m.sh(m.PH,'settings','get','system','font_scale')
+    assert f'{width*2}x{height*2}' in size and '320' in density and float(font)==scale
+    (geo/'geometry.json').write_text(json.dumps(dict(size=size,density=density,font=font)))
+    for i,v in enumerate(BLOCKS,1):leg(geo,i,v,lab,relay)
+    import subprocess
+    subprocess.run([sys.executable,'-B',str(Path(__file__).with_name('analyze.py')),str(geo),str(lab/'trace_processor_shell')],check=False)
+    assert (geo/'nav-results.json').exists()
+
   finally:relay.shutdown()
 if __name__=='__main__':main()

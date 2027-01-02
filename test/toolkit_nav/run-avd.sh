@@ -22,7 +22,16 @@ sudo ip netns exec toolkit_card sudo -u "$USER" env -i HOME="$HOME" USER="$USER"
   emulator -avd toolkit_tv -port 5556 -no-boot-anim -no-window -no-audio -no-snapshot -wipe-data -accel on -gpu swiftshader_indirect -cores 2 -memory 2048 >"$LAB/tv-emulator.log" 2>&1 &
   tv=$!
   trap "kill $phone $tv 2>/dev/null || true; adb kill-server" EXIT
-  for s in emulator-5554 emulator-5556; do timeout 300 adb -s "$s" wait-for-device; ANDROID_SERIAL="$s" timeout 300 python3 "$LAB/U/test/acceptance/boot_wait.py"; done
+  for s in emulator-5554 emulator-5556; do timeout 300 adb -s "$s" wait-for-device; ANDROID_SERIAL="$s" timeout 300 python3 "$LAB/D/test/acceptance/boot_wait.py"; done
   python3 -B "$GITHUB_WORKSPACE/test/toolkit_nav/nav.py"
 '
-python3 -B "$GITHUB_WORKSPACE/test/toolkit_nav/analyze.py" "$OUT" "$LAB/trace_processor_shell"
+python3 - "$OUT" <<'PY'
+import json,sys
+from pathlib import Path
+out=Path(sys.argv[1]);files=sorted(out.glob('g-*/nav-results.json'));assert len(files)==3
+bad=False
+for f in files:
+ r=json.loads(f.read_text());print('HWUI_RESULT',f.parent.name,json.dumps(r['effects'],separators=(',',':')))
+ bad |= any(k['decisions']!=['WITHIN_NAV_BUDGETS'] for k in r['effects'].values())
+sys.exit(int(bad))
+PY

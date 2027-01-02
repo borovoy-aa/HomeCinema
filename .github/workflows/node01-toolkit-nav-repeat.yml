@@ -1,12 +1,12 @@
-name: NODE01 bounded warm navigation
+name: D1 Android navigation, strict 5%
 on:
   push:
-    branches: ['lab/node01-toolkit-nav-repeat-0fb5028c8dd58440d74adbedc75b12876eba23a5']
+    branches: ['lab/node01-d1-hwui-*']
 permissions: { contents: read }
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 115
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0, persist-credentials: false}
@@ -18,7 +18,7 @@ jobs:
         with: {gradle-version: '8.11.1'}
       - uses: actions/setup-dotnet@v4
         with: {dotnet-version: '10.0.x'}
-      - name: Pin product inputs and build three release-mode test APKs; one TV build
+      - name: Pin candidate and build D0/D1 release-mode local test APKs; same embedded TV
         run: |
           python3 -B test/toolkit_nav/analyze.py --selftest
           bash test/toolkit_nav/build-inputs.sh

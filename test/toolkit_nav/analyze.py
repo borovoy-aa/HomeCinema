@@ -1,7 +1,7 @@
 import csv,io,json,sys,subprocess,math,random
 from pathlib import Path
-# Predeclared adjacent blocks: control D0-D0, U-D0, D0-U, D0-D1, D1-D0.
-BLOCKS=('D0','D0','U','D0','D0','U','D0','D1','D1','D0')
+# Predeclared adjacent blocks: control D0-D0, D0-D1, D1-D0.
+BLOCKS=('D0','D0','D0','D1','D1','D0')
 N=50
 def describe(v):
  if not v:raise ValueError('empty cohort')
@@ -62,14 +62,14 @@ def main(o,tp):
     a,b=arms[i],arms[j];ac,bc=stats[a][q][source]['summary'],stats[b][q][source]['summary']
     if not ac or not bc or not ac['p95'] or not bc['p95']:return None
     return dict(arms=[a,b],effect=effect(ac,bc),intervals=ci(groups[a][metric],groups[b][metric]))
-   control=compare(0,1);pairs=[[compare(2,3),compare(5,4)],[compare(6,7),compare(9,8)]]
+   control=compare(0,1);pairs=[[compare(2,3),compare(5,4)]]
    out[metric]=dict(control=control,pairs=pairs,decisions=[('INCONCLUSIVE_COVERAGE' if deficient or loss else verdict(control['effect'] if control else None,ps)) for ps in pairs])
  report=dict(blocks=stats,effects=out,traceLossDetected=loss,limits='Isolated phone, guest boot timestamps quantized to 10ms, UIA after each measurement, ADB and warm navigation only. 50 cycles/block, cluster intervals within blocks; no physical input or cold-start claim. No reruns.')
  (o/'nav-results.json').write_text(json.dumps(report,indent=2));print(json.dumps({k:v['decisions'] for k,v in out.items()}))
  if loss or any(any(s.startswith('INCONCLUSIVE_COVERAGE') for s in v['decisions']) for v in out.values()):raise SystemExit('missing coverage/loss; evidence retained, no noninferiority claim')
 if __name__=='__main__':
  if sys.argv[1:] == ['--selftest']:
-  assert len(BLOCKS)==10 and N==50 and describe([30]*50)['p99'] is None
+  assert len(BLOCKS)==6 and N==50 and describe([30]*50)['p99'] is None
   assert verdict([1.1,0],[])=='INCONCLUSIVE_CONTROL' and verdict([1,0],[None,None])=='INCONCLUSIVE_COVERAGE'
   assert verdict([1,0],[{'intervals':[[1,1.02],[0,.5]]}]*2)=='WITHIN_NAV_BUDGETS'
   assert verdict([1,0],[{'intervals':[[1.06,1.10],[0,2]]}]*2)=='REPEATED_WORSENING'
