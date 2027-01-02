@@ -1,0 +1,24 @@
+name: Scoped navigation audit
+on:
+  push:
+    branches: ['lab/node01-scoped-navigation-*']
+permissions:
+  contents: read
+jobs:
+  routes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        flag: ['false', 'true']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - run: flutter --no-version-check pub get --enforce-lockfile
+      - run: flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=${{ matrix.flag }} test/ux_scoped_navigation_test.dart
