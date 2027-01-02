@@ -2268,6 +2268,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   void openServerOverview() => openPage(OmniPage.cinema);
+  void openStationControls() => openPage(OmniPage.station, rememberOrigin: true);
 
   void openSourceSettings() => openPage(OmniPage.sources, rememberOrigin: currentPage.tab != OmniTab.cinema);
 
@@ -2276,7 +2277,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       case SetupNext.refresh:
         return actionSpec('Обновить состояние', Icons.refresh, refresh);
       case SetupNext.server:
-        return actionSpec('Настроить сервер', Icons.dns_outlined, openServerOverview);
+        return actionSpec('Настроить сервер', Icons.dns_outlined, openStationControls);
       case SetupNext.television:
       case SetupNext.profile:
         if(tv!=null)return tvAction(tv);
@@ -3138,7 +3139,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     OmniPage.extensions => 'Назад к расширениям',
     OmniPage.televisions => 'Назад к телевизорам',
     OmniPage.files => 'Назад к файлам',
-    OmniPage.streams => 'Назад к трансляциям',
+    OmniPage.streams => 'Назад в медиа',
     OmniPage.settings => 'Назад к настройкам',
     OmniPage.phoneResources => 'Назад к монитору',
     _ => 'Назад',
@@ -3180,10 +3181,10 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if(tv==null)return [
       nodeCard([
         nodeSection(Icons.tv,tvs.isEmpty?'Подключите телевизор':'Выберите телевизор'),
-        nodeNote(tvs.isEmpty?'Выберите домашний телевизор. NODE01 поможет проверить доступ, установить клиент и настроить просмотр.':
-          'Выберите устройство, которым хотите управлять. Остальные телевизоры не получат команды.'),
         if(tvs.isEmpty)nodeButton('Добавить телевизор',Icons.add,operation.isEmpty?(){openPage(OmniPage.televisions);run('Ищем ТВ…',discover);}:null)
         else nodeButton('Выбрать телевизор',Icons.tv,operation.isEmpty?()=>chooseTelevision():null),
+        nodeNote(tvs.isEmpty?'Выберите домашний телевизор. NODE01 поможет проверить доступ, установить клиент и настроить просмотр.':
+          'Выберите устройство, которым хотите управлять. Остальные телевизоры не получат команды.'),
       ],focus:true),
     ];
     final id=tv['id'] as String, name=tv['name']?.toString()??'Телевизор';
@@ -3208,21 +3209,28 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if(video['status']=='presented')title='$name · локальный тест ${video['height']}p пройден';
       // Readiness and a local test frame are not an active movie session.
       // Do not block a usable online module on optional torrent search.
-      action=state['onlineReady']==true? actionSpec('Найти фильм',Icons.search,()=>openPage(OmniPage.cinema)):
+      action=state['onlineReady']==true? actionSpec('Найти фильм',Icons.search,openOnlineCinema):
         actionSpec('Проверить поиск',Icons.search,openViewingCheck);
     }
     return [
       nodeCard([
         InkWell(key:const ValueKey('home-tv-picker'),onTap:operation.isEmpty?chooseTelevision:null,
-          child:StationHeading(name,tvReplyTitle(tv),color:recent?cyan:dim)),
-        if(tvs.length>1)TextButton.icon(onPressed:operation.isEmpty?()=>chooseTelevision():null,
-          icon:const Icon(Icons.swap_horiz),label:const Text('Выбрать телевизор')),
-        const Divider(height:24),
-        nodeTitle(title),
-        if(accepted)nodeNote('Профиль принят. Поиск и текущий просмотр подтверждаются отдельно.')
-        else nodeNote(tvProfileNote(tv)),
+          child:ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
+            child:Row(children:[
+              Icon(Icons.tv,color:recent?cyan:dim),const SizedBox(width:8),
+              Expanded(child:Text(name,maxLines:1,overflow:TextOverflow.ellipsis,
+                style:const TextStyle(fontSize:17,fontWeight:FontWeight.w700))),
+              const Icon(Icons.expand_more),
+            ]))),
         if(adbInstalling)nodeNote('Прогресс и отмена установки доступны вверху экрана.')
         else nodeButton(action.label,action.icon,operation.isEmpty?action.press:null),
+        const SizedBox(height:12),
+        nodeTitle(title),
+        nodeNote(tvReplyTitle(tv)),
+        if(accepted)nodeNote('Профиль принят. Поиск и текущий просмотр подтверждаются отдельно.')
+        else nodeNote(tvProfileNote(tv)),
+        if(tvs.length>1)TextButton.icon(onPressed:operation.isEmpty?()=>chooseTelevision():null,
+          icon:const Icon(Icons.swap_horiz),label:const Text('Выбрать телевизор')),
       ],focus:true),
       if(localActive)nodeCard([
         nodeSection(Icons.play_circle_outline,'Текущий просмотр · $name'),
@@ -3442,14 +3450,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     void checkSearch()=>Navigator.of(context).push(MaterialPageRoute<void>(
       builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings,cinemaEntry:true)));
     return nodeCard([
+      if(online||hasSources&&!allPaused)...[
+        nodeTitle('Способ просмотра'),
+      if(online)
+        nodeButton('Поиск онлайн',Icons.play_circle_outline,operation.isEmpty?openOnlineCinema:null),
+      if(hasSources&&!allPaused)
+        nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
+        const Divider(height:20),
+      ],
       CinemaStatusHeader(title:title,detail:detail),
       CinemaStatusLine('Телевизор · $tvName',tvStatus,
         tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
       CinemaStatusLine('Поиск торрентов',parser&&count>=0?
         paused>=0?'На паузе: $paused из $count':'Источников: $count · доступ не подтверждён':
         'Не готов',tone:parser&&(count==0||paused>0)?CinemaTone.attention:CinemaTone.unknown),
-      if(hasSources&&!allPaused)
-        nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
       if(allPaused)
         nodeButton('Состояние источников',Icons.info_outline,operation.isEmpty?checkSearch:null),
       if(hasSources&&!allPaused)
@@ -3475,8 +3489,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       const Divider(height:24),
       CinemaStatusLine('Онлайн',online?'Служба отвечает · видео не проверено':rows[2]['detail'].toString(),
         tone:online?CinemaTone.unknown:CinemaTone.attention),
-      if(online)
-        nodeButton('Поиск онлайн',Icons.play_circle_outline,operation.isEmpty?openOnlineCinema:null),
       if(!online && state['onlineProbeBusy']!=true)
         TextButton.icon(onPressed:operation.isEmpty?()=>run('Запускаем онлайн…',startOnline):null,
           icon:const Icon(Icons.play_arrow_rounded),
@@ -3857,11 +3869,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     connectionShortcut(),
     nodeCard([
       nodeSection(Icons.video_library_outlined, 'Личные медиа'),
-      nodeNote('Личная папка: просмотр через телефон, без полной копии на ТВ. Для просмотра на ТВ NODE01 должен оставаться включённым.'),
+      nodeNote('Смотрите видео с телефона или сохраните копию на выбранном ТВ. Для просмотра с телефона оставьте станцию включённой.'),
       TextButton.icon(
         onPressed: operation.isEmpty ? openPersonalMedia : null,
         icon: const Icon(Icons.folder_open),
-        label: const Text('Смотреть с телефона'),
+        label: const Text('Открыть медиатеку'),
       ),
     ]),
   ];
@@ -3870,9 +3882,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     nodeCard([nodeSection(Icons.folder_outlined,'Файлы и медиатека'),
       toolLink(Icons.folder_outlined,'Файлы','Приём, передача, QR и личные медиа',OmniPage.files),
     ]),
-    if (stateFresh && state['castSupported'] == true) ...[
-      nodeCard([
-        nodeSection(Icons.cast, 'Видео с iPhone или ПК'),
+    if (stateFresh && state['castSupported'] == true)
+      nodeCard([ExpansionTile(
+        key:const ValueKey('media-cast-guide'),tilePadding:EdgeInsets.zero,
+        leading:const Icon(Icons.cast,color:accent),title:const Text('Трансляции'),
+        subtitle:const Text('Видео с iPhone или ПК'),children:[
+
         const StationRow(Icons.language, '1. Подключите оба устройства',
           'Откройте панель в двух браузерах и дайте им доступ «Управление».'),
         const StationRow(Icons.desktop_windows_outlined, '2. На экране приёма',
@@ -3881,9 +3896,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           'Выберите файл и введите код с экрана приёма.'),
         const Divider(height: 16),
         nodeNote('Видео идёт по локальной сети без записи на станцию. Нужен формат, который поддерживает браузер. AirPlay и повтор экрана недоступны.'),
-      ], focus: true),
-      connectionShortcut(),
-    ] else nodeCard([
+        connectionShortcut(),
+      ])],focus:true)
+    else nodeCard([
       nodeSection(Icons.cast, 'Трансляции видео'),
       nodeNote(!stateFresh ? 'Не удалось подтвердить доступность трансляций.'
           : 'Трансляции в этой сборке недоступны. Передача готовых файлов остаётся в разделе «Файлы».'),
@@ -3942,8 +3957,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]),
     if (stateFresh && !serverActive)
       nodeCard([
-        nodeNote('Для веб-панели нужен общий локальный шлюз. Его можно запустить в «Кино».'),
-        button('К запуску сервера', Icons.play_arrow, openServerOverview),
+        nodeNote('Для веб-панели нужен общий локальный шлюз. Откройте управление сервером, чтобы запустить его.'),
+        button('К запуску сервера', Icons.play_arrow, openStationControls),
       ]),
   ];
 
@@ -4349,6 +4364,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
   Widget navigationList(){
     final page=currentPage;
+    final compact=MediaQuery.textScalerOf(context).scale(14)>21;
     return PageStorage(key:ValueKey('page:${page.stableKey}'),bucket:navigationStorage,
                           child:NotificationListener<ScrollEndNotification>(
                           onNotification:(notice){
@@ -4360,13 +4376,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                         children: [
                           Text(
                             page.title,
-                            style: const TextStyle(
-                              fontSize: 31,
+                            style: TextStyle(
+                              fontSize: compact?22:31,
                               letterSpacing: -1.1,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                          const SizedBox(height: 18),
+                          SizedBox(height: compact?8:18),
                           ...pageContent().map((child)=>PageStorage(
                             bucket:navigationContentStorage.putIfAbsent(page,PageStorageBucket.new),
                             child:child)),
@@ -4405,7 +4421,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48),
             child: Row(
-              mainAxisAlignment: compact ? MainAxisAlignment.start : MainAxisAlignment.end,
+              mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 Container(
                   padding: const EdgeInsets.all(6),
@@ -4415,11 +4431,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 ),
                 const SizedBox(width: 6),
                 Flexible(child: Column(
-                  crossAxisAlignment: compact ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const Text('Монитор', style: TextStyle(color: accent, fontWeight: FontWeight.w700, fontSize: 14)),
-                    Text(headline, textAlign: compact ? TextAlign.start : TextAlign.end,
+                    Text(headline, textAlign: TextAlign.end,
                       style: const TextStyle(color: dim, fontSize: 11)),
                   ],
                 )),
@@ -4429,15 +4445,49 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ),
       );
       return compact
-          ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              const Row(children: [mark, SizedBox(width: 8), Expanded(child: brand)]),
-              const SizedBox(height: 4), monitor,
+          ? Row(children: [
+              Semantics(label:'NODE01',child:mark),const SizedBox(width:12),
+              Expanded(child:monitor),
             ])
           : Row(children: [
               mark, const SizedBox(width: 8), const Expanded(child: brand), Flexible(child: monitor),
             ]);
     }),
   );
+
+  // Use the same tab keys and handlers in both layouts. At large font sizes
+  // each visible label gets its own space rather than shrinking system text.
+  Widget rootNavigation() {
+    const tabs=[
+      ('home','Главная',Icons.home_outlined),('cinema','Кино',Icons.movie_outlined),
+      ('television','ТВ',Icons.tv),('streams','Медиа',Icons.cast),
+      ('settings','Настройки',Icons.settings_outlined),
+    ];
+    final index=currentPage.tab.index;
+    final scaled=MediaQuery.textScalerOf(context).scale(14);
+    if(scaled<=21 && MediaQuery.sizeOf(context).width>=320){
+      return NavigationBar(height:72,backgroundColor:Colors.transparent,selectedIndex:index,
+        labelBehavior:NavigationDestinationLabelBehavior.alwaysShow,
+        animationDuration:motion?const Duration(milliseconds:200):Duration.zero,
+        onDestinationSelected:selectPage,
+        destinations:[for(final tab in tabs) NavigationDestination(
+          key:ValueKey('omni:${tab.$1}'),icon:Icon(tab.$3),label:tab.$2,tooltip:tab.$2)],
+      );
+    }
+    Widget cell(int i){
+      final tab=tabs[i],selected=i==index;
+      return Expanded(child:Semantics(key:ValueKey('omni:${tab.$1}'),selected:selected,button:true,
+        child:Material(color:selected?cardHighlight:Colors.transparent,child:InkWell(
+          onTap:()=>selectPage(i),child:ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
+            child:Center(child:Text(tab.$2,textAlign:TextAlign.center,
+              style:TextStyle(fontFamily:'Onest',fontSize:11.5,
+                color:selected?accent:dim,fontWeight:selected?FontWeight.w700:FontWeight.w500))))))));
+    }
+    return Column(mainAxisSize:MainAxisSize.min,children:[
+      Row(children:[cell(0),cell(1),cell(2)]),
+      Row(children:[cell(3),cell(4)]),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -4527,26 +4577,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(25),
-            child: NavigationBar(
-            height: 72,
-            backgroundColor: Colors.transparent,
-            selectedIndex: currentPage.tab.index,
-            labelBehavior:MediaQuery.textScalerOf(context).scale(14)>21?NavigationDestinationLabelBehavior.onlyShowSelected:NavigationDestinationLabelBehavior.alwaysShow,
-            animationDuration: motion ? const Duration(milliseconds: 200) : Duration.zero,
-            onDestinationSelected: selectPage,
-            destinations: const [
-              NavigationDestination(key: ValueKey('omni:home'),icon:Icon(Icons.home_outlined),label:'Дом',tooltip:'Главная'),
-              NavigationDestination(key: ValueKey('omni:cinema'),
-                icon: Icon(Icons.movie_outlined), label: 'Кино',tooltip:'Кино'),
-              NavigationDestination(key: ValueKey('omni:television'),
-                icon: Icon(Icons.tv), label: 'ТВ', tooltip:'Устройства'),
-              NavigationDestination(key: ValueKey('omni:streams'),
-                icon: Icon(Icons.cast), label: 'Поток', tooltip: 'Трансляции'),
-              NavigationDestination(key: ValueKey('omni:settings'),
-                icon: Icon(Icons.settings_outlined), label: 'Опции', tooltip: 'Настройки'),
-            ],
+            child: rootNavigation(),
           ),
-        ),
         ),
       ),
     ),

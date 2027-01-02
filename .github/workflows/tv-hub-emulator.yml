@@ -2,7 +2,7 @@ name: TV hub emulator proof
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40', 'fix/node01-tv-toolkit-p0', 'fix/node01-tv-toolkit-p1-integrated']
+    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40', 'fix/node01-tv-toolkit-p0', 'fix/node01-tv-toolkit-p1-integrated', 'fix/node01-ux-integrated']
 permissions:
   contents: read
 jobs:
@@ -157,6 +157,8 @@ jobs:
               adb shell wm density 213
               adb shell settings put system font_scale 1.3
               export NODE01_PR03_DISPOSABLE=1 NODE01_PR03_VARIANT=P
+              python3 test/ux_tv_emulator.py
+              adb shell pm clear dev.hck.tv | grep -Fx Success
               python3 test/tv-offline-receipt-emulator.py --out build/tv-hub-emulator/offline-copy
             '
       - uses: actions/upload-artifact@v4

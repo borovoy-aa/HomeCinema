@@ -297,7 +297,9 @@ public final class TvPlayback extends Activity implements SurfaceHolder.Callback
     }
     private void fail(Session s,String reason){
         Report report=sample(s,"failed",reason,true);release(s);enqueueReport(report);
-        ui.post(()->{if(!closed&&visible&&active==null)paint(s.start.title,"Видео не запустилось. Проверьте связь и формат файла.",false,false);});
+        String phase=report.frame?"Воспроизведение прервалось.":"Видео не запустилось.";
+        String action="network".equals(reason)?" Проверьте связь с телефоном и откройте видео снова.":" Откройте видео ещё раз с телефона.";
+        ui.post(()->{if(!closed&&visible&&active==null)paint(s.start.title,phase+action,false,false);});
     }
     private void retireActive(String reason){
         Session s=active;if(s==null)return;

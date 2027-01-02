@@ -114,6 +114,7 @@ for pass in 1 2 3; do
     ' -- "$USER" "$JAVA_HOME/bin/java" "$cp"
 done
 python3 test/pr03_tv_copy_prompts.py
+for pass in 1 2 3; do python3 test/ux_tv_states.py; done
 python3 tools/zapret2-lease-model-test.py
 node test/starter_pack_test.js
 node test/search_more_client_test.js

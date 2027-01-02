@@ -355,7 +355,17 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(native, null));
     await t.pumpWidget(const HomeCinema());await t.pumpAndSettle();
     await tapVisible(t, find.byKey(const ValueKey('omni:television')));
-    // No visit to or expansion of "Связь и диагностика".
+    if (const bool.fromEnvironment('NODE01_TV_TOOLKIT')) {
+      // D1 intentionally has a read-only landing card. The actual legacy
+      // management route is explicit, not a shortcut around TV selection.
+      final card = find.byKey(const ValueKey('tv-toolkit-card'));
+      expect(card, findsOneWidget);
+      expect(find.byKey(const ValueKey('tv-version-check')), findsNothing);
+      await tapVisible(t, find.descendant(of: card, matching: find.text('Подробнее')));
+      await tapVisible(t, find.descendant(of: card, matching: find.text('Подключение')));
+      expect(card, findsNothing);
+    }
+    // D0 stays direct; neither variant expands "Связь и диагностика" or installs on entry.
     await tapVisible(t, find.byKey(const ValueKey('tv-version-check')));
     expect(find.text('Клиент: сборка 30 · доступна 31'), findsOneWidget);
     expect(calls.where((c)=>c.method=='deploy'),isEmpty);
