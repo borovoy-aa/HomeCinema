@@ -547,6 +547,13 @@ public class Hub extends Service {
         API gateway=fileGateway();ToolboxTarget target=selectedPlaybackTarget(c,id);
         return gateway==null||target==null?Collections.singletonMap("status","tv_unready"):gateway.torrentSearch(id,target.key,client,query);
     }
+    static Map<String,Object> ownerTorrentSearchSelected(Context c,String id,String client,String search,String query,
+            int source,String fingerprint,java.util.function.BooleanSupplier ownerLive){
+        API a=fileGateway();ToolboxTarget t=selectedPlaybackTarget(c,id);
+        if(a==null||t==null)return Collections.singletonMap("status","tv_unready");
+        java.util.function.BooleanSupplier live=()->ownerLive.getAsBoolean()&&a==fileGateway()&&t.same(selectedPlaybackTarget(c,id));
+        return a.torrentSearchSelected(id,t.key,client,search,query,source,fingerprint,live);
+    }
     static boolean ownerTorrentLeaseCurrent(Context c,String id,String client,String search,String query){
         API a=fileGateway();ToolboxTarget t=selectedPlaybackTarget(c,id);if(a==null||t==null)return false;
         TorrentCandidates.Lease lease=a.torrentCandidates.current(search,client,a.torrentScope(id,t.key));
@@ -581,7 +588,9 @@ public class Hub extends Service {
         API gateway=fileGateway();if(gateway!=null){
             gateway.phoneSearchContinuations.cancelGroup(tv,client);
             gateway.searchComparison.cancel(tv,client);
-            if(gateway.torrentCandidates.clear(tv,client))gateway.torrentSelection=null;
+            synchronized(gateway.torrentCandidates){if(gateway.torrentCandidates.clear(tv,client)){
+                gateway.torrentSelection=null;gateway.recoveryLease=null;gateway.recoveryOffer=null;
+            }}
         }
     }
     /** Private phone snapshot only. No title in notification, browser or log.
@@ -1141,6 +1150,10 @@ public class Hub extends Service {
         final PlaybackCommandStore playback=new PlaybackCommandStore();
         final TorrentCandidates torrentCandidates=new TorrentCandidates(Presence::now);
         final SearchContinuationRegistry phoneSearchContinuations=new SearchContinuationRegistry();
+        // Only the most recent empty owner projection can hold a selected-source offer.
+        // Object identity and the ORIGINAL candidate TTL are required on use.
+        private TorrentCandidates.Lease recoveryLease;
+        private ParserSearch.SelectedRecovery recoveryOffer;
         final SearchComparison searchComparison=new SearchComparison(()->System.nanoTime()/1000000);
         final OnlineCandidates onlineCandidates=new OnlineCandidates(Presence::now);
         private volatile TorrentSelection torrentSelection;
@@ -1296,6 +1309,7 @@ public class Hub extends Service {
             phoneSearchContinuations.cancelDevice(id);
             synchronized(torrentCandidates){
                 // Snapshot and reserve this generation atomically. No network I/O under this lock.
+                recoveryLease=null;recoveryOffer=null;
                 old=torrentCandidates.previous(scope,client,context);
                 lease=torrentCandidates.begin(scope,client);
                 if(lease!=null)lease.context=context;
@@ -1329,6 +1343,14 @@ public class Hub extends Service {
                     prior.put("leaseRemainingMs",torrentCandidates.remaining(old.lease,torrentScope(id,key)));return prior;
                 }
                 Map<String,Object> out=torrentProjection(lease,torrentScope(id,key),found,false);
+                if(found.recovery!=null&&out.get("items") instanceof List&&((List<?>)out.get("items")).isEmpty()){
+                    synchronized(torrentCandidates){
+                        if(torrentCandidates.current(lease,torrentScope(id,key))){
+                            recoveryLease=lease;recoveryOffer=found.recovery;
+                            out.put("recoverableSourceIds",new ArrayList<>(found.recovery.choices.keySet()));
+                        }
+                    }
+                }
                 if(retained!=null&&out.containsKey("items")&&((List<?>)out.get("items")).size()<TorrentCandidates.MAX_ROWS){
                     String token=phoneSearchContinuations.offer(retained,found);
                     if(!token.isEmpty()){out.put("moreToken",token);offered=true;}
@@ -1347,6 +1369,42 @@ public class Hub extends Service {
             catch(ParserSearch.ApiError|ParserSearch.SearchError e){return previousAfterFailure(torrentStatus("search_error"),old,lease,id,key,query);}
             catch(Exception unavailable){return torrentStatus("search_error");}
             finally{if(retained!=null&&!offered)phoneSearchContinuations.remove(retained);}
+        }
+        Map<String,Object> torrentSearchSelected(String id,String key,String client,String search,String query,int source,
+                String fingerprint,java.util.function.BooleanSupplier ownerLive){
+            PlaybackCommandStore.Scope scope=torrentScope(id,key);
+            TorrentCandidates.Lease lease=torrentCandidates.current(search,client,scope);
+            if(lease==null||query==null||query.length()>120||lease.context.isEmpty()||
+                !lease.context.equals(queryContext(id,key,query)))return torrentStatus("stale");
+            String localKey=p.getString("managedParserKey","");
+            java.util.function.BooleanSupplier live=()->ownerLive.getAsBoolean()&&parserAvailable.getAsBoolean()&&
+                searchGuard.get()==ScopedProxyRoute.SearchGuard.READY&&torrentCandidates.current(lease,torrentScope(id,key))&&
+                lease.context.equals(queryContext(id,key,query))&&localKey.equals(p.getString("managedParserKey",""));
+            if(localKey.isEmpty()||!live.getAsBoolean())return torrentStatus("stale");
+            ParserSearch.SelectedRecovery offer;String localIdentity;
+            synchronized(torrentCandidates){
+                if(lease!=recoveryLease||recoveryOffer==null||fingerprint==null)return torrentStatus("stale");
+                localIdentity=recoveryOffer.choices.get(source);
+                try{if(localIdentity==null||!fingerprint.equals(SavedSourceAlternate.scopedIdentity(localIdentity)))return torrentStatus("stale");}
+                catch(Exception unavailable){return torrentStatus("stale");}
+                offer=recoveryOffer;recoveryOffer=null;recoveryLease=null;
+            }
+            try{
+                ParserSearch.Result found=offer.run(managedBase,localKey,query.trim(),source,localIdentity,live);
+                if(!live.getAsBoolean())return torrentStatus("stale");
+                Map<String,Object> out=torrentProjection(lease,torrentScope(id,key),found,true);
+                if(out.containsKey("items"))out.put("selectedSourceId",source);
+                return out;
+            }catch(ParserSearch.SourceBackoff e){return torrentStatus("source_backoff");}
+            catch(ParserSearch.PauseUnknown e){return torrentStatus("pause_unknown");}
+            catch(ParserSearch.GroupFailure e){
+                Map<String,Object> out=torrentStatus(e.code());out.put("retryAfterSeconds",e.report.retryAfter);
+                out.put("retryScope",e.report.sourceGroups?"groups":"service");return out;
+            }catch(ParserSearch.ApiAuthorization e){return torrentStatus(torrentCandidates.revoke(lease,torrentScope(id,key))?"parser_auth":"stale");}
+            catch(ParserSearch.Busy e){return torrentStatus("busy");}
+            catch(java.net.SocketTimeoutException e){return torrentStatus("timeout");}
+            catch(ParserSearch.ApiError stale){return torrentStatus("stale");}
+            catch(Exception unavailable){return torrentStatus("search_error");}
         }
         Map<String,Object> torrentMore(String id,String key,String client,String search,String token){
             PlaybackCommandStore.Scope scope=torrentScope(id,key);
