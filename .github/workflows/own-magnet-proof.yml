@@ -1,0 +1,25 @@
+name: Own magnet backend proof
+on:
+  push:
+    branches: ['lab/node01-own-magnet-1646d28']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          set -euo pipefail
+          mkdir -p build/own-magnet
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 build/own-magnet/json.jar
+          a=android/app/src/main/java/dev/hck/homecinema
+          javac -cp build/own-magnet/json.jar -d build/own-magnet "$a"/{PhoneCandidateFormat,TorrentCandidates,TorrentLocalApi,MediaRange,PlaybackContent,PlaybackCommandStore,QualityAdvisor}.java shared/src/main/java/dev/hck/diag/{ReadBudget,PlaybackTiming}.java test/{OwnerMagnetImportTest,TorrentLocalApiTest}.java
+          sudo unshare --net bash -euc 'ip link set lo up; test -z "$(ip route show default)"; java -ea -cp build/own-magnet:build/own-magnet/json.jar dev.hck.homecinema.OwnerMagnetImportTest; java -ea -cp build/own-magnet:build/own-magnet/json.jar dev.hck.homecinema.TorrentLocalApiTest'
