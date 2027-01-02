@@ -25,7 +25,7 @@ class ScopeFixture {
   bool initialSelection = true;
   bool playing = true;
   int scopeWrites = 0;
-  Future<void> mount(WidgetTester t, String page) async {
+  Future<void> mount(WidgetTester t, String page, {ValueNotifier<int>? shell}) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(412, 915);
     addTearDown(t.view.resetPhysicalSize);
@@ -56,7 +56,12 @@ class ScopeFixture {
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(native,null));
-    await t.pumpWidget(const HomeCinema());
+    if(shell == null) {
+      await t.pumpWidget(const HomeCinema());
+    } else {
+      await t.pumpWidget(ValueListenableBuilder<int>(valueListenable:shell,
+        builder:(context,value,child)=>HomeCinema(key:ValueKey(value ~/ 10))));
+    }
     await t.pumpAndSettle();
   }
 
@@ -245,6 +250,22 @@ void main() {
     final screen=t.widget<OnlineCinemaScreen>(find.byType(OnlineCinemaScreen));
     expect(screen.tvId,'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
     expect(f.scopeWrites,1);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('rebuilding an existing shell cannot revive a previous route intent',(t) async {
+    final shell = ValueNotifier<int>(0);
+    addTearDown(shell.dispose);
+    final f = ScopeFixture();
+    await f.mount(t,'home',shell:shell);
+    final dashboard = t.state(find.byType(Dashboard));
+    await tapEntry(t,'Найти фильм');
+    expect(f.held.length,1);
+    shell.value = 1;
+    await t.pumpAndSettle();
+    expect(t.state(find.byType(Dashboard)),same(dashboard));
+    f.release();
+    await t.pumpAndSettle();
+    expect(find.byType(OnlineCinemaScreen,skipOffstage:false),findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('disposal discards a pending intent without exceptions',(t) async {
