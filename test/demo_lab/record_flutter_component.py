@@ -54,8 +54,13 @@ def main():
         # Give viewers reading time. This is a staged test driver, not a measured CI performance run.
         target=d/a.test
         rx=r"await (tester|t)\.pumpAndSettle\(\);"
-        staged,n=re.subn(rx,lambda m:m.group(0)+" await "+m.group(1)+".runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1100)));",src)
+        staged,n=re.subn(rx,lambda m:m.group(0)+" await "+m.group(1)+".runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1100))); await "+m.group(1)+".pumpAndSettle();",src)
         need(n,"driver has no observable settled frames")
+        # Report visible text without modifying the acceptance assertion.
+        if a.name.startswith("Alternate independent source:"):
+            needle="expect(find.text('Approved result'),findsOneWidget);"
+            need(staged.count(needle)==1,"missing selected result assertion")
+            staged=staged.replace(needle,"print(t.widgetList<Text>(find.byType(Text)).map((w)=>w.data).whereType<String>().toList()); "+needle)
         target.write_text(staged)
         m.update(original_test_sha256=hashlib.sha256(src.encode()).hexdigest(),staged_driver_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),pacing_points_in_test_file=n,added_dependency="SDK integration_test; all existing packages unchanged")
         gate=Path(work)/"barrier";gate.mkdir()
