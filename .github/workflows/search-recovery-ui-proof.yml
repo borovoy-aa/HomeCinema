@@ -1,7 +1,7 @@
 name: Search recovery UI proof
 on:
   push:
-    branches: ['lab/node01-search-recovery-ui-bd277f3']
+    branches: ['lab/node01-search-recovery-ui-race-red']
 permissions:
   contents: read
 jobs:
