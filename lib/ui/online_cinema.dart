@@ -215,7 +215,7 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       if(playback['quality'] is num)Text('Выбрано: ${playback["quality"]==0?"авто":"${playback["quality"]}p"} · ${playback["actualHeight"] is num?"фактически ${playback["actualHeight"]}p":"фактическое качество неизвестно"}'),
       if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map,online:true,automatic:playback['quality']==0),
-      if(issue==null)OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))]
+      if(issue==null)OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))],
     if(embedding!=null)...embedding.footer,
   ]);
   return embedding!=null?body:Scaffold(appBar:AppBar(title:const Text('Онлайн')),body:body);}

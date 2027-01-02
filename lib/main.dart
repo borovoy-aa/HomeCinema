@@ -3369,6 +3369,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   CinemaGate? _cinemaGate(CinemaMode mode){
+    if(!stateFresh&&!(mode==CinemaMode.torrent&&_lastSourcesAllPaused)){
+      return CinemaGate('Состояние сервиса не подтверждено','Обновите состояние перед поиском.','Обновить состояние',Icons.refresh,operation.isEmpty?refresh:null);
+    }
     if(stateFresh&&!running){
       return serverActive?CinemaGate('Готовим поиск','Службы ещё запускаются.','Отменить',Icons.stop_circle_outlined,
         operation.isEmpty?()=>run('Останавливаем сервисы…',stopServer):null):
