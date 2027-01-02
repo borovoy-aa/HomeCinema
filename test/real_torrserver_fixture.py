@@ -78,7 +78,7 @@ def main():
     if os.environ.get('NODE01_CHAIN_SELECTED_ID'):
         # A distinct original tracker URL served by the same isolated fixture.
         # Neither parameter is generated on the receiving phone/TV path.
-        magnet+='&tr='+urllib.parse.quote(url+'?fixture=secondary',safe='')
+        magnet+='&tr='+urllib.parse.quote(url+'-secondary',safe='')
     with tempfile.TemporaryDirectory() as tmp:
         d=pathlib.Path(tmp)
         if CHAIN:pathlib.Path(CHAIN).write_text(magnet)
