@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -40,6 +41,10 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   bool recovering=false;
   int recoveryEpoch=0;
   int _visibilityEpoch=0;
+  Set<int> _recoverableSources={};
+  String _dispatchedFallback='';
+  bool _selectedBusy=false;
+  bool get _hasSelectedFallback=>searchId.isNotEmpty&&searchId!=_dispatchedFallback&&results.isEmpty&&_recoverableSources.isNotEmpty;
   void openSearchDiagnostics(){
     if(!mounted||!visible||!scopeCurrent||busy||recovering||compareBusy||confirming)return;
     final origin=ModalRoute.of(context);
@@ -56,7 +61,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     callback(failed,live);
   }
   bool get scopeCurrent=>widget.scopeCurrent?.call()??true;
-  void clearRecovery(){recoveryEpoch++;recovering=false;recoveryNotice='';groupEvidence='';recoveryCode='';recoveryWaitUntil=0;}
+  void clearRecovery(){recoveryEpoch++;_recoverableSources={};_selectedBusy=false;recovering=false;recoveryNotice='';groupEvidence='';recoveryCode='';recoveryWaitUntil=0;}
   String recoveryCode='';
   int recoveryWaitUntil=0;
   String? get recoveryLabel=>switch(recoveryCode){
@@ -163,7 +168,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     }
     if(!visible&&!launching&&(searchBusy||confirming||client.isNotEmpty&&(searchId.isNotEmpty||compareAvailable||compareBusy))){
       _dismissChoice();generation++;_lease.clear();cancelSearch();client='';
-      if(mounted)setState((){searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';searchStatus='';compareAvailable=false;compareBusy=false;comparison={};note='Поиск остановлен. При необходимости повторите.';});
+      if(mounted)setState((){_selectedBusy=false;_recoverableSources={};searchBusy=false;busy=false;results=[];files=[];searchId='';resultId='';moreToken='';searchNote='';searchStatus='';compareAvailable=false;compareBusy=false;comparison={};note='Поиск остановлен. При необходимости повторите.';});
     }
   }
   void cancelSearch(){
@@ -297,6 +302,9 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     groupEvidence='${groupParts.join(' ')} Причина для конкретного источника не установлена.'.trim();
     if(found['retainedSearchId']!=searchId){searchId=found['searchId'] as String? ?? '';results=rows(found['items']);}
     _lease.observe(searchId,found['leaseRemainingMs']);
+    final offered=found['recoverableSourceIds'];
+    _recoverableSources=searchId.isNotEmpty&&searchId!=_dispatchedFallback&&results.isEmpty&&offered is List?
+      offered.whereType<int>().where((id)=>id>0).take(128).toSet():<int>{};
     moreToken=found['moreToken'] is String?found['moreToken'] as String:'';
     final resolver=found['resolverStatus'],resolverWait=found['resolverRetrySeconds'];
     final limited=resolver=='local_rate_limit'||resolver=='local_service_unavailable';
@@ -433,6 +441,124 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     }catch(_){if(mounted&&gen==generation)setState(()=>note='$searchNote · Продолжение недоступно; выполните новый поиск.');}
     finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
   }
+  // This is a new, explicit request, not a continuation or automatic retry.
+  // Prowlarr owns the lease and the opaque saved-source fingerprint.
+  Future<void> searchAnotherSource()async{
+    if(!_hasSelectedFallback||busy||recovering||confirming||compareBusy||!visible||!scopeCurrent||
+      ModalRoute.of(context)?.isCurrent!=true||!_actionCurrent())return;
+    final origin=ModalRoute.of(context);
+    final gen=generation,visit=_visibilityEpoch,scope=searchId,owner=client,entered=query.text.trim();
+    final tv=widget.tvId,allowed=Set<int>.of(_recoverableSources);
+    bool live()=>mounted&&visible&&scopeCurrent&&origin?.isActive==true&&generation==gen&&
+      _visibilityEpoch==visit&&widget.tvId==tv&&searchId==scope&&client==owner&&query.text.trim()==entered;
+    void unavailable(String text){if(live())setState(()=>recoveryNotice=text);}
+    bool lease()=>live()&&_lease.current(scope);
+    setState((){busy=true;_selectedBusy=true;recoveryNotice='Проверяем доступные варианты…';});
+    try{
+      if(await _waitForService(more:true)||!lease()){unavailable('');return;}
+      final stamp=await widget.native.invokeMethod<int>('networkRouteStamp');
+      if(!lease())return;
+      if(stamp==null||stamp<=0){unavailable('Сеть не подтверждена. Выполните новый поиск.');return;}
+      Future<bool> routeCurrent()async=>lease()&&await widget.native.invokeMethod<int>('networkRouteStamp')==stamp&&lease();
+      final current=await _callLeaseCurrent(scope,owner,entered,tv);
+      if(!lease())return;
+      if(!current){unavailable('Этот поиск устарел. Нажмите «Найти» для нового запроса.');return;}
+      final raw=await widget.native.invokeMethod<String>('sourceCatalog');
+      if(!lease())return;
+      if(!await routeCurrent()){unavailable('Сеть изменилась. Выполните новый поиск.');return;}
+      final decoded=jsonDecode(raw??'[]');
+      final catalog=decoded is List?decoded.whereType<Map>().toList():<Map>[];
+      final counts=<int,int>{};
+      for(final row in catalog){
+        final id=row['savedSourceId'];
+        if(id is int&&allowed.contains(id))counts[id]=(counts[id]??0)+1;
+      }
+      final candidates=<Map>[
+        for(final row in catalog)if(row['savedSourceId'] is int&&counts[row['savedSourceId']]==1&&
+          row['installed']==true&&row['enabled']==true&&row['name'] is String&&
+          (row['name'] as String).trim().isNotEmpty&&row['savedSourceFingerprint'] is String&&
+          (row['savedSourceFingerprint'] as String).isNotEmpty)row,
+      ];
+      if(candidates.isEmpty){
+        unavailable('Нет подтверждённых других источников для этого запроса. Настройки не изменены.');
+        return;
+      }
+      if(!mounted||!lease()||origin?.isCurrent!=true)return;
+      final token=++_dialogToken;
+      var decided=false;
+      final selected=await showDialog<Map>(context:context,builder:(ctx){
+        final route=ModalRoute.of(ctx);
+        if(!lease()||token!=_dialogToken)_removeDialog(route);
+        else _choiceDialog=route;
+        void choose(Map? row){
+          if(decided)return;decided=true;Navigator.pop(ctx,row);
+        }
+        return AlertDialog(
+          title:const Text('Выберите другой источник'),
+          content:SizedBox(width:400,height:340,child:ListView.builder(
+            itemCount:candidates.length+1,
+            itemBuilder:(ctx,index)=>index==0?Text('Один поисковый запрос «$entered» будет отправлен только выбранному источнику, к которому у вас разрешён доступ. Настройки не меняются. Ничего не скачивается автоматически.'):
+              Padding(padding:const EdgeInsets.only(top:10),child:OutlinedButton(
+                key:ValueKey('selected-source-${candidates[index-1]['savedSourceId']}'),
+                onPressed:()=>choose(candidates[index-1]),
+                child:Text('Искать: ${candidates[index-1]['name']}'))),
+          )),
+          actions:[TextButton(onPressed:()=>choose(null),child:const Text('Отмена'))],
+        );
+      });
+      if(!mounted||token!=_dialogToken)return;
+      _choiceDialog=null;
+      if(!lease())return;
+      if(selected==null){unavailable('');return;}
+      if(origin?.isCurrent!=true)return;
+      if(!await routeCurrent()){unavailable('Сеть изменилась. Выполните новый поиск.');return;}
+      if(origin?.isCurrent!=true||!lease())return;
+      // The offer authorizes at most one explicit attempt (even on refusal).
+      final id=selected['savedSourceId'] as int;
+      setState((){_dispatchedFallback=scope;_recoverableSources={};searchBusy=true;recoveryNotice='Ищем в выбранном источнике…';});
+      final found=await call('torrentOwnerSearchSelected',{'searchId':scope,'query':entered,'savedSourceId':id,
+        'savedSourceFingerprint':selected['savedSourceFingerprint'],'confirmed':true});
+      if(!live())return;
+      if(!await routeCurrent()){
+        if(live())setState(()=>selectedRefusal({'status':'stale'}));
+        return;
+      }
+      if(!live())return;
+      setState((){
+        final statusCode=found['status'];
+        final projection=found['selectedSourceId']==id&&found['searchId']==scope&&found['items'] is List&&
+          found['leaseRemainingMs'] is int&&const ['ready','empty','partial','identity_conflict','links_unavailable','source_status_unconfirmed'].contains(statusCode);
+        if(projection){
+          closeComparison();applySearchResult(found);
+          recoveryNotice='';
+          note='Выбранный источник «${selected['name']}». $note';
+          searchNote=note;
+        }else selectedRefusal(found);
+      });
+    }catch(_){
+      if(live())setState((){
+        if(_dispatchedFallback==scope)selectedRefusal({'status':'search_error'});
+        else recoveryNotice='Не удалось подтвердить другой источник. Настройки не изменены.';
+      });
+    }finally{
+      if(mounted&&generation==gen)setState((){busy=false;_selectedBusy=false;searchBusy=false;});
+    }
+  }
+  Future<bool> _callLeaseCurrent(String id,String owner,String entered,String tv)async=>
+    await widget.native.invokeMethod<bool>('torrentOwnerLeaseCurrent',{'tvId':tv,'clientId':owner,'searchId':id,'query':entered})==true;
+  void selectedRefusal(Map<String,dynamic> found){
+    // Refusal has no projection. Never turn it into zero returned results.
+    final raw=found['status'];
+    final code=const ['tv_unready','stale','source_backoff','pause_unknown','local_rate_limit','local_service_unavailable',
+      'group_failure','parser_auth','busy','timeout','search_error'].contains(raw)?raw as String:'stale';
+    applySearchResult({'status':code,'retainedSearchId':searchId,'searchId':searchId,
+      'retryAfterSeconds':found['retryAfterSeconds'],'retryScope':found['retryScope']});
+    final seconds=found['retryAfterSeconds'];
+    final wait=seconds is int&&seconds>0&&seconds<=604800?' Не ранее чем через $seconds с.':'';
+    note='${status(code)}$wait Новый поиск не запускается автоматически.';
+    searchNote=note;
+    recoveryNotice='';
+  }
   Future<bool> ask(String title,String message,String button)async{
     if(!visible||confirming)return false;
     final token=++_dialogToken;
@@ -498,7 +624,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
     TextField(controller:query,maxLength:120,enabled:!busy&&!recovering&&!confirming&&!compareBusy,onChanged:(v){recoveryEpoch++;if(_answeredQuery.isNotEmpty&&v.trim()!=_answeredQuery){cancelSearch();generation++;setState((){_dropChoices();closeComparison();client='';_answeredQuery='';_groupReadyAt=0;note='Нажмите «Найти» для нового названия.';});}else if(compareAvailable)setState(closeComparison);},textInputAction:TextInputAction.search,onSubmitted:(_)=>search(),decoration:const InputDecoration(labelText:'Название',helperText:'Только доступные вам материалы')),
     FilledButton.icon(onPressed:busy||recovering||confirming||compareBusy?null:search,icon:const Icon(Icons.search),label:const Text('Найти')),
-    if(busy||compareBusy)const LinearProgressIndicator(),
+    if((busy&&!_selectedBusy)||compareBusy)const LinearProgressIndicator(),
     const SizedBox(height:8),Text(note),
     if(resultId.isEmpty&&widget.onTvStatus!=null&&const ['tv_upgrade','tv_unready'].contains(searchStatus))
       OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:widget.onTvStatus,
@@ -512,6 +638,12 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(resultId.isEmpty&&recoveryLabel==null&&(widget.onSearchStatus!=null||widget.onSearchDiagnostic!=null)&&const ['source_backoff','search_error','route_pending','no_sources','sources_disabled','timeout','parser_unready','parser_malformed','parser_auth'].contains(searchStatus))
       OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:openSearchDiagnostics,
         icon:const Icon(Icons.info_outline),label:const Text('Состояние источников')),
+    if(resultId.isEmpty&&_hasSelectedFallback)...[
+      OutlinedButton.icon(onPressed:busy||recovering||confirming||compareBusy?null:searchAnotherSource,
+        icon:const Icon(Icons.search),label:const Text('Искать в другом источнике')),
+      if(recoveryLabel==null&&recoveryNotice.isNotEmpty)Semantics(liveRegion:true,child:Text(recoveryNotice)),
+    ],
+    if(_selectedBusy&&!_hasSelectedFallback)const Text('Ждём ответ выбранного источника…'),
     if(resultId.isEmpty&&moreToken.isNotEmpty)OutlinedButton.icon(onPressed:busy||compareBusy||confirming?null:checkMore,icon:const Icon(Icons.refresh),label:const Text('Проверить ещё')),
     if(resultId.isEmpty&&compareAvailable)comparisonCard(),
     if(resultId.isEmpty&&results.isNotEmpty)...[
