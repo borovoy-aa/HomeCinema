@@ -64,9 +64,9 @@ def main():
             end=staged.index("if(mode=='late_network')stamp++;",start)
             old=staged[start:end]
             fixed,nchecks=re.subn(r"\bexpect\(","expectSync(",old)
-            need(nchecks==6,"selected mock assertion count changed")
+            need(nchecks==7,"selected mock assertion count changed")
             staged=staged[:start]+fixed+staged[end:]
-            m["callback_assertions"]="Six original matchers executed via Flutter expectSync only in lab fixture."
+            m["callback_assertions"]="Seven original matchers executed via Flutter expectSync only in lab fixture."
         target.write_text(staged)
         m.update(original_test_sha256=hashlib.sha256(src.encode()).hexdigest(),staged_driver_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),pacing_points_in_test_file=n,added_dependency="SDK integration_test; all existing packages unchanged")
         gate=Path(work)/"barrier";gate.mkdir()
