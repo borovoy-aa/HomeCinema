@@ -13,7 +13,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
-BASE = "6f7a59b3ab1a161266c6886a45f1c08f8800a3a6"
+BASE = "c0c6876e52599df78332ce305c85d423f69b0efc"
 ROOT = Path(__file__).resolve().parents[1]
 APK = {"base": ROOT/"build/tv-latency-baseline.apk",
        "candidate": ROOT/"tv/build/outputs/apk/debug/tv-debug.apk"}
@@ -72,9 +72,16 @@ def run(n, pin, server, data, prefix):
     root = ET.fromstring(adb("shell","cat",path))
     focus = [v.get("text") for v in root.iter("node") if v.get("focused")=="true"]
     assert "Пауза" in focus, focus
+    mem=adb("shell","dumpsys","meminfo",n.APP)
+    (OUT/f"{prefix}-meminfo.txt").write_text(mem)
+    total=re.search(r"TOTAL PSS:\s*([0-9]+)",mem)
+    assert total, "Missing actual PSS"
+    pssKiB=int(total[1])
+    with state.lock: rangeRequests=len(state.ranges)
+
     adb("shell","input","keyevent","4")
     n.wait_for(lambda: state.reported("ended"), "missing terminal playback report", 15)
-    return dict(sample=prefix,firstFrameMs=first,startup=startup,keys=keys,focus=focus)
+    return dict(sample=prefix,firstFrameMs=first,startup=startup,keys=keys,focus=focus,pssKiB=pssKiB,rangeRequests=rangeRequests)
 
 
 def main():
@@ -86,7 +93,7 @@ def main():
             adb("shell","getprop",k)=="1" for k in ("ro.kernel.qemu","ro.boot.qemu")):
         raise RuntimeError("Only an isolated test emulator is permitted")
     OUT.mkdir(parents=True, exist_ok=True)
-    report = dict(base=BASE, candidate=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+    report = dict(base=BASE, candidate="bc9419fa577009a042d3d15d1b56d9f898a26eaa", harness=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
                   sdk=adb("shell","getprop","ro.build.version.sdk"),
                   apk={k:hashlib.sha256(p.read_bytes()).hexdigest() for k,p in APK.items()}, rows=[])
     assert report["apk"]["base"] != report["apk"]["candidate"]

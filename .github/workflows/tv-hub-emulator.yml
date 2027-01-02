@@ -1,8 +1,8 @@
-name: TV hub emulator proof
+name: Scoped TV UX emulator + same-AVD comparison
 on:
   workflow_dispatch:
   push:
-    branches: ['fix/tv-hub-alpha13', 'fix/omni-alpha13', 'fix/tv-memory-alpha13', 'fix/omni-alpha14', 'fix/node01-route-lifecycle', 'fix/node01-managed-route', 'fix/node01-guided-route', 'fix/node01-cinema-pdf', 'fix/node01-stage34-playback', 'fix/node01-stage35-quality', 'fix/node01-stage34-ordinary', 'fix/node01-stage36-queue', 'fix/node01-stage34-online', 'fix/node01-review31-integrated', 'fix/node01-stage37', 'fix/node01-build32-physical-recovery', 'fix/node01-tv-latency-40', 'fix/node01-tv-toolkit-p0', 'fix/node01-tv-toolkit-p1-integrated']
+    branches: ['lab/node01-ux-tv-proof-01']
 permissions:
   contents: read
 jobs:
@@ -34,6 +34,7 @@ jobs:
           (cd android && gradle --no-daemon :tv:assembleRelease :tv:assembleDebug :tv:assembleDebugAndroidTest -x lintVitalRelease)
           python3 test/tv_hub_contract.py
           python3 test/tv_playback_controls_test.py
+          python3 test/ux_tv_states.py
           if [ -f test/TvPhotoPlanTest.java ]; then
             mkdir -p build/tv-photo-plan
             javac -d build/tv-photo-plan tv/src/main/java/dev/hck/tv/TvPhotoPlan.java test/TvPhotoPlanTest.java
@@ -49,12 +50,11 @@ jobs:
           cp -a tv/generated/assets/. "$baseline/tv/generated/assets/"
           (cd "$baseline/android" && gradle --no-daemon :tv:assembleDebug -x lintVitalRelease)
           cp "$baseline/tv/build/outputs/apk/debug/tv-debug.apk" build/tv-memory-baseline.apk
-      - name: Build exact 6f7a59b TV APK for comparison
-        if: github.ref == 'refs/heads/fix/node01-tv-latency-40'
+      - name: Build exact c0c6876 TV APK for comparison
         run: |
           baseline="$RUNNER_TEMP/node01-latency-baseline"
-          git fetch --depth=1 origin 6f7a59b3ab1a161266c6886a45f1c08f8800a3a6
-          git worktree add --detach "$baseline" 6f7a59b3ab1a161266c6886a45f1c08f8800a3a6
+          git fetch --depth=1 origin c0c6876e52599df78332ce305c85d423f69b0efc
+          git worktree add --detach "$baseline" c0c6876e52599df78332ce305c85d423f69b0efc
           mkdir -p "$baseline/tv/generated/assets" build
           cp -a tv/generated/assets/. "$baseline/tv/generated/assets/"
           (cd "$baseline/android" && gradle --no-daemon :tv:assembleDebug -x lintVitalRelease)
@@ -157,6 +157,16 @@ jobs:
               adb shell wm density 213
               adb shell settings put system font_scale 1.3
               export NODE01_PR03_DISPOSABLE=1 NODE01_PR03_VARIANT=P
+              adb install -r -t build/tv-latency-baseline.apk
+              adb shell pm clear dev.hck.tv | grep -Fx Success
+              if NODE01_UX_TV_OUT=build/tv-hub-emulator/ux-red python3 test/ux_tv_emulator.py; then
+                echo "Unexpectedly green baseline"; exit 1
+              fi
+              python3 test/ux_tv_red_gate.py
+              adb install -r -t tv/build/outputs/apk/debug/tv-debug.apk
+              adb shell pm clear dev.hck.tv | grep -Fx Success
+              NODE01_UX_TV_OUT=build/tv-hub-emulator/ux-green python3 test/ux_tv_emulator.py
+              adb shell pm clear dev.hck.tv | grep -Fx Success
               python3 test/tv-offline-receipt-emulator.py --out build/tv-hub-emulator/offline-copy
             '
       - uses: actions/upload-artifact@v4
