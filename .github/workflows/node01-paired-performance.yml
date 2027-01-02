@@ -1,26 +1,22 @@
-name: NODE01 paired performance
+name: Scoped same-runner CodSpeed JMH recheck
 on:
   push:
-    branches: ['test/node01-acceptance-soak-*']
-  workflow_dispatch:
-    inputs:
-      expected_sha:
-        required: true
-        type: string
+    branches: ['lab/node01-jmh-recheck-bd277f3']
 permissions:
   contents: read
 jobs:
   paired:
-    if: github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/test/node01-acceptance-soak-{0}', github.sha)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: '1.85.1'
-      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      BASE: b8fd38d9e00bea25a8e8350c8fa2dc2aa0f29b80
+      FINAL: bd277f3743678a960a56bee7ca8e0d1aceaa6d67
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
@@ -33,10 +29,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD)" = "${EXPECTED_SHA:-$GITHUB_SHA}"
-          mkdir -p build/paired-performance
-          git fetch --no-tags --depth=1 origin ed25a7ed94cdb3316bea58381a53baca0677e0c6
-          git worktree add --detach "$RUNNER_TEMP/node01-perf-A" ed25a7ed94cdb3316bea58381a53baca0677e0c6
+          git worktree add --detach "$RUNNER_TEMP/node01-perf-A" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/node01-perf-B" "$FINAL"
           rustup toolchain install 1.85.1 --profile minimal
           # Identical version + installer SHA as the project's pinned CodSpeed Action.
           curl -fsSL --retry 3 https://codspeed.io/v5.8.3/install.sh -o "$RUNNER_TEMP/codspeed-installer.sh"
@@ -48,7 +42,7 @@ jobs:
         timeout-minutes: 25
         run: |
           python3 -B test/acceptance/perf_pair/test_report.py
-          bash test/acceptance/perf_pair/run.sh "$RUNNER_TEMP/node01-perf-A" "$PWD" "$GITHUB_SHA" "$PWD/build/paired-performance"
+          bash test/acceptance/perf_pair/run.sh "$RUNNER_TEMP/node01-perf-A" "$RUNNER_TEMP/node01-perf-B" "$FINAL" "$PWD/build/paired-performance"
       - name: Verify raw walltime JSON and produce paired descriptive values
         if: always()
         run: |

@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as d:
                   'mean_ns':100+i,'stdev_ns':2,'rounds':5}} for n in sorted(EXPECTED)]
         (dest/'1.json').write_text(json.dumps({'instrument':{'type':'walltime'},'creator':{'name':'synthetic'},'benchmarks':entries}))
     r=compare(base)
-    assert len(r)==7 and all(x['minDelta_ns']==0 and x['delta_ns']==0 for x in r)
+    assert len(r)==len(EXPECTED) and all(x['minDelta_ns']==0 and x['delta_ns']==0 for x in r)
     assert all(x['roundsPerRun']==[5]*4 for x in r)
     f=base/ORDER[2]/'profile'/'results'/'1.json'
     j=json.loads(f.read_text());j['benchmarks'].pop();f.write_text(json.dumps(j))

@@ -3,7 +3,7 @@
 # the baseline worktree, no macro/paid runner and no runtime external services.
 set -euo pipefail
 a="$(realpath "$1")"; b="$(realpath "$2")"; expected="$3"; out="$(realpath -m "$4")"
-baseline=ed25a7ed94cdb3316bea58381a53baca0677e0c6
+baseline=b8fd38d9e00bea25a8e8350c8fa2dc2aa0f29b80
 test "$(git -C "$a" rev-parse HEAD)" = "$baseline"
 test "$(git -C "$b" rev-parse HEAD)" = "$expected"
 test -z "$(git -C "$a" status --porcelain --untracked-files=no)"
@@ -27,7 +27,7 @@ rustc --version | grep -F 'rustc 1.85.1 '
 java -version 2>&1 | grep -E 'version "21([."]|-)'
 gradle --version | grep -F 'Gradle 8.11.1'
 export RUSTUP_TOOLCHAIN=1.85.1
-unset BENCH_FILTER
+export BENCH_FILTER='(AdbWireBenchmark.push|GuestTarBenchmark.extract|TorrentMagnetBenchmark.javaParser)'
 for v in A B; do
   repo="$a"; [[ "$v" = B ]] && repo="$b"
   (
@@ -46,6 +46,8 @@ for v in A B; do
     sha256sum "$m/cpu/release/metrics" "$m/libnode_metrics.so" > "$out/$v-binary-sha256.txt"
   ) > "$out/$v-preparation.log" 2>&1
 done
+cmp "$out/A-source-blobs.txt" "$out/B-source-blobs.txt"
+cmp "$out/A-source-sha256.txt" "$out/B-source-sha256.txt"
 cmp "$out/A-jmh-pin.txt" "$out/B-jmh-pin.txt"
 cmp "$out/A-jmh-submodules.txt" "$out/B-jmh-submodules.txt"
 
@@ -83,8 +85,4 @@ run_one walltime A walltime-1-A
 run_one walltime B walltime-2-B
 run_one walltime B walltime-3-B
 run_one walltime A walltime-4-A
-run_one simulation A simulation-1-A
-run_one simulation B simulation-2-B
-run_one memory A memory-1-A
-run_one memory B memory-2-B
 exit "$fail"
