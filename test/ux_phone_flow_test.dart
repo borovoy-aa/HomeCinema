@@ -25,17 +25,21 @@ Future<void> _mount(WidgetTester t, {required String route, String mode='empty',
   final messenger=t.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(native,(call)async{
     calls.add(call.method);
-    if(call.method=='load')return switch(call.arguments['key']){
-      'tvs' when mode!='empty'=>jsonEncode([{'id':_id,'name':_name,'installed':true,'host':'192.168.1.8','port':5555}]),
-      'deviceScope' when mode!='empty'=>jsonEncode({'id':_id}),
-      'config' when sources=>jsonEncode({...defaults(),'managedParser':true}),
-      'navigationRoute'=>jsonEncode({'page':route}),
-      _=>'',
-    };
-    if(call.method=='state')return mode=='stale'?null:{
-      'ready':mode=='linked','active':mode=='linked','onlineReady':true,
-      'linked.$_id':true,'seen.$_id':0,'ack.$_id':'1:ok','castSupported':mode=='linked','parserReady':sources,'indexersEnabled':sources?2:0,'indexersPaused':0,
-    };
+    if(call.method=='load'){
+      return switch(call.arguments['key']){
+        'tvs' when mode!='empty'=>jsonEncode([{'id':_id,'name':_name,'installed':true,'host':'192.168.1.8','port':5555}]),
+        'deviceScope' when mode!='empty'=>jsonEncode({'id':_id}),
+        'config' when sources=>jsonEncode({...defaults(),'managedParser':true}),
+        'navigationRoute'=>jsonEncode({'page':route}),
+        _=>'',
+      };
+    }
+    if(call.method=='state'){
+      return mode=='stale'?null:{
+        'ready':mode=='linked','active':mode=='linked','onlineReady':true,
+        'linked.$_id':true,'seen.$_id':0,'ack.$_id':'1:ok','castSupported':mode=='linked','parserReady':sources,'indexersEnabled':sources?2:0,'indexersPaused':0,
+      };
+    }
     if(call.method=='save'||call.method=='saveNavigation')return true;
     return null;
   });
