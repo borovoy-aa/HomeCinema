@@ -56,8 +56,10 @@ async function queueDigest(file,alive,progress){
   const max=8*1024**3,types={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',pdf:'application/pdf',mp4:'video/mp4',mov:'video/quicktime',webm:'video/webm',mkv:'video/x-matroska'};
   let view=null,files=[],session='',busy=false,generation=0,xhr=null;
   const status=$('queue-result'),list=$('queue-items'),input=$('queue-files');
-  const allowed=()=>admin&&!!csrf&&$('connection').textContent==='Связь есть';
-  const active=()=>allowed()&&session===csrf;
+  const allowed=()=>admin&&!!csrf&&snapshotFresh;
+  // A status transport failure is not revocation. In-flight work and explicit
+  // cancellation use the existing authenticated session, never a new one.
+  const active=()=>admin&&!!csrf&&session===csrf;
   function sync(on){
     card.hidden=!on;
     if(!on||session&&session!==csrf){generation++;if(xhr)xhr.abort();view=null;files=[];session='';busy=false;input.value='';list.textContent='';}
@@ -66,8 +68,8 @@ async function queueDigest(file,alive,progress){
   function paint(){
     const enabled=allowed();const rows=Array.isArray(view?.items)?view.items:[];
     $('queue-request').disabled=!enabled||busy||rows.some(r=>!['done','cancelled'].includes(r.status));
-    $('queue-refresh').disabled=!active()||busy||!view;
-    $('queue-start').disabled=!active()||busy||!view?.approved||!rows.some(r=>['ready','failed'].includes(r.status));
+    $('queue-refresh').disabled=!enabled||!active()||busy||!view;
+    $('queue-start').disabled=!enabled||!active()||busy||!view?.approved||!rows.some(r=>['ready','failed'].includes(r.status));
     $('queue-cancel').disabled=!active()||!view||!rows.some(r=>!['done','cancelled'].includes(r.status));
     input.disabled=busy||rows.some(r=>!['done','cancelled'].includes(r.status));
     list.textContent='';
@@ -76,18 +78,18 @@ async function queueDigest(file,alive,progress){
       const item=document.createElement('p');item.textContent=row.name+' · '+(row.bytes/1048576).toFixed(1)+' МиБ · '+(labels[row.status]||'?');
       list.append(item);
       if(view.approved&&!busy&&!['done','cancelled'].includes(row.status)){
-        const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Отменить файл';cancel.onclick=()=>action(async()=>{view=await call('queue-cancel-item',{id:view.id,index:row.index});});list.append(cancel);
+        const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Отменить файл';cancel.onclick=()=>action(async()=>{view=await call('queue-cancel-item',{id:view.id,index:row.index});},true);list.append(cancel);
       }
     }
   }
   async function call(route,data,signal){
     const access=session;const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),8000);
     let response;try{response=await fetch(api+route,{method:'POST',headers:{'Content-Type':'application/json','X-Node01-CSRF':access},body:JSON.stringify(data),signal:controller.signal,redirect:'error'});}finally{clearTimeout(timer);}
-    if(!allowed()||session!==access||csrf!==access)throw Error('Доступ изменился');
+    if(!active()||session!==access)throw Error('Доступ изменился');
     if(!response.ok)throw Error(await response.text());return response.json();
   }
-  async function action(fn){
-    if(busy||!allowed())return;busy=true;paint();
+  async function action(fn,cancelOnly=false){
+    if(busy||!(cancelOnly?active():allowed()))return;busy=true;paint();
     try{await fn();}catch(e){if(active())status.textContent=e.message||'Не удалось выполнить действие';}
     finally{busy=false;paint();}
   }

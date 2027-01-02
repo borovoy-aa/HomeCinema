@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 let csrf='', admin=false, timer=null, fetching=false, working=false, last=null;
 let pulse=null,pulseBusy=false;
 let lanController=null,dropController=null;
-let panelView='monitor';
+let panelView='monitor', snapshotFresh=false;
 function selectPanelView(value){
   if(!['monitor','cinema','television','files','streams','settings'].includes(value))return;
   if(panelView==='television'&&value!=='television')releaseRemote('');
@@ -18,7 +18,7 @@ function drawCharts(s){
 }
 const api='/panel/api/';
 function say(value){$('message').textContent=value||'';}
-function show(active){if(!active){releaseRemote('');selectPanelView('monitor');window.nodeCast?.sync(false);window.nodeQueue?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
+function show(active){$('status-recovery').hidden=true;$('role').hidden=!active;if(!active){snapshotFresh=false;releaseRemote('');selectPanelView('monitor');window.nodeCast?.sync(false);window.nodeQueue?.sync(false);cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';$('lan-result').textContent='Результат появится после полного получения данных.';$('tv-list').textContent='';$('tv-snapshot').textContent='Ожидаем состояние.';pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';} $('pair').hidden=active;$('dashboard').hidden=!active;$('connection').textContent=active?'Связь есть':'Подключение';}
 function status(id,ready,busy=false){const el=$(id);el.textContent=busy?'Подготовка':ready?'Готов':'Не готов';el.className='value '+(busy?'warn':ready?'good':'');}
 function number(value,suffix,digits=0){return typeof value==='number'&&Number.isFinite(value)&&value>=0?value.toFixed(digits)+' '+suffix:'—';}
 function chart(id,points,key,color,maxValue){
@@ -47,7 +47,7 @@ function chart(id,points,key,color,maxValue){
 }
 function visible(command,show){document.querySelector('[data-command="'+command+'"]').hidden=!show;}
 function draw(s){
-  csrf=s.csrf;admin=s.admin===true;last=s;show(true);window.nodeQueue?.sync(admin);
+  snapshotFresh=true;csrf=s.csrf;admin=s.admin===true;last=s;show(true);window.nodeQueue?.sync(admin);
   if($('dashboard')?.dataset)$('dashboard').dataset.role=admin?'admin':'reader';
   $('role').textContent=admin?'Управление':'Только просмотр';
   $('headline').textContent=s.gateway?'Станция в сети':'Ожидаем сервисы';
@@ -108,6 +108,7 @@ function draw(s){
   if(!admin){cancelLan('session');cancelDrop('session');$('drop-code').value='';$('drop-file').value='';}
   $('drop-send').disabled=!admin||working||!!lanController||!!dropController;
   $('lan-start').disabled=!!lanController||working;
+  $('pulse-refresh').disabled=pulseBusy;
   $('pulse-card').hidden=!admin;if(!admin){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Нажмите обновить для снимка журнала.';}
   $('boot-mode').textContent=s.autoBoot?'Включён':'Выключен';
   $('metrics-mode').textContent=s.nativeMetrics?'Rust (с резервом Java)':'Java';
@@ -142,14 +143,34 @@ function schedule(){
 }
 async function refresh(){
   if(fetching||document.hidden||lanController||dropController)return;
-  fetching=true;
+  fetching=true;$('status-retry').disabled=true;
   try{
     const response=await fetch(api+'status',{credentials:'same-origin',cache:'no-store'});
     if(response.status===401){csrf='';admin=false;last=null;show(false);return;}
     if(!response.ok)throw Error('Недоступно');
     draw(await response.json());say('');
-  }catch(e){$('connection').textContent='Нет связи';remoteOffer=null;releaseRemote('Нет связи с телефоном. Проверьте подключение.');$('sample').textContent='Нет свежего состояния; предыдущие показания не актуальны.';for(const id of ['cpu','ram','rss','disk','temp','battery','cpu-last','rss-last'])$(id).textContent='—';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';for(const el of document.querySelectorAll('#tv-list .tv-status')){el.className='tv-status tv-muted';el.textContent='Текущий статус неизвестен';}say('Не удалось обновить состояние. Последние показатели не являются текущими.');document.querySelectorAll('.admin').forEach(b=>b.disabled=true);$('lan-start').disabled=true;$('drop-send').disabled=true;}
-  finally{fetching=false;schedule();}
+  }catch(e){markSnapshotUnavailable();}
+  finally{fetching=false;$('status-retry').disabled=false;schedule();}
+}
+function markSnapshotUnavailable(){
+  snapshotFresh=false;last=null;
+  $('connection').textContent='Нет связи';$('status-recovery').hidden=false;
+  // Losing a snapshot is not a logout. Keep active transfers and their stop controls.
+  if(!csrf){$('pair').hidden=true;return;}
+  remoteOffer=null;releaseRemote('Нет связи с телефоном. Проверьте подключение.');
+  $('headline').textContent='Состояние станции неизвестно';$('health').textContent='Нет свежего ответа от телефона.';
+  for(const id of ['gateway','torrent','parser','online']){const el=$(id);el.className='value';el.textContent='Неизвестно';}
+  for(const id of ['torrent-detail','parser-detail','online-detail','guard-reasons','guard-details'])$(id).textContent='';
+  $('guard-state').className='';$('guard-state').textContent='Нет свежего замера';$('guard-deferred').hidden=true;
+  $('sample').textContent='Текущие показатели неизвестны.';
+  for(const id of ['cpu','ram','rss','disk','temp','battery','cpu-last','rss-last','boot-mode','metrics-mode','torrent-mode','guard-mode','drop-capacity'])$(id).textContent='—';
+  for(const id of ['cpu-chart','rss-chart']){const el=$(id);if(el.clientWidth>1)el.getContext('2d').clearRect(0,0,el.width,el.height);}
+  $('tv-list').textContent='';$('tv-snapshot').textContent='Снимок устарел: текущая связь и профиль неизвестны.';
+  document.querySelectorAll('.admin').forEach(b=>b.disabled=true);
+  for(const id of ['lan-start','drop-send','pulse-refresh'])$(id).disabled=true;
+  window.nodeCast?.sync(admin);window.nodeQueue?.sync(admin);
+  say('Новые действия будут доступны после восстановления связи.');
+
 }
 document.querySelectorAll('[data-panel-view]').forEach(button=>button.addEventListener('click',()=>selectPanelView(button.dataset.panelView)));
 $('pairform').addEventListener('submit',async e=>{
@@ -160,10 +181,10 @@ $('pairform').addEventListener('submit',async e=>{
     if(!response.ok){say(await response.text());return;}
     $('code').value='';await refresh();
   }catch(e){say('Проверьте локальное HTTPS-соединение.');}
-  finally{working=false;b.disabled=false;if(last&&$('connection').textContent==='Связь есть')draw(last);}
+  finally{working=false;b.disabled=false;if(last&&snapshotFresh)draw(last);}
 });
 document.querySelectorAll('[data-command]').forEach(button=>button.addEventListener('click',async()=>{
-  if(!csrf||!admin||working||button.disabled)return;
+  if(!snapshotFresh||!csrf||!admin||working||button.disabled)return;
   if(button.dataset.command==='STOP_ONLINE'&&!confirm('Остановить онлайн-модуль? Это может прервать воспроизведение.'))return;
   if((button.dataset.command==='RETRY_TORRENT'||button.dataset.command.startsWith('RESTART_'))&&!confirm('Перезапустить выбранный модуль? Текущий поток или поиск могут быть прерваны.'))return;
   if(button.dataset.command==='HEALTH_ON'&&!confirm('При критических ресурсах новые запуски будут отложены. Включить защиту?'))return;
@@ -175,7 +196,7 @@ document.querySelectorAll('[data-command]').forEach(button=>button.addEventListe
     say('Команда принята. Проверяем состояние…');
     await refresh();
   }catch(e){say('Команда не подтверждена. Проверьте состояние.');}
-  finally{working=false;if(last&&$('connection').textContent==='Связь есть')draw(last);}
+  finally{working=false;if(last&&snapshotFresh)draw(last);}
 }));
 function drawPulse(){
   const list=$('pulse-events');list.textContent='';
@@ -195,7 +216,7 @@ function drawPulse(){
   }
 }
 $('pulse-refresh').addEventListener('click',async()=>{
-  if(!admin||!csrf||pulseBusy||dropController)return;
+  if(!snapshotFresh||!admin||!csrf||pulseBusy||dropController)return;
   pulseBusy=true;$('pulse-refresh').disabled=true;const session=csrf;
   $('pulse-summary').textContent='Читаем локальный журнал…';
   try{
@@ -204,7 +225,7 @@ $('pulse-refresh').addEventListener('click',async()=>{
     const result=await response.json();if(!admin||csrf!==session)return;
     pulse=result;drawPulse();
   }catch(e){if(admin&&csrf===session){pulse=null;$('pulse-events').textContent='';$('pulse-summary').textContent='Не удалось получить снимок журнала.';}}
-  finally{pulseBusy=false;$('pulse-refresh').disabled=false;}
+  finally{pulseBusy=false;$('pulse-refresh').disabled=!snapshotFresh;}
 });
 // Browser throughputs are calculated only from bytes actually consumed to EOF.
 const LAN_BYTES=8*1024*1024;
@@ -328,12 +349,13 @@ $('drop-form').addEventListener('submit',async e=>{
   }finally{
     clearTimeout(timer);if(dropController===controller)dropController=null;
     working=false;$('drop-cancel').hidden=true;$('drop-progress').hidden=true;$('drop-code').disabled=false;$('drop-file').disabled=false;
-    if(last&&$('connection').textContent==='Связь есть')draw(last);
-    const available=admin&&!!csrf&&$('connection').textContent==='Связь есть';
+    if(last&&snapshotFresh)draw(last);
+    const available=admin&&!!csrf&&snapshotFresh;
     $('drop-send').disabled=!available;$('lan-start').disabled=!available;schedule();
   }
 });
 $('pulse-filter').addEventListener('change',drawPulse);
+$('status-retry').addEventListener('click',refresh);
 $('refresh').addEventListener('click',refresh);
 $('logs').addEventListener('click',()=>{if(admin&&csrf&&!$('logs').disabled)window.location.assign(api+'logs');});
 $('logout').addEventListener('click',async()=>{
@@ -349,7 +371,7 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden){releaseRem
 let remoteOffer=null,remoteLease=null,remoteGeneration=0,remotePending=false,remoteLabel='',remoteHelp='Ожидаем состояние телевизоров.';
 const remoteKeys=Array.from(document.querySelectorAll('[data-key]'));
 function remotePaint(){
-  const connected=admin&&!!csrf&&$('connection').textContent==='Связь есть';
+  const connected=admin&&!!csrf&&snapshotFresh;
   $('remote-card').hidden=!admin;
   $('remote-pad').hidden=!remoteLease;
   $('remote-close').hidden=!remoteLease;
@@ -362,7 +384,7 @@ function remotePaint(){
   remoteKeys.forEach(b=>b.disabled=!connected||!remoteLease||remotePending);
 }
 function remoteCloseRequest(lease,access){
-  if(!lease||!access)return;
+  if(!lease||!access||!admin||access!==csrf)return;
   // Best effort release; server independently expires leases and revokes browser access.
   fetch(api+'remote-close',{method:'POST',headers:{'Content-Type':'application/json','X-Node01-CSRF':access},credentials:'same-origin',cache:'no-store',redirect:'error',keepalive:true,body:JSON.stringify({session:lease.session})}).catch(()=>{});
 }

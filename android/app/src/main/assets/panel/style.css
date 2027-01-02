@@ -75,3 +75,5 @@ button{background:var(--accent);color:#0b1020;font-weight:700;cursor:pointer;min
 .remote-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 #remote-result{min-height:2.8em;margin:10px 0 0;overflow-wrap:anywhere;font-size:12px}
 @media(max-width:480px){#dashboard[data-view="television"] #panel-nav{margin-bottom:9px}.remote-card{padding:13px}.remote-dpad{grid-template-rows:repeat(3,46px);margin:6px auto}.remote-heading p{font-size:13px}.remote-heading h2{font-size:20px}}
+
+header #role:not([hidden]){display:block;color:var(--accent);font-size:12px}

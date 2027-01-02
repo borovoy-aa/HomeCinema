@@ -1,6 +1,10 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>NODE01 · Panel</title><link rel="stylesheet" href="/panel/style.css"><script defer src="/panel/app.js"></script></head>
 <body><main>
-<header><span class="logo" aria-hidden="true">01</span><div><h1>NODE<span>01</span></h1><p>Домашняя станция · Panel</p></div><span id="connection" class="tag">Подключение</span></header>
+<header><span class="logo" aria-hidden="true">01</span><div><h1>NODE<span>01</span></h1><p>Домашняя станция <span id="role" hidden></span></p></div><span id="connection" class="tag">Подключение</span></header>
+<section id="status-recovery" class="card" hidden aria-labelledby="recovery-title">
+  <h2 id="recovery-title">Телефон не ответил</h2><p>Проверьте, что NODE01 запущен на телефоне и оба устройства в одной сети.</p>
+  <button type="button" id="status-retry">Проверить ещё раз</button>
+</section>
 <section id="pair" class="card" hidden>
   <h2>Подключить браузер</h2><p>Откройте NODE01 на телефоне и создайте одноразовый код в «Настройки → Подключение браузера». Код действует 2 минуты.</p>
   <form id="pairform"><label for="code">Код из приложения</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="one-time-code" required placeholder="00000000"><button type="submit">Подключиться</button></form>
@@ -14,7 +18,7 @@
     <button class="panel-tab" data-panel-view="streams" aria-pressed="false">Трансляции</button>
     <button class="panel-tab" data-panel-view="settings" aria-pressed="false">Настройки</button>
   </nav>
-  <div class="card hero"><div><p class="eyebrow">СОСТОЯНИЕ СТАНЦИИ</p><h2 id="headline">—</h2><p id="health">—</p></div><div class="badge" id="role">—</div></div>
+  <div class="card hero" data-views="monitor"><div><p class="eyebrow">СОСТОЯНИЕ СТАНЦИИ</p><h2 id="headline">—</h2><p id="health">—</p></div></div>
   <div class="grid" id="services" data-views="cinema">
     <article class="card service"><h3>HTTPS</h3><div id="gateway" class="value">—</div><p>Связь с телевизорами</p></article>
     <article class="card service"><h3>TorrServer</h3><div id="torrent" class="value">—</div><p id="torrent-detail">Воспроизведение</p><button class="secondary admin" data-command="RETRY_TORRENT" hidden>Повторить запуск</button><button class="secondary admin" data-command="RESTART_TORRENT" hidden>Перезапустить TorrServer</button></article>
@@ -42,8 +46,8 @@
     </div>
     <p id="remote-result" role="status" aria-live="polite"></p>
   </section>
-  <section class="card tv-reader-note" data-views="television"><h2>Пульт доступен с правом управления</h2><p>Создайте код подключения браузера с правом управления в Android NODE01.</p></section>
   <section class="card" id="tv-overview" data-views="television"><h2>Телевизоры</h2><p id="tv-snapshot" role="status">Ожидаем состояние.</p><div id="tv-list"></div><p class="tv-note">Только сведения. Выбор ТВ, оптимизация и установка клиента доступны в Android NODE01 → ТВ.</p></section>
+  <section class="card tv-reader-note" data-views="television"><h2>Пульт доступен с правом управления</h2><p>Создайте код подключения браузера с правом управления в Android NODE01.</p></section>
   <section class="card" data-views="monitor"><h2>Health Guard</h2><strong id="guard-state">Нет свежего замера</strong><p id="guard-reasons"></p><p id="guard-details"></p><p id="guard-deferred" hidden>Новые запуски отложены; работающие процессы не останавливаются системой защиты.</p></section>
   <section class="card" data-views="monitor"><h2>Ресурсы телефона</h2><p id="sample">Нет свежего измерения</p><div class="grid metrics">
     <div><small>CPU NODE01 · все ядра</small><strong id="cpu">—</strong></div><div><small>Свободная RAM телефона</small><strong id="ram">—</strong></div><div><small>RAM NODE01 · RSS</small><strong id="rss">—</strong></div><div><small>Свободный диск</small><strong id="disk">—</strong></div><div><small>Температура батареи</small><strong id="temp">—</strong></div><div><small>Заряд</small><strong id="battery">—</strong></div>
