@@ -11,6 +11,7 @@ void main() {
   for (final (width, scale, code, action) in [
     (320.0, 1.3, 'no_sources', 'Добавить источник'),
     (360.0, 2.0, 'sources_disabled', 'Включить источник'),
+    (320.0, 1.3, 'search_error', 'Состояние источников'),
     (360.0, 1.0, 'pause_unknown', 'Обновить состояние'),
     (360.0, 1.0, 'group_failure', 'Показать причины'),
     (360.0, 1.0, 'local_service_unavailable', 'Проверить сервер'),
@@ -29,7 +30,7 @@ void main() {
         'deviceScope': jsonEncode({'id': tv, 'global': true}),
         'tvs': jsonEncode([{'id':tv,'name':'Fixture TV','host':'192.0.2.1','port':5555}]),
       };
-      final catalog = Completer<String>();
+      var catalog = Completer<String>();
       final messenger = tester.binding.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(native, (c) async {
         calls.add(c.method);
@@ -38,9 +39,14 @@ void main() {
           case 'save': stored[c.arguments['key']] = c.arguments['value']; return true;
           case 'state': return {'ready':true,'active':true,'parserReady':true,'torrReady':true,'indexersEnabled':2,'indexersPaused':0};
           case 'sourceCatalog': return catalog.future;
+          case 'addSource': return null;
           case 'parserLogin': return 'fixture';
-          case 'scopedProxyStatus': return {'status':'off','sourcesEnabled':2,'sources':[{'id':1,'pauseChecked':true},{'id':2,'pauseChecked':true}]};
+          case 'checkSources': return c.arguments['onlyIfReturned'] != true;
+          case 'networkReadiness': return {'parser':{'status':'ready'},'sourcesEnabled':2,'sourcesPaused':0};
           case 'networkRouteStamp': return 1;
+          case 'scopedProxyStatus': return {'status':'off','sourcesEnabled':2,'sources':[
+            {'id':1,'name':'Fixture one','eligible':true,'selection':'a','pauseChecked':true},
+            {'id':2,'name':'Fixture two','eligible':true,'selection':'b','pauseChecked':true}]};
           case 'torrentOwnerSearch':
             expect(c.arguments['tvId'], tv);
             expect(c.arguments['query'], query);
@@ -81,23 +87,47 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Fixture source'),findsOneWidget);
         await tester.tap(find.text('Закрыть').last);
+        await tester.pumpAndSettle();
+        expect(find.text(query),findsOneWidget);
+        expect(calls.where((m)=>m=='addSource'),isEmpty);
+        await tapVisible(recovery);
+        await tester.tap(find.text('Fixture source'));
+        await tester.pumpAndSettle();
+        expect(calls.where((m)=>m=='addSource'),hasLength(1));
       } else if(code=='sources_disabled') {
         await tester.pumpAndSettle();
         expect(find.text('Вход в Prowlarr'),findsOneWidget);
         await tester.tap(find.text('Отмена').last);
       }
       await tester.pumpAndSettle();
+      if(code=='search_error') {
+        expect(find.textContaining('Предыдущий поиск фильма не завершён'),findsOneWidget);
+        expect(calls.where((m)=>m=='scopedProxySearchCheck'),isEmpty);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+      }
       if(code=='pause_unknown' || code=='local_service_unavailable') {
-        expect(calls.skip(atRecovery).where((m)=>m=='scopedProxyStatus').length,1);
+        expect(calls.skip(atRecovery).where((m)=>m=='checkSources').length,1);
         expect(find.textContaining(code=='pause_unknown'?'На паузе: 0 из 2':'Сервис поиска отвечает'),findsOneWidget);
       }
       if(code=='group_failure') expect(find.textContaining('Ответили групп: 0 из 2'),findsOneWidget);
       if(code=='local_rate_limit') expect(find.textContaining('локального сервиса'),findsWidgets);
       expect(calls.where((m)=>m=='torrentOwnerSearch').length,1);
-      expect(calls.where((m)=>['scopedProxySearchCheck','autoSelectConnection','addSource','autoAddSource'].contains(m)),isEmpty);
+      expect(calls.where((m)=>['scopedProxySearchCheck','autoSelectConnection','autoAddSource'].contains(m)),isEmpty);
       expect(find.text(query),findsOneWidget);
       expect(find.textContaining('Выбранный ТВ: Fixture TV'),findsOneWidget);
       expect(tester.takeException(),isNull);
+      if(code=='no_sources') {
+        catalog = Completer<String>();
+        await tester.tap(recovery);
+        await tester.pump();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        catalog.complete(jsonEncode([{'name':'Must not appear','id':'b','installed':false}]));
+        await tester.pumpAndSettle();
+        expect(find.text('Must not appear'),findsNothing);
+        expect(calls.where((m)=>m=='addSource'),hasLength(1));
+      }
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

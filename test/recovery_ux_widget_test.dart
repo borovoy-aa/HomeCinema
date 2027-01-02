@@ -112,7 +112,21 @@ void main() {
     expect(calls.where((c) => c.method == 'scopedProxySearchCheck'), isEmpty);
     await tapVisible(t, find.text('Обновить состояние источника'));
     expect(calls.where((c) => c.method == 'scopedProxySearchCheck'), isEmpty);
-    await tapVisible(t, find.text('Уточнить причину паузы'));
+    final diagnose=find.text('Уточнить причину паузы');
+    await t.ensureVisible(diagnose);
+    await t.pumpAndSettle();
+    final list=find.byType(Scrollable).first;
+    final state=t.state<ScrollableState>(list);
+    // Reproduce a user who reads down to the action, not an already-visible header.
+    state.position.jumpTo((state.position.pixels+t.getTopLeft(diagnose).dy-t.getTopLeft(list).dy-24).clamp(0.0,state.position.maxScrollExtent));
+    await t.pumpAndSettle();
+    expect(diagnose.hitTestable(),findsOneWidget);
+    await t.tap(diagnose);
+    await t.pumpAndSettle();
+    final reason=t.getRect(find.text('Prowlarr сообщил об ошибке DNS.'));
+    final viewport=t.getRect(list);
+    expect(reason.top,greaterThanOrEqualTo(viewport.top));
+    expect(reason.bottom,lessThanOrEqualTo(viewport.bottom));
     expect(calls.where((c) => c.method == 'scopedProxySearchCheck'), hasLength(1));
     expect(find.text('Prowlarr сообщил об ошибке DNS.'), findsOneWidget);
     expect(find.text('Проверьте настройки DNS текущей сети.'), findsOneWidget);
