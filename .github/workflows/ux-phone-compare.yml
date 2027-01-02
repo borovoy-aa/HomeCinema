@@ -1,0 +1,46 @@
+name: UX Phone version pair
+on:
+  push:
+    branches: ['lab/node01-phone-version-pair-*']
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: {enabled: ['false','true']}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.50.4', channel: stable, cache: true}
+      - name: Interleaved A-B-B-A on the same runner; fixtures only
+        shell: bash
+        env:
+          BASE: c0c6876e52599df78332ce305c85d423f69b0efc
+          CANDIDATE: fefcef1deac4a5a8e5cfa00d4165689feeb253eb
+          MODE: ${{ matrix.enabled }}
+        run: |
+          set -euo pipefail
+          cp test/ux_phone_lab/compare_test.dart "$RUNNER_TEMP/compare_test.dart"
+          export FLUTTER_ROOT="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          for block in A1 B1 B2 A2; do
+            if [[ $block == A* ]]; then export SUT_SHA="$BASE"; else export SUT_SHA="$CANDIDATE"; fi
+            git checkout --quiet --detach "$SUT_SHA"
+            flutter --no-version-check pub get --enforce-lockfile
+            cp "$RUNNER_TEMP/compare_test.dart" test/ux_phone_comparison_fixture_test.dart
+            export NODE01_PERF_OUT="$RUNNER_TEMP/paired/$block"
+            mkdir -p "$NODE01_PERF_OUT"
+            flutter --no-version-check test --no-pub --concurrency=1 -r expanded --dart-define=NODE01_TV_TOOLKIT="$MODE" test/ux_phone_comparison_fixture_test.dart
+            if [[ $block == A1 || $block == B1 ]]; then
+              export NODE01_UI_OUT="$NODE01_PERF_OUT/ui"
+              GITHUB_SHA="$SUT_SHA" flutter --no-version-check test --no-pub --concurrency=1 -r expanded --dart-define=NODE01_TV_TOOLKIT="$MODE" test/fullaccept_ui/phone_routes_test.dart test/fullaccept_ui/status_legibility_test.dart
+            fi
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ux-mobile-pair-${{ matrix.enabled }}
+          path: ${{ runner.temp }}/paired
