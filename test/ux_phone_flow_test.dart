@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/main.dart';
 import 'package:material_ui/material_ui.dart';
@@ -36,6 +37,11 @@ Future<void> _mount(WidgetTester t, {required String route, String mode='empty',
     return null;
   });
   addTearDown((){messenger.setMockMethodCallHandler(native,null);expect(calls.where(_mutations.contains),isEmpty);});
+  // Use the shipped typeface, not Flutter's Ahem square glyphs, for geometry and PNG evidence.
+  await t.runAsync(() async {
+    await (FontLoader('Onest')..addFont(File('android/app/src/main/assets/panel/onest.ttf')
+      .readAsBytes().then(ByteData.sublistView))).load();
+  });
   await t.pumpWidget(RepaintBoundary(key:capture,child:const HomeCinema()));await t.pumpAndSettle();
 }
 Future<void> _shot(WidgetTester t, GlobalKey key,String tag) async {
@@ -61,7 +67,7 @@ void main(){
       final key=GlobalKey();
       await _mount(t,route:'home',mode:pair.key,size:const Size(320,640),scale:2,capture:key);
       await _shot(t,key,'home-${pair.key}');
-      final primary=find.widgetWithText(FilledButton,pair.value);
+      final primary=find.ancestor(of:find.text(pair.value), matching:find.byWidgetPredicate((w)=>w is FilledButton));
       expect(primary.hitTestable(),findsOneWidget,reason:'Primary must be reachable without any scroll.');
       expect(find.byKey(const ValueKey('station-monitor-entry')).hitTestable(),findsOneWidget);
       if(pair.key!='empty'){
