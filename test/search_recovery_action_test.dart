@@ -39,7 +39,7 @@ void main() {
           case 'state': return {'ready':true,'active':true,'parserReady':true,'torrReady':true,'indexersEnabled':2,'indexersPaused':0};
           case 'sourceCatalog': return catalog.future;
           case 'parserLogin': return 'fixture';
-          case 'networkReadiness': return {'parser':{'status':'ready'},'sourcesEnabled':2,'sourcesPaused':0};
+          case 'scopedProxyStatus': return {'status':'off','sourcesEnabled':2,'sources':[{'id':1,'pauseChecked':true},{'id':2,'pauseChecked':true}]};
           case 'networkRouteStamp': return 1;
           case 'torrentOwnerSearch':
             expect(c.arguments['tvId'], tv);
@@ -88,7 +88,7 @@ void main() {
       }
       await tester.pumpAndSettle();
       if(code=='pause_unknown' || code=='local_service_unavailable') {
-        expect(calls.skip(atRecovery).where((m)=>m=='networkReadiness').length,1);
+        expect(calls.skip(atRecovery).where((m)=>m=='scopedProxyStatus').length,1);
         expect(find.textContaining(code=='pause_unknown'?'На паузе: 0 из 2':'Сервис поиска отвечает'),findsOneWidget);
       }
       if(code=='group_failure') expect(find.textContaining('Ответили групп: 0 из 2'),findsOneWidget);

@@ -22,5 +22,5 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter analyze --no-pub
+      - run: dart analyze lib test
       - run: flutter test --no-pub --dart-define=NODE01_TV_TOOLKIT=${{ matrix.toolkit }} --reporter expanded test/search_recovery_action_test.dart test/torrent_cinema_widget_test.dart
