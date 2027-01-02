@@ -1,0 +1,44 @@
+name: D1 strict three-geometry comparison
+on:
+  push:
+    branches: ['lab/node01-d1-strict-*']
+permissions: {contents: read}
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.50.4', channel: stable, cache: true}
+      - name: Balanced same-runner repeated 3-way crossover; no device access
+        shell: bash
+        env:
+          REF: c0c6876e52599df78332ce305c85d423f69b0efc
+          SUT: fcc04312552ec15a188fe06471a49173752b81d4
+        run: |
+          set -euo pipefail
+          cp test/d1_lab/compare_test.dart "$RUNNER_TEMP/fixture.dart"
+          cp test/d1_lab/report.py "$RUNNER_TEMP/report.py"
+          # Each leg in all six permutations; same runner, each arm twice per position.
+          for block in U01 10U 01U U10 1U0 0U1; do
+            for ((i=0;i<3;i++)); do
+              arm="${block:i:1}"; export SUT_SHA="$SUT"; mode=true
+              if [ "$arm" = U ]; then export SUT_SHA="$REF"; fi
+              if [ "$arm" = 0 ]; then mode=false; fi
+              git checkout -q --detach "$SUT_SHA"
+              flutter --no-version-check pub get --enforce-lockfile >/dev/null
+              cp "$RUNNER_TEMP/fixture.dart" test/d1_strict_fixture_test.dart
+              export NODE01_PERF_OUT="$RUNNER_TEMP/d1-raw/$block/$arm"
+              mkdir -p "$NODE01_PERF_OUT"
+              flutter --no-version-check test --no-pub --concurrency=1 -r expanded --dart-define=NODE01_TV_TOOLKIT=$mode test/d1_strict_fixture_test.dart
+            done
+          done
+          python3 "$RUNNER_TEMP/report.py" "$RUNNER_TEMP/d1-raw"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: D1-navigation-raw-and-report
+          path: ${{ runner.temp }}/d1-raw/
+          if-no-files-found: error
