@@ -5,16 +5,18 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:homecinema/domain.dart';
 import 'package:homecinema/main.dart';
+import 'package:homecinema/ui/online_cinema.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const _name = 'Телевизор в гостиной с очень длинным названием';
 const _roots = {'home':'Главная','cinema':'Кино','television':'ТВ','streams':'Медиа','settings':'Настройки'};
-const _mutations = {'start','stop','discover','deploy','connectRemote','tvKey','dropOfferToTv','personalPlaybackOffer','personalCopyOffer','scopedProxySearchCheck'};
+const _mutations = {'start','stop','discover','deploy','connectRemote','tvKey','dropOfferToTv','personalPlaybackOffer','personalCopyOffer','scopedProxySearchCheck','onlineOwnerSearch','torrentOwnerSearch','onlinePlaybackOffer','startCast'};
 
 Future<void> _mount(WidgetTester t, {required String route, String mode='empty',
-    Size size=const Size(360,800), double scale=1, GlobalKey? capture}) async {
+    Size size=const Size(360,800), double scale=1, bool sources=false, GlobalKey? capture}) async {
   t.view.physicalSize=size;t.view.devicePixelRatio=1;
   t.platformDispatcher.textScaleFactorTestValue=scale;
   addTearDown(t.view.resetPhysicalSize);addTearDown(t.view.resetDevicePixelRatio);
@@ -26,12 +28,13 @@ Future<void> _mount(WidgetTester t, {required String route, String mode='empty',
     if(call.method=='load')return switch(call.arguments['key']){
       'tvs' when mode!='empty'=>jsonEncode([{'id':_id,'name':_name,'installed':true,'host':'192.168.1.8','port':5555}]),
       'deviceScope' when mode!='empty'=>jsonEncode({'id':_id}),
+      'config' when sources=>jsonEncode({...defaults(),'managedParser':true}),
       'navigationRoute'=>jsonEncode({'page':route}),
       _=>'',
     };
     if(call.method=='state')return mode=='stale'?null:{
       'ready':mode=='linked','active':mode=='linked','onlineReady':true,
-      'linked.$_id':true,'seen.$_id':0,'ack.$_id':'1:ok',
+      'linked.$_id':true,'seen.$_id':0,'ack.$_id':'1:ok','castSupported':mode=='linked','parserReady':sources,'indexersEnabled':sources?2:0,'indexersPaused':0,
     };
     if(call.method=='save'||call.method=='saveNavigation')return true;
     return null;
@@ -109,6 +112,41 @@ void main(){
     expect(entry,findsOneWidget);await _reveal(t,entry);
     expect(entry.hitTestable(),findsOneWidget);
     expect(find.text('Смотреть с телефона'),findsNothing);
+    expect(t.takeException(),isNull);await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('M4 ready Home film action reaches a query without starting any search',(t)async{
+    await _mount(t,route:'home',mode:'linked');
+    final action=find.text('Найти фильм');await _reveal(t,action);await t.tap(action);await t.pumpAndSettle();
+    final screen=find.byType(OnlineCinemaScreen);expect(screen,findsOneWidget);
+    expect(find.descendant(of:screen,matching:find.byType(TextField)).first.hitTestable(),findsOneWidget);
+    await t.binding.handlePopRoute();await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('page:home')),findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('M4 media clearly separates file and cast actions before pipeline instructions',(t)async{
+    await _mount(t,route:'streams',mode:'linked');
+    final files=find.widgetWithText(ListTile,'Файлы');
+    final cast=find.byKey(const ValueKey('media-cast-guide'));
+    expect(files.hitTestable(),findsOneWidget);
+    final toggle=find.descendant(of:cast,matching:find.text('Трансляции'));
+    expect(toggle.hitTestable(),findsOneWidget);
+    expect(find.text('1. Подключите оба устройства'),findsNothing);
+    await t.tap(toggle);await t.pumpAndSettle();
+    expect(find.text('1. Подключите оба устройства'),findsOneWidget);
+    await t.tap(toggle);await t.pumpAndSettle();
+    expect(find.text('1. Подключите оба устройства'),findsNothing);
+    await t.tap(files);await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('page:files')),findsOneWidget);
+    await t.binding.handlePopRoute();await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('page:streams')),findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('M4 a ready cinema offers both modes before technical details',(t)async{
+    await _mount(t,route:'cinema',mode:'linked',sources:true);
+    for(final text in ['Поиск онлайн','Поиск торрентов']){
+      final cta=find.ancestor(of:find.text(text),matching:find.byWidgetPredicate((w)=>w is FilledButton));
+      expect(cta.hitTestable(),findsOneWidget,reason:'A supported mode must be available without scrolling: $text');
+    }
     expect(t.takeException(),isNull);await t.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -3209,7 +3209,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if(video['status']=='presented')title='$name · локальный тест ${video['height']}p пройден';
       // Readiness and a local test frame are not an active movie session.
       // Do not block a usable online module on optional torrent search.
-      action=state['onlineReady']==true? actionSpec('Найти фильм',Icons.search,()=>openPage(OmniPage.cinema)):
+      action=state['onlineReady']==true? actionSpec('Найти фильм',Icons.search,openOnlineCinema):
         actionSpec('Проверить поиск',Icons.search,openViewingCheck);
     }
     return [
@@ -3450,14 +3450,20 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     void checkSearch()=>Navigator.of(context).push(MaterialPageRoute<void>(
       builder:(_)=>NetworkRoutesScreen(native:native,onOpenSources:openSourceSettings,cinemaEntry:true)));
     return nodeCard([
+      if(online||hasSources&&!allPaused)...[
+        nodeTitle('Способ просмотра'),
+      if(online)
+        nodeButton('Поиск онлайн',Icons.play_circle_outline,operation.isEmpty?openOnlineCinema:null),
+      if(hasSources&&!allPaused)
+        nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
+        const Divider(height:20),
+      ],
       CinemaStatusHeader(title:title,detail:detail),
       CinemaStatusLine('Телевизор · $tvName',tvStatus,
         tone:tvConnected?CinemaTone.confirmed:CinemaTone.unknown),
       CinemaStatusLine('Поиск торрентов',parser&&count>=0?
         paused>=0?'На паузе: $paused из $count':'Источников: $count · доступ не подтверждён':
         'Не готов',tone:parser&&(count==0||paused>0)?CinemaTone.attention:CinemaTone.unknown),
-      if(hasSources&&!allPaused)
-        nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
       if(allPaused)
         nodeButton('Состояние источников',Icons.info_outline,operation.isEmpty?checkSearch:null),
       if(hasSources&&!allPaused)
@@ -3483,8 +3489,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       const Divider(height:24),
       CinemaStatusLine('Онлайн',online?'Служба отвечает · видео не проверено':rows[2]['detail'].toString(),
         tone:online?CinemaTone.unknown:CinemaTone.attention),
-      if(online)
-        nodeButton('Поиск онлайн',Icons.play_circle_outline,operation.isEmpty?openOnlineCinema:null),
       if(!online && state['onlineProbeBusy']!=true)
         TextButton.icon(onPressed:operation.isEmpty?()=>run('Запускаем онлайн…',startOnline):null,
           icon:const Icon(Icons.play_arrow_rounded),
@@ -3878,9 +3882,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     nodeCard([nodeSection(Icons.folder_outlined,'Файлы и медиатека'),
       toolLink(Icons.folder_outlined,'Файлы','Приём, передача, QR и личные медиа',OmniPage.files),
     ]),
-    if (stateFresh && state['castSupported'] == true) ...[
-      nodeCard([
-        nodeSection(Icons.cast, 'Видео с iPhone или ПК'),
+    if (stateFresh && state['castSupported'] == true)
+      nodeCard([ExpansionTile(
+        key:const ValueKey('media-cast-guide'),tilePadding:EdgeInsets.zero,
+        leading:const Icon(Icons.cast,color:accent),title:const Text('Трансляции'),
+        subtitle:const Text('Видео с iPhone или ПК'),children:[
+
         const StationRow(Icons.language, '1. Подключите оба устройства',
           'Откройте панель в двух браузерах и дайте им доступ «Управление».'),
         const StationRow(Icons.desktop_windows_outlined, '2. На экране приёма',
@@ -3889,9 +3896,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           'Выберите файл и введите код с экрана приёма.'),
         const Divider(height: 16),
         nodeNote('Видео идёт по локальной сети без записи на станцию. Нужен формат, который поддерживает браузер. AirPlay и повтор экрана недоступны.'),
-      ], focus: true),
-      connectionShortcut(),
-    ] else nodeCard([
+        connectionShortcut(),
+      ])],focus:true)
+    else nodeCard([
       nodeSection(Icons.cast, 'Трансляции видео'),
       nodeNote(!stateFresh ? 'Не удалось подтвердить доступность трансляций.'
           : 'Трансляции в этой сборке недоступны. Передача готовых файлов остаётся в разделе «Файлы».'),
