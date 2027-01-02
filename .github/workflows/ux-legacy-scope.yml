@@ -1,0 +1,17 @@
+name: Isolate inherited version-check entry
+on:
+  push:
+    branches: ['lab/node01-phone-legacy-scope-b01']
+permissions: {contents: read}
+jobs:
+  reproduce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: c0c6876e52599df78332ce305c85d423f69b0efc, persist-credentials: false}
+      - uses: subosito/flutter-action@v2
+        with: {flutter-version: '3.50.4', channel: stable, cache: true}
+      - run: flutter --no-version-check pub get --enforce-lockfile
+      - name: Same old test on baseline D1
+        run: flutter --no-version-check test --no-pub -r expanded --dart-define=NODE01_TV_TOOLKIT=true --plain-name 'Installed linked TCL shows version check directly and requires explicit update' test/recovery_ux_widget_test.dart
