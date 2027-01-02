@@ -125,6 +125,8 @@ class Dashboard extends StatefulWidget {
   State<Dashboard> createState() => _DashboardState();
 }
 
+enum _MediaDestination { online, torrent, library, playback }
+
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final OmniNavigation navigation = OmniNavigation();
   final PageStorageBucket navigationStorage=PageStorageBucket();
@@ -182,7 +184,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
   final List<Json> tvs = [];
-  String? selectedTvId;
+  String? _selectedTvId;
+  int _selectionEpoch = 0;
+  String? get selectedTvId => _selectedTvId;
+  set selectedTvId(String? value) {
+    if (_selectedTvId == value) return;
+    _selectedTvId = value;
+    _selectionEpoch++;
+  }
+
+  _MediaDestination? _pendingMedia;
+  int _pendingScope = 0;
+  int _mediaEpoch = 0;
+  void _cancelMediaNavigation() {
+    _mediaEpoch++;
+    _pendingMedia = null;
+  }
   bool allTvDefaults = true;
   Json? get selectedTv {
     for (final tv in tvs) {
@@ -405,6 +422,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   void afterNavigation(OmniPage previous) {
     if (previous == currentPage) return;
+    _cancelMediaNavigation();
     if(tvToolkitEnabled && previous==OmniPage.files)toolkitFileTarget=null;
     if (tvToolkitEnabled && previous == OmniPage.televisions) {toolkitConnectionId=null;closeToolkit();}
     native.invokeMethod('tracePage', {'page': currentPage.traceCode, 'detail': currentPage.index + 1})
@@ -494,6 +512,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     foreground=visible;
     visibilityEpoch++;
     if(!foreground){
+      _cancelMediaNavigation();
       refreshPending=false;
       stateFresh=false;
       metricsFresh=false;
@@ -3291,31 +3310,60 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> openTorrentCinema()async{
-    if(operation.isNotEmpty||!mounted||!foreground)return;
-    if(selectedTv==null)await chooseTelevision();
-    if(!mounted||!foreground)return;
-    final tv=selectedTv;if(tv==null)return;
-    await persistDeviceScope();
-    if(!mounted||!foreground||selectedTv?['id']!=tv['id'])return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>TorrentCinemaScreen(
-      native:native,tvId:tv['id'] as String,tvName:tv['name']?.toString()??'ТВ',
-      onSearchStatus:()=>Navigator.of(context).push(MaterialPageRoute<void>(
-        builder:(_)=>NetworkRoutesScreen(native:native,cinemaEntry:true))),
-      onTvStatus:(){
-        Navigator.of(context).pop();
-        openPage(OmniPage.televisions);
-      })));
+  // A failed refresh retains the last valid snapshot. Losing freshness must
+  // not turn a known pause of every source into permission to search.
+  bool get _lastSourcesAllPaused {
+    final count = state['indexersEnabled'];
+    return count is int && count > 0 && state['indexersPaused'] == count;
   }
 
-  Future<void> openOnlineCinema()async{
-    if(operation.isNotEmpty||!mounted||!foreground)return;
-    if(selectedTv==null)await chooseTelevision();
-    if(!mounted||!foreground)return;
-    final tv=selectedTv;if(tv==null)return;
-    await persistDeviceScope();
-    if(!mounted||!foreground||selectedTv?['id']!=tv['id'])return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>OnlineCinemaScreen(native:native,tvId:tv['id'] as String,tvName:tv['name']?.toString()??'ТВ')));
+  Future<void> openTorrentCinema() => _openMedia(_MediaDestination.torrent);
+  Future<void> openOnlineCinema() => _openMedia(_MediaDestination.online);
+
+  Future<void> _openMedia(_MediaDestination destination) async {
+    bool admitted() => mounted && foreground && operation.isEmpty &&
+        ModalRoute.of(context)?.isCurrent == true &&
+        (destination != _MediaDestination.torrent || !_lastSourcesAllPaused);
+    if (!admitted()) return;
+    if (_pendingMedia == destination && _pendingScope == _selectionEpoch) return;
+    final ticket = ++_mediaEpoch;
+    _pendingMedia = destination;
+    _pendingScope = _selectionEpoch;
+    bool current() => ticket == _mediaEpoch && admitted();
+    try {
+      final cinema = destination == _MediaDestination.online ||
+          destination == _MediaDestination.torrent;
+      if (cinema && selectedTv == null) {
+        await chooseTelevision();
+        if (!current()) return;
+      }
+      final tv = selectedTv;
+      final id = tv?['id'] as String?;
+      final name = tv?['name'] as String?;
+      if (id == null && destination != _MediaDestination.library) return;
+      final scope = _selectionEpoch;
+      _pendingScope = scope;
+      await persistDeviceScope();
+      if (!current() || _selectionEpoch != scope || selectedTv?['id'] != id) return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
+          switch (destination) {
+            _MediaDestination.online => OnlineCinemaScreen(native: native, tvId: id!, tvName: name ?? 'ТВ'),
+            _MediaDestination.torrent => TorrentCinemaScreen(
+              native: native, tvId: id!, tvName: name ?? 'ТВ',
+              onSearchStatus: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => NetworkRoutesScreen(native: native, cinemaEntry: true))),
+              onTvStatus: () {
+                Navigator.of(context).pop();
+                openPage(OmniPage.televisions);
+              },
+            ),
+            _MediaDestination.library || _MediaDestination.playback =>
+              PersonalMediaScreen(native: native, tvId: id, tvName: name,
+                playbackOnly: destination == _MediaDestination.playback),
+          }));
+    } finally {
+      if (ticket == _mediaEpoch) _pendingMedia = null;
+    }
   }
 
   List<Widget> serverOverview() => [
@@ -3361,8 +3409,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]),
     if (!(stateFresh&&running)) nodeCard([
       nodeSection(Icons.search,'Торренты'),
-      nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
-      nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
+      if (_lastSourcesAllPaused)
+        nodeNote(stateFresh ? 'Все источники на паузе.' :
+          'При последней проверке все источники были на паузе. Обновите состояние станции.')
+      else ...[
+        nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
+        nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
+      ],
     ]),
     if (!(stateFresh&&running)) nodeCard([
       nodeSection(Icons.play_circle_outline,'Онлайн'),
@@ -3423,7 +3476,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     final online=state['onlineReady']==true;
     final hasSources=parser&&count>0;
     final paused=stateFresh&&parser?state['indexersPaused'] as int? ?? -1:-1;
-    final allPaused=hasSources&&paused==count;
+    final allPaused=hasSources&&_lastSourcesAllPaused;
     final tv=selectedTv;
     final tvName=tv?['name']?.toString()??'Не выбран';
     final tvConnected=tv!=null&&tvRecentlyConnected(tv['id'] as String);
@@ -3829,26 +3882,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     ]);
   }
 
-  Future<void> openActivePlayback() async {
-    if(operation.isNotEmpty)return;
-    await persistDeviceScope();
-    if(!mounted)return;
-    final tv=selectedTv;
-    if(tv==null)return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>PersonalMediaScreen(
-      native:native,tvId:tv['id'] as String,tvName:tv['name'] as String?,playbackOnly:true,
-    )));
-  }
-
-  Future<void> openPersonalMedia() async {
-    if(operation.isNotEmpty)return;
-    await persistDeviceScope();
-    if(!mounted)return;
-    final tv=selectedTv;
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>PersonalMediaScreen(
-      native:native,tvId:tv?['id'] as String?,tvName:tv?['name'] as String?,
-    )));
-  }
+  Future<void> openActivePlayback() => _openMedia(_MediaDestination.playback);
+  Future<void> openPersonalMedia() => _openMedia(_MediaDestination.library);
 
   List<Widget> filesPage() => [
     if(tvToolkitEnabled&&toolkitFileTarget!=null&&selectedTv?['id']==toolkitFileTarget)
