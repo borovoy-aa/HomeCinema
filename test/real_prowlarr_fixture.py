@@ -265,6 +265,26 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
                          ('node01draftok','NODE01 Draft OK',OTHER),('node01draftfail','NODE01 Draft Fail',SOURCE)]:
         (custom/(id+'.yml')).write_text(DEFINITION.format(id=id,name=name,host=host))
     (custom/'node01alternate.yml').write_text(DEFINITION.format(id='node01alternate',name='NODE01 Alternate',host=SOURCE).replace('  - https://'+SOURCE+'/','  - https://'+SOURCE+'/\n  - https://'+OTHER+'/'))
+    # Only the shape of the pinned v11 public catalog settings is reproduced.
+    # All endpoint names, search responses and media here belong to this isolated fixture.
+    for sid,extra in [('fixture_rutor','rutor'),('fixture_bfg','bigfangroup'),('fixture_nnm','noname-club')]:
+        settings = {'rutor': ('0', [('0','created desc'),('1','created asc'),('2','seeders desc'),('3','seeders asc'),('6','size desc'),('7','size asc'),('8','title desc'),('9','title asc')]),
+                    'bigfangroup': ('added',[('added','created'),('seed','seeders'),('size','size'),('name','title')]),
+                    'noname-club': ('1',[('1','created'),('10','seeders'),('7','size'),('2','title')])}
+        default,options=settings[extra]
+        spec='settings:\n'
+        for key_name in ['stripcyrillic','addrussiantotitle']:
+            spec+='  - name: '+key_name+'\n    type: checkbox\n    label: Fixture flag\n    default: false\n'
+        def select_field(name,default,options):
+            return ('  - name: '+name+'\n    type: select\n    label: Fixture selection\n    default: "'+default+'"\n    options:\n'
+                    + ''.join('      "'+k+'": "'+v+'"\n' for k,v in options))
+        spec+=select_field('sort',default,options)
+        if extra=='rutor':spec+='  - name: info_category_8000\n    type: info_category_8000\n'
+        elif extra=='bigfangroup':spec+=select_field('type','desc',[('desc','desc'),('asc','asc')])
+        else:spec+=select_field('type','2',[('2','desc'),('1','asc')])
+        fixture=DEFINITION.format(id=sid,name=sid,host=SOURCE).replace('settings: []',spec.rstrip())
+        if extra!='noname-club':fixture=fixture.replace('  - https://'+SOURCE+'/','  - https://'+SOURCE+'/\n  - https://'+OTHER+'/')
+        (custom/(sid+'.yml')).write_text(fixture)
     # Private isolated namespace; bind only to loopback. Do not globally trust fixture CA.
     ca=root/'ca.pem';cakey=root/'ca.key';cert=root/'server.pem';key=root/'server.key';csr=root/'server.csr';ext=root/'server.ext'
     ext.write_text('subjectAltName=DNS:'+SOURCE+',DNS:'+OTHER+',DNS:'+VALID+',DNS:indexers.prowlarr.com\nextendedKeyUsage=serverAuth\n')
@@ -303,6 +323,53 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             return row
         def add(name,host):
             return api('POST','indexer',candidate(name,host))
+
+        # Pinned API proof: runtime schema -> saved record; draft Test and actual
+        # saved-ID Search are different requests, not interchangeable evidence.
+        fixture_ids=[]
+        try:
+            def stable(sid):
+                row=api('GET','indexer/'+str(sid));row.pop('status',None);return row
+            clean_tags=api('GET','tag');clean_proxies=api('GET','indexerproxy')
+            for label,hosts,sort_default in [('fixture_rutor',2,0),('fixture_bfg',2,0),('fixture_nnm',1,0)]:
+                fresh=next(row for row in schema if row.get('definitionName')==label)
+                saved=add(label,SOURCE); sid=saved['id'];fixture_ids.append(sid)
+                before=stable(sid)
+                def controls(row):
+                    return {f['name']:(f['type'],f.get('value'),f.get('selectOptions'))
+                            for f in row['fields'] if f['name'] in ('stripcyrillic','addrussiantotitle','sort','type','info_category_8000')}
+                fc,sc=controls(fresh),controls(before)
+                assert fc==sc and fc['stripcyrillic'][:2]==('checkbox',False) and fc['addrussiantotitle'][:2]==('checkbox',False), (label,list(fc),list(sc))
+                assert fc['sort'][:2]==('select',sort_default) and any(o['value']==sort_default for o in fc['sort'][2])
+                assert len(fresh['indexerUrls'])==hosts
+                if hosts>1:
+                    d=count(SOURCE,443);o=count(OTHER,443)
+                    unsaved=candidate(label,OTHER)
+                    api('POST','indexer/test',unsaved)
+                    assert count(OTHER,443)>o and count(SOURCE,443)==d and stable(sid)==before
+                    # An unknown extra query field must not be interpreted by NODE01 as a switch.
+                    d=count(SOURCE,443);o=count(OTHER,443)
+                    probe=api('GET','search?'+urllib.parse.urlencode({'query':REQ+' '+label,'type':'search','indexerIds':sid,'baseUrl':'https://'+OTHER+'/'}))
+                    assert result_ok(probe) and count(SOURCE,443)>d and count(OTHER,443)==o and stable(sid)==before
+                    print('PINNED: '+label+' draft Test hit alternate; GET search with baseUrl still hit primary; saved record intact',flush=True)
+                print('SCHEMA: '+label+' httpsHosts='+str(hosts)+' fields='+str({k:(v[0],type(v[1]).__name__) for k,v in sc.items()}),flush=True)
+                # Same locked production catalog code exercised by the phone, not an emulated UI.
+                java('catalog-capability-'+str(hosts),sid,0,journal)
+                assert stable(sid)==before
+            other=add('NODE01 Other',OTHER);fixture_ids.append(other['id'])
+            before_other=stable(other['id']);d=count(SOURCE,443);o=count(OTHER,443)
+            blocked=True
+            try:
+                assert result_ok(search(other['id'])) and count(OTHER,443)>o and count(SOURCE,443)==d
+            finally:blocked=False
+            assert stable(other['id'])==before_other
+            assert api('GET','tag')==clean_tags and api('GET','indexerproxy')==clean_proxies
+            print('INDEPENDENT_SOURCE: real selected-ID search returned synthetic candidate; no writes to saved primary',flush=True)
+        finally:
+            for fixture_id in fixture_ids:api('DELETE','indexer/'+str(fixture_id))
+        if os.environ.get('NODE01_SEARCH_SOAK_MODE')=='saved-source-contract':
+            print('Saved-source-only contract complete (not full CI)',flush=True)
+            sys.exit(0)
 
         # Answer the pre-add deadlock in the route audit using the pinned API,
         # not a forced save or database write. This experiment is isolated:

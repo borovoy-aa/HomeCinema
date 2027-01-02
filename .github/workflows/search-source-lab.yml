@@ -1,0 +1,20 @@
+name: Saved source contract (isolated lab)
+on:
+  push:
+    branches: ['lab/node01-saved-source-contract-20270102']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-libtorrent ffmpeg
+      - run: bash tools/real-prowlarr-fixture.sh '' saved-source-contract

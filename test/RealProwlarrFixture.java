@@ -8,6 +8,22 @@ public final class RealProwlarrFixture {
     public static void main(String[] a)throws Exception{
         if(a.length!=4)throw new IOException("Args");
         String action=a[0],key=System.getenv("NODE01_TEST_KEY");
+        if(action.startsWith("catalog-capability-")){
+            int source=Integer.parseInt(a[1]),hosts=Integer.parseInt(action.substring("catalog-capability-".length()));
+            SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
+            org.json.JSONArray rows=setup.catalog();
+            for(int i=0;i<rows.length();i++){
+                org.json.JSONObject row=rows.getJSONObject(i);
+                if(row.optInt("savedSourceId")!=source)continue;
+                String expected=hosts==1?"no_catalog_alternate":"pinned_api_saved_id_only";
+                if(row.getBoolean("alternateSearchSupported")||row.getInt("catalogHttpsHosts")!=hosts||
+                   !expected.equals(row.getString("alternateSearchReason")))
+                    throw new AssertionError("Wrong pinned capability/reason for default-only catalog metadata: "+row.optString("alternateSearchReason"));
+                if(row.has("reserveSelection"))throw new AssertionError("Do not enable additional outbound test paths");
+                System.out.println("Saved source search: "+expected+"; secure defaults preserved");return;
+            }
+            throw new AssertionError("No unique saved-source capability for the selected id");
+        }
         if(action.equals("draft-test-ok")||action.equals("draft-test-fail")){
             SourceSetup setup=new SourceSetup("http://127.0.0.1:9696",key);
             String requested=action.equals("draft-test-ok")?"Cardigann|node01draftok":"Cardigann|node01draftfail",token=null;
