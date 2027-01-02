@@ -6,15 +6,21 @@ import 'stream_quality.dart';
 import 'candidate_lease.dart';
 import 'playback_status_poll.dart';
 import 'playback_issue.dart';
+import 'cinema_embedding.dart';
 
 class OnlineCinemaScreen extends StatefulWidget {
-  const OnlineCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName});
+  const OnlineCinemaScreen({super.key,required this.native,required this.tvId,required this.tvName,this.embedding});
   final MethodChannel native;
   final String tvId,tvName;
+  final CinemaEmbedding? embedding;
   @override State<OnlineCinemaScreen> createState()=>_OnlineCinemaScreenState();
 }
 class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBindingObserver {
-  final title=TextEditingController(),year=TextEditingController();
+  late final _ownTitle=TextEditingController(),_ownYear=TextEditingController();
+  TextEditingController get title=>widget.embedding?.query??_ownTitle;
+  TextEditingController get year=>widget.embedding?.year??_ownYear;
+  bool get scopeCurrent=>widget.embedding?.current()??true;
+  String searchStatus='';
   final scroll=ScrollController();
   final choicesAnchor=GlobalKey();
   void existingChoices(){
@@ -39,7 +45,7 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
   int? _searchYear;
   void _discardChoices(String message){
     _dismissStaleDialog();generation++;client='';searchId='';results=[];sources=[];_lease.clear();
-    _searchTitle=null;_searchYear=null;searchBusy=false;busy=launching;note=message;
+    _searchTitle=null;_searchYear=null;searchStatus='';searchBusy=false;busy=launching;note=message;
   }
   void _changed(String _){
     if(_searchTitle==null||(_searchTitle==title.text.trim()&&_searchYear==int.tryParse(year.text.trim())))return;
@@ -98,22 +104,33 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       cancel();if(mounted)setState(()=>_discardChoices('Поиск остановлен. Повторите при необходимости.'));
     }
   }
-  @override void dispose(){_lease.clear();generation++;if(!launching)cancel();watch.dispose();scroll.dispose();title.dispose();year.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override void dispose(){_lease.clear();generation++;if(!launching)cancel();watch.dispose();scroll.dispose();if(widget.embedding==null){_ownTitle.dispose();_ownYear.dispose();}WidgetsBinding.instance.removeObserver(this);super.dispose();}
   Future<void> search()async{
     final y=int.tryParse(year.text.trim());
-    if(!visible||busy||confirming)return;
+    if(!visible||busy||confirming||!scopeCurrent)return;
     if(y==null||y<1888||y>2100||title.text.trim().isEmpty){setState(()=>note=status('invalid_query'));return;}
+    final embedding=widget.embedding;
+    if(embedding!=null){
+      if(embedding.gate!=null)return;
+      final entered=title.text.trim(),intent=generation;
+      setState((){busy=true;searchBusy=true;});
+      bool admitted=false;
+      try{admitted=await embedding.authorize();}catch(_){}
+      if(!mounted||generation!=intent)return;
+      setState((){busy=false;searchBusy=false;});
+      if(!admitted||!visible||!scopeCurrent||entered!=title.text.trim()||y!=int.tryParse(year.text.trim()))return;
+    }
     cancel();_lease.clear();client=token();final gen=++generation;_searchTitle=title.text.trim();_searchYear=y;
-    setState((){busy=true;searchBusy=true;results=[];sources=[];searchId='';note='Проверяем онлайн-источники…';});
+    setState((){busy=true;searchBusy=true;results=[];sources=[];searchId='';searchStatus='';note='Проверяем онлайн-источники…';});
     try{
       final response=await call('onlineOwnerSearch',{'query':title.text.trim(),'year':y});
-      if(!mounted||generation!=gen||!visible)return;
-      setState((){results=rows(response['items']);sources=rows(response['sources']);searchId=response['searchId'] as String? ?? '';_lease.observe(searchId,response['leaseRemainingMs']);note='${status(response["status"])} Результатов: ${results.length}';});
-    }catch(_){if(mounted&&generation==gen)setState(()=>note='Не удалось выполнить поиск.');}
+      if(!mounted||generation!=gen||!visible||!scopeCurrent)return;
+      setState((){searchStatus=response['status']?.toString()??'';results=rows(response['items']);sources=rows(response['sources']);searchId=response['searchId'] as String? ?? '';_lease.observe(searchId,response['leaseRemainingMs']);note='${status(response["status"])} Результатов: ${results.length}';});
+    }catch(_){if(mounted&&generation==gen)setState((){searchStatus='search_error';note='Не удалось выполнить поиск.';});}
     finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
   }
   Future<bool> ask(String head,String body,String button)async{
-    if(!visible||confirming||!mounted)return false;
+    if(!visible||confirming||!mounted||!scopeCurrent)return false;
     setState(()=>confirming=true);
     final yes=await showDialog<bool>(context:context,builder:(ctx){
       _choiceDialog=ModalRoute.of(ctx);
@@ -121,10 +138,10 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Отмена')),
       FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(button))]);});
     _choiceDialog=null;
-    if(mounted)setState(()=>confirming=false);return yes==true&&mounted&&visible;
+    if(mounted)setState(()=>confirming=false);return yes==true&&mounted&&visible&&scopeCurrent;
   }
   Future<void> prepare(Map<String,dynamic> row)async{
-    if(!visible||busy||confirming||searchId.isEmpty||!_actionCurrent())return;
+    if(!visible||busy||confirming||!scopeCurrent||searchId.isEmpty||!_actionCurrent())return;
     final intent=generation;
     if(!await ask('Подготовить видео?','${row["title"]}\nИсточник: ${row["source"]}. Проверим варианты просмотра; ТВ пока не начнёт воспроизведение.','Подготовить')||generation!=intent||searchId.isEmpty||!_actionCurrent())return;
     final gen=generation;Map<String,dynamic>? offer;
@@ -132,7 +149,7 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
     try{offer=await call('onlineOwnerPrepare',{'searchId':searchId,'resultId':row['id'],'confirmed':true});}
     catch(_){if(mounted&&generation==gen)setState(()=>note='Источник не ответил.');}
     finally{if(mounted&&generation==gen)setState((){busy=false;searchBusy=false;});}
-    if(!mounted||!visible||generation!=gen||offer==null)return;
+    if(!mounted||!visible||!scopeCurrent||generation!=gen||offer==null)return;
     final prepared=offer;
     if(prepared['status']!='ready'||prepared['commandId'] is! String||prepared['resultId'] is! String){setState(()=>note=status(prepared['status']));return;}
     final active=prepared['active'] is Map?prepared['active'] as Map:const {};
@@ -154,7 +171,7 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Отмена')),FilledButton(onPressed:()=>Navigator.pop(ctx,quality),child:Text(replacing?'Заменить':'Смотреть'))]));});
     _choiceDialog=null;
     if(mounted)setState(()=>confirming=false);
-    if(chosen==null||!mounted||!visible||generation!=gen||!_actionCurrent())return;
+    if(chosen==null||!mounted||!visible||!scopeCurrent||generation!=gen||!_actionCurrent())return;
     final id=prepared['commandId'] as String;command=id;watch.select(id);
     setState((){busy=true;searchBusy=false;launching=true;});
     try{final ack=await widget.native.invokeMapMethod<String,dynamic>('onlinePlaybackOffer',{'id':widget.tvId,'commandId':id,'resultId':prepared['resultId'],'replace':replacement,'quality':chosen,'confirmed':true});
@@ -164,13 +181,31 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
   }
   @override Widget build(BuildContext context){
     final issue=PlaybackIssue.from(playback);
-    return Scaffold(appBar:AppBar(title:const Text('Онлайн')),body:ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
+    final embedding=widget.embedding;
+    final gate=embedding?.gate;
+    final blocked=gate!=null&&results.isEmpty&&!busy;
+    final body=ListView(controller:scroll,padding:const EdgeInsets.all(16),children:[
+    if(embedding!=null)...[
+      cinemaTitle(),const SizedBox(height:10),
+      cinemaQueryField(title,embedding.focus,enabled:!launching&&!confirming,onChanged:_changed,onSubmitted:(_)=>search()),
+      const SizedBox(height:8),...embedding.modes,const SizedBox(height:8),
+      if(!blocked)TextField(key:const ValueKey('cinema-year'),controller:year,onChanged:_changed,maxLength:4,keyboardType:TextInputType.number,
+        enabled:!launching&&!confirming,decoration:const InputDecoration(labelText:'Год выпуска для онлайн',counterText:''),onSubmitted:(_)=>search()),
+      const SizedBox(height:10),
+      if(gate!=null&&blocked)...gate.body()
+      else if(gate!=null)...[Text(gate.title),TextButton(onPressed:gate.action,child:Text(gate.label))]
+      else cinemaPrimary(searchStatus=='online_unready'&&results.isEmpty?'Проверить сервер':'Найти',Icons.search,
+        busy||confirming?null:searchStatus=='online_unready'&&results.isEmpty?embedding.onCheckServer:search),
+      if(!blocked&&results.isEmpty&&searchStatus.isNotEmpty&&embedding.onAlternative!=null)
+        TextButton(onPressed:busy?null:embedding.onAlternative,child:const Text('Перейти к торрентам')),
+    ]else...[
     Text('Выбранный ТВ: ${widget.tvName}',style:Theme.of(context).textTheme.titleMedium),
     TextField(controller:title,onChanged:_changed,maxLength:120,enabled:!launching&&!confirming,decoration:const InputDecoration(labelText:'Название')),
     TextField(controller:year,onChanged:_changed,maxLength:4,keyboardType:TextInputType.number,enabled:!launching&&!confirming,decoration:const InputDecoration(labelText:'Год выпуска',helperText:'Помогает отличить разные фильмы')),
     FilledButton.icon(onPressed:busy||confirming?null:search,icon:const Icon(Icons.search),label:const Text('Найти онлайн')),
+    ],
     if(busy)const LinearProgressIndicator(),
-    const SizedBox(height:8),Text(note),
+    const SizedBox(height:8),if(!blocked)Semantics(liveRegion:true,child:Text(note)),
     for(final source in sources)ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text('${source["source"]}'),subtitle:Text('${source["status"]=="unsupported"?"Нет поддерживаемых вариантов":status(source["status"])}${source["shown"] is int&&source["count"]!=source["shown"]?" · показано ${source["shown"]} из ${source["count"]}":source["count"] is num?" · ${source["count"]}":""}${source["rejected"] is int&&source["rejected"]>0?" · отклонено: ${source["rejected"]}":""}${source["uninspected"] is int&&source["uninspected"]>0?" · за пределом проверки: ${source["uninspected"]}":""}')),
     if(results.isNotEmpty)Divider(key:choicesAnchor),
     for(final row in results)ListTile(contentPadding:EdgeInsets.zero,title:Text('${row["title"]}',maxLines:2,overflow:TextOverflow.ellipsis),
@@ -181,5 +216,7 @@ class _OnlineCinemaScreenState extends State<OnlineCinemaScreen> with WidgetsBin
       if(playback['streamQuality'] is Map)StreamQuality(report:playback['streamQuality'] as Map),
       if(playback['playbackTiming'] is Map)PlaybackTimingCard(timing:playback['playbackTiming'] as Map,online:true,automatic:playback['quality']==0),
       if(issue==null)OutlinedButton.icon(onPressed:watch.refresh,icon:const Icon(Icons.refresh),label:const Text('Обновить состояние'))]
-  ]));}
+    if(embedding!=null)...embedding.footer,
+  ]);
+  return embedding!=null?body:Scaffold(appBar:AppBar(title:const Text('Онлайн')),body:body);}
 }

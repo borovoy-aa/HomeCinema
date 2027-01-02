@@ -25,6 +25,7 @@ import 'ui/personal_media.dart';
 import 'ui/drop_queue.dart';
 import 'ui/torrent_cinema.dart';
 import 'ui/online_cinema.dart';
+import 'ui/cinema_embedding.dart';
 import 'ui/panel_qr.dart';
 import 'setup_journey.dart';
 import 'ui/setup_journey.dart';
@@ -144,10 +145,17 @@ class Dashboard extends StatefulWidget {
   State<Dashboard> createState() => _DashboardState();
 }
 
-enum _MediaDestination { online, torrent, library, playback }
+enum _MediaDestination { library, playback }
 
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   final OmniNavigation navigation = OmniNavigation();
+  static const _rootTabs=[OmniTab.cinema,OmniTab.television,OmniTab.streams,OmniTab.settings];
+  final _cinemaQuery=TextEditingController(),_cinemaYear=TextEditingController();
+  final _cinemaFocus=FocusNode();
+  CinemaMode _preferredCinemaMode=CinemaMode.online,_cinemaMode=CinemaMode.online;
+  int _cinemaVisit=0;
+  String _cinemaYearTitle='';
+  void _cinemaTitleEdited(){final title=_cinemaQuery.text.trim();if(title!=_cinemaYearTitle){_cinemaYearTitle=title;_cinemaYear.clear();}}
   final PageStorageBucket navigationStorage=PageStorageBucket();
   // ExpansionTile stores a bool in its closest PageStorage; the ListView
   // stores a double under its PageStorageKey. Separate descendant storage so
@@ -239,7 +247,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> chooseTelevision({bool forExtensions = false, VoidCallback? onPicked}) async {
+  Future<void> chooseTelevision({bool forExtensions = false, VoidCallback? onPicked,bool rememberCinemaOrigin=false}) async {
     if (operation.isNotEmpty) return;
     final selected = selectedTv?['id'];
     final pick = await showModalBottomSheet<String>(
@@ -293,7 +301,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     );
     if (!mounted || pick == null) return;
     if (pick == '__add__') {
-      openPage(OmniPage.televisions);
+      openPage(OmniPage.televisions,rememberOrigin:rememberCinemaOrigin&&currentPage==OmniPage.cinema);
       await run('Ищем ТВ…', discover);
       return;
     }
@@ -368,6 +376,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _cinemaQuery.addListener(_cinemaTitleEdited);
     WidgetsBinding.instance.addObserver(this);
     native.setMethodCallHandler((call) async {
       if(call.method!='notificationRoute'||call.arguments is! String||!mounted)return false;
@@ -415,8 +424,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         final route=await load('navigationRoute');
         if(route.isNotEmpty)navigation.restore(jsonDecode(route));
       }catch(_){navigation.restore(null);}
+      try{
+        final raw=await load('cinemaMode');Object? saved=raw;
+        try{saved=jsonDecode(raw);}catch(_){}
+        _preferredCinemaMode=saved=='torrent'?CinemaMode.torrent:CinemaMode.online;
+      }catch(_){}
       await readNoticeRoute();
       await refresh();
+      _cinemaMode=_initialCinemaMode();
       scheduleRefresh();
     } catch (_) {
       message('Не удалось прочитать данные приложения');
@@ -428,7 +443,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   bool openNoticeRoute(Object? raw){
     final page=omniPageForKey(raw);
-    if(page==null||![OmniPage.home,OmniPage.station,OmniPage.sources,OmniPage.televisions,OmniPage.browser].contains(page))return false;
+    if(page==null||![OmniPage.cinema,OmniPage.station,OmniPage.sources,OmniPage.televisions,OmniPage.browser].contains(page))return false;
     // A notification navigates only; it never starts a module or issues a TV command.
     openPage(page);return true;
   }
@@ -444,6 +459,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   void afterNavigation(OmniPage previous) {
     if (previous == currentPage) return;
     _cancelMediaNavigation();
+    if(previous==OmniPage.cinema||currentPage==OmniPage.cinema){
+      _cinemaVisit++;
+      if(previous==OmniPage.cinema){_cinemaFocus.unfocus();}
+      if(currentPage==OmniPage.cinema){setState(()=>_cinemaMode=_initialCinemaMode());}
+    }
     if(tvToolkitEnabled && previous==OmniPage.files)toolkitFileTarget=null;
     if (tvToolkitEnabled && previous == OmniPage.televisions) {toolkitConnectionId=null;closeToolkit();}
     native.invokeMethod('tracePage', {'page': currentPage.traceCode, 'detail': currentPage.index + 1})
@@ -462,8 +482,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   void selectPage(int index) {
     final previous = currentPage;
-    setState(() => navigation.select(OmniTab.values[index]));
+    setState(() => navigation.select(_rootTabs[index]));
     afterNavigation(previous);
+    if(previous!=OmniPage.cinema&&currentPage==OmniPage.cinema){_focusCinema();}
   }
 
   void openPage(OmniPage next, {bool rememberOrigin = false}) {
@@ -946,6 +967,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     metricsTimer?.cancel();
     native.setMethodCallHandler(null);
     for(final scroll in navigationScroll.values){scroll.dispose();}
+    _cinemaQuery.removeListener(_cinemaTitleEdited);_cinemaQuery.dispose();_cinemaYear.dispose();_cinemaFocus.dispose();
     monitorRevision.dispose();
     sampleClock.stop();
     WidgetsBinding.instance.removeObserver(this);
@@ -2373,7 +2395,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       tvId:id, clientStatus:checked is String ? checked : null);
   }
 
-  void openServerOverview() => openPage(OmniPage.cinema);
+  void openServerOverview() => openPage(OmniPage.station,rememberOrigin:true);
   void openStationControls() => openPage(OmniPage.station, rememberOrigin: true);
 
   void openSourceSettings() => openPage(OmniPage.sources, rememberOrigin: currentPage.tab != OmniTab.cinema);
@@ -3240,7 +3262,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   );
 
   String backLabel(OmniPage target) => switch (target) {
-    OmniPage.home => 'Назад на главную',
+    OmniPage.home => 'Назад к кино',
     OmniPage.cinema => 'Назад к кино',
     OmniPage.extensions => 'Назад к расширениям',
     OmniPage.televisions => 'Назад к телевизорам',
@@ -3262,8 +3284,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   );
 
   List<Widget> pageContent() => switch (currentPage) {
-    OmniPage.home => homePage(),
-    OmniPage.cinema => serverOverview(),
+    OmniPage.home || OmniPage.cinema => const [],
     OmniPage.station => stationSettings(),
     OmniPage.sources => serverSources(),
     OmniPage.extensions || OmniPage.catalog => storePage(),
@@ -3282,87 +3303,6 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     OmniPage.advanced => advancedSettings(),
   };
 
-  List<Widget> homePage(){
-    final tv=selectedTv;
-    if(tv==null)return [
-      nodeCard([
-        nodeSection(Icons.tv,tvs.isEmpty?'Подключите телевизор':'Выберите телевизор'),
-        if(tvs.isEmpty)nodeButton('Добавить телевизор',Icons.add,operation.isEmpty?(){openPage(OmniPage.televisions);run('Ищем ТВ…',discover);}:null)
-        else nodeButton('Выбрать телевизор',Icons.tv,operation.isEmpty?()=>chooseTelevision():null),
-        nodeNote(tvs.isEmpty?'Выберите домашний телевизор. NODE01 поможет проверить доступ, установить клиент и настроить просмотр.':
-          'Выберите устройство, которым хотите управлять. Остальные телевизоры не получат команды.'),
-      ],focus:true),
-    ];
-    final id=tv['id'] as String, name=tv['name']?.toString()??'Телевизор';
-    final recent=tvRecentlyConnected(id),package=tvClientChecks[id]?['status'];
-    final localSession=_activeSessionFor(id);
-    final profile=state['ack.$id']?.toString()??'';
-    final accepted=recent&&profile=='${config['rev']}:ok';
-    final oldRev=profile.split(':').first;
-    final video=stateFresh&&recent&&state['playback.$id'] is Map?state['playback.$id'] as Map:const {};
-    String title='$name · связь не подтверждена';
-    DashboardAction action=tvAction(tv);
-    if(!stateFresh)title='Состояние $name устарело';
-    else if(!running)title=serverActive?'Станция запускается':'Станция остановлена';
-    else if(adbInstalling){title=operation;}
-    else if(package=='absent'){title='$name найден. Клиент не установлен';}
-    else if(recent&&int.tryParse(oldRev)!=null&&!accepted&&oldRev!=config['rev'].toString()){
-      title='На $name профиль $oldRev. Доступен профиль ${config['rev']}';
-      action=actionSpec('Синхронизировать',Icons.sync,()=>promptOpenLampa(tv));
-    }else if(accepted){
-      title='$name на связи';
-      if(video['status']=='presented')title='$name · локальный тест ${video['height']}p пройден';
-      // Readiness and a local test frame are not an active movie session.
-      // Do not block a usable online module on optional torrent search.
-      action=state['onlineReady']==true? actionSpec('Найти фильм',Icons.search,openOnlineCinema):
-        actionSpec('Проверить поиск',Icons.search,openViewingCheck);
-    }
-    return [
-      nodeCard([
-        InkWell(key:const ValueKey('home-tv-picker'),onTap:operation.isEmpty?chooseTelevision:null,
-          child:ConstrainedBox(constraints:const BoxConstraints(minHeight:48),
-            child:Row(children:[
-              Icon(Icons.tv,color:recent?cyan:dim),const SizedBox(width:8),
-              Expanded(child:Text(name,maxLines:1,overflow:TextOverflow.ellipsis,
-                style:const TextStyle(fontSize:17,fontWeight:FontWeight.w700))),
-              const Icon(Icons.expand_more),
-            ]))),
-        if(adbInstalling)nodeNote('Прогресс и отмена установки доступны вверху экрана.')
-        else nodeButton(action.label,action.icon,operation.isEmpty?action.press:null),
-        const SizedBox(height:12),
-        nodeTitle(title),
-        nodeNote(tvReplyTitle(tv)),
-        if(accepted)nodeNote('Профиль принят. Поиск и текущий просмотр подтверждаются отдельно.')
-        else nodeNote(tvProfileNote(tv)),
-        if(tvs.length>1)TextButton.icon(onPressed:operation.isEmpty?()=>chooseTelevision():null,
-          icon:const Icon(Icons.swap_horiz),label:const Text('Выбрать телевизор')),
-      ],focus:true),
-      if(localSession!=null)nodeCard([
-        nodeSection(Icons.play_circle_outline,'Текущий просмотр · $name'),
-        if(localSession['title'] is String)nodeTitle(localSession['title'] as String),
-        nodeNote(localSession['playerFresh']==false?'Последний ответ плеера устарел. Проверьте просмотр.':localSession['status']=='playing'?'Идёт просмотр':localSession['status']=='paused'?'Пауза':'Загружается видео'),
-        if(localSession['playerFresh']!=false && localSession['durationMs'] is num && (localSession['durationMs'] as num)>0 && localSession['positionMs'] is num)
-          LinearProgressIndicator(value:((localSession['positionMs'] as num)/(localSession['durationMs'] as num)).clamp(0.0,1.0).toDouble()),
-        nodeButton('Управление просмотром',Icons.tune,operation.isEmpty?openActivePlayback:null),
-      ],focus:true),
-      nodeCard([
-        nodeSection(Icons.bolt_outlined,'Быстрые действия'),
-        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.gamepad_outlined,color:accent),
-          title:const Text('Пульт'),subtitle:Text('Управление • $name'),trailing:const Icon(Icons.chevron_right),
-          onTap:operation.isEmpty?()=>tvToolbox(tv,initialSection:3):null),
-        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.fact_check_outlined,color:accent),
-          title:const Text('Проверить просмотр'),subtitle:const Text('От поиска до кадра'),
-          trailing:const Icon(Icons.chevron_right),onTap:operation.isEmpty?openViewingCheck:null),
-        toolLink(Icons.folder_outlined,'Файлы','Передача и личная медиатека',OmniPage.files,rememberOrigin:true),
-      ]),
-      nodeCard([
-        nodeSection(Icons.dns_outlined,'Станция'),
-        CinemaStatusLine('Сервер',headline,tone:stateFresh&&running?CinemaTone.confirmed:CinemaTone.unknown),
-        toolLink(Icons.settings_outlined,'Управление сервером','Настройки и состояние служб',OmniPage.station,rememberOrigin:true),
-      ]),
-    ];
-  }
-
   List<Widget> stationSettings()=>[
     nodeCard([
       nodeSection(Icons.dns_outlined,'Состояние станции'),
@@ -3374,27 +3314,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       toolLink(Icons.search,'Источники и службы кино','Настройка онлайн и поиска',OmniPage.sources,rememberOrigin:true),
       toolLink(Icons.monitor_heart_outlined,'Нагрузка','Графики и OLED-монитор',OmniPage.phoneResources),
     ],focus:true),
+    if(stateFresh&&running)viewingStatus(),
   ];
-
-  DashboardAction cinemaAction() {
-    final tv=selectedTv;
-    if(tv==null){
-      return actionSpec('Подключить телевизор',Icons.tv,()=>openPage(OmniPage.televisions));
-    }
-    final journey=journeyFor(tv);
-    switch(journey.next){
-      case SetupNext.television:
-      case SetupNext.profile:
-        return actionSpec('Проверить подключение ТВ',Icons.tv,()=>openPage(OmniPage.televisions));
-      case SetupNext.sources:
-        return actionSpec('Настроить просмотр',Icons.movie_filter_outlined,openSourceSettings);
-      case SetupNext.playback:
-        return actionSpec('Пульт · ${tv['name']}',Icons.gamepad_outlined,()=>tvToolbox(tv,initialSection:3));
-      case SetupNext.refresh:
-      case SetupNext.server:
-        return actionSpec('Обновить состояние',Icons.refresh,refresh);
-    }
-  }
 
   // A failed refresh retains the last valid snapshot. Losing freshness must
   // not turn a known pause of every source into permission to search.
@@ -3403,8 +3324,217 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     return count is int && count > 0 && state['indexersPaused'] == count;
   }
 
-  Future<void> openTorrentCinema() => _openMedia(_MediaDestination.torrent);
-  Future<void> openOnlineCinema() => _openMedia(_MediaDestination.online);
+  bool _cinemaModeReady(CinemaMode mode)=>stateFresh&&running&&(mode==CinemaMode.online?
+    state['onlineReady']==true:managedParser&&state['parserReady']==true&&
+      (state['indexersEnabled'] as int? ?? -1)>0&&!_lastSourcesAllPaused);
+
+  CinemaMode _initialCinemaMode(){
+    final other=_preferredCinemaMode==CinemaMode.online?CinemaMode.torrent:CinemaMode.online;
+    return !_cinemaModeReady(_preferredCinemaMode)&&_cinemaModeReady(other)?other:_preferredCinemaMode;
+  }
+
+  void _focusCinema(){
+    final visit=_cinemaVisit;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&foreground&&currentPage==OmniPage.cinema&&visit==_cinemaVisit&&_cinemaFocus.context!=null){
+        _cinemaFocus.requestFocus();
+      }
+    });
+  }
+
+  void _selectCinemaMode(CinemaMode mode){
+    if(_preferredCinemaMode!=mode){
+      _preferredCinemaMode=mode;
+      unawaited(save('cinemaMode',mode.name).catchError((_){}));
+    }
+    if(_cinemaMode==mode)return;
+    _cancelMediaNavigation();
+    _cinemaFocus.unfocus();
+    setState((){_cinemaMode=mode;_cinemaVisit++;});
+  }
+
+  void _goCinema(CinemaMode mode){
+    openPage(OmniPage.cinema);_selectCinemaMode(mode);_focusCinema();
+  }
+
+  Future<void> _chooseCinemaTv()async{
+    if(!mounted||!foreground||operation.isNotEmpty)return;
+    _cinemaFocus.unfocus();
+    if(tvs.isEmpty){
+      openPage(OmniPage.televisions,rememberOrigin:true);
+      await run('Ищем ТВ…',discover);
+    }else{
+      await chooseTelevision(rememberCinemaOrigin:true);
+    }
+  }
+
+  CinemaGate? _cinemaGate(CinemaMode mode){
+    if(stateFresh&&!running){
+      return serverActive?CinemaGate('Готовим поиск','Службы ещё запускаются.','Отменить',Icons.stop_circle_outlined,
+        operation.isEmpty?()=>run('Останавливаем сервисы…',stopServer):null):
+        CinemaGate('Сервис поиска выключен','Запустите сервер, затем выполните поиск.','Запустить сервер',Icons.play_arrow_rounded,
+          operation.isEmpty?()=>run('Запускаем сервер…',applyServerSettings):null);
+    }
+    if(mode==CinemaMode.torrent){
+      if(_lastSourcesAllPaused){
+        return CinemaGate('Поиск торрентов приостановлен',stateFresh?'Все источники сейчас на паузе.':'При последней проверке все источники были на паузе. Срок не подтверждён.',
+          'Обновить состояние',Icons.refresh,operation.isEmpty?refresh:null);
+      }
+      if(stateFresh&&!managedParser){
+        return CinemaGate('Поиск торрентов выключен','Включите поиск, чтобы выбрать источники.','Включить поиск',Icons.search,
+          operation.isEmpty?()=>run('Запускаем поиск…',()async{setState(()=>managedParser=true);await applyServerSettings();}):null);
+      }
+      if(stateFresh&&state['parserReady']==false){
+        return CinemaGate('Сервис поиска не отвечает','Проверьте состояние сервера.','Проверить сервер',Icons.info_outline,operation.isEmpty?openStationControls:null);
+      }
+      if(stateFresh&&state['parserReady']==true&&state['indexersEnabled']==0){
+        return CinemaGate('Нет включённых источников','Выберите разрешённый источник.','Выбрать источники поиска',Icons.playlist_add,
+          operation.isEmpty?()=>run('Загружаем каталог…',chooseSource):null);
+      }
+    }else if(stateFresh&&state['onlineReady']==false){
+      return CinemaGate('Онлайн недоступен','Онлайн-сервис не готов.','Включить онлайн (Lampac)',Icons.play_arrow_rounded,
+        operation.isEmpty&&state['onlineProbeBusy']!=true?()=>run('Запускаем онлайн…',startOnline):null);
+    }
+    return null;
+  }
+
+  String? _cinemaModeHint(CinemaMode mode){
+    if(mode==CinemaMode.torrent&&_lastSourcesAllPaused)return 'Торренты: все источники на паузе.';
+    if(!stateFresh)return null;
+    if(mode==CinemaMode.online&&state['onlineReady']==false)return 'Онлайн недоступен.';
+    if(mode==CinemaMode.torrent&&(state['parserReady']==false||state['indexersEnabled']==0||!managedParser))return 'Торренты пока недоступны.';
+    return null;
+  }
+
+  Widget cinemaTopBar(){
+    final tv=selectedTv;
+    final name=tv?['name']?.toString()??'Выбрать ТВ';
+    final mark=const Row(mainAxisSize:MainAxisSize.min,children:[
+      SizedBox(width:32,height:32,child:CustomPaint(painter:NodeMark())),
+      SizedBox(width:6),Text('NODE01',style:TextStyle(fontSize:16,fontWeight:FontWeight.w700)),
+    ]);
+    final picker=Semantics(label:'Выбранный телевизор: $name. Изменить',button:true,child:
+      OutlinedButton.icon(key:const ValueKey('home-tv-picker'),onPressed:operation.isEmpty?_chooseCinemaTv:null,
+        icon:const Icon(Icons.tv,size:18),label:Text(name,maxLines:2,overflow:TextOverflow.ellipsis),
+        style:OutlinedButton.styleFrom(minimumSize:const Size(0,48),backgroundColor:surface)));
+    return Padding(padding:const EdgeInsets.fromLTRB(16,12,16,2),child:LayoutBuilder(builder:(context,box){
+      if(MediaQuery.textScalerOf(context).scale(14)>20||box.maxWidth<290){
+        return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[mark,const SizedBox(height:8),picker]);
+      }
+      return Row(children:[mark,const SizedBox(width:10),Expanded(child:picker)]);
+    }));
+  }
+
+  Widget cinemaModes(){
+    Widget cell(CinemaMode mode,String label){
+      final selected=_cinemaMode==mode;
+      return Semantics(selected:selected,button:true,child:OutlinedButton(
+        key:ValueKey('cinema-mode-${mode.name}'),onPressed:()=>_selectCinemaMode(mode),
+        style:OutlinedButton.styleFrom(minimumSize:const Size(0,48),backgroundColor:selected?cardHighlight:surface,
+          foregroundColor:selected?ink:dim),child:Text(label,textAlign:TextAlign.center)));
+    }
+    final other=_cinemaMode==CinemaMode.online?CinemaMode.torrent:CinemaMode.online;
+    final hint=_cinemaModeHint(other);
+    return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      LayoutBuilder(builder:(context,box)=>MediaQuery.textScalerOf(context).scale(14)>21||box.maxWidth<270?
+        Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          cell(CinemaMode.online,'Онлайн'),const SizedBox(height:6),cell(CinemaMode.torrent,'Торренты')]):
+        Row(children:[Expanded(child:cell(CinemaMode.online,'Онлайн')),const SizedBox(width:8),Expanded(child:cell(CinemaMode.torrent,'Торренты'))])),
+      if(hint!=null)Padding(padding:const EdgeInsets.only(top:6),child:nodeNote(hint)),
+    ]);
+  }
+
+  List<Widget> cinemaFooter(){
+    final tv=selectedTv;
+    final id=tv?['id'] as String?;
+    final name=tv?['name']?.toString()??'ТВ';
+    final localSession=_activeSessionFor(id);
+    return [
+      if(localSession!=null)nodeCard([
+        nodeSection(Icons.play_circle_outline,'Текущий просмотр · $name'),
+        if(localSession['title'] is String)nodeTitle(localSession['title'] as String),
+        nodeNote(localSession['playerFresh']==false?'Последний ответ плеера устарел. Проверьте просмотр.':localSession['status']=='playing'?'Идёт просмотр':localSession['status']=='paused'?'Пауза':'Загружается видео'),
+        if(localSession['playerFresh']!=false&&localSession['durationMs'] is num&&(localSession['durationMs'] as num)>0&&localSession['positionMs'] is num)
+          LinearProgressIndicator(value:((localSession['positionMs'] as num)/(localSession['durationMs'] as num)).clamp(0.0,1.0).toDouble()),
+        TextButton.icon(onPressed:operation.isEmpty?openActivePlayback:null,icon:const Icon(Icons.tune),label:const Text('Управление просмотром')),
+      ]),
+      const SizedBox(height:12),
+      nodeCard([
+        nodeSection(Icons.bolt_outlined,'Быстрые действия'),
+        if(tv!=null)...[
+          ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.gamepad_outlined,color:accent),
+            title:const Text('Пульт'),subtitle:Text('Управление · $name'),trailing:const Icon(Icons.chevron_right),
+            onTap:operation.isEmpty?()=>tvToolbox(tv,initialSection:3):null),
+          nodeNote(tvReplyTitle(tv)),
+          nodeNote(tvProfileNote(tv)),
+        ],
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.fact_check_outlined,color:accent),
+          title:const Text('Проверить просмотр'),subtitle:const Text('От поиска до кадра'),trailing:const Icon(Icons.chevron_right),
+          onTap:operation.isEmpty?openViewingCheck:null),
+        toolLink(Icons.folder_outlined,'Файлы','Передача и личная медиатека',OmniPage.files,rememberOrigin:true),
+        toolLink(Icons.movie_filter_outlined,'Источники','Настройка поиска и онлайн',OmniPage.sources,rememberOrigin:true),
+        toolLink(Icons.extension_outlined,'Расширения','Профиль выбранного ТВ',OmniPage.extensions,rememberOrigin:true),
+        toolLink(Icons.settings_outlined,'Сервер','Управление службами',OmniPage.station,rememberOrigin:true),
+      ]),
+    ];
+  }
+
+  Widget cinemaBody(){
+    final tv=selectedTv;
+    final id=tv?['id'] as String?,name=tv?['name']?.toString()??'ТВ';
+    final mode=_cinemaMode,visit=_cinemaVisit,selection=_selectionEpoch;
+    final gate=_cinemaGate(mode);
+    if(id==null){
+      return ListView(padding:const EdgeInsets.all(16),children:[
+        cinemaTitle(),const SizedBox(height:10),
+        cinemaQueryField(_cinemaQuery,_cinemaFocus,onSubmitted:(_)=>unawaited(_chooseCinemaTv())),
+        const SizedBox(height:8),cinemaModes(),const SizedBox(height:12),
+        ...CinemaGate('Куда отправить видео?','Введите название заранее. Поиск начнётся только после выбора ТВ.',
+          tvs.isEmpty?'Добавить телевизор':'Выбрать ТВ',Icons.tv,operation.isEmpty?_chooseCinemaTv:null).body(),
+        ...cinemaFooter(),
+      ]);
+    }
+    bool live()=>mounted&&foreground&&currentPage==OmniPage.cinema&&_cinemaMode==mode&&
+      _cinemaVisit==visit&&_selectionEpoch==selection&&selectedTv?['id']==id;
+    Future<bool> authorize()async{
+      if(!live()||operation.isNotEmpty||_cinemaGate(mode)!=null||ModalRoute.of(context)?.isCurrent!=true)return false;
+      final ticket=++_mediaEpoch,route=widget._routeStamp,visibility=visibilityEpoch;
+      await persistDeviceScope();
+      if(!mounted)return false;
+      return live()&&operation.isEmpty&&_cinemaGate(mode)==null&&ticket==_mediaEpoch&&route==widget._routeStamp&&
+        visibility==visibilityEpoch&&ModalRoute.of(context)?.isCurrent==true;
+    }
+    Future<void> manageFilmSources(bool disabled,bool Function() current)async{
+      if(!live()||!current())return;
+      bool valid()=>live()&&current();
+      await run(disabled?'Открываем источники…':'Загружаем каталог…',()async{
+        if(!valid())return;
+        if(disabled){await openSources(enableDisabled:true,stillCurrent:valid);}
+        else {await chooseSource(stillCurrent:valid);}
+      });
+    }
+    Future<void> diagnostic(bool failed,bool Function() current)async{
+      final origin=ModalRoute.of(context);
+      bool valid()=>live()&&origin?.isActive==true&&current();
+      if(!valid()||origin?.isCurrent!=true)return;
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(
+        native:native,cinemaEntry:true,priorFilmSearchFailed:failed,
+        onOpenSources:(){if(valid()){unawaited(manageFilmSources(false,valid));}})));
+    }
+    final embedding=CinemaEmbedding(query:_cinemaQuery,year:_cinemaYear,focus:_cinemaFocus,
+      modes:[cinemaModes()],footer:cinemaFooter(),authorize:authorize,current:live,gate:gate,
+      onAlternative:()=>_selectCinemaMode(mode==CinemaMode.online?CinemaMode.torrent:CinemaMode.online),
+      onCheckServer:openStationControls);
+    final key=ValueKey('cinema-${mode.name}-$id-$visit');
+    return mode==CinemaMode.online?OnlineCinemaScreen(key:key,native:native,tvId:id,tvName:name,embedding:embedding):
+      TorrentCinemaScreen(key:key,native:native,tvId:id,tvName:name,embedding:embedding,
+        scopeCurrent:live,onManageSources:manageFilmSources,
+        onSearchDiagnostic:(failed,current)=>unawaited(diagnostic(failed,current)),
+        onTvStatus:()=>openPage(OmniPage.televisions,rememberOrigin:true));
+  }
+
+  void openTorrentCinema()=>_goCinema(CinemaMode.torrent);
+  void openOnlineCinema()=>_goCinema(CinemaMode.online);
 
   Map? _activeSessionFor(String? id) {
     final session = state['personalPlayback'];
@@ -3414,10 +3544,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Future<void> _openMedia(_MediaDestination destination) async {
     bool admitted() => mounted && foreground && operation.isEmpty &&
-        ModalRoute.of(context)?.isCurrent == true &&
-        (destination != _MediaDestination.torrent || !_lastSourcesAllPaused);
+        ModalRoute.of(context)?.isCurrent == true;
     if (!admitted()) return;
-    var intendedTv = selectedTv?['id'] as String?;
+    final intendedTv = selectedTv?['id'] as String?;
     final routeEpoch = widget._routeStamp;
     if (_pendingMedia == destination && _pendingScope == _selectionEpoch &&
         _pendingRouteEpoch == routeEpoch) {
@@ -3429,30 +3558,14 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     _pendingScope = _selectionEpoch;
     bool current() => ticket == _mediaEpoch && admitted();
     try {
-      final cinema = destination == _MediaDestination.online ||
-          destination == _MediaDestination.torrent;
-      if (cinema && selectedTv == null) {
-        var picked = false;
-        // The selection sheet owns its write. Capture its origin immediately
-        // after the user's choice, not after that write completes.
-        await chooseTelevision(onPicked: () {
-          if (ticket != _mediaEpoch) return;
-          picked = true;
-          intendedTv = selectedTv?['id'] as String?;
-          _pendingScope = _selectionEpoch;
-          _pendingRouteEpoch = widget._routeStamp;
-        });
-        if (!picked || !current()) return;
-      } else {
-        final session = destination == _MediaDestination.playback
-            ? _activeSessionFor(selectedTv?['id'] as String?) : null;
-        if (destination == _MediaDestination.playback && session == null) return;
-        await persistDeviceScope();
-        if (!current()) return;
-        if (session != null) {
-          final now = _activeSessionFor(selectedTv?['id'] as String?);
-          if (now == null || now['commandId'] != session['commandId']) return;
-        }
+      final session = destination == _MediaDestination.playback
+          ? _activeSessionFor(selectedTv?['id'] as String?) : null;
+      if (destination == _MediaDestination.playback && session == null) return;
+      await persistDeviceScope();
+      if (!current()) return;
+      if (session != null) {
+        final now = _activeSessionFor(selectedTv?['id'] as String?);
+        if (now == null || now['commandId'] != session['commandId']) return;
       }
       if (!mounted || selectedTv?['id'] != intendedTv || _selectionEpoch != _pendingScope ||
           widget._routeStamp != _pendingRouteEpoch) {
@@ -3462,122 +3575,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final id = tv?['id'] as String?;
       final name = tv?['name'] as String?;
       if (id == null && destination != _MediaDestination.library) return;
-      final savedScope=_selectionEpoch;
-      bool sameTarget()=>mounted&&foreground&&savedScope==_selectionEpoch&&selectedTv?['id']==id;
-      Future<void> manageFilmSources(bool disabled,bool Function() current)async{
-        if(!current())return;
-        await run(disabled?'Открываем источники…':'Загружаем каталог…',()async{
-          if(!current())return;
-          if(disabled){await openSources(enableDisabled:true,stillCurrent:current);}
-          else {await chooseSource(stillCurrent:current);}
-        });
-      }
-      Future<void> diagnostic(BuildContext mediaContext,bool failed,bool Function() current)async{
-        final origin=ModalRoute.of(mediaContext);
-        bool valid()=>sameTarget()&&mediaContext.mounted&&origin?.isActive==true&&current();
-        if(!valid()||origin?.isCurrent!=true)return;
-        await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(
-          native:native,cinemaEntry:true,priorFilmSearchFailed:failed,
-          onOpenSources:(){if(valid())unawaited(manageFilmSources(false,valid));})));
-      }
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (mediaContext) =>
-          switch (destination) {
-            _MediaDestination.online => OnlineCinemaScreen(native: native, tvId: id!, tvName: name ?? 'ТВ'),
-            _MediaDestination.torrent => TorrentCinemaScreen(
-              native: native, tvId: id!, tvName: name ?? 'ТВ',
-              scopeCurrent:sameTarget,
-              onManageSources:(disabled,live)=>manageFilmSources(disabled,()=>sameTarget()&&live()),
-              onSearchDiagnostic:(failed,live)=>unawaited(diagnostic(mediaContext,failed,live)),
-              onTvStatus: () {
-                Navigator.of(context).pop();
-                openPage(OmniPage.televisions);
-              },
-            ),
-            _MediaDestination.library || _MediaDestination.playback =>
-              PersonalMediaScreen(native: native, tvId: id, tvName: name,
-                playbackOnly: destination == _MediaDestination.playback),
-          }));
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
+        PersonalMediaScreen(native:native,tvId:id,tvName:name,playbackOnly:destination==_MediaDestination.playback)));
     } finally {
       if (ticket == _mediaEpoch) _pendingMedia = null;
     }
   }
-
-  List<Widget> serverOverview() => [
-    if(stateFresh && running)...[
-      Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,children:[
-        const Text('Сервер работает',style:TextStyle(color:cyan,fontWeight:FontWeight.w600)),
-        if(serverActive)TextButton(onPressed:operation.isEmpty?()=>run('Останавливаем сервисы…',stopServer):null,
-          child:const Text('Остановить сервер',textAlign:TextAlign.center)),
-      ]),
-      viewingStatus(),
-    ],
-    StationCard(children:[
-      StationHeading(headline, stateFresh && running ? '${state['ip'] ?? 'Телефон'}' : 'Домашняя станция',
-        color:stateFresh && running?cyan:dim),
-      if(!(stateFresh&&running))nodeButton('Проверить просмотр',Icons.fact_check_outlined,operation.isEmpty?openViewingCheck:null),
-      if(!stateFresh)nodeNote('Последнее состояние может быть устаревшим.')
-      else if(!running)nodeNote(state['status'] ?? 'Служба остановлена'),
-      if (running && stateFresh) ...[
-        const SizedBox(height: 4),
-        nodeNote(tvs.isEmpty ? 'Телевизоры пока не добавлены' : 'На связи $recentTvs из ${tvs.length} ТВ'),
-        if (state['torrReady'] != true)
-          nodeNote('TorrServer ещё не готов: ${state['torrStatus'] ?? 'проверяем состояние модуля'}. Локальный шлюз уже работает.'),
-      ],
-      if (!stateFresh)
-        button('Обновить состояние', Icons.refresh, refresh)
-      else if (!serverActive)
-        button('Запустить сервер', Icons.play_arrow_rounded,
-          () => run('Запускаем сервер…', applyServerSettings))
-      else if (!running)
-        button('Обновить состояние', Icons.refresh, refresh)
-      else
-        button(cinemaAction().label,cinemaAction().icon,cinemaAction().press),
-      if (stateFresh && serverActive && !running)
-        TextButton.icon(onPressed: operation.isEmpty ? () => run('Останавливаем сервисы…', stopServer) : null,
-          icon: const Icon(Icons.stop_circle_outlined), label: const Text('Остановить сервер')),
-      if (running && stateFresh && recentTvs < tvs.length)
-        ListTile(
-          contentPadding: EdgeInsets.zero, dense: true,
-          leading: const Icon(Icons.tv, color: dim),
-          title: const Text('Не все ТВ ответили'),
-          subtitle: const Text('Откройте Lampa или проверьте привязку.'),
-          trailing: const Icon(Icons.chevron_right), onTap: () => openPage(OmniPage.televisions)),
-    ]),
-    if (!(stateFresh&&running)) nodeCard([
-      nodeSection(Icons.search,'Торренты'),
-      if (_lastSourcesAllPaused)
-        nodeNote(stateFresh ? 'Все источники на паузе.' :
-          'При последней проверке все источники были на паузе. Обновите состояние станции.')
-      else ...[
-        nodeNote(selectedTv==null?'Выберите экран и найдите доступное видео.':'Найти видео для ${selectedTv?["name"]}.'),
-        nodeButton('Поиск торрентов',Icons.search,operation.isEmpty?openTorrentCinema:null),
-      ],
-    ]),
-    if (!(stateFresh&&running)) nodeCard([
-      nodeSection(Icons.play_circle_outline,'Онлайн'),
-      nodeNote('Поиск доступных фильмов и запуск на выбранном ТВ.'),
-      nodeButton('Поиск онлайн',Icons.search,operation.isEmpty?openOnlineCinema:null),
-    ]),
-    nodeCard([
-      nodeSection(Icons.video_library_outlined,'Личные видео'),
-      nodeNote(selectedTv==null?'Выберите ТВ для просмотра или откройте файл на телефоне.':'Смотреть на ${selectedTv?['name']} без полной копии.'),
-      nodeButton('Открыть медиапапку',Icons.folder_open,operation.isEmpty?openPersonalMedia:null),
-    ]),
-    if (stateFresh && (state['guestDnsWarning']?.toString() ?? '').isNotEmpty)
-      nodeCard([
-        nodeSection(Icons.warning_amber_outlined, 'Сеть Linux'),
-        Text(state['guestDnsWarning'].toString()),
-        TextButton.icon(onPressed: () => openPage(OmniPage.diagnostics, rememberOrigin: true),
-          icon: const Icon(Icons.fact_check_outlined), label: const Text('Перейти к диагностике')),
-      ]),
-    nodeCard([
-      nodeSection(Icons.movie_outlined, 'Настройка просмотра'),
-      toolLink(Icons.movie_filter_outlined, 'Источники',
-        'Онлайн, поиск и воспроизведение', OmniPage.sources),
-      toolLink(Icons.extension_outlined, 'Расширения',
-        'Общий профиль или профиль выбранного ТВ', OmniPage.extensions),
-    ]),
-  ];
 
   Future<void> openViewingCheck() async {
     if(operation.isNotEmpty||!foreground||!mounted)return;
@@ -4535,6 +4538,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
   Widget navigationList(){
     final page=currentPage;
+    if(page==OmniPage.cinema){return KeyedSubtree(key:const ValueKey('page:cinema'),child:cinemaBody());}
     final compact=MediaQuery.textScalerOf(context).scale(14)>21;
     return PageStorage(key:ValueKey('page:${page.stableKey}'),bucket:navigationStorage,
                           child:NotificationListener<ScrollEndNotification>(
@@ -4630,11 +4634,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   // each visible label gets its own space rather than shrinking system text.
   Widget rootNavigation() {
     const tabs=[
-      ('home','Главная',Icons.home_outlined),('cinema','Кино',Icons.movie_outlined),
+      ('cinema','Кино',Icons.movie_outlined),
       ('television','ТВ',Icons.tv),('streams','Медиа',Icons.cast),
       ('settings','Настройки',Icons.settings_outlined),
     ];
-    final index=currentPage.tab.index;
+    final index=_rootTabs.indexOf(currentPage.tab);
     final scaled=MediaQuery.textScalerOf(context).scale(14);
     if(scaled<=21 && MediaQuery.sizeOf(context).width>=320){
       return NavigationBar(height:72,backgroundColor:Colors.transparent,selectedIndex:index,
@@ -4655,8 +4659,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 color:selected?accent:dim,fontWeight:selected?FontWeight.w700:FontWeight.w500))))))));
     }
     return Column(mainAxisSize:MainAxisSize.min,children:[
-      Row(children:[cell(0),cell(1),cell(2)]),
-      Row(children:[cell(3),cell(4)]),
+      Row(children:[cell(0),cell(1)]),
+      Row(children:[cell(2),cell(3)]),
     ]);
   }
 
@@ -4673,7 +4677,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           constraints: const BoxConstraints(maxWidth: 620),
           child: Column(
             children: [
-              stationHeader(),
+              if(currentPage==OmniPage.cinema)cinemaTopBar() else stationHeader(),
               if (operation.isNotEmpty) ...[
                 if (downloadingUpdate && (state['updateTotal'] as num? ?? 0) > 0)
                   LinearProgressIndicator(
@@ -4718,7 +4722,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               Expanded(
                 child: loading
                     ? const Center(child: CircularProgressIndicator())
-                    : AnimatedSwitcher(
+                    : currentPage==OmniPage.cinema?navigationList():AnimatedSwitcher(
                         duration: motion ? const Duration(milliseconds: 180) : Duration.zero,
                         switchInCurve: Curves.easeOutCubic,
                         switchOutCurve: Curves.easeIn,

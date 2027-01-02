@@ -13,7 +13,7 @@ enum OmniPage {
 
 extension OmniTabInfo on OmniTab {
   OmniPage get root => switch (this) {
-    OmniTab.home => OmniPage.home,
+    OmniTab.home => OmniPage.cinema,
     OmniTab.cinema => OmniPage.cinema,
     OmniTab.television => OmniPage.televisions,
     OmniTab.streams => OmniPage.streams,
@@ -31,7 +31,7 @@ extension OmniTabInfo on OmniTab {
 
 extension OmniPageInfo on OmniPage {
   OmniTab get tab => switch (this) {
-    OmniPage.home => OmniTab.home,
+    OmniPage.home => OmniTab.cinema,
     OmniPage.cinema || OmniPage.sources || OmniPage.extensions || OmniPage.catalog => OmniTab.cinema,
     OmniPage.televisions => OmniTab.television,
     OmniPage.files || OmniPage.streams => OmniTab.streams,
@@ -85,7 +85,7 @@ OmniPage? omniPageForKey(Object? raw) {
   final key=raw.startsWith('omni:')?raw.substring(5):raw;
   final migrated=switch(key){
     'television'||'tv'||'devices'=>'televisions',
-    'server'||'overview'=>'cinema',
+    'home'||'server'||'overview'=>'cinema',
     'resources'||'monitor'=>'phoneResources',
     'options'=>'settings',
     'flow'||'cast'=>'streams',
@@ -98,7 +98,7 @@ OmniPage? omniPageForKey(Object? raw) {
 }
 
 class OmniNavigation {
-  OmniPage current = OmniPage.home;
+  OmniPage current = OmniPage.cinema;
   final List<OmniPage> _path = [];
   final Map<OmniTab,List<OmniPage>> _parked={};
   final Map<OmniPage,double> _offsets={};
@@ -110,6 +110,11 @@ class OmniNavigation {
   OmniPage? get backTarget => _path.isEmpty ? current.parent : _path.last;
 
   void select(OmniTab tab) {
+    if(tab==OmniTab.home){tab=OmniTab.cinema;}
+    if(tab==OmniTab.cinema){
+      if(current.tab!=tab){_parked[current.tab]=[..._path,current];}
+      _path.clear();_parked.remove(tab);current=OmniPage.cinema;return;
+    }
     if(current.tab==tab){
       current=tab.root;_path.clear();_parked.remove(tab);return;
     }
@@ -121,6 +126,7 @@ class OmniNavigation {
   }
 
   void open(OmniPage page, {bool rememberOrigin = false}) {
+    if(page==OmniPage.home){page=OmniPage.cinema;}
     if (page == current) return;
     final previous = _path.indexOf(page);
     if (previous >= 0) {
@@ -146,13 +152,15 @@ class OmniNavigation {
   void restore(Object? saved){
     _path.clear();_parked.clear();_offsets.clear();
     final target=omniPageForKey(saved is Map?saved['page']:saved);
-    current=target??OmniPage.home;
+    current=target??OmniPage.cinema;
     if(saved is! Map)return;
     final offsets=saved['offsets'];
     if(offsets is Map&&offsets.length<=OmniPage.values.length){
       for(final e in offsets.entries){
         final page=omniPageForKey(e.key),value=e.value;
-        if(page!=null&&value is num&&value.isFinite&&value>=0&&value<=100000)_offsets[page]=value.toDouble();
+        // Old Home/Cinema had different content; never hide the new search
+        // form under an obsolete scroll offset. Other screens retain theirs.
+        if(page!=null&&page!=OmniPage.cinema&&value is num&&value.isFinite&&value>=0&&value<=100000){_offsets[page]=value.toDouble();}
       }
     }
     if(saved['path'] is! List)return;
@@ -161,7 +169,9 @@ class OmniNavigation {
     final path=<OmniPage>[];
     for(final key in raw){
       final page=omniPageForKey(key);
-      if(page==null||page==current||path.contains(page))return;
+      if(page==null)return;
+      if(page==OmniPage.cinema&&(page==current||path.contains(page))){continue;}
+      if(page==current||path.contains(page))return;
       path.add(page);
     }
     _path.addAll(path);
