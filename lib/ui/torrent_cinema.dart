@@ -445,7 +445,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
   // Prowlarr owns the lease and the opaque saved-source fingerprint.
   Future<void> searchAnotherSource()async{
     if(!_hasSelectedFallback||busy||recovering||confirming||compareBusy||!visible||!scopeCurrent||
-      ModalRoute.of(context)?.isCurrent!=true||!_actionCurrent())return;
+      ModalRoute.of(context)?.isCurrent!=true||!_actionCurrent()){return;}
     final origin=ModalRoute.of(context);
     final gen=generation,visit=_visibilityEpoch,scope=searchId,owner=client,entered=query.text.trim();
     final tv=widget.tvId,allowed=Set<int>.of(_recoverableSources);
@@ -488,8 +488,8 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       var decided=false;
       final selected=await showDialog<Map>(context:context,builder:(ctx){
         final route=ModalRoute.of(ctx);
-        if(!lease()||token!=_dialogToken)_removeDialog(route);
-        else _choiceDialog=route;
+        if(!lease()||token!=_dialogToken){_removeDialog(route);}
+        else {_choiceDialog=route;}
         void choose(Map? row){
           if(decided)return;decided=true;Navigator.pop(ctx,row);
         }
@@ -527,19 +527,21 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
       setState((){
         final statusCode=found['status'];
         final projection=found['selectedSourceId']==id&&found['searchId']==scope&&found['items'] is List&&
-          found['leaseRemainingMs'] is int&&const ['ready','empty','partial','identity_conflict','links_unavailable','source_status_unconfirmed'].contains(statusCode);
+          found['leaseRemainingMs'] is int&&(found['leaseRemainingMs'] as int)>0&&(found['leaseRemainingMs'] as int)<=120000&&
+          found['input'] is int&&(found['input'] as int)>=0&&
+          const ['ready','empty','partial','identity_conflict','links_unavailable','source_status_unconfirmed','local_rate_limit','local_service_unavailable'].contains(statusCode);
         if(projection){
           closeComparison();applySearchResult(found);
           recoveryNotice='';
           note='Выбранный источник «${selected['name']}». $note';
           searchNote=note;
-        }else selectedRefusal(found);
+        }else {selectedRefusal(found);}
       });
     }catch(_){
-      if(live())setState((){
-        if(_dispatchedFallback==scope)selectedRefusal({'status':'search_error'});
-        else recoveryNotice='Не удалось подтвердить другой источник. Настройки не изменены.';
-      });
+      if(live()){setState((){
+        if(_dispatchedFallback==scope){selectedRefusal({'status':'search_error'});}
+        else {recoveryNotice='Не удалось подтвердить другой источник. Настройки не изменены.';}
+      });}
     }finally{
       if(mounted&&generation==gen)setState((){busy=false;_selectedBusy=false;searchBusy=false;});
     }
