@@ -112,15 +112,33 @@ final class SavedSourceAlternate {
         return selected==0&&(labels.equals(Arrays.asList("created desc","created asc","seeders desc","seeders asc","size desc","size asc","title desc","title asc"))||
             labels.equals(Arrays.asList("created","title","seeders","size"))||labels.equals(Arrays.asList("created","seeders","title","size")));
     }
+    private static final class ProcessProof {
+        static final javax.crypto.spec.SecretKeySpec KEY=key();
+        private static javax.crypto.spec.SecretKeySpec key(){
+            byte[] seed=new byte[32];new java.security.SecureRandom().nextBytes(seed);
+            return new javax.crypto.spec.SecretKeySpec(seed,"HmacSHA256");
+        }
+    }
+    private static byte[] proof(String domain,String data)throws Exception{
+        javax.crypto.Mac mac=javax.crypto.Mac.getInstance("HmacSHA256");
+        mac.init(ProcessProof.KEY);
+        mac.update(domain.getBytes(StandardCharsets.US_ASCII));mac.update((byte)0);
+        return mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+    }
+    // Outside native code only this short-lived pseudorandom token is used.
+    // Includes no source URL/query/credentials and intentionally expires on restart.
+    static String scopedIdentity(String localIdentity)throws Exception{
+        return Base64.getEncoder().encodeToString(proof("catalog-saved-id/v1",localIdentity));
+    }
     static String resourceFingerprint(JSONObject saved)throws Exception{
-        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256")
-            .digest(saved.toString().getBytes(StandardCharsets.UTF_8)));
+        return scopedIdentity(Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256")
+            .digest(saved.toString().getBytes(StandardCharsets.UTF_8))));
     }
     String selectionForEpoch(int epoch)throws Exception{
         if(!tlsOnly)return token;
         // Never expose or log the local network fingerprint. The token grants
         // no access by itself; re-read the live settings/route/epoch at action.
-        return epoch>0?digest(token+"\nnetwork-v1\n"+epoch):null;
+        return epoch>0?hex(proof("catalog-tls-consent/v1",token+"\n"+epoch)):null;
     }
     static int catalogHttpsHosts(JSONObject row){
         Set<String> names=new HashSet<>();JSONArray urls=row==null?null:row.optJSONArray("indexerUrls");
@@ -142,9 +160,13 @@ final class SavedSourceAlternate {
             Map<String,JSONObject> a=fields(saved,true),b=fields(schema,true);
             if(!a.keySet().equals(b.keySet()))return "requires_authorization_or_custom_settings";
             for(String n:a.keySet()){
-                if(!STANDARD.contains(n)&&!safeDisplayControl(n,a.get(n),b.get(n)))return "requires_authorization_or_custom_settings";
+                if(!STANDARD.contains(n)&&!safeDisplayControl(n,a.get(n),b.get(n)))
+                    return safeDisplayControl(n,b.get(n),b.get(n))?"custom_saved_settings":"requires_authorization_or_custom_settings";
                 if(!"baseUrl".equals(n)&&!canonical(a.get(n).opt("value")).equals(canonical(b.get(n).opt("value"))))return "custom_saved_settings";
             }
+            JSONObject f=a.get("baseUrl");Object v=f==null?null:f.opt("value");
+            if(v!=null&&v!=JSONObject.NULL&&(!(v instanceof String)||host((String)v)==null||
+               !declared(schema.getJSONArray("indexerUrls"),(String)v)))return "unsafe_address";
             int hosts=catalogHttpsHosts(schema);
             return hosts==1?"no_catalog_alternate":hosts==0?"unsafe_address":"identity_unverified";
         }catch(Exception unverifiable){return "requires_authorization_or_custom_settings";}
@@ -194,7 +216,12 @@ final class SavedSourceAlternate {
     }
     private static String digest(String s)throws Exception{
         byte[] bytes=MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
-        StringBuilder b=new StringBuilder(64);for(byte value:bytes)b.append(String.format(Locale.ROOT,"%02x",value&255));return b.toString();
+        return hex(bytes);
+    }
+    private static String hex(byte[] bytes){
+        char[] alphabet="0123456789abcdef".toCharArray(),out=new char[bytes.length*2];
+        for(int i=0;i<bytes.length;i++){int v=bytes[i]&255;out[2*i]=alphabet[v>>>4];out[2*i+1]=alphabet[v&15];}
+        return new String(out);
     }
     JSONObject testPayload(int appProfile)throws Exception{
         if(tlsOnly||appProfile<=0)throw new IllegalArgumentException();

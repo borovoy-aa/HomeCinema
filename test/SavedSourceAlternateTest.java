@@ -23,7 +23,22 @@ public final class SavedSourceAlternateTest{
         return r;
     }
     public static void main(String[] args)throws Exception{
+        if(args.length==1&&"child-proof".equals(args[0])){
+            // Process-local fixture check; parent captures the synthetic value, never writes it to CI logs.
+            System.out.print(SavedSourceAlternate.resourceFingerprint(row(true)));return;
+        }
         JSONObject schema=row(false),saved=row(true);
+        String fingerprint=SavedSourceAlternate.resourceFingerprint(saved);
+        String unkeyed=Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(saved.toString().getBytes(StandardCharsets.UTF_8)));
+        assert !fingerprint.equals(unkeyed) : "Catalog capability must not expose the unkeyed settings digest";
+        assert fingerprint.equals(SavedSourceAlternate.resourceFingerprint(new JSONObject(saved.toString())));
+        assert !fingerprint.equals(SavedSourceAlternate.resourceFingerprint(new JSONObject(saved.toString()).put("priority",3)));
+        Process child=new ProcessBuilder(System.getProperty("java.home")+"/bin/java","-cp",System.getProperty("java.class.path"),SavedSourceAlternateTest.class.getName(),"child-proof").start();
+        try{
+            assert child.waitFor(15,java.util.concurrent.TimeUnit.SECONDS)&&child.exitValue()==0;
+            String separate=new String(child.getInputStream().readAllBytes(),StandardCharsets.UTF_8);
+            assert separate.matches("[A-Za-z0-9+/]{43}=")&&!separate.equals(fingerprint) : "A restarted process accepted prior scope";
+        }finally{child.destroyForcibly();}
         SavedSourceAlternate c=SavedSourceAlternate.prepare(saved,schema);
         assert c!=null;assert "https://alternative.example.org/path/".equals(c.alternate);
         assert "https://primary.example.org/root/".equals(c.primary);
@@ -140,6 +155,10 @@ public final class SavedSourceAlternateTest{
             proxies.set("[]");pauses.set("[{\"indexerId\":7,\"disabledTill\":\"2099-01-01T00:00:00Z\"}]");
             result=setup.diagnoseSavedAlternate(7,token,true,current::get,checked);
             assert !result.containsKey("address")&&calls.get()==3;
+            assert "source_limited".equals(result.get("alternateSearchReason"));
+            pauses.set("[{\"indexerId\":7,\"disabledTill\":\"uncertain\"}]");
+            result=setup.diagnoseSavedAlternate(7,token,true,current::get,checked);
+            assert "pause_unknown".equals(result.get("alternateSearchReason"))&&calls.get()==3;
             pauses.set("[]");testStatus.set(429);
             result=setup.diagnoseSavedAlternate(7,token,true,current::get,checked);
             assert !result.containsKey("address")&&calls.get()==5&&tests.get()==2&&mutations.get()==0;

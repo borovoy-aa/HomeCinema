@@ -13,7 +13,7 @@ SYNTHETIC_IP='11.255.255.254'
 assert socket.if_nameindex()==[(1,'lo')],socket.if_nameindex()
 SOURCE='authorized.example.org'; OTHER='independent.example.org'; VALID='prowlarr.servarr.com'
 KEY=secrets.token_hex(16); USER='node01-'+secrets.token_hex(16); PASS=secrets.token_hex(32)
-hits=[]; proxy_hits=[]; blocked=False
+hits=[]; proxy_hits=[]; blocked=False; selected_recovery=False
 soak_hits={}; extra_hits={}; paired_hosts={}
 native_hits=[]; native_pid_file=None; native_profile=None
 LOCK=threading.Lock()
@@ -199,6 +199,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                 if chain_link.is_file() and chain_query:
                     # Independent second BTIH; it is selectable but deliberately not seeded.
                     body=body.replace(b'</table>',('<tr class="fixture"><td><a class="title" href="/other">'+TITLE+' alternate</a><a class="download" href="magnet:?xt=urn:btih:'+'9'*40+'">fixture</a></td></tr></table>').encode())
+                if selected_recovery and host==SOURCE and TITLE in queries:body=b'<table></table>'
                 code=200;kind='text/html'
         else:body=b'no external or content request';code=404;kind='text/plain'
         self.send_response(code);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(body)));
@@ -371,6 +372,32 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             print('INDEPENDENT_SOURCE: real selected-ID search returned synthetic candidate; no writes to saved primary',flush=True)
         finally:
             for fixture_id in fixture_ids:api('DELETE','indexer/'+str(fixture_id))
+        # A is eligible and returns a genuinely empty query. B is already
+        # installed, never submitted during the original, and initially held by
+        # a real production per-ID Retry-After ledger in the client JVM (injected
+        # fixture 429, not a claim about a provider). Wait for actual expiry,
+        # then explicitly invoke only B on the original query/route.
+        held_id=None;primary_id=None
+        try:
+            primary_id=add('NODE01 Fixture',SOURCE)['id']
+            held_id=add('NODE01 Other',OTHER)['id']
+            selected_recovery=True
+            a0=stable(primary_id);b0=stable(held_id)
+            source_hits=count(SOURCE,443);other_hits=count(OTHER,443)
+            link='magnet:?xt=urn:btih:'+'1'*40+'&tr=https%3A%2F%2Ftracker-a.example.org%2Fannounce&tr=udp%3A%2F%2Ftracker-b.example.org%3A6969%2Fannounce'
+            chain_link.write_text(link)
+            proc2=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.RealSelectedRecovery',str(held_id)],
+                env=dict(env,NODE01_TEST_KEY=KEY),capture_output=True,text=True,timeout=60)
+            if proc2.returncode:raise AssertionError(proc2.stderr.replace(KEY,'[redacted]')[-2000:])
+            assert count(SOURCE,443)-source_hits==1 and count(OTHER,443)-other_hits==1,(count(SOURCE,443)-source_hits,count(OTHER,443)-other_hits)
+            assert stable(primary_id)==a0 and stable(held_id)==b0
+            assert api('GET','tag')==clean_tags and api('GET','indexerproxy')==clean_proxies
+            print('SCOPED_RECOVERY: '+proc2.stdout.strip()+'; HTTPS requests A=1 B=1; both full records/tags/proxies unchanged',flush=True)
+        finally:
+            selected_recovery=False
+            chain_link.unlink(missing_ok=True)
+            if held_id is not None:api('DELETE','indexer/'+str(held_id))
+            if primary_id is not None:api('DELETE','indexer/'+str(primary_id))
         if os.environ.get('NODE01_SEARCH_SOAK_MODE')=='saved-source-contract':
             print('Saved-source-only contract complete (not full CI)',flush=True)
             sys.exit(0)

@@ -220,8 +220,8 @@ final class SourceSetup {
         return result;
     }
     JSONArray catalog()throws Exception{
-        JSONArray installed=new JSONArray(call("/api/v1/indexer","GET",null));
-        Map<String,Boolean> present=existing(installed);JSONArray rows=schemas();
+        JSONArray installed=new JSONArray(call("/api/v1/indexer","GET",null,0));
+        Map<String,Boolean> present=existing(installed);JSONArray rows=new JSONArray(call("/api/v1/indexer/schema","GET",null,0));
         Map<String,JSONObject> unique=new HashMap<>();Set<String> duplicates=new HashSet<>();
         for(int i=0;i<installed.length();i++){
             JSONObject r=installed.optJSONObject(i);if(r!=null&&unique.put(id(r),r)!=null)duplicates.add(id(r));
@@ -426,7 +426,7 @@ final class SourceSetup {
         return SearchResults.WAITS.pending(base)!=null||SearchResults.WAITS.pending(base,source)!=null||
             SearchResults.ROUTE_WAITS.pending(base)!=null||SearchResults.ROUTE_WAITS.pending(base,source)!=null;
     }
-    private SavedSourceAlternate savedAlternate(int source,String selection,SaveGate routeGate)throws Exception{
+    private SavedSourceAlternate savedAlternate(int source,String selection,SaveGate routeGate,Map<String,Object> outcome)throws Exception{
         if(held(source))return null;
         JSONObject about=new JSONObject(call("/api/v1/system/status","GET",null,0));
         if(!"Prowlarr".equalsIgnoreCase(about.optString("appName"))||!ScopedProxyRoute.VERSION.equals(about.optString("version")))return null;
@@ -453,8 +453,18 @@ final class SourceSetup {
         for(int i=0;i<status.length();i++){
             JSONObject st=status.getJSONObject(i);
             if(ScopedProxyRoute.positive(st.opt("indexerId"),Integer.MAX_VALUE)==0)return null;
-            if(ScopedProxyRoute.positive(st.opt("indexerId"),Integer.MAX_VALUE)==source&&!st.isNull("disabledTill")&&
-                java.time.Instant.parse(st.getString("disabledTill")).isAfter(java.time.Instant.now()))return null;
+            if(ScopedProxyRoute.positive(st.opt("indexerId"),Integer.MAX_VALUE)==source&&!st.isNull("disabledTill")){
+                java.time.Instant until;
+                try{until=java.time.Instant.parse(st.getString("disabledTill"));}
+                catch(Exception unknown){
+                    outcome.put("alternateSearchReason","pause_unknown");
+                    outcome.put("message","Prowlarr сообщил о паузе, но срок неизвестен. Проверка не отправлена.");return null;
+                }
+                if(until.isAfter(java.time.Instant.now())){
+                    outcome.put("alternateSearchReason","source_limited");
+                    outcome.put("message","Источник временно приостановлен. Проверка запасного адреса не отправлена.");return null;
+                }
+            }
         }
         JSONArray all=new JSONArray(call("/api/v1/indexer/schema","GET",null,0));JSONObject schema=null;
         for(int i=0;i<all.length();i++){
@@ -478,21 +488,30 @@ final class SourceSetup {
             result.put("message","Источник, его настройки или сеть не подтверждены. Обновите каталог.");
             if(!confirmed||source<=0||token==null||!token.matches("[0-9a-f]{64}")||!current.getAsBoolean())return result;
             if(held(source)){result.put("alternateSearchReason","source_limited");result.put("message","Действует пауза. Проверка не отправлена.");return result;}
-            SavedSourceAlternate candidate=savedAlternate(source,token,routeGate);
-            if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
+            SavedSourceAlternate candidate=savedAlternate(source,token,routeGate,result);
+            if(candidate==null||!current.getAsBoolean()){
+                if(!result.containsKey("alternateSearchReason"))result.put("message","Источник или сеть изменились. Обновите каталог.");
+                return result;
+            }
             SourceRouteChoice.Result primary=connection.check(candidate.primaryHost);
             if(!current.getAsBoolean())return result;
             result.put("message",primary.ready()?"Основной адрес отвечает по TLS. Резерв не нужен для этой проверки; поиск не подтверждён.":primary.message());
             if(!primary.canCheckDeclaredAlternate())return result;
-            candidate=savedAlternate(source,token,routeGate);
-            if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
+            candidate=savedAlternate(source,token,routeGate,result);
+            if(candidate==null||!current.getAsBoolean()){
+                if(!result.containsKey("alternateSearchReason"))result.put("message","Источник или сеть изменились. Обновите каталог.");
+                return result;
+            }
             String primaryReason=primary.message();
             SourceRouteChoice.Result alternate=connection.check(candidate.alternateHost);
             result.put("message",alternate.message());
             if(!current.getAsBoolean()){result.put("message","Сеть изменилась. Результат не подтверждён.");return result;}
             if(!alternate.ready())return result;
-            candidate=savedAlternate(source,token,routeGate);
-            if(candidate==null||!current.getAsBoolean()){result.put("message","Источник или сеть изменились. Обновите каталог.");return result;}
+            candidate=savedAlternate(source,token,routeGate,result);
+            if(candidate==null||!current.getAsBoolean()){
+                if(!result.containsKey("alternateSearchReason"))result.put("message","Источник или сеть изменились. Обновите каталог.");
+                return result;
+            }
             if(candidate.tlsOnly){
                 // Fresh route, pause, network epoch, saved identity and catalog token
                 // have all been rechecked after the handshake. No Prowlarr Test,
@@ -513,7 +532,7 @@ final class SourceSetup {
             catch(Exception failed){
                 result.put("message","Prowlarr не подтвердил резервный адрес. Повторных запросов или изменений нет.");return result;
             }
-            if(!current.getAsBoolean()||savedAlternate(source,token,routeGate)==null||!current.getAsBoolean()){
+            if(!current.getAsBoolean()||savedAlternate(source,token,routeGate,result)==null||!current.getAsBoolean()){
                 result.put("message","Сеть или источник изменились во время проверки. Результат не подтверждён.");return result;
             }
             result.put("tested",true);result.put("address",candidate.alternate);

@@ -486,6 +486,28 @@ public class MainActivity extends FlutterActivity {
                 });}catch(RejectedExecutionException busy){if(isSearch)torrentOwner.compareAndSet(owner,null);result.success(Collections.singletonMap("status","busy"));}
                 return;
             }
+            case "torrentOwnerSearchSelected":{
+                String tv=call.argument("tvId"),client=call.argument("clientId"),search=call.argument("searchId"),query=call.argument("query");
+                Object fingerprint=call.argument("savedSourceFingerprint");
+                int source=ScopedProxyRoute.positive(call.argument("savedSourceId"),Integer.MAX_VALUE);
+                if(tv==null||!tv.matches("[0-9a-f]{32}")||client==null||!client.matches("[0-9a-f]{32}")||
+                    search==null||!search.matches("[0-9a-f]{32}")||query==null||query.trim().isEmpty()||query.length()>120||
+                    query.codePoints().anyMatch(Character::isISOControl)||source<=0||!(fingerprint instanceof String)||
+                    !((String)fingerprint).matches("[A-Za-z0-9+/]{43}=")||!Boolean.TRUE.equals(call.argument("confirmed"))){
+                    result.success(Collections.singletonMap("status","invalid"));return;
+                }
+                String owner=tv+client;
+                java.util.function.BooleanSupplier visit=searchAllowed(NetworkDoctor.stamp(getApplicationContext()));
+                java.util.function.BooleanSupplier live=()->owner.equals(torrentOwner.get())&&visit.getAsBoolean();
+                if(!live.getAsBoolean()){result.success(Collections.singletonMap("status","stale"));return;}
+                try{torrentWorker.execute(()->{
+                    Map<String,Object> reply;
+                    try{reply=Hub.ownerTorrentSearchSelected(this,tv,client,search,query,source,(String)fingerprint,live);}
+                    catch(Exception unavailable){reply=Collections.singletonMap("status","unavailable");}
+                    Map<String,Object> done=reply;
+                    ui.post(()->result.success(live.getAsBoolean()?done:Collections.singletonMap("status","stale")));
+                });}catch(RejectedExecutionException busy){result.success(Collections.singletonMap("status","busy"));}return;
+            }
             case "torrentOwnerLeaseCurrent":{
                 String tv=call.argument("tvId"),client=call.argument("clientId"),search=call.argument("searchId"),query=call.argument("query");
                 result.success(tv!=null&&client!=null&&(tv+client).equals(torrentOwner.get())&&Hub.ownerTorrentLeaseCurrent(this,tv,client,search,query));return;
@@ -1354,7 +1376,7 @@ public class MainActivity extends FlutterActivity {
                 if(!Hub.parserReady()){result.error("parser","Сначала запустите Prowlarr",null);return;}
                 worker.execute(()->{
                     try{
-                        String data=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey","")).catalog().toString();
+                        String data=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""),NetworkDoctor.stamp(getApplicationContext())).catalog().toString();
                         ui.post(()->result.success(data));
                     }catch(Exception e){ui.post(()->result.error("sources","Не удалось загрузить каталог. Попробуйте полный интерфейс Prowlarr.",null));}
                 });
@@ -1563,7 +1585,7 @@ public class MainActivity extends FlutterActivity {
                                 !EmbeddedByeDpi.temporaryActive()&&!Thread.currentThread().isInterrupted();
                             ScopedProxyRoute route=EmbeddedRouteBridge.selectedRoute(app,p,source,true);
                             if(!current.getAsBoolean())throw new IOException("Check not ready");
-                            response=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""))
+                            response=new SourceSetup(ManagedRuntime.BASE,p.getString("managedParserKey",""),epoch)
                                 .diagnoseSavedAlternate(source,(String)token,confirmed,current,
                                     host->SourceConnectionCheck.runDirect(app,host,current),()->route.verifySavedAlternate(source));
                         }catch(Exception e){

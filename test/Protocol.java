@@ -6,7 +6,7 @@ import java.io.*;
 import java.net.*;
 import java.nio.file.Files;
 import java.lang.reflect.*;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.net.ssl.*;
 import org.json.*;
@@ -141,11 +141,14 @@ public class Protocol {
         String secret=Identity.token();
         java.util.concurrent.atomic.AtomicBoolean hasSources=new java.util.concurrent.atomic.AtomicBoolean(true);
         java.util.concurrent.atomic.AtomicInteger queries=new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger selectedMode=new java.util.concurrent.atomic.AtomicInteger();
+        List<String> selectedQueries=Collections.synchronizedList(new ArrayList<>());
+        String selectedRows="[{\"id\":1,\"enable\":true,\"protocol\":\"torrent\",\"name\":\"A\"},{\"id\":2,\"enable\":true,\"protocol\":\"torrent\",\"name\":\"B\"}]";
         parser.createContext("/api/v1/indexer",x->{
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
                 x.sendResponseHeaders(401,-1);x.close();return;
             }
-            byte[] data=(hasSources.get()?"[{\"id\":1,\"protocol\":\"torrent\",\"enable\":true},{\"id\":2,\"protocol\":\"torrent\",\"enable\":false},{\"id\":3,\"protocol\":\"usenet\",\"enable\":true}]":"[]").getBytes("UTF-8");
+            byte[] data=(selectedMode.get()!=0?selectedRows:hasSources.get()?"[{\"id\":1,\"protocol\":\"torrent\",\"enable\":true},{\"id\":2,\"protocol\":\"torrent\",\"enable\":false},{\"id\":3,\"protocol\":\"usenet\",\"enable\":true}]":"[]").getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
         java.util.concurrent.atomic.AtomicBoolean externalProxy=new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -155,7 +158,7 @@ public class Protocol {
         });
         parser.createContext("/api/v1/indexerstatus",x->{
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){x.sendResponseHeaders(401,-1);x.close();return;}
-            byte[] data="[]".getBytes("UTF-8");
+            byte[] data=(selectedMode.get()==1?"[{\"indexerId\":2,\"disabledTill\":\"2100-01-01T00:00:00Z\"}]":"[]").getBytes("UTF-8");
             x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();
         });
         String base="http://127.0.0.1:"+parser.getAddress().getPort();
@@ -177,6 +180,11 @@ public class Protocol {
             queries.incrementAndGet();
             if(!secret.equals(x.getRequestHeaders().getFirst("X-Api-Key"))){
                 x.sendResponseHeaders(401,-1);x.close();return;
+            }
+            if(selectedMode.get()!=0){
+                String q=x.getRequestURI().getQuery();selectedQueries.add(q);
+                String body=q.endsWith("&indexerIds=2")?"[{\"indexerId\":2,\"protocol\":\"torrent\",\"indexer\":\"B\",\"title\":\"Generated clip\",\"magnetUrl\":\"magnet:?xt=urn:btih:1111111111111111111111111111111111111111&tr=https%3A%2F%2Ftracker.invalid%2Fa\"}]":"[]";
+                byte[] data=body.getBytes("UTF-8");x.sendResponseHeaders(200,data.length);x.getResponseBody().write(data);x.close();return;
             }
             if(continuationFixture.get()){
                 JSONArray rows=new JSONArray();
@@ -567,6 +575,31 @@ public class Protocol {
             assert queries.get()==compareStart+2;
             api.searchComparison.cancel(id,comparisonOwner);
             assert api.searchComparison.view(id,comparisonOwner,compareScope,false).get("status").equals("stale");
+            // No new generation: wrong TV/query/owner/scope must not consume the offer or send any search.
+            selectedMode.set(1);api.continuationDirect=()->true;
+            String selectedOwner=Identity.token().substring(0,32),selectedQuery="owned-example";
+            String fp=SavedSourceAlternate.scopedIdentity(ParserSearch.fingerprint(new JSONArray(selectedRows).getJSONObject(1).toString()));
+            Map<String,Object> empty=api.torrentSearch(id,key,selectedOwner,selectedQuery);
+            assert empty.get("status").equals("empty")&&empty.get("recoverableSourceIds").equals(Collections.singletonList(2)):empty;
+            String original=(String)empty.get("searchId");
+            assert original!=null&&((List<?>)empty.get("items")).isEmpty();
+            selectedMode.set(2);
+            assert api.torrentSearchSelected(id,key,comparisonOwner,original,selectedQuery,2,fp,()->true).get("status").equals("stale");
+            assert api.torrentSearchSelected(id,key,selectedOwner,original,"changed",2,fp,()->true).get("status").equals("stale");
+            assert api.torrentSearchSelected(id,key,selectedOwner,original,selectedQuery,2,fp,()->false).get("status").equals("stale");
+            api.diagnosticEpoch=()->31;
+            assert api.torrentSearchSelected(id,key,selectedOwner,original,selectedQuery,2,fp,()->true).get("status").equals("stale");
+            api.diagnosticEpoch=()->30;
+            assert api.torrentSearchSelected(Identity.token().substring(0,32),key,selectedOwner,original,selectedQuery,2,fp,()->true).get("status").equals("stale");
+            Map<String,Object> recovered=api.torrentSearchSelected(id,key,selectedOwner,original,selectedQuery,2,fp,()->true);
+            assert "ready".equals(recovered.get("status"))&&original.equals(recovered.get("searchId")):recovered;
+            assert ((Number)recovered.get("leaseRemainingMs")).longValue()<=((Number)empty.get("leaseRemainingMs")).longValue();
+            assert ((Number)recovered.get("selectedSourceId")).intValue()==2&&((List<?>)recovered.get("items")).size()==1;
+            Map<?,?> picked=(Map<?,?>)((List<?>)recovered.get("items")).get(0);
+            assert picked.get("source").equals("B")&&!picked.containsKey("magnet");
+            assert api.torrentSearchSelected(id,key,selectedOwner,original,selectedQuery,2,fp,()->true).get("status").equals("stale");
+            assert selectedQueries.equals(Arrays.asList("query=owned-example&type=search&indexerIds=1","query=owned-example&type=search&indexerIds=2")):selectedQueries;
+            selectedMode.set(0);api.continuationDirect=()->false;
             values.remove("deviceScope");api.diagnosticEpoch=()->0;
             System.out.println("Search comparison protocol: real phone and authenticated TV fixture requests, read-only explicit pairing, no query on arm/read, gateway counters and unknown TV display");
             denied(new JSONObject(cfg.toString()).put("key",Identity.token()),"/diagnostic-lan");
