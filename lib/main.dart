@@ -3350,6 +3350,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         ModalRoute.of(context)?.isCurrent == true &&
         (destination != _MediaDestination.torrent || !_lastSourcesAllPaused);
     if (!admitted()) return;
+    var intendedTv = selectedTv?['id'] as String?;
     final routeEpoch = widget.readRouteEpoch?.call();
     if (_pendingMedia == destination && _pendingScope == _selectionEpoch &&
         _pendingRouteEpoch == routeEpoch) return;
@@ -3368,6 +3369,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         await chooseTelevision(onPicked: () {
           if (ticket != _mediaEpoch) return;
           picked = true;
+          intendedTv = selectedTv?['id'] as String?;
           _pendingScope = _selectionEpoch;
           _pendingRouteEpoch = widget.readRouteEpoch?.call();
         });
@@ -3383,7 +3385,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           if (now == null || now['commandId'] != session['commandId']) return;
         }
       }
-      if (_selectionEpoch != _pendingScope ||
+      if (selectedTv?['id'] != intendedTv || _selectionEpoch != _pendingScope ||
           widget.readRouteEpoch?.call() != _pendingRouteEpoch) return;
       final tv = selectedTv;
       final id = tv?['id'] as String?;
