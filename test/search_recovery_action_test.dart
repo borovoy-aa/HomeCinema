@@ -92,6 +92,9 @@ void main() {
         expect(find.text(query),findsOneWidget);
         expect(calls.where((m)=>m=='addSource'),isEmpty);
         await tapVisible(recovery);
+        await tester.ensureVisible(find.text('Fixture source'));
+        await tester.pumpAndSettle();
+        expect(find.text('Fixture source').hitTestable(),findsOneWidget);
         await tester.tap(find.text('Fixture source'));
         await tester.pumpAndSettle();
         expect(calls.where((m)=>m=='addSource'),hasLength(1));

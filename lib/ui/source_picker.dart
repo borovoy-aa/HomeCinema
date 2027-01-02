@@ -29,52 +29,45 @@ class _SourcePickerState extends State<SourcePicker> {
       content: SizedBox(
         width: 400,
         height: 380,
-        child: Column(
-          children: [
-            const Text(
-              'Подключённые источники сверху. Добавляйте разрешённые источники или проверьте доступный резервный адрес.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              onChanged: (value) => setState(() => filter = value),
-              decoration: const InputDecoration(
-                hintText: 'Найти по названию',
-                prefixIcon: Icon(Icons.search),
+        child: ListView.builder(
+          itemCount: 1 + (filtered.isEmpty ? 1 : filtered.length),
+          itemBuilder: (ctx, index) {
+            if (index == 0) {
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const Text('Выберите разрешённый источник. Подключённые показаны первыми.'),
+                const SizedBox(height: 12),
+                TextField(
+                  onChanged: (value) => setState(() => filter = value),
+                  decoration: const InputDecoration(hintText: 'Найти по названию', prefixIcon: Icon(Icons.search)),
+                ),
+              ]);
+            }
+            if (filtered.isEmpty) return const Text('Нет подходящих источников');
+            final row = filtered[index - 1];
+            final added = row['installed'] == true;
+            final reserve = added && row['enabled'] == true && row['reserveSelection'] is String && row['reserveSourceId'] is int;
+            return ListTile(
+              title: Text(row['name'] as String),
+              subtitle: Text(
+                added
+                    ? (row['enabled'] == true
+                          ? (reserve ? 'Включён · проверить резерв' : 'Включён')
+                          : 'Добавлен, выключен')
+                    : row['id'] == 'Cardigann|internetarchive'
+                        ? (row['connectionSelection'] is String ? 'Открытый архив · проверить или добавить' : 'Открытый архив · проверить и добавить')
+                        : row['connectionSelection'] is String ? 'Проверить или добавить' : 'Проверить и добавить',
               ),
-            ),
-            Expanded(
-              child: filtered.isEmpty
-                  ? const Center(child: Text('Нет подходящих источников'))
-                  : ListView.builder(
-                      itemCount: filtered.length,
-                      itemBuilder: (ctx, index) {
-                        final row = filtered[index];
-                        final added = row['installed'] == true;
-                        final reserve = added && row['enabled'] == true && row['reserveSelection'] is String && row['reserveSourceId'] is int;
-                        return ListTile(
-                          title: Text(row['name'] as String),
-                          subtitle: Text(
-                            added
-                                ? (row['enabled'] == true
-                                      ? (reserve ? 'Включён · проверить резерв' : 'Включён')
-                                      : 'Добавлен, выключен')
-                                : row['id'] == 'Cardigann|internetarchive'
-                                    ? (row['connectionSelection'] is String ? 'Открытый архив · проверить или добавить' : 'Открытый архив · проверить и добавить')
-                                    : row['connectionSelection'] is String ? 'Проверить или добавить' : 'Проверить и добавить',
-                          ),
-                          trailing: Icon(
-                            reserve ? Icons.search : added ? Icons.check : Icons.add_circle_outline,
-                          ),
-                          enabled: !added || reserve,
-                          onTap: added && !reserve
-                              ? null
-                              : () =>
-                                    Navigator.pop(context, row['id'] as String),
-                        );
-                      },
-                    ),
-            ),
-          ],
+              trailing: Icon(
+                reserve ? Icons.search : added ? Icons.check : Icons.add_circle_outline,
+              ),
+              enabled: !added || reserve,
+              onTap: added && !reserve
+                  ? null
+                  : () =>
+                        Navigator.pop(context, row['id'] as String),
+            );
+
+          },
         ),
       ),
       actions: [

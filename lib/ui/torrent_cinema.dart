@@ -478,7 +478,7 @@ class _TorrentCinemaScreenState extends State<TorrentCinemaScreen> with WidgetsB
     if(resultId.isEmpty&&recoveryLabel!=null)...[
       OutlinedButton.icon(onPressed:busy||compareBusy||confirming||recovering?null:recover,
         icon:const Icon(Icons.info_outline),label:Text(recoveryLabel!)),
-      if(recovering)const Semantics(liveRegion:true,child:Text('Подождите…')),
+      if(recovering)Semantics(liveRegion:true,child:const Text('Подождите…')),
       if(recoveryNotice.isNotEmpty)Semantics(liveRegion:true,child:Text(recoveryNotice)),
     ],
     if(resultId.isEmpty&&recoveryLabel==null&&widget.onSearchStatus!=null&&const ['source_backoff','search_error','route_pending','no_sources','sources_disabled','timeout','parser_unready','parser_malformed','parser_auth'].contains(searchStatus))
