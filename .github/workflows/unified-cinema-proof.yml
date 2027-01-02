@@ -1,0 +1,26 @@
+name: Search recovery UI proof
+on:
+  push:
+    branches: ['lab/node01-unified-cinema-1646d28']
+permissions:
+  contents: read
+jobs:
+  recovery:
+    strategy:
+      fail-fast: false
+      matrix:
+        toolkit: ['false', 'true']
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart analyze lib test
+      - run: flutter test --no-pub --dart-define=NODE01_TV_TOOLKIT=${{ matrix.toolkit }} --reporter expanded test/unified_cinema_widget_test.dart
