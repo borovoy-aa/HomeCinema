@@ -61,6 +61,16 @@ def main():
             needle="expect(find.text('Approved result'),findsOneWidget);"
             need(staged.count(needle)==1,"missing selected result assertion")
             staged=staged.replace(needle,"print(t.widgetList<Text>(find.byType(Text)).map((w)=>w.data).whereType<String>().toList()); "+needle)
+            staged=staged.replace("calls.add(call);","calls.add(call); print('LAB native: ${call.method} ${call.arguments}');")
+            # Temporary lab copy only: exact catch path prints the thrown error
+            # and traceback, while returning the unchanged failure state.
+            scope=d/"lib/ui/torrent_cinema.dart"
+            core=scope.read_text()
+            guard="}catch(_){\n      if(live()){setState((){\n        if(_dispatchedFallback==scope)"
+            need(core.count(guard)==1,"selected-source catch path changed")
+            core=core.replace(guard,"}catch(error, stack){ print('LAB selected-source catch: $error\\n$stack');\n      if(live()){setState((){\n        if(_dispatchedFallback==scope)")
+            scope.write_text(core)
+            m["diagnostic_instrumentation"]="Catch logs only in temporary test copy; raw errors/stack. No product or assertion changes."
         target.write_text(staged)
         m.update(original_test_sha256=hashlib.sha256(src.encode()).hexdigest(),staged_driver_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),pacing_points_in_test_file=n,added_dependency="SDK integration_test; all existing packages unchanged")
         gate=Path(work)/"barrier";gate.mkdir()
