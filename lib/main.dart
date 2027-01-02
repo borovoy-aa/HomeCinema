@@ -667,7 +667,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
         // A failed call does not confirm the reserve address.
         result=null;
       }
-      if(!tlsCurrent())return;
+      if(!mounted||!tlsCurrent())return;
       final responded=result?['addressResponded']==true&&result?['tested']==false&&
           result?['searchVerified']==false&&result?['alternateSearchSupported']==false;
       bool resultClosed=false;
@@ -682,7 +682,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           content:const Text('Проверка TLS не подтверждает доступ к поиску. Настройки не изменены. Можно выбрать другой разрешённый источник.'),
           actions:[
             TextButton(onPressed:()=>close(false),child:const Text('Закрыть')),
-            FilledButton(onPressed:()=>close(true),child:const Text('Искать в другом источнике')),
+            FilledButton(onPressed:()=>close(true),child:const Text('Выбрать другой источник')),
           ],
         );
       });

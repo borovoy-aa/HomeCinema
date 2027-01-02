@@ -12,7 +12,9 @@ class SavedAlternateTls {
         RegExp(r'^[A-Za-z0-9.-]+$').hasMatch(value);
     if(row['installed']!=true || row['enabled']!=true ||
         row['alternateSearchSupported']!=false || id is! int || id<=0 ||
-        token is! String || token.isEmpty || !host(primary) || !host(alternate))return null;
+        token is! String || token.isEmpty || !host(primary) || !host(alternate)) {
+      return null;
+    }
     return SavedAlternateTls(id,token,primary as String,alternate as String);
   }
 }

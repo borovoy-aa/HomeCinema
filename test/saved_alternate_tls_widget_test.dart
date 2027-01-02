@@ -77,7 +77,8 @@ void main() {
         await tap(find.text('Отмена').last);
         expect(calls.where((m)=>m=='diagnoseSavedAlternate'),isEmpty);
       }else{
-        await t.tap(find.text('Проверить TLS').last);await t.pumpAndSettle();
+        final confirm=t.getCenter(find.text('Проверить TLS').last);
+        await t.tapAt(confirm);await t.tapAt(confirm);await t.pumpAndSettle();
         expect(calls.where((m)=>m=='diagnoseSavedAlternate'),hasLength(1));
         if(mode=='stale'){
           await t.binding.handlePopRoute();await t.pumpAndSettle();
@@ -92,7 +93,9 @@ void main() {
           expect(find.text(mode=='responded'?'Адрес отвечает. Поиск через него недоступен':'Ответ адреса не подтверждён'),findsOneWidget);
           expect(find.text('Резервный адрес проверен'),findsNothing);
           expect(find.text('Открыть Prowlarr'),findsNothing);
-          await tap(find.text('Искать в другом источнике'));
+          final next=t.getCenter(find.text('Выбрать другой источник'));
+          await t.tapAt(next);await t.tapAt(next);await t.pumpAndSettle();
+          expect(calls.where((m)=>m=='sourceCatalog'),hasLength(2));
           await tap(find.text('Закрыть').last);
         }
       }
