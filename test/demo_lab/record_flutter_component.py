@@ -56,21 +56,17 @@ def main():
         rx=r"await (tester|t)\.pumpAndSettle\(\);"
         staged,n=re.subn(rx,lambda m:m.group(0)+" await "+m.group(1)+".runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1100))); await "+m.group(1)+".pumpAndSettle();",src)
         need(n,"driver has no observable settled frames")
-        # Report visible text without modifying the acceptance assertion.
         if a.name.startswith("Alternate independent source:"):
-            needle="expect(find.text('Approved result'),findsOneWidget);"
-            need(staged.count(needle)==1,"missing selected result assertion")
-            staged=staged.replace(needle,"print(t.widgetList<Text>(find.byType(Text)).map((w)=>w.data).whereType<String>().toList()); "+needle)
-            staged=staged.replace("calls.add(call);","calls.add(call); print('LAB native: ${call.method} ${call.arguments}');")
-            # Temporary lab copy only: exact catch path prints the thrown error
-            # and traceback, while returning the unchanged failure state.
-            scope=d/"lib/ui/torrent_cinema.dart"
-            core=scope.read_text()
-            guard="}catch(_){\n      if(live()){setState((){\n        if(_dispatchedFallback==scope)"
-            need(core.count(guard)==1,"selected-source catch path changed")
-            core=core.replace(guard,"}catch(error, stack){ print('LAB selected-source catch: $error\\n$stack');\n      if(live()){setState((){\n        if(_dispatchedFallback==scope)")
-            scope.write_text(core)
-            m["diagnostic_instrumentation"]="Catch logs only in temporary test copy; raw errors/stack. No product or assertion changes."
+            # Flutter test guard: a live mock callback can run before the tap Future
+            # completes. Preserve every matcher but use the callback-safe official API.
+            # No production modifications, no print of product exception.
+            start=staged.index("case 'torrentOwnerSearchSelected':")
+            end=staged.index("if(mode=='late_network')stamp++;",start)
+            old=staged[start:end]
+            fixed,nchecks=re.subn(r"\bexpect\(","expectSync(",old)
+            need(nchecks==6,"selected mock assertion count changed")
+            staged=staged[:start]+fixed+staged[end:]
+            m["callback_assertions"]="Six original matchers executed via Flutter expectSync only in lab fixture."
         target.write_text(staged)
         m.update(original_test_sha256=hashlib.sha256(src.encode()).hexdigest(),staged_driver_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),pacing_points_in_test_file=n,added_dependency="SDK integration_test; all existing packages unchanged")
         gate=Path(work)/"barrier";gate.mkdir()
