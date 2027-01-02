@@ -48,8 +48,8 @@ void main() {
           case 'networkReadiness': return {'parser':{'status':'ready'},'sourcesEnabled':2,'sourcesPaused':0};
           case 'networkRouteStamp': return 1;
           case 'scopedProxyStatus': return {'status':'off','sourcesEnabled':2,'sources':[
-            {'id':1,'name':'Fixture one','eligible':true,'selection':'a','pauseChecked':true},
-            {'id':2,'name':'Fixture two','eligible':true,'selection':'b','pauseChecked':true}]};
+            {'id':1,'name':'Fixture one','eligible':code!='search_error','selection':'a','pauseChecked':true},
+            {'id':2,'name':'Fixture two','eligible':code!='search_error','selection':'b','pauseChecked':true}]};
           case 'torrentOwnerSearch':
             expect(c.arguments['tvId'], tv);
             if (code=='search_error' && width==360 && c.arguments['query']=='Новый контрольный фильм') return {'status':'empty'};
@@ -142,29 +142,32 @@ void main() {
         expect(find.text('Must not appear'),findsNothing);
         expect(calls.where((m)=>m=='addSource'),hasLength(1));
       }
-      if(code=='search_error' && (width==360 || width==412)) {
+      if(code=='search_error') {
         await tapVisible(recovery);
-        final settings=find.text('Настройки поиска').first;
-        await tester.ensureVisible(settings);
-        await tester.pumpAndSettle();
-        expect(settings.hitTestable(),findsOneWidget);
-        await tester.tap(settings);
-        await tester.pumpAndSettle();
+        final settings=find.text('Настройки поиска');
+        await tapVisible(settings);
         expect(calls.where((m)=>m=='sourceCatalog'),hasLength(1));
         if(width==360) {
           await tester.enterText(find.byType(TextField).first,'Новый контрольный фильм');
           await tapVisible(find.text('Найти'));
           expect(calls.where((m)=>m=='torrentOwnerSearch'),hasLength(2));
-        } else {
+        } else if(width==412) {
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
           await tester.pump();
           tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
           await tester.pumpAndSettle();
           expect(find.text(query),findsOneWidget);
         }
-        catalog.complete(jsonEncode([{'name':'Must not appear','id':'b','installed':false}]));
+        final name=width==320?'Current catalog':'Must not appear';
+        catalog.complete(jsonEncode([{'name':name,'id':'b','installed':false}]));
         await tester.pumpAndSettle();
-        expect(find.text('Must not appear'),findsNothing);
+        if(width==320) {
+          expect(find.text(name),findsOneWidget);
+          await tester.tap(find.text('Закрыть').last);
+          await tester.pumpAndSettle();
+        } else {
+          expect(find.text('Must not appear'),findsNothing);
+        }
         expect(find.text(width==360?'Новый контрольный фильм':query),findsOneWidget);
         expect(calls.where((m)=>m=='addSource'),isEmpty);
       }
