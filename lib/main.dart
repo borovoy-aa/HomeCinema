@@ -3405,25 +3405,30 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       if (id == null && destination != _MediaDestination.library) return;
       final savedScope=_selectionEpoch;
       bool sameTarget()=>mounted&&foreground&&savedScope==_selectionEpoch&&selectedTv?['id']==id;
-      Future<void> diagnostic({bool failed=false})async{
-        if(!sameTarget())return;
+      Future<void> manageFilmSources(bool disabled,bool Function() current)async{
+        if(!current())return;
+        await run(disabled?'Открываем источники…':'Загружаем каталог…',()async{
+          if(!current())return;
+          if(disabled){await openSources(stillCurrent:current);}
+          else {await chooseSource(stillCurrent:current);}
+        });
+      }
+      Future<void> diagnostic(BuildContext mediaContext,{bool failed=false})async{
+        final origin=ModalRoute.of(mediaContext);
+        bool valid()=>sameTarget()&&mediaContext.mounted&&origin?.isActive==true;
+        if(!valid()||origin?.isCurrent!=true)return;
         await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(
           native:native,cinemaEntry:true,priorFilmSearchFailed:failed,
-          onOpenSources:(){if(sameTarget())unawaited(chooseSource(stillCurrent:sameTarget));})));
+          onOpenSources:(){if(valid())unawaited(manageFilmSources(false,valid));})));
       }
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (mediaContext) =>
           switch (destination) {
             _MediaDestination.online => OnlineCinemaScreen(native: native, tvId: id!, tvName: name ?? 'ТВ'),
             _MediaDestination.torrent => TorrentCinemaScreen(
               native: native, tvId: id!, tvName: name ?? 'ТВ',
               scopeCurrent:sameTarget,
-              onManageSources:(disabled,live)async{
-                bool current()=>sameTarget()&&live();
-                if(!current())return;
-                if(disabled){await openSources(stillCurrent:current);}
-                else {await chooseSource(stillCurrent:current);}
-              },
-              onSearchStatus:diagnostic,onSearchFailure:()=>diagnostic(failed:true),
+              onManageSources:(disabled,live)=>manageFilmSources(disabled,()=>sameTarget()&&live()),
+              onSearchStatus:()=>diagnostic(mediaContext),onSearchFailure:()=>diagnostic(mediaContext,failed:true),
               onTvStatus: () {
                 Navigator.of(context).pop();
                 openPage(OmniPage.televisions);

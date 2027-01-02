@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homecinema/main.dart';
 import 'package:homecinema/domain.dart';
+import 'package:homecinema/ui/torrent_cinema.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -131,4 +132,29 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+  testWidgets('A late explicit refresh cannot publish to another television', (t) async {
+    final gate=Completer<bool>();
+    final reads=<String>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,(call)async{
+      reads.add(call.method);
+      if(call.method=='torrentOwnerSearch')return {'status':'pause_unknown'};
+      if(call.method=='networkRouteStamp')return 1;
+      if(call.method=='checkSources')return gate.future;
+      return null;
+    });
+    addTearDown(()=>t.binding.defaultBinaryMessenger.setMockMethodCallHandler(native,null));
+    Widget screen(String id)=>MaterialApp(home:TorrentCinemaScreen(native:native,tvId:id,tvName:id));
+    await t.pumpWidget(screen('first'));
+    await t.enterText(find.byType(TextField),query);
+    await t.tap(find.text('Найти')); await t.pumpAndSettle();
+    await t.tap(find.text('Обновить состояние')); await t.pump();
+    expect(reads.where((m)=>m=='checkSources'),hasLength(1));
+    await t.pumpWidget(screen('second'));await t.pump();
+    gate.complete(true);await t.pumpAndSettle();
+    expect(reads.where((m)=>m=='networkReadiness'),isEmpty);
+    expect(reads.where((m)=>m=='torrentOwnerSearch'),hasLength(1));
+    expect(find.textContaining('Выбранный ТВ: second'),findsOneWidget);
+    expect(find.textContaining('На паузе:'),findsNothing);
+    expect(t.takeException(),isNull);
+  });
 }
