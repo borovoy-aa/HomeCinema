@@ -1,0 +1,29 @@
+name: NODE01 scoped browser recovery proof
+on:
+  push:
+    branches: ['lab/node01-ux-panel-state']
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fd2c573d4a57c59fac6eb7f09e1ab342f3ce9877
+      - name: Use existing Chromium and isolated Python fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "fd2c573d4a57c59fac6eb7f09e1ab342f3ce9877"
+          google-chrome --version
+          python -m pip install playwright==1.55.0
+          mkdir -p build
+          HC_LAMPA_SOURCE=1 CHROME="$(command -v google-chrome)" python test/panel_smoke.py
+      - name: Save actual browser screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NODE01-panel-state-browser
+          path: build/panel*.png
+          retention-days: 14
