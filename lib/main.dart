@@ -571,24 +571,26 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     message(status ?? 'Проверка завершена. Состояние источников в каталоге.');
   }
 
-  Future<void> chooseSource() async {
+  Future<void> chooseSource({bool Function()? stillCurrent}) async {
+    bool allowed()=>mounted&&(stillCurrent?.call()??true);
+    if(!allowed())return;
     String? raw;
     try {
       raw = await native.invokeMethod<String>('sourceCatalog');
     } on PlatformException catch (e) {
-      if (!mounted) return;
+      if (!allowed()) return;
       message(e.message ?? 'Не удалось загрузить каталог источников. Повторите проверку.');
       return;
     }
     final rows = (jsonDecode(raw ?? '[]') as List).cast<Map>();
-    if (!mounted) return;
+    if (!allowed()) return;
     final selected = await showDialog<String>(
       context: context,
       builder: (ctx) => SourcePicker(rows: rows),
     );
-    if (selected == null) return;
+    if (!allowed() || selected == null) return;
     if (selected == '__advanced__') {
-      await openSources();
+      await openSources(stillCurrent:stillCurrent);
       return;
     }
     final selectedRow = rows.firstWhere((row) => row['id'] == selected, orElse: () => {});
@@ -598,11 +600,11 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final approved = await confirm('Проверить резервный адрес?',
         'Проверим обычное соединение выбранного источника. Только при подтверждённом сетевом сбое проверим один резервный адрес из каталога и тест Prowlarr с настройками по умолчанию. Источник не будет изменён. Подтвердите, что вам разрешён доступ.',
         'Проверить');
-      if (!mounted || !approved) return;
+      if (!allowed() || !approved) return;
       try {
         final result = await native.invokeMapMethod<String,dynamic>('diagnoseSavedAlternate', {
           'sourceId':reserveId,'selection':reserveSelection,'confirmed':true})??const <String,dynamic>{};
-        if (!mounted) return;
+        if (!allowed()) return;
         if (result['tested'] == true && result['address'] is String) {
           final address=result['address'] as String;
           final proceed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
@@ -622,12 +624,12 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
               FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Открыть Prowlarr')),
             ],
           ));
-          if(proceed==true && mounted)await openSources();
+          if(proceed==true && allowed())await openSources(stillCurrent:stillCurrent);
         } else {
           message(result['message']?.toString()??'Проверка не подтверждена.');
         }
       } on PlatformException catch(e) {
-        if(mounted)message(e.message??'Резервный адрес не подтверждён.');
+        if(allowed())message(e.message??'Резервный адрес не подтверждён.');
       }
       return;
     }
@@ -648,19 +650,19 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       );
-      if (!mounted || !foreground || action==null) return;
+      if (!allowed() || !foreground || action==null) return;
       if(action=='test'){
         final visit=visibilityEpoch;
         operation='Проверяем источник…';
         render();
         try{
           final result=await native.invokeMapMethod<String,dynamic>('testSourceDraft',{'id':selected,'selection':selection,'confirmed':true});
-          if(!mounted||!foreground||visit!=visibilityEpoch)return;
+          if(!allowed()||!foreground||visit!=visibilityEpoch)return;
           final tested=result?['tested']==true;
           final detail=result?['message']?.toString()??'Результат не подтверждён. Источник не сохранён.';
           if(tested){
             final advanced=await confirm('Источник прошёл проверку',detail,'Открыть Prowlarr');
-            if(advanced&&mounted&&foreground)await openSources();
+            if(advanced&&allowed()&&foreground)await openSources(stillCurrent:stillCurrent);
           }else{
             final action=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
               title:const Text('Источник не прошёл проверку'),
@@ -671,21 +673,21 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
                 if(result?['testDispatched']==true&&result?['draftFailureCategory']!='stale')FilledButton(onPressed:()=>Navigator.pop(ctx,'dns'),child:const Text('Сравнить DNS')),
               ],
             ));
-            if(!mounted||!foreground||visibilityEpoch!=visit)return;
-            if(action=='prowlarr')await openSources();
+            if(!allowed()||!foreground||visibilityEpoch!=visit)return;
+            if(action=='prowlarr')await openSources(stillCurrent:stillCurrent);
             if(action=='dns'){
               final epoch=await native.invokeMethod<int>('networkRouteStamp')??0;
-              if(!mounted||!foreground||visibilityEpoch!=visit||epoch==0)return;
+              if(!allowed()||!foreground||visibilityEpoch!=visit||epoch==0)return;
               operation='Сравниваем DNS…';render();
               final report=await native.invokeMapMethod<String,dynamic>('compareSourceDns',{
                 'id':selected,'selection':selection,'networkEpoch':epoch,'confirmed':true});
               final after=await native.invokeMethod<int>('networkRouteStamp')??0;
-              if(mounted&&foreground&&visibilityEpoch==visit&&epoch==after)
+              if(allowed()&&foreground&&visibilityEpoch==visit&&epoch==after)
                 await showSourceDnsReport(context,report??{'valid':false,'summary':'Результат не подтверждён.'});
             }
           }
         }on PlatformException catch(e){
-          if(mounted)message(e.message??'Не удалось проверить черновик. Источник не сохранён.');
+          if(allowed())message(e.message??'Не удалось проверить черновик. Источник не сохранён.');
         }
         return;
       }
@@ -693,31 +695,32 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       try {
         final result = await native.invokeMapMethod<String,dynamic>('autoAddSource', {'id':selected,'selection':selection,'confirmed':true});
         await refresh();
-        if (!mounted) return;
+        if (!allowed()) return;
         final detail = result?['message']?.toString() ?? 'Результат проверки не получен.';
         if (result?['added'] == true) {
           message(detail);
         } else {
           final advanced = await confirm('Источник не подключён',detail,'Открыть настройки');
-          if (advanced) await openSources();
+          if (allowed()&&advanced) await openSources(stillCurrent:stillCurrent);
         }
       } on PlatformException catch (e) {
-        if (mounted) message(e.message ?? 'Не удалось завершить проверку источника.');
+        if (allowed()) message(e.message ?? 'Не удалось завершить проверку источника.');
       }
       return;
     }
     try {
       await native.invokeMethod('addSource', {'id': selected});
       await refresh();
+      if(!allowed())return;
       message('Источник проверен и добавлен. Можно проверить поиск.');
     } on PlatformException catch (e) {
-      if (!mounted) return;
+      if (!allowed()) return;
       final advanced = await confirm(
         'Источник не подключён',
         e.message ?? 'Нужна дополнительная настройка.',
         'Открыть настройки',
       );
-      if (advanced) await openSources();
+      if (allowed()&&advanced) await openSources(stillCurrent:stillCurrent);
     }
   }
 
@@ -787,10 +790,13 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (action == 'online') await startOnline();
   }
 
-  Future<void> openSources({bool proxy = false}) async {
+  Future<void> openSources({bool proxy = false,bool Function()? stillCurrent}) async {
+    bool allowed()=>mounted&&(stillCurrent?.call()??true);
+    if(!allowed())return;
     final method = proxy ? 'openParserProxy' : 'openParser';
     final pass = await native.invokeMethod<String>('parserLogin') ?? '';
-    if (pass.isNotEmpty && mounted) {
+    if(!allowed())return;
+    if (pass.isNotEmpty) {
       final agreed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -810,8 +816,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
           ],
         ),
       );
-      if (agreed != true) return;
+      if (!allowed() || agreed != true) return;
       await Clipboard.setData(ClipboardData(text: pass));
+      if(!allowed())return;
       await native.invokeMethod(method);
     } else {
       await native.invokeMethod(method);
@@ -3396,13 +3403,27 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       final id = tv?['id'] as String?;
       final name = tv?['name'] as String?;
       if (id == null && destination != _MediaDestination.library) return;
+      final savedScope=_selectionEpoch;
+      bool sameTarget()=>mounted&&foreground&&savedScope==_selectionEpoch&&selectedTv?['id']==id;
+      Future<void> diagnostic({bool failed=false})async{
+        if(!sameTarget())return;
+        await Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NetworkRoutesScreen(
+          native:native,cinemaEntry:true,priorFilmSearchFailed:failed,
+          onOpenSources:(){if(sameTarget())unawaited(chooseSource(stillCurrent:sameTarget));})));
+      }
       await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) =>
           switch (destination) {
             _MediaDestination.online => OnlineCinemaScreen(native: native, tvId: id!, tvName: name ?? 'ТВ'),
             _MediaDestination.torrent => TorrentCinemaScreen(
               native: native, tvId: id!, tvName: name ?? 'ТВ',
-              onSearchStatus: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => NetworkRoutesScreen(native: native, cinemaEntry: true))),
+              scopeCurrent:sameTarget,
+              onManageSources:(disabled,live)async{
+                bool current()=>sameTarget()&&live();
+                if(!current())return;
+                if(disabled){await openSources(stillCurrent:current);}
+                else {await chooseSource(stillCurrent:current);}
+              },
+              onSearchStatus:diagnostic,onSearchFailure:()=>diagnostic(failed:true),
               onTvStatus: () {
                 Navigator.of(context).pop();
                 openPage(OmniPage.televisions);
