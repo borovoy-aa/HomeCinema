@@ -29,6 +29,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="node01-visible-flutter-") as work:
         d=Path(work)/"fixture"
         run("flutter","--no-version-check","create","--no-pub","--platforms=linux","--project-name=homecinema",str(d))
+        # Generated lab shell only: show it at the exact capture viewport. No product code touched.
+        runner=d/"linux/runner/my_application.cc"
+        rc=runner.read_text()
+        rc,nsize=re.subn(r"gtk_window_set_default_size\(window,\s*\d+,\s*\d+\);","gtk_window_set_default_size(window, 412, 850);",rc)
+        need(nsize==1,"generated GTK size entry missing")
+        runner.write_text(rc)
         # Never copy a repository checkout's credentials or build caches.
         for key in ["lib","test"]:
             if (d/key).exists(): shutil.rmtree(d/key)
@@ -46,8 +52,11 @@ def main():
         current=yaml.safe_load((d/"pubspec.lock").read_text())["packages"]
         need(all(p in current and v["version"]==current[p]["version"] and v["source"]==current[p]["source"] and v["description"]==current[p]["description"] for p,v in locked.items()),"lab SDK integration_test would change locked package versions or inputs")
         # Give viewers reading time. This is a staged test driver, not a measured CI performance run.
-        target=d/a.test; token="await tester.pumpAndSettle();";n=src.count(token);need(n,"driver has no observable settled frames")
-        target.write_text(src.replace(token,token+" await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1100)));"))
+        target=d/a.test
+        rx=r"await (tester|t)\.pumpAndSettle\(\);"
+        staged,n=re.subn(rx,lambda m:m.group(0)+" await "+m.group(1)+".runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1100)));",src)
+        need(n,"driver has no observable settled frames")
+        target.write_text(staged)
         m.update(original_test_sha256=hashlib.sha256(src.encode()).hexdigest(),staged_driver_sha256=hashlib.sha256(target.read_bytes()).hexdigest(),pacing_points_in_test_file=n,added_dependency="SDK integration_test; all existing packages unchanged")
         gate=Path(work)/"barrier";gate.mkdir()
         (d/"integration_test").mkdir(exist_ok=True)
@@ -64,9 +73,8 @@ def main():
             app=sp.Popen(cmd,cwd=d,stdout=log,stderr=sp.STDOUT);record=None
             try:
                 wait_file(gate/"started",app,time.monotonic()+540)
-                win=run("xdotool","search","--onlyvisible","--name","^homecinema$").splitlines()
-                need(len(win)==1,"one visible generated Linux Flutter shell is required")
-                run("xdotool","windowmove",win[0],"0","0");run("xdotool","windowsize","--sync",win[0],"412","850")
+                # GTK may wait for Flutter first frame before exposing a window.
+                # Record the isolated Xvfb root before releasing the driver barrier.
                 vf="pad=iw:ih+34:0:34:black,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='Flutter D0  |  native simulated  |  no TV':fontsize=16:fontcolor=white:x=8:y=7"
                 record=sp.Popen(["ffmpeg","-v","warning","-nostats","-hide_banner","-y","-f","x11grab","-framerate","12","-video_size","412x850","-i",os.environ["DISPLAY"]+"+0,0","-vf",vf,"-an","-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p",str(video)],stdin=sp.PIPE,stdout=rec_log,stderr=rec_log)
                 time.sleep(1);need(record.poll() is None,"recorder could not open display")
