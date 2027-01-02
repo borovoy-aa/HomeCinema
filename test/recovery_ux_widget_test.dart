@@ -154,9 +154,11 @@ void main() {
           await tapVisible(find.text('Найти'));
           expect(calls.where((m)=>m=='torrentOwnerSearch'),hasLength(2));
         } else if(width==412) {
-          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-          await tester.pump();
-          tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+          for(final lifecycle in [AppLifecycleState.inactive,AppLifecycleState.hidden,AppLifecycleState.paused,
+            AppLifecycleState.hidden,AppLifecycleState.inactive,AppLifecycleState.resumed]){
+            tester.binding.handleAppLifecycleStateChanged(lifecycle);
+            await tester.pump();
+          }
           await tester.pumpAndSettle();
           expect(find.text(query),findsOneWidget);
         }
