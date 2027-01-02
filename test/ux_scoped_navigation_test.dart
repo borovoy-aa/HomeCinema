@@ -20,6 +20,8 @@ const cases = [
 class ScopeFixture {
   final held = <Completer<void>>[];
   bool hold = true;
+  int paused = 0;
+  bool secondTv = false;
   Future<void> mount(WidgetTester t, String page) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(412, 915);
@@ -29,7 +31,7 @@ class ScopeFixture {
     messenger.setMockMethodCallHandler(native, (call) async {
       if (call.method == 'load') {
         return switch (call.arguments['key']) {
-          'tvs' => jsonEncode([{'id':id,'name':'Living room','installed':true,'host':'192.0.2.1','port':5555}]),
+          'tvs' => jsonEncode([{'id':id,'name':'Living room','installed':true,'host':'192.0.2.1','port':5555}, if(secondTv) {'id':'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','name':'Second TV','installed':true,'host':'192.0.2.2','port':5555}]),
           'deviceScope' => jsonEncode({'id':id}),
           'config' => jsonEncode({...defaults(),'managedParser':true}),
           'navigationRoute' => jsonEncode({'page':page}),
@@ -38,7 +40,7 @@ class ScopeFixture {
       }
       if (call.method == 'state') {
         return {'ready':true,'active':true,'onlineReady':true,'parserReady':true,
-          'indexersEnabled':2,'indexersPaused':0,'linked.$id':true,'seen.$id':0,
+          'indexersEnabled':2,'indexersPaused':paused,'linked.$id':true,'seen.$id':0,
           'ack.$id':'1:ok','personalPlayback':{'tvId':id,'status':'playing','title':'Fixture'}};
       }
       if (call.method == 'save' && call.arguments['key'] == 'deviceScope' && hold) {
@@ -62,7 +64,9 @@ class ScopeFixture {
 }
 
 Future<void> tapEntry(WidgetTester t, String label) async {
-  final target = find.text(label).first;
+  final target = find.ancestor(of: find.text(label), matching: find.byWidgetPredicate(
+    (w) => w is FilledButton || w is TextButton,
+  ));
   if (target.hitTestable().evaluate().isEmpty) {
     await t.scrollUntilVisible(target, 180, scrollable:find.byType(Scrollable).first);
     await t.ensureVisible(target);
@@ -133,6 +137,53 @@ void main() {
     f.release();
     await t.pumpAndSettle();
     expect(find.byType(OnlineCinemaScreen,skipOffstage:false),findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a later distinct media intent wins even if scope writes complete out of order',(t) async {
+    final f = ScopeFixture();
+    await f.mount(t,'cinema');
+    await tapEntry(t,'Поиск онлайн');
+    await tapEntry(t,'Поиск торрентов');
+    expect(f.held.length,2);
+    f.held.last.complete();
+    await t.pumpAndSettle();
+    expect(find.byType(TorrentCinemaScreen),findsOneWidget);
+    f.release();
+    await t.pumpAndSettle();
+    expect(find.byType(TorrentCinemaScreen),findsOneWidget);
+    expect(find.byType(OnlineCinemaScreen,skipOffstage:false),findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('source pause while persisting prevents opening a stale torrent route',(t) async {
+    final f = ScopeFixture();
+    await f.mount(t,'cinema');
+    await tapEntry(t,'Поиск торрентов');
+    expect(f.held.length,1);
+    f.paused = 2;
+    await t.pump(const Duration(seconds:15));
+    await t.pumpAndSettle();
+    expect(find.text('Поиск торрентов приостановлен'),findsOneWidget);
+    f.release();
+    await t.pumpAndSettle();
+    expect(find.byType(TorrentCinemaScreen,skipOffstage:false),findsNothing);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('changing the target TV cancels pending playback instead of retargeting it',(t) async {
+    final f = ScopeFixture()..secondTv=true;
+    await f.mount(t,'home');
+    await tapEntry(t,'Управление просмотром');
+    expect(f.held.length,1);
+    final picker=find.byKey(const ValueKey('home-tv-picker'));
+    await t.ensureVisible(picker);
+    await t.pumpAndSettle();
+    await t.tap(picker);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Second TV'));
+    await t.pumpAndSettle();
+    f.release();
+    await t.pumpAndSettle();
+    expect(find.byType(PersonalMediaScreen,skipOffstage:false),findsNothing);
     await t.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('disposal discards a pending intent without exceptions',(t) async {
