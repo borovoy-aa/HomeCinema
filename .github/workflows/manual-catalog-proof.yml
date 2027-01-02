@@ -1,0 +1,41 @@
+name: Manual catalogue backend laboratory
+on:
+  push:
+    branches: ['lab/node01-manual-catalog-1646d28']
+permissions:
+  contents: read
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          set -euo pipefail
+          mkdir -p build/catalog-scope
+          python3 tools/fetch_pinned.py https://repo.maven.apache.org/maven2/org/json/json/20250517/json-20250517.jar 3ea61b2a06e31edf1c91134fe9106b0ebb16628be169f3db75bc7a2b06b45796 build/catalog-scope/json.jar
+          printf '%s\n' 'package dev.hck.homecinema; final class PhoneTrace {static void log(String e,long a,long b,long c){}}' > build/catalog-scope/PhoneTrace.java
+          a=android/app/src/main/java/dev/hck/homecinema
+          extra=()
+          test ! -f "$a/ManualCatalogPolicy.java" || extra+=("$a/ManualCatalogPolicy.java")
+          javac -cp build/catalog-scope/json.jar -d build/catalog-scope build/catalog-scope/PhoneTrace.java shared/src/main/java/dev/hck/diag/ReadBudget.java "$a"/{ParserSearch,SearchResults,TorrentMagnet,NativeTorrent,PhoneCandidateFormat}.java "${extra[@]}" test/{ManualCatalogScopeTest,SearchIsolationTest}.java
+          sudo unshare --net bash -euc 'ip link set lo up; test -z "$(ip route show default)"; java -ea -cp build/catalog-scope:build/catalog-scope/json.jar dev.hck.homecinema.ManualCatalogScopeTest; java -ea -cp build/catalog-scope:build/catalog-scope/json.jar dev.hck.homecinema.SearchIsolationTest'
+  redirect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          mkdir -p build/catalog-redirect
+          python3 tools/fetch_pinned.py https://github.com/Prowlarr/Prowlarr/releases/download/v3.1.0.5799/Prowlarr.master.3.1.0.5799.linux-core-x64.tar.gz e9c66fd3d2c5e94ca51e2495eb9e99ee16004dc396cac4e74905d1408fe31767 build/catalog-redirect/pinned.tgz
+          tar -xf build/catalog-redirect/pinned.tgz -C build/catalog-redirect
+          sudo unshare --net bash -euc 'ip link set lo up; test -z "$(ip route show default)"; python3 test/manual_catalog_redirect_fixture.py build/catalog-redirect'
