@@ -384,15 +384,15 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
             selected_recovery=True
             a0=stable(primary_id);b0=stable(held_id)
             source_hits=count(SOURCE,443);other_hits=count(OTHER,443)
-            link='magnet:?xt=urn:btih:'+'1'*40+'&tr=https%3A%2F%2Ftracker-a.example.org%2Fannounce&tr=udp%3A%2F%2Ftracker-b.example.org%3A6969%2Fannounce'
-            chain_link.write_text(link)
-            proc2=subprocess.run(['java','-ea','-cp',CP,'dev.hck.homecinema.RealSelectedRecovery',str(held_id)],
-                env=dict(env,NODE01_TEST_KEY=KEY),capture_output=True,text=True,timeout=60)
-            if proc2.returncode:raise AssertionError(proc2.stderr.replace(KEY,'[redacted]')[-2000:])
+            # The seeder supplies the actual generated MP4's magnet; the shipped
+            # selection/TV merge/receiver gets it only from this recovered source.
+            subprocess.run(['/usr/bin/python3','test/real_torrserver_fixture.py',str(pathlib.Path(NATIVE).parent/'TorrServer'),CP],
+                env=dict(env,NODE01_CHAIN_LINK=str(chain_link),NODE01_CHAIN_KEY=KEY,NODE01_TEST_KEY=KEY,
+                         NODE01_CHAIN_SELECTED_ID=str(held_id)),check=True,timeout=140)
             assert count(SOURCE,443)-source_hits==1 and count(OTHER,443)-other_hits==1,(count(SOURCE,443)-source_hits,count(OTHER,443)-other_hits)
             assert stable(primary_id)==a0 and stable(held_id)==b0
             assert api('GET','tag')==clean_tags and api('GET','indexerproxy')==clean_proxies
-            print('SCOPED_RECOVERY: '+proc2.stdout.strip()+'; HTTPS requests A=1 B=1; both full records/tags/proxies unchanged',flush=True)
+            print('SCOPED_RECOVERY: HTTPS requests A=1 B=1; both full records/tags/proxies unchanged; selected magnet led to the same MP4 bytes and reference frame',flush=True)
         finally:
             selected_recovery=False
             chain_link.unlink(missing_ok=True)
