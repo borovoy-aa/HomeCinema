@@ -344,12 +344,12 @@ with tempfile.TemporaryDirectory(prefix='node01-prowlarr-') as temp:
                 assert len(fresh['indexerUrls'])==hosts
                 if hosts>1:
                     d=count(SOURCE,443);o=count(OTHER,443)
-                    unsaved=candidate(label,OTHER)
+                    unsaved=candidate(label,OTHER);unsaved['name']='NODE01 read-only fixture '+label
                     api('POST','indexer/test',unsaved)
                     assert count(OTHER,443)>o and count(SOURCE,443)==d and stable(sid)==before
                     # An unknown extra query field must not be interpreted by NODE01 as a switch.
                     d=count(SOURCE,443);o=count(OTHER,443)
-                    probe=api('GET','search?'+urllib.parse.urlencode({'query':REQ+' '+label,'type':'search','indexerIds':sid,'baseUrl':'https://'+OTHER+'/'}))
+                    probe=api('GET','search?'+urllib.parse.urlencode({'query':REQ,'type':'search','indexerIds':sid,'baseUrl':'https://'+OTHER+'/'}))
                     assert result_ok(probe) and count(SOURCE,443)>d and count(OTHER,443)==o and stable(sid)==before
                     print('PINNED: '+label+' draft Test hit alternate; GET search with baseUrl still hit primary; saved record intact',flush=True)
                 print('SCHEMA: '+label+' httpsHosts='+str(hosts)+' fields='+str({k:(v[0],type(v[1]).__name__) for k,v in sc.items()}),flush=True)
