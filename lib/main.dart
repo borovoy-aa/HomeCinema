@@ -573,6 +573,9 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   Future<void> chooseSource({bool Function()? stillCurrent}) async {
     bool scopeValid()=>stillCurrent?.call()??true;
+    final tlsVisit=visibilityEpoch,tlsSelectionEpoch=_selectionEpoch,tlsPageEpoch=metricsViewEpoch;
+    bool tlsCurrent()=>mounted&&foreground&&scopeValid()&&visibilityEpoch==tlsVisit&&
+        _selectionEpoch==tlsSelectionEpoch&&metricsViewEpoch==tlsPageEpoch;
     if(!mounted || !scopeValid())return;
     String? raw;
     try {
@@ -631,6 +634,59 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
       } on PlatformException catch(e) {
         if(mounted && scopeValid())message(e.message??'Резервный адрес не подтверждён.');
       }
+      return;
+    }
+    final tls=SavedAlternateTls.fromRow(selectedRow);
+    if(tls!=null){
+      if(!tlsCurrent())return;
+      bool consentClosed=false;
+      final approved=await showDialog<bool>(context:context,builder:(ctx){
+        void close(bool value){
+          if(consentClosed||ModalRoute.of(ctx)?.isCurrent!=true)return;
+          consentClosed=true;
+          Navigator.pop(ctx,value);
+        }
+        return AlertDialog(
+          title:const Text('Проверить адрес резерва?'),
+          content:SingleChildScrollView(child:Text(
+            'Основной адрес: ${tls.primaryHost}\nРезервный адрес: ${tls.alternateHost}\n\n'
+            'Проверим только TLS-соединение без названия фильма, без HTTP-запросов и без поиска. Настройки источника не изменятся. Подтвердите, что вам разрешён доступ к этим адресам.',
+          )),
+          actions:[
+            TextButton(onPressed:()=>close(false),child:const Text('Отмена')),
+            FilledButton(onPressed:()=>close(true),child:const Text('Проверить TLS')),
+          ],
+        );
+      });
+      if(approved!=true||!tlsCurrent())return;
+      Map<String,dynamic>? result;
+      try{
+        result=await native.invokeMapMethod<String,dynamic>('diagnoseSavedAlternate',{
+          'sourceId':tls.sourceId,'selection':tls.selection,'confirmed':true});
+      } on PlatformException {
+        // A failed call does not confirm the reserve address.
+        result=null;
+      }
+      if(!tlsCurrent())return;
+      final responded=result?['addressResponded']==true&&result?['tested']==false&&
+          result?['searchVerified']==false&&result?['alternateSearchSupported']==false;
+      bool resultClosed=false;
+      final other=await showDialog<bool>(context:context,builder:(ctx){
+        void close(bool value){
+          if(resultClosed||ModalRoute.of(ctx)?.isCurrent!=true)return;
+          resultClosed=true;
+          Navigator.pop(ctx,value);
+        }
+        return AlertDialog(
+          title:Text(responded?'Адрес отвечает. Поиск через него недоступен':'Ответ адреса не подтверждён'),
+          content:const Text('Проверка TLS не подтверждает доступ к поиску. Настройки не изменены. Можно выбрать другой разрешённый источник.'),
+          actions:[
+            TextButton(onPressed:()=>close(false),child:const Text('Закрыть')),
+            FilledButton(onPressed:()=>close(true),child:const Text('Искать в другом источнике')),
+          ],
+        );
+      });
+      if(other==true&&tlsCurrent())await chooseSource(stillCurrent:tlsCurrent);
       return;
     }
     final selection = selectedRow['connectionSelection'];
