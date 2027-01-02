@@ -28,18 +28,44 @@ final class ParserSearch {
         if(pause.code==429)throw new LocalRateLimit(r);throw new LocalServiceUnavailable(r);
     }
 
+    /** Exact owner-classified IDs; never infer a class from implementation or name.
+     * An immutable exclusion view carries a generation/lifecycle guard supplied by the owner.
+     * The legacy default is empty, so existing saved ordinary sources remain untouched. */
+    static final class InventoryScope {
+        static final InventoryScope ALL=new InventoryScope(Collections.emptySet(),()->true);
+        final Set<Integer> excluded;
+        private final BooleanSupplier current;
+        InventoryScope(Set<Integer> excluded,BooleanSupplier current){
+            if(excluded==null||current==null||excluded.size()>MAX_SOURCES)throw new IllegalArgumentException("source scope");
+            Set<Integer> validated=new HashSet<>();
+            for(Integer id:excluded){
+                if(id==null||id<=0)throw new IllegalArgumentException("source scope");
+                validated.add(id);
+            }
+            this.excluded=Collections.unmodifiableSet(validated);this.current=current;
+        }
+        boolean live(){
+            try{return current.getAsBoolean();}
+            catch(RuntimeException denied){return false;}
+        }
+    }
+
     static final class Sources {
         final int total, enabled, paused;
         final List<Integer> ids;
         final Map<Integer,String> identities;
+        final InventoryScope inventory;
         Sources(int t,int e){this(t,e,Collections.emptyList());}
         Sources(int t,int e,List<Integer> ids){this(t,e,ids,-1);}
         private Sources(int t,int e,List<Integer> ids,int paused){
             this(t,e,ids,paused,Collections.emptyMap());
         }
         private Sources(int t,int e,List<Integer> ids,int paused,Map<Integer,String> identities){
+            this(t,e,ids,paused,identities,InventoryScope.ALL);
+        }
+        private Sources(int t,int e,List<Integer> ids,int paused,Map<Integer,String> identities,InventoryScope inventory){
             total=t;enabled=e;this.ids=Collections.unmodifiableList(new ArrayList<>(ids));this.paused=paused;
-            this.identities=Collections.unmodifiableMap(new HashMap<>(identities));
+            this.identities=Collections.unmodifiableMap(new HashMap<>(identities));this.inventory=inventory;
         }
         String label(){
             if(total<0)return "Источники: не проверены";
@@ -55,6 +81,10 @@ final class ParserSearch {
         return Base64.getEncoder().encodeToString(digest);
     }
     private static Sources sources(String base,String key,boolean retainIdentity)throws Exception{
+        return sources(base,key,retainIdentity,InventoryScope.ALL);
+    }
+    private static Sources sources(String base,String key,boolean retainIdentity,InventoryScope inventory)throws Exception{
+        if(!inventory.live())throw new ApiError();
         long deadline=ReadBudget.deadline(2500);
         requireServiceReady(base);
         HttpURLConnection c=open(base+"/api/v1/indexer",key,2500);
@@ -72,24 +102,30 @@ final class ParserSearch {
             for(int i=0;i<rows.length();i++){
                 JSONObject r=rows.optJSONObject(i);
                 if(r==null||!"torrent".equalsIgnoreCase(r.optString("protocol")))continue;
+                int id=r.optInt("id",-1);
+                if(inventory.excluded.contains(id))continue;
                 total++;
                 if(r.optBoolean("enable")){
                     enabled++;
-                    int id=r.optInt("id",-1);
                     if(id>0&&!ids.contains(id)){ids.add(id);if(retainIdentity)identities.put(id,identity(r));}
                 }
             }
-            return new Sources(total,enabled,ids,-1,identities);
+            if(!inventory.live())throw new ApiError();
+            return new Sources(total,enabled,ids,-1,identities,inventory);
         }finally{c.disconnect();}
     }
     /** Local startup/readiness snapshot: two bounded API reads, no source
      * request. A missing health response remains unknown, not zero pauses. */
     static Sources localStatus(String base,String key)throws Exception{
-        Sources listed=sources(base,key);
-        if(listed.enabled==0)return new Sources(listed.total,0,listed.ids,0);
+        return localStatus(base,key,InventoryScope.ALL);
+    }
+    static Sources localStatus(String base,String key,InventoryScope scope)throws Exception{
+        Sources listed=sources(base,key,false,scope);
+        if(listed.enabled==0)return new Sources(listed.total,0,listed.ids,0,listed.identities,scope);
         if(listed.ids.size()!=listed.enabled||listed.enabled>MAX_SOURCES)return listed;
         Set<Integer> paused=blocked(base,key,listed,0);
-        return new Sources(listed.total,listed.enabled,listed.ids,paused==null?-1:paused.size());
+        if(!scope.live())throw new ApiError();
+        return new Sources(listed.total,listed.enabled,listed.ids,paused==null?-1:paused.size(),listed.identities,scope);
     }
     /** Bounded local API outcomes, in the order of requested groups, never remote HTTP statuses. */
     static final class GroupReport {
@@ -225,6 +261,16 @@ final class ParserSearch {
         finally{if(c!=null)c.disconnect();}
     }
     private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace,RoutePolicy route)throws Exception{
+        return search(base,key,query,type,cats,queryMs,trace,route,InventoryScope.ALL);
+    }
+    static Result searchOrdinary(String base,String key,String query,String type,List<String> cats,int queryMs,Set<Integer> exclusions,BooleanSupplier live)throws Exception{
+        return search(base,key,query,type,cats,queryMs,0,null,new InventoryScope(exclusions,live));
+    }
+    static Result searchScoped(String base,String key,String query,String type,List<String> cats,int trace,RoutePolicy route,InventoryScope scope)throws Exception{
+        return search(base,key,query,type,cats,QUERY_MS,trace,route,scope);
+    }
+    private static Result search(String base,String key,String query,String type,List<String> cats,int queryMs,int trace,RoutePolicy route,InventoryScope inventory)throws Exception{
+        if(!inventory.live())throw new ApiError();
         if(!SEARCHES.tryAcquire())throw new Busy();
         final int correlation=trace>0&&trace<=999999999?trace:ThreadLocalRandom.current().nextInt(1,1000000000);
         try{
@@ -234,7 +280,7 @@ final class ParserSearch {
             String proof=routeSnapshot(route,base,key);
             boolean retain=proof!=null;
             Sources sources;
-            try{sources=sources(base,key,retain);}
+            try{sources=sources(base,key,retain,inventory);}
             catch(SocketTimeoutException e){throw new ApiTimeout();}
             catch(ApiAuthorization|ApiMalformed|GroupFailure e){throw e;}
             catch(Exception e){throw new ApiError();}
@@ -248,6 +294,7 @@ final class ParserSearch {
                 throw new SourceBackoff(sources.enabled,blocked.size());
             List<Integer> usable=new ArrayList<>(sources.ids);
             if(blocked!=null)usable.removeAll(blocked);
+            if(!inventory.live())throw new ApiError();
             return perform(base,key,query,type,cats,sources,usable,blocked,queryMs,correlation,route,proof);
         }finally{SEARCHES.release();}
     }
@@ -345,6 +392,8 @@ final class ParserSearch {
         Sources sources,List<Integer> ids,Set<Integer> before,int queryMs,int correlation,RoutePolicy route,String proof,
         BooleanSupplier selectedLive)throws Exception{
         boolean retain=proof!=null;
+        BooleanSupplier permitted=()->sources.inventory.live()&&(selectedLive==null||selectedLive.getAsBoolean());
+        if(!permitted.getAsBoolean())throw new ApiError();
         String url=base+"/api/v1/search?query="+URLEncoder.encode(query,"UTF-8");
         if("tvsearch".equals(type)||"search".equals(type))url+="&type="+type;
         for(String group:cats)for(String cat:group.split(","))if(cat.matches("[0-9]{1,6}"))url+="&categories="+cat;
@@ -379,7 +428,7 @@ final class ParserSearch {
                 for(int id:groups.get(i))address.append("&indexerIds=").append(id);
                 final int index=i;final String endpoint=address.toString();
                 try{
-                    Future<Batch> f=results.submit(()->new Batch(index,request(base,endpoint,key,requestDeadline,size,index+1,groups.get(index),selectedLive)));
+                    Future<Batch> f=results.submit(()->new Batch(index,request(base,endpoint,key,requestDeadline,size,index+1,groups.get(index),permitted)));
                     futures.add(f);ordinals.put(f,index);report.states[index]="timeout";
                 }
                 catch(RejectedExecutionException e){/* no queue: report a partial response, or Busy if none started */}
@@ -423,6 +472,7 @@ final class ParserSearch {
             if(timedOut>0)throw new SourcesTimeout(n,timedOut);
             throw new SearchError(n);
         }
+        if(!permitted.getAsBoolean())throw new ApiError();
         JSONArray src=new JSONArray();
         int outOfScope=0;
         for(int g=0;g<n;g++){
@@ -449,9 +499,10 @@ final class ParserSearch {
         final Set<Integer> after=finalHealth;
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
         SearchResults.Projection accounting=SearchResults.project(src,key,link->eligibleDownload(base,link),
-            (link,end)->{if(selectedLive!=null&&!selectedLive.getAsBoolean())throw new SearchResults.LinkFailure("stale");return resolve(base,key,link,end);},4,deadline,System::nanoTime,row->retain&&before!=null&&
+            (link,end)->{if(!permitted.getAsBoolean())throw new SearchResults.LinkFailure("stale");return resolve(base,key,link,end);},4,deadline,System::nanoTime,row->retain&&before!=null&&
                 ids.contains(row.optInt("indexerId",-1))&&sources.identities.containsKey(row.optInt("indexerId",-1)),
             row->after==null||after.contains(row.optInt("indexerId",-1)));
+        if(!permitted.getAsBoolean()){accounting.discardPending();throw new ApiError();}
         accounting.healthReason=after!=null?"paused":healthWait!=null?"service":healthReason[0];
         if(accounting.linkAuth)accounting.discardPending();
         int torrents=accounting.torrents;
@@ -500,8 +551,9 @@ final class ParserSearch {
             Map<Integer,String> excluded=new TreeMap<>();
             for(int id:before)if(sources.identities.containsKey(id))excluded.put(id,sources.identities.get(id));
             for(List<Integer> group:held.values())for(int id:group)if(sources.identities.containsKey(id))excluded.put(id,sources.identities.get(id));
-            if(!excluded.isEmpty())result.recovery=new SelectedRecovery(base,key,query,excluded,route,proof,correlation);
+            if(!excluded.isEmpty())result.recovery=new SelectedRecovery(base,key,query,excluded,route,proof,correlation,sources.inventory);
         }
+        if(!permitted.getAsBoolean()){if(continuation!=null)continuation.discard();throw new ApiError();}
         if(continuation!=null){continuation.report=report;continuation.groupRetry=groupRetry;continuation.rejectedScope=outOfScope;}return result;
     }
     /** Scoped by its owner to the original empty committed phone lease. This object never replays
@@ -511,33 +563,34 @@ final class ParserSearch {
         private final String base,keyProof,queryProof,proof;
         private final RoutePolicy route;
         private final int correlation;
+        private final InventoryScope inventory;
         private boolean used;
-        SelectedRecovery(String base,String key,String query,Map<Integer,String> choices,RoutePolicy route,String proof,int correlation)throws Exception{
-            this.base=base;keyProof=fingerprint(key);queryProof=fingerprint(query);this.route=route;this.proof=proof;this.correlation=correlation;
+        SelectedRecovery(String base,String key,String query,Map<Integer,String> choices,RoutePolicy route,String proof,int correlation,InventoryScope inventory)throws Exception{
+            this.base=base;keyProof=fingerprint(key);queryProof=fingerprint(query);this.route=route;this.proof=proof;this.correlation=correlation;this.inventory=inventory;
             this.choices=Collections.unmodifiableMap(new TreeMap<>(choices));
         }
         Result run(String currentBase,String key,String text,int id,String choice,BooleanSupplier allowed)throws Exception{
             if(!base.equals(currentBase)||!keyProof.equals(fingerprint(key))||text==null||!queryProof.equals(fingerprint(text))||choice==null||
-                !choice.equals(choices.get(id))||!allowed.getAsBoolean()||!route.live())throw new ApiError();
+                !choice.equals(choices.get(id))||!allowed.getAsBoolean()||!route.live()||!inventory.live())throw new ApiError();
             synchronized(this){if(used)throw new ApiError();used=true;}
             if(!SEARCHES.tryAcquire())throw new Busy();
             try{
                 requireServiceReady(base);
                 if(!proof.equals(routeSnapshot(route,base,key)))throw new ApiError();
-                Sources now=sources(base,key,true);
+                Sources now=sources(base,key,true,inventory);
                 if(now.enabled>MAX_SOURCES||now.ids.size()!=now.enabled||!choice.equals(now.identities.get(id)))throw new ApiError();
-                Sources one=new Sources(1,1,Collections.singletonList(id),-1,Collections.singletonMap(id,choice));
+                Sources one=new Sources(1,1,Collections.singletonList(id),-1,Collections.singletonMap(id,choice),inventory);
                 String[] reason={"unknown"};Set<Integer> paused=blocked(base,key,one,1,reason);
                 if(paused==null){if("auth".equals(reason[0]))throw new ApiAuthorization();throw new PauseUnknown();}
                 if(paused.contains(id))throw new SourceBackoff(1,1);
-                BooleanSupplier live=()->allowed.getAsBoolean()&&route.live();
+                BooleanSupplier live=()->allowed.getAsBoolean()&&route.live()&&inventory.live();
                 if(!live.getAsBoolean())throw new ApiError();
                 // Reuse ordinary isolation, local Retry-After, projection and original trackers.
                 // No continuation, aggregate search or extra selected dispatch on any error.
                 Result found=perform(base,key,text,"search",Collections.emptyList(),one,one.ids,paused,
                     QUERY_MS,correlation,null,null,live);
                 if(!live.getAsBoolean()||!proof.equals(routeSnapshot(route,base,key)))throw new ApiError();
-                Sources latest=sources(base,key,true);
+                Sources latest=sources(base,key,true,inventory);
                 if(latest.enabled>MAX_SOURCES||latest.ids.size()!=latest.enabled||!choice.equals(latest.identities.get(id))||
                     !live.getAsBoolean())throw new ApiError();
                 if(found.pausedSources<0)throw new PauseUnknown();
@@ -571,7 +624,7 @@ final class ParserSearch {
         }
         synchronized int remaining(){return closed?0:projection.remaining();}
         synchronized void discard(){closed=true;projection.discardPending();}
-        private boolean current(BooleanSupplier allowed){return !closed&&System.nanoTime()-created<TTL&&allowed.getAsBoolean()&&route.live();}
+        private boolean current(BooleanSupplier allowed){return !closed&&System.nanoTime()-created<TTL&&allowed.getAsBoolean()&&route.live()&&original.inventory.live();}
         private Result serviceStop(int code,int retry,int groupWait,BooleanSupplier allowed)throws ApiError{
             if(!current(allowed)){discard();throw new ApiError();}
             projection.clearStop();report.serviceStatus=code==429?"local_rate_limit":"local_service_unavailable";report.serviceRetry=retry;
@@ -602,7 +655,7 @@ final class ParserSearch {
                 if(projection.resolverLimited())projection.clearStop();
                 report.retryAfter=activeGroupWait;report.serviceStatus="";report.serviceRetry=0;
                 if(!Objects.equals(routeProof,routeSnapshot(route,base,currentKey))){discard();throw new ApiError();}
-                Sources now=sources(base,currentKey,true);
+                Sources now=sources(base,currentKey,true,original.inventory);
                 String[] health={"unknown"};
                 Set<Integer> blocked=blocked(base,currentKey,now,2,health);
                 if(blocked==null&&"auth".equals(health[0]))throw new ApiAuthorization();
