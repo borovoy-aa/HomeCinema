@@ -1,0 +1,47 @@
+name: NODE01 S05 ART selected wire lab (no APK)
+on:
+  push:
+    branches: ['lab/node01-s05-art-selected-wire']
+permissions:
+  contents: read
+jobs:
+  wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Official AOSP API 35 isolated boot
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdk" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools' emulator 'system-images;android-35;default;x86_64' </dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/s05-avd"
+          mkdir -p "$ANDROID_AVD_HOME" build/tv-hub-emulator
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name node01_s05 --package 'system-images;android-35;default;x86_64' --device pixel_2
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sudo ip netns add node01-s05
+          sudo ip -n node01-s05 link set lo up
+          trap 'sudo ip netns del node01-s05 || true' EXIT
+          sudo ip netns exec node01-s05 sudo -u "$USER" env HOME="$HOME" PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" bash -c '
+            set -euo pipefail
+            adb start-server
+            emulator -avd node01_s05 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -accel on >build/tv-hub-emulator/emulator.log 2>&1 &
+            emu=$!
+            trap "kill $emu 2>/dev/null || true; adb kill-server" EXIT
+            timeout 180 adb wait-for-device
+            timeout 240 bash -c "until [[ \$(adb shell getprop sys.boot_completed | tr -d \"\r\") == 1 ]]; do sleep 2; done"
+            bash test/review40-transport/android.sh candidate
+          '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s05-art-wire
+          path: build/tv-hub-emulator/
+          if-no-files-found: warn
