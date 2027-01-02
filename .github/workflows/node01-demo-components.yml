@@ -1,4 +1,4 @@
-name: NODE01 lab recovery UI replay expectSync (not end-to-end)
+name: NODE01 lab recovery UI actual viewport (not end-to-end)
 on:
   push:
     branches: ['lab/node01-search-demo-evidence-20270102']
@@ -35,7 +35,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "1646d28f6752d60ee5c21fbf06b6ea2082414c73"
           mkdir -p build/lab-demo
           set +e
-          xvfb-run -a -s '-screen 0 412x850x24' /usr/bin/python3 ../observer/test/demo_lab/record_flutter_component.py "1646d28f6752d60ee5c21fbf06b6ea2082414c73" test/selected_source_recovery_test.dart 'Alternate independent source: ready' build/lab-demo/recovery
+          xvfb-run -a -s '-screen 0 320x680x24' /usr/bin/python3 ../observer/test/demo_lab/record_flutter_component.py "1646d28f6752d60ee5c21fbf06b6ea2082414c73" test/selected_source_recovery_test.dart 'Alternate independent source: ready' build/lab-demo/recovery
           recovery=$?
           test "$recovery" -eq 0
       - uses: actions/upload-artifact@v4
