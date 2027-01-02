@@ -86,7 +86,8 @@ public final class TvFiles extends Activity {
     }
     private static String size(long bytes){return bytes>=1073741824L?
         String.format(Locale.ROOT,"%.2f ГиБ",bytes/1073741824d):String.format(Locale.ROOT,"%.1f МиБ",bytes/1048576d);}
-    private void render(String title,String note){
+    private void render(String title,String note){render(title,note,false);}
+    private void render(String title,String note,boolean needsPhone){
         viewing=false;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(44),dp(32),dp(44),dp(30));root.setBackgroundColor(BG);
         root.addView(label("NODE01   /   ФАЙЛЫ",15,ACCENT,true));space(root,18);
@@ -114,6 +115,9 @@ public final class TvFiles extends Activity {
             if(offered.size<=capacity)first=add("Принять файл",this::receive);
             else first=add("Обновить",this::check);
             add("Назад",this::finish);
+        }else if(needsPhone){
+            description.setText(note);
+            first=add("Назад",this::finish);
         }else{
             description.setText(note==null?(files.capacity()<16?"Для новой копии недостаточно места на ТВ. Освободите место, затем проверьте предложение.":"На телефоне откройте «Личные медиа» или NODE Drop и нажмите «Сохранить на ТВ»."):note);
             first=add("Проверить предложение",this::check);add("Назад",this::finish);
@@ -135,15 +139,15 @@ public final class TvFiles extends Activity {
         render("Проверяем телефон","Проверка только этого телевизора. Скачивание не запускается.");
         progress.setIndeterminate(true);log(2,0,0);
         submit(request,()->{
-            Link.TvFileOffer next=null;String error=null;
+            Link.TvFileOffer next=null;String error=null;boolean needsPhone=false;
             try{next=link.fileOffer(request);}
-            catch(Link.RepairRequired e){error="Телевизор ещё не привязан. Подключите его в NODE01 на телефоне.";}
-            catch(Link.Forbidden e){error="Проверьте версию NODE01 на телефоне и привязку ТВ. Телефон не разрешил запрос.";}
-            catch(Exception e){error="Нет связи с телефоном. Убедитесь, что оба устройства в домашней сети и NODE01 запущен.";}
-            final Link.TvFileOffer result=next;final String reason=error;
+            catch(Link.RepairRequired e){needsPhone=true;error="Телевизор ещё не привязан. Откройте NODE01 на телефоне и подключите этот ТВ.";}
+            catch(Link.Forbidden e){needsPhone=true;error="Телефон не разрешил приём файлов. Проверьте подключение этого ТВ в NODE01 на телефоне.";}
+            catch(Exception e){error="Не удалось проверить связь с телефоном. Убедитесь, что NODE01 открыт и оба устройства в одной сети.";}
+            final Link.TvFileOffer result=next;final String reason=error;final boolean requiresPhone=needsPhone;
             runOnUiThread(()->{if(!current(request))return;task=null;offered=result;
                 log(2,reason==null?(result==null?2:1):3,0);
-                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. Откройте на телефоне «Личные медиа» или NODE Drop, нажмите «Сохранить на ТВ», затем проверьте предложение.":null);
+                render("Ваши файлы",reason!=null?reason:result==null?"Нет предложения. Откройте на телефоне «Личные медиа» или NODE Drop, нажмите «Сохранить на ТВ», затем проверьте предложение.":null,requiresPhone);
             });
         });
     }
@@ -162,7 +166,7 @@ public final class TvFiles extends Activity {
                     lastPaint=now;
                     runOnUiThread(()->{if(current(request)){
                         progress.setProgress((int)(1000d*bytes/offer.size));
-                        description.setText(size(bytes)+" / "+size(offer.size)+(bytes==offer.size?" · проверено":" · записано"));
+                        description.setText(bytes==offer.size?"Проверяем файл…":size(bytes)+" / "+size(offer.size)+" · записано");
                     }});
                 });
             }catch(TvFileInbox.NoSpace e){error="Недостаточно места на телевизоре. Копия не сохранена.";}
@@ -236,7 +240,9 @@ public final class TvFiles extends Activity {
         video.setOnPreparedListener(mp->{if(viewing&&video==owner){log(6,1,2);owner.start();}});
         video.setOnCompletionListener(mp->{if(video==owner){stopViewer();render("Ваши файлы","Воспроизведение завершено.");}});
         video.setOnErrorListener((mp,what,extra)->{
-            if(video==owner){stopViewer();log(6,3,2);render("Ваши файлы","Видеоформат не поддерживается этим телевизором. Локальная копия сохранена.");}return true;
+            if(video==owner){stopViewer();log(6,3,2);render("Ваши файлы",extra==android.media.MediaPlayer.MEDIA_ERROR_UNSUPPORTED
+                ?"Формат видео не поддерживается этим ТВ. Локальная копия сохранена."
+                :"Не удалось воспроизвести видео. Локальная копия сохранена, её можно открыть снова.");}return true;
         });
         try{video.setVideoURI(Uri.fromFile(f));video.requestFocus();}
         catch(RuntimeException unavailable){stopViewer();render("Ваши файлы","Файл не удалось открыть на этом телевизоре.");log(6,3,2);}

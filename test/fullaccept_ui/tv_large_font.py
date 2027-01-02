@@ -80,7 +80,7 @@ try:
         adb('shell','input','keyevent','20')
         proof('choose-files','Файлы',w,h,capture=False)
         adb('shell','input','keyevent','23')
-        proof('offline-files','Проверить предложение',w,h,['Телевизор ещё не привязан','Нет связи с телефоном'])
+        proof('offline-files','Назад',w,h,['Телевизор ещё не привязан'])
         adb('shell','input','keyevent','4')
         proof('back-from-files','Файлы',w,h,capture=False)
         adb('shell','input','keyevent','19')

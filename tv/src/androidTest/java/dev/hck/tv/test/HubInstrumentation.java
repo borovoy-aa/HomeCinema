@@ -200,9 +200,9 @@ public final class HubInstrumentation extends Instrumentation {
         require(!folder.exists()||folder.isDirectory()&&folder.list()!=null&&folder.list().length==0,
             "emulator fixture requires an empty inbox; never overwrite user files");
         Activity empty=enterFiles(hub);
-        await(()->onScreen(empty,"Телевизор ещё не привязан")||onScreen(empty,"Нет связи с телефоном"),
+        await(()->onScreen(empty,"Телевизор ещё не привязан"),
             "Files offline state was not explained");
-        require(focus(empty).startsWith("Проверить предложение"),"offline offer check is not focused");
+        require(focus(empty).equals("Назад")&&!onScreen(empty,"Проверить предложение"),"unpaired TV must focus Back, not retry");
         key(KeyEvent.KEYCODE_BACK);await(()->windowFocused(hub),"offline Files Back did not restore hub");
         stage="Files local receipt and actual image decode";
         boolean created=false;
